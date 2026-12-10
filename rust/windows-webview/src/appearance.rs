@@ -48,6 +48,42 @@ pub fn set_keyboard_grab(
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum ZoomAction {
+    In,
+    Out,
+    Reset,
+}
+
+fn next_zoom_factor(current: f64, action: ZoomAction) -> Option<f64> {
+    const FACTORS: [f64; 16] = [
+        0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
+    ];
+    let current = if current.is_finite() { current } else { 1.0 };
+    match action {
+        ZoomAction::In => FACTORS.into_iter().find(|factor| *factor > current + 0.0001),
+        ZoomAction::Out => FACTORS.into_iter().rev().find(|factor| *factor < current - 0.0001),
+        ZoomAction::Reset => Some(1.0),
+    }
+}
+
+/// Reads the app's page zoom on the WebView's UI thread.
+pub fn zoom_factor(controller: &ICoreWebView2Controller) -> Result<f64> {
+    let mut zoom = 1.0;
+    // SAFETY: The controller is live on its WebView2 UI apartment.
+    unsafe { controller.ZoomFactor(&mut zoom)? };
+    Ok(zoom)
+}
+
+/// Uses the source application's page zoom steps without changing browser shortcuts.
+pub fn adjust_zoom(controller: &ICoreWebView2Controller, action: ZoomAction) -> Result<()> {
+    if let Some(factor) = next_zoom_factor(zoom_factor(controller)?, action) {
+        // SAFETY: The controller is live on its WebView2 UI apartment.
+        unsafe { controller.SetZoomFactor(factor)? };
+    }
+    Ok(())
+}
+
 /// Applies global opacity to the top-level app window on its Windows UI thread.
 pub fn set_opacity(handle: NonZeroUsize, alpha: u8) -> Result<()> {
     let window = HWND(handle.get() as *mut _);

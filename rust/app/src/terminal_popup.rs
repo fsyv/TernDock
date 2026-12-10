@@ -116,7 +116,15 @@ async fn open(window: &WebviewWindow, mut payload: PopupRequest) -> Result<(Stri
         .and_then(Value::as_str)
         .filter(|source| *source == payload.parent_session_id)
         .map(str::to_owned);
-    let bounds = frame(window, payload.avoid_client_rect);
+    #[cfg(windows)]
+    let zoom = if payload.avoid_client_rect.is_some() {
+        crate::desktop_zoom::factor(window).await
+    } else {
+        1.0
+    };
+    #[cfg(not(windows))]
+    let zoom = 1.0;
+    let bounds = frame(window, payload.avoid_client_rect, zoom);
     payload.popup_id = Some(id.clone());
     payload.title = title.clone();
     let app = window.app_handle();

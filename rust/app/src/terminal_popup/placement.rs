@@ -116,7 +116,7 @@ fn place(work: Rect, source: Rect, avoid: Option<Rect>) -> Rect {
     }
 }
 
-pub(super) fn frame(window: &WebviewWindow, avoid: Option<Rect>) -> Option<Rect> {
+pub(super) fn frame(window: &WebviewWindow, avoid: Option<Rect>, zoom: f64) -> Option<Rect> {
     let monitor = window
         .current_monitor()
         .ok()
@@ -153,9 +153,10 @@ pub(super) fn frame(window: &WebviewWindow, avoid: Option<Rect>) -> Option<Rect>
                 && avoid.height > 0.0
         })
         .map(|avoid| Rect {
-            x: source.x + avoid.x,
-            y: source.y + avoid.y,
-            ..avoid
+            x: source.x + avoid.x * zoom,
+            y: source.y + avoid.y * zoom,
+            width: avoid.width * zoom,
+            height: avoid.height * zoom,
         });
     Some(place(work, source, avoid))
 }

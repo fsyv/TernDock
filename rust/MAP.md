@@ -109,6 +109,8 @@ Windows CodeBuddy 模型选择器沿用原版的 SDK 查询顺序、推理档位
 
 Windows 已通过原版聊天桥接接入 CodeBuddy 的 Observer 和 Confirm 对话，承接文本流、推理、用量、图片、停止及会话标识。`node rust/check-windows-codebuddy-chat.mjs <CodeBuddy CLI 路径>` 使用实际 CodeBuddy 2.150.0 和回环服务，验证了两轮增量回复、停止后关闭正在请求的连接、同一内存会话继续、重启 CLI 后恢复已保存会话，以及关闭会话持久化时无相应的会话文件。71 项 Rust 常规测试和原版 CodeBuddy 的 68 项 Node 用例通过。对话使用禁用工具的模式，正式账号、原版工具集成和最终安装版仍需验收。
 
+Windows 主窗口和独立会话窗口沿用原版的 `Ctrl+=`、`Ctrl+-`、`Ctrl+0` 和界面缩放档位。原版终端焦点跟踪将同组按键交给 xterm。按锚点打开终端弹窗时，以当前 WebView2 缩放比例换算避让区域。用 `node rust/check-windows-terminal.mjs --window-zoom --live-handoff` 在 Windows WebView2 验证了放大、缩小和重置。xterm 获得焦点后，缩放键只改变终端字号。同一轮核对了移动标签页时 PowerShell 进程、环境和滚动内容的保留，以及从弹窗回到原标签页。原版窗口管理的 47 项测试及沿用前端的焦点和快捷键 45 项测试通过。[WebView2 界面缩放](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/winrt/microsoft_web_webview2_core/corewebview2controller?view=webview2-winrt-1.0.3912.50)
+
 ## 验证方式
 
 主机浏览器的 `--host-browser-ssh` 测试使用独立 SSH 服务器、跳板和 HTTP 服务验证路由，关闭面板后核对 SSH 连接和临时浏览目录均已释放。Windows 测试使用单独的 Tauri 应用标识符构建程序，避免 WebView2 共享同一数据目录造成代理参数冲突。Windows 的原版端口转发界面及本地、远端和动态转发也通过回归。macOS 的 SSH 浏览使用系统 WebKit 的代理接口，当前只有 macOS 14 及以上可以启用，原生验收仍待完成。[Microsoft WebView2 数据目录与代理配置](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/webview2-idl?view=webview2-1.0.4258.31) [Apple Network 代理回退](https://developer.apple.com/documentation/network/nw_proxy_config_set_failover_allowed%28_%3A_%3A%29?language=objc)

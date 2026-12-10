@@ -21,6 +21,8 @@ mod credentials;
 #[cfg(windows)]
 mod deep_links;
 mod desktop_tray;
+#[cfg(windows)]
+mod desktop_zoom;
 mod dialogs;
 mod editor_window;
 mod external_links;
@@ -402,6 +404,8 @@ fn main() {
                 desktop_tray::tray_update_menu,
                 desktop_tray::tray_panel,
                 window_action,
+                #[cfg(windows)]
+                desktop_zoom::desktop_zoom,
                 window_state,
                 app_info,
                 external_links::open_external_link,

@@ -925,6 +925,47 @@ windowsChecks: try {
     throw error;
   }
   console.log("The original terminal button and xterm accepted and executed a PowerShell command.");
+  if (process.argv.includes("--window-zoom")) {
+    const keyCode = { "=": ["Equal", 187], "-": ["Minus", 189], "0": ["Digit0", 48] };
+    const press = async (key) => {
+      const [code, windowsVirtualKeyCode] = keyCode[key];
+      const event = { key, code, windowsVirtualKeyCode, modifiers: 2 };
+      await request("Input.dispatchKeyEvent", { ...event, type: "rawKeyDown" });
+      await request("Input.dispatchKeyEvent", { ...event, type: "keyUp" });
+    };
+    const scale = () => evaluate("window.devicePixelRatio");
+    const fontSize = () => evaluate(`parseFloat(localStorage.getItem('netcatty_term_font_size_v1') ?? '14')`);
+    await evaluate("document.activeElement.blur()");
+    const originalScale = await scale();
+    const expectScale = (factor) => eventually(scale,
+      (value) => Math.abs(value / originalScale - factor) < 0.01, `workspace zoom ${factor}`);
+    await press("=");
+    await expectScale(1.1);
+    await press("=");
+    await expectScale(1.25);
+    await press("-");
+    await expectScale(1.1);
+    await press("0");
+    await expectScale(1);
+    await press("-");
+    await expectScale(0.9);
+    await press("0");
+    await expectScale(1);
+
+    assert.equal(await evaluate(`(() => {
+      const terminal = document.querySelector('.xterm-helper-textarea');
+      terminal.focus();
+      return document.activeElement === terminal;
+    })()`), true);
+    const initialFont = await fontSize();
+    await press("=");
+    await eventually(fontSize, (size) => size > initialFont, "terminal font increase");
+    assert.equal(await scale(), originalScale);
+    await press("-");
+    await eventually(fontSize, (size) => size === initialFont, "terminal font restored");
+    assert.equal(await scale(), originalScale);
+    console.log("Ctrl+=, Ctrl+- and Ctrl+0 followed the original workspace zoom steps. With xterm focused, the shortcuts resized only the terminal font.");
+  }
   const movedFixture = process.argv.includes("--live-handoff")
     ? await checkLiveHandoff({ request, evaluate }, connectWebView, profile, uiShellPid)
     : undefined;

@@ -495,6 +495,7 @@
 
   const keyboardGrabListeners = new Set();
   let remoteKeyboardGrab = false;
+  let terminalKeyboardFocus = false;
   let keyboardGrabRequest = 0;
   const releaseRemoteKeyboardGrab = () => {
     keyboardGrabRequest++;
@@ -642,6 +643,19 @@
     };
   })();
   const isWindows = navigator.userAgent.includes("Windows");
+  if (isWindows) {
+    let zoom = Promise.resolve();
+    window.addEventListener("keydown", (event) => {
+      if (terminalKeyboardFocus || remoteKeyboardGrab || !event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+      const action = { "=": "in", "-": "out", "0": "reset" }[event.key];
+      if (typeof action !== "string") return;
+      const label = window.__TAURI__?.webviewWindow.getCurrentWebviewWindow().label;
+      if (label !== "main" && !label?.startsWith("session-window-")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      zoom = zoom.then(() => invoke("desktop_zoom", { action })).catch(report);
+    }, true);
+  }
   const nativeDropPaths = new WeakMap();
   let activeFileDrag;
   if (isWindows) window.addEventListener("drop", (event) => {
@@ -1451,6 +1465,7 @@
     windowIsMaximized: () => windowState("maximized"),
     windowIsFullscreen: () => windowState("fullscreen"),
     windowFocus: () => windowAction("focus"),
+    setTerminalKeyboardFocus: (focused) => { terminalKeyboardFocus = focused === true; },
     setCloseToTray: (enabled) => trayPreferences("close", enabled),
     isCloseToTray: () => trayPreferences("close"),
     setShowTrayIcon: (enabled) => trayPreferences("icon", enabled),
