@@ -135,6 +135,7 @@ fn remote_stage_path(path: &str, name: &str) -> String {
 pub(super) async fn verify_fingerprint(
     reader: &mut dyn TransferReader,
     previous: &str,
+    legacy_prefix: Option<u64>,
 ) -> Result<(), TransferError> {
     let (length, expected) = if let Some(value) = previous.strip_prefix("sha256:p") {
         let (length, expected) = value
@@ -148,6 +149,26 @@ pub(super) async fn verify_fingerprint(
         // the actual resumed prefix against the destination in that case.
         return Ok(());
     };
+    // Electron first compares a legacy digest with the planned snapshot, then
+    // tries the complete remote file for older tasks whose digest covered it.
+    if length.is_none()
+        && legacy_prefix.is_some()
+        && fingerprint_matches(reader, legacy_prefix, expected).await?
+    {
+        return Ok(());
+    }
+    if fingerprint_matches(reader, length, expected).await? {
+        Ok(())
+    } else {
+        Err(failed("The transfer source changed since the checkpoint"))
+    }
+}
+
+async fn fingerprint_matches(
+    reader: &mut dyn TransferReader,
+    length: Option<u64>,
+    expected: &str,
+) -> Result<bool, TransferError> {
     let mut digest = Context::new(&SHA256);
     reader.seek(SeekFrom::Start(0)).await.map_err(failed)?;
     let mut input = reader.take(length.unwrap_or(u64::MAX));
@@ -162,12 +183,8 @@ pub(super) async fn verify_fingerprint(
         read += size as u64;
     }
     reader.seek(SeekFrom::Start(0)).await.map_err(failed)?;
-    if length.is_some_and(|length| length != read)
-        || !hex_digest(digest.finish().as_ref()).eq_ignore_ascii_case(expected)
-    {
-        return Err(failed("The transfer source changed since the checkpoint"));
-    }
-    Ok(())
+    Ok(length.is_none_or(|length| length == read)
+        && hex_digest(digest.finish().as_ref()).eq_ignore_ascii_case(expected))
 }
 
 async fn verify_staged_prefix(
@@ -257,10 +274,15 @@ impl Stage {
     ) -> Result<(Writer, u64, Context), TransferError> {
         let mut digest = Context::new(&SHA256);
         if let Some(fingerprint) = &transfer.source_fingerprint {
+            let legacy_prefix = if transfer.source_type == super::Endpoint::Sftp {
+                total
+            } else {
+                None
+            };
             tokio::select! {
                 biased;
                 error = control.stopped() => return Err(error),
-                verified = verify_fingerprint(source, fingerprint) => verified?,
+                verified = verify_fingerprint(source, fingerprint, legacy_prefix) => verified?,
             }
         }
         let maximum = transfer.checkpoint().min(total.unwrap_or(u64::MAX));

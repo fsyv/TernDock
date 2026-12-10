@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -554,6 +554,7 @@ function serveFixtureFiles(sftp, storage) {
   }
   sftp.on("OPEN", (rid, filename, flags) => {
     const modes = ssh2.utils.sftp.OPEN_MODE;
+    if (storage.downloadProbe?.name === filename) storage.downloadProbe.opens += 1;
     if (!directories.has(path.posix.dirname(filename))) {
       sftp.status(rid, status.NO_SUCH_FILE);
       return;
@@ -576,10 +577,23 @@ function serveFixtureFiles(sftp, storage) {
     }
   });
   sftp.on("READ", (rid, handle, offset, length) => {
-    const bytes = files.get(open.get(handle.toString("hex"))?.name);
+    const name = open.get(handle.toString("hex"))?.name;
+    const bytes = files.get(name);
     const position = Number(offset);
-    if (!bytes || position >= bytes.length) sftp.status(rid, status.EOF);
-    else sftp.data(rid, bytes.subarray(position, position + length));
+    const probe = storage.downloadProbe;
+    const respond = () => {
+      if (!bytes || position >= bytes.length) sftp.status(rid, status.EOF);
+      else sftp.data(rid, bytes.subarray(position, position + length));
+      if (probe?.name === name) probe.afterRead?.();
+    };
+    if (probe?.name === name && probe.failAt !== undefined) {
+      setTimeout(() => {
+        if (position >= probe.failAt) sftp.status(rid, status.FAILURE, "Temporary test read failure");
+        else respond();
+      }, 200);
+    } else {
+      respond();
+    }
   });
   sftp.on("WRITE", (rid, handle, offset, bytes) => {
     const name = open.get(handle.toString("hex"))?.name;
@@ -3065,6 +3079,74 @@ windowsChecks: try {
   assert.deepEqual(sftpStorage.files.get(recoveredDest), resumeContents);
   assert.equal(temporaryResumeFile(), undefined);
   console.log("SFTP paused at a durable offset, accepted a clean checkpoint across connections and refused a corrupted staging file.");
+
+  const snapshotPath = "/resume/growing.log";
+  const snapshotTarget = path.join(profile, "远端日志.log");
+  const emptySnapshotTarget = path.join(profile, "空快照.log");
+  const snapshotTransfer = {
+    transferId: "download-snapshot", sourceType: "sftp", targetType: "local",
+    sourcePath: snapshotPath, targetPath: snapshotTarget, sourceSftpId: newSftpId,
+    totalBytes: resumeContents.length, resumable: true,
+  };
+  const download = (options) => evaluate(`netcatty.startStreamTransfer(${JSON.stringify(options)})`);
+  const grown = Buffer.concat([resumeContents, Buffer.from("new log tail\n")]);
+  const oldFingerprint = (bytes) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  await writeFile(snapshotTarget, "prior download");
+  sftpStorage.files.set(snapshotPath, resumeContents);
+  sftpStorage.downloadProbe = { name: snapshotPath, opens: 0, failAt: 320 * 1024 };
+  const interruptedDownload = await download(snapshotTransfer);
+  assert.match(interruptedDownload.error, /Temporary test read failure|failure/i);
+  assert(interruptedDownload.checkpointBytes > 0 && interruptedDownload.checkpointBytes < resumeContents.length);
+  assert.equal(await readFile(snapshotTarget, "utf8"), "prior download");
+
+  sftpStorage.files.set(snapshotPath, grown);
+  sftpStorage.downloadProbe = { name: snapshotPath, opens: 0 };
+  const recoveredDownloadId = await evaluate(`netcatty.openSftp(${JSON.stringify(resumeSshOptions)})`);
+  try {
+    const eventStart = (await readResumeEvents()).length;
+    assert.deepEqual(await download({
+      ...snapshotTransfer, sourceSftpId: recoveredDownloadId, checkpointBytes: interruptedDownload.checkpointBytes,
+      sourceFingerprint: oldFingerprint(resumeContents),
+    }), { transferId: snapshotTransfer.transferId, totalBytes: resumeContents.length });
+    const resumedProgress = await eventually(readResumeEvents, (events) => events.slice(eventStart).some((event) =>
+      event.transferId === snapshotTransfer.transferId && event.type === "progress"
+    ), "download resume progress");
+    assert.equal(resumedProgress.slice(eventStart).find((event) =>
+      event.transferId === snapshotTransfer.transferId && event.type === "progress"
+    ).checkpointBytes, interruptedDownload.checkpointBytes);
+    assert.deepEqual(await readFile(snapshotTarget), resumeContents);
+
+    assert.deepEqual(await download({
+      ...snapshotTransfer, transferId: "legacy-full-download-snapshot", sourceSftpId: recoveredDownloadId,
+      sourceFingerprint: oldFingerprint(grown),
+    }), { transferId: "legacy-full-download-snapshot", totalBytes: resumeContents.length });
+    assert.deepEqual(await readFile(snapshotTarget), resumeContents);
+
+    sftpStorage.downloadProbe.opens = 0;
+    assert.deepEqual(await download({
+      ...snapshotTransfer, transferId: "empty-download-snapshot", sourceSftpId: recoveredDownloadId,
+      targetPath: emptySnapshotTarget, totalBytes: 0, sourceFingerprint: oldFingerprint(Buffer.alloc(0)),
+    }), { transferId: "empty-download-snapshot", totalBytes: 0 });
+    assert.equal(sftpStorage.downloadProbe.opens, 0);
+    assert.equal((await stat(emptySnapshotTarget)).size, 0);
+
+    sftpStorage.files.set(snapshotPath, resumeContents);
+    sftpStorage.downloadProbe.afterRead = () => {
+      const rewritten = Buffer.from(grown);
+      rewritten[0] ^= 255;
+      sftpStorage.files.set(snapshotPath, rewritten);
+      sftpStorage.downloadProbe.afterRead = undefined;
+    };
+    const changed = await download({
+      ...snapshotTransfer, transferId: "rewritten-download-snapshot", sourceSftpId: recoveredDownloadId, resumable: false,
+    });
+    assert.match(changed.error, /source changed/);
+    assert.deepEqual(await readFile(snapshotTarget), resumeContents);
+  } finally {
+    sftpStorage.downloadProbe = undefined;
+    await evaluate(`netcatty.closeSftp(${JSON.stringify(recoveredDownloadId)})`);
+  }
+  console.log("SFTP resumed a bounded download across connections, kept an empty snapshot empty, and preserved the destination after a remote rewrite.");
 
   let restartTransfer;
   if (process.argv.includes("--restart-resume")) {

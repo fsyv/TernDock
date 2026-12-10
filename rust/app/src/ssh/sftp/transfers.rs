@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ring::digest::Context;
+use ring::digest::{Context, SHA256};
 use russh_sftp::protocol::{FileAttributes, SftpString};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -578,7 +578,7 @@ async fn run_sftp(
     target: Option<Arc<SftpConnection>>,
     relayed: bool,
 ) -> Result<u64, TransferError> {
-    let (mut reader, source_guard): (Box<dyn TransferReader>, _) = match transfer.source_type {
+    let (mut reader, source_guard, total) = match transfer.source_type {
         Endpoint::Local => {
             let metadata = tokio::fs::metadata(&transfer.source_path)
                 .await
@@ -591,13 +591,15 @@ async fn run_sftp(
             if !metadata.is_file() {
                 return Err(failed("The transfer source is not a file"));
             }
+            let reader: Box<dyn TransferReader> = Box::new(file);
             (
-                Box::new(file),
+                reader,
                 SourceGuard::Local {
                     path: &transfer.source_path,
                     size: metadata.len(),
                     modified: metadata.modified().ok(),
                 },
+                Some(metadata.len()),
             )
         }
         Endpoint::Sftp => {
@@ -612,19 +614,41 @@ async fn run_sftp(
             if !metadata.is_regular() {
                 return Err(failed("The transfer source is not a regular remote file"));
             }
+            // A planned remote snapshot, including an empty one, has a fixed byte limit.
+            let snapshot = transfer.total_bytes.or(metadata.size);
+            if snapshot
+                .zip(metadata.size)
+                .is_some_and(|(planned, size)| size < planned)
+            {
+                return Err(failed(
+                    "The transfer source shrank below the planned snapshot size",
+                ));
+            }
+            let reader: Box<dyn TransferReader> = if snapshot == Some(0)
+                && transfer.source_fingerprint.as_deref().is_none_or(|value| {
+                    value.starts_with("sha256:p0:")
+                        || value.strip_prefix("sha256:").is_some_and(|digest| {
+                            let empty = ring::digest::digest(&SHA256, &[]);
+                            digest.eq_ignore_ascii_case(&staging::hex_digest(empty.as_ref()))
+                        })
+                }) {
+                Box::new(std::io::Cursor::new(&[][..]))
+            } else {
+                Box::new(sftp.open(path.clone()).await.map_err(failed)?)
+            };
             (
-                Box::new(sftp.open(path.clone()).await.map_err(failed)?),
+                reader,
                 SourceGuard::Remote {
                     connection: source,
                     path,
                     size: metadata.size,
                     modified: metadata.mtime,
                 },
+                snapshot,
             )
         }
     };
 
-    let total = source_guard.size();
     let stage = match transfer.target_type {
         Endpoint::Local => {
             let target = Path::new(&transfer.target_path);
@@ -800,22 +824,20 @@ enum SourceGuard<'a> {
 }
 
 impl SourceGuard<'_> {
-    fn size(&self) -> Option<u64> {
-        match self {
-            Self::Local { size, .. } => Some(*size),
-            Self::Remote { size, .. } => *size,
-        }
-    }
-
-    async fn verify(&self) -> Result<(), TransferError> {
-        let unchanged = match self {
+    async fn verify(&self) -> Result<bool, TransferError> {
+        let (unchanged, grew) = match self {
             Self::Local {
                 path,
                 size,
                 modified,
             } => {
                 let current = tokio::fs::metadata(path).await.map_err(failed)?;
-                current.is_file() && current.len() == *size && current.modified().ok() == *modified
+                (
+                    current.is_file()
+                        && current.len() == *size
+                        && current.modified().ok() == *modified,
+                    false,
+                )
             }
             Self::Remote {
                 connection,
@@ -829,15 +851,18 @@ impl SourceGuard<'_> {
                     .metadata(path.clone())
                     .await
                     .map_err(failed)?;
-                current.is_regular()
-                    && (current.size == *size && current.mtime == *modified
-                        || size
-                            .zip(current.size)
-                            .is_some_and(|(previous, now)| now > previous))
+                let grew = size
+                    .zip(current.size)
+                    .is_some_and(|(previous, now)| now > previous);
+                (
+                    current.is_regular()
+                        && (grew || current.size == *size && current.mtime == *modified),
+                    grew,
+                )
             }
         };
         if unchanged {
-            Ok(())
+            Ok(grew)
         } else {
             Err(failed("The transfer source changed since the checkpoint"))
         }
@@ -868,7 +893,7 @@ async fn stream_boundary(
                 let verified = async {
                     context.source_guard.verify().await?;
                     if let Some(fingerprint) = &state.fingerprint {
-                        verify_fingerprint(reader, fingerprint).await?;
+                        verify_fingerprint(reader, fingerprint, None).await?;
                     }
                     reader
                         .seek(SeekFrom::Start(transferred))
@@ -964,7 +989,28 @@ async fn copy(
     }
     loop {
         stream_boundary(context, reader, writer, transferred, &digest).await?;
-        context.source_guard.verify().await?;
+        if context.source_guard.verify().await?
+            && let SourceGuard::Remote {
+                connection, path, ..
+            } = &context.source_guard
+            && let Some(fingerprint) = prefix_fingerprint(&digest, transferred)
+        {
+            // Growth may also hide an in-place rewrite. Verify the written bytes against the current path.
+            let verify = async {
+                let mut current = connection
+                    .sftp()
+                    .map_err(failed)?
+                    .open(path.clone())
+                    .await
+                    .map_err(failed)?;
+                verify_fingerprint(&mut current, &fingerprint, None).await
+            };
+            tokio::select! {
+                biased;
+                error = control.stopped() => return Err(error),
+                result = verify => result?,
+            }
+        }
         if control.try_commit() {
             return Ok(transferred);
         }
