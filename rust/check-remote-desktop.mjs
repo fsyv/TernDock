@@ -550,7 +550,7 @@ export async function checkNativeClipboardSaves(view, { acceptSaveDialog, profil
   console.log("The WebView clipboard-save contract used the native Windows dialog for one-shot, streaming, abort and truncated-transfer checks.");
 }
 
-export async function checkVncDesktop(view, container) {
+export async function checkVncDesktop(view, container, { recording } = {}) {
   const { evaluate } = view;
   const call = (method, ...args) => evaluate("window.netcatty.remoteDesktop." + method + "(..." + json(args) + ")");
   const real = await relayFixture(container, 5997);
@@ -562,6 +562,9 @@ export async function checkVncDesktop(view, container) {
   const origin = await evaluate("location.origin");
   let socket;
   let sessionId;
+  let previousAutoRecord;
+  const autoRecordKey = "netcatty_remote_desktop_auto_record_v1";
+  const recordingIds = [];
   try {
     const probe = await call("testConnection", config);
     assert.equal(probe.ok, true, probe.error);
@@ -570,6 +573,10 @@ export async function checkVncDesktop(view, container) {
     await evaluate("window.vncFixtureStats = []; window.vncFixtureOff = window.netcatty.remoteDesktop.onStats(event => window.vncFixtureStats.push(event));");
     const host = { ...config, id: slug, label, createdAt: Date.now(),
       vncConfig: { clipboardSync: false, scalingMode: "fit" } };
+    if (recording) {
+      previousAutoRecord = await evaluate(`localStorage.getItem(${json(autoRecordKey)})`);
+      await evaluate(`localStorage.setItem(${json(autoRecordKey)}, 'true')`);
+    }
     await evaluate("(() => { const key = 'netcatty_hosts_v1'; const previous = localStorage.getItem(key); window.vncFixtureHostStorage = previous;"
       + " const value = JSON.stringify([...(JSON.parse(previous || '[]')), " + json(host) + "]); localStorage.setItem(key, value);"
       + " window.dispatchEvent(new StorageEvent('storage', { key, oldValue: previous, newValue: value, storageArea: localStorage })); })()");
@@ -591,8 +598,27 @@ export async function checkVncDesktop(view, container) {
       "remote marker written through the original VNC keyboard input");
     const stats = await until(() => evaluate("window.vncFixtureStats.find(event => event.protocol === 'vnc' && event.totalRxBytes > 0)"), "VNC network statistics");
     assert(stats.rttMs >= 0 && stats.totalTxBytes > 0);
-    await evaluate("(() => { const tab = [...document.querySelectorAll('[data-tab-id]')].find(el => el.textContent.includes(" + json(label) + ")); tab?.querySelector('button[aria-label]')?.click(); })()");
-    await until(() => evaluate("!document.querySelector(" + json(selector) + ")"), "original VNC tab closed");
+    const closeTab = async () => {
+      await evaluate("(() => { const tab = [...document.querySelectorAll('[data-tab-id]')].find(el => el.textContent.includes(" + json(label) + ")); tab?.querySelector('button[aria-label]')?.click(); })()");
+      await until(() => evaluate("!document.querySelector(" + json(selector) + ")"), "original VNC tab closed");
+    };
+    if (recording) {
+      recordingIds.push(await checkLiveRecording(view, slug, {
+        automatic: true, during: () => type(view, "echo automaticclip", "VNC"),
+      }));
+      recordingIds.push(await checkLiveRecording(view, slug, {
+        during: () => type(view, "echo manualclip", "VNC"), closeTab,
+      }));
+      const clips = await evaluate(`JSON.parse(localStorage.getItem('netcatty_connection_logs_v1') || '[]')
+        .find(log => log.hostId === ${json(slug)} && log.recordingId)?.recordings`);
+      assert.deepEqual(clips.map(clip => clip.id), recordingIds);
+      await checkRecordingLogView(view, recordingIds[1], {
+        ...recording, filenamePrefix: "Netcatty_VNC_Fixture_vnc_", earlierClip: recordingIds[0],
+      });
+      console.log("Automatic and manual TigerVNC recording saved two playable clips to the same log, including the clip finalized on tab close.");
+    } else {
+      await closeTab();
+    }
 
     const connection = await call("start", { ...config, knownCertFingerprints: [fingerprint], readOnly: true });
     sessionId = connection.sessionId;
@@ -615,6 +641,9 @@ export async function checkVncDesktop(view, container) {
     socket.send(resize);
     const resized = await until(() => frames.find(packet => packet[0] === 6), "TigerVNC resized the desktop");
     assert.deepEqual([resized.readUInt16BE(1), resized.readUInt16BE(3)], [800, 600]);
+    socket.send(Buffer.from([0x13, 4, 0, 3, 0]));
+    await until(() => frames.some(packet => packet[0] === 6
+      && packet.readUInt16BE(1) === 1024 && packet.readUInt16BE(3) === 768), "TigerVNC restored the fixture desktop size");
     const text = "Netcatty 剪贴板 " + randomBytes(4).toString("hex");
     socket.send(Buffer.concat([Buffer.from([0x14]), Buffer.from(text)]));
     await until(() => docker(["env", "DISPLAY=:97", "xclip", "-o", "-selection", "clipboard"])
@@ -630,6 +659,13 @@ export async function checkVncDesktop(view, container) {
       "Unicode clipboard returned to the renderer");
     console.log("The original VNC canvas rendered an X509Vnc TigerVNC session and sent remote keystrokes. The Rust bridge negotiated view-only, resize, continuous updates and bidirectional Unicode clipboard.");
   } finally {
+    for (const recordingId of recordingIds) {
+      await evaluate(`window.netcatty.remoteDesktopRecordings.delete({recordingId: ${json(recordingId)}})`).catch(() => {});
+    }
+    if (previousAutoRecord !== undefined) {
+      await evaluate(previousAutoRecord === null ? `localStorage.removeItem(${json(autoRecordKey)})`
+        : `localStorage.setItem(${json(autoRecordKey)}, ${json(previousAutoRecord)})`).catch(() => {});
+    }
     socket?.terminate();
     if (sessionId) await call("stop", sessionId).catch(() => {});
     await evaluate("(() => { const key = 'netcatty_hosts_v1'; const previous = window.vncFixtureHostStorage; if (previous !== undefined) {"

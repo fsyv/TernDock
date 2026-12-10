@@ -335,6 +335,12 @@ if (browserDownloads) {
   assert(process.env.NETCATTY_TEST_DOWNLOAD_DIR, "Set NETCATTY_TEST_DOWNLOAD_DIR to the Windows Downloads known folder");
 }
 
+const rdpRecording = process.argv.includes("--rdp-recording-fixture");
+const vncRecording = process.argv.includes("--vnc-recording-fixture");
+const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
+const nativeRecordingData = recordingBridge && !process.env.NETCATTY_TEST_EXECUTABLE
+  ? path.join(profile, "native-data")
+  : null;
 const appLaunch = {
   env: {
     ...process.env,
@@ -344,6 +350,7 @@ const appLaunch = {
   },
   stdio: "inherit",
 };
+if (nativeRecordingData) appLaunch.env.NETCATTY_TEST_APP_DATA_DIR = nativeRecordingData;
 if (browserSsh || plugins || pluginByteStreams) {
   delete appLaunch.env.WEBVIEW2_USER_DATA_FOLDER;
   appLaunch.env.TMP = profile;
@@ -380,7 +387,7 @@ async function closeAuthorizationPopup() {
 }
 const ended = new Promise((resolve) => app.once("exit", (code, signal) => resolve({ code, signal })));
 
-function acceptWindowsSaveDialog(destination = "") {
+function acceptWindowsSaveDialog(destination = "", directory = "") {
   const script = `
     $ErrorActionPreference = 'Stop'
     Add-Type -TypeDefinition @'
@@ -420,7 +427,7 @@ function acceptWindowsSaveDialog(destination = "") {
         }, IntPtr.Zero);
         return result;
       }
-      public static bool Save(IntPtr dialog, string destination) {
+      public static bool Save(IntPtr dialog, string destination, string directory) {
         IntPtr name = IntPtr.Zero;
         IntPtr save = IntPtr.Zero;
         EnumChildWindows(dialog, (child, tag) => {
@@ -435,6 +442,8 @@ function acceptWindowsSaveDialog(destination = "") {
         var text = new StringBuilder(1024);
         if (ReadText(name, 0x000D, new IntPtr(text.Capacity), text, 2, 1000, out result) == IntPtr.Zero || result == IntPtr.Zero)
           return false;
+        if (!String.IsNullOrEmpty(directory))
+          destination = System.IO.Path.Combine(directory, System.IO.Path.GetFileName(text.ToString()));
         if (String.IsNullOrEmpty(destination)) {
           if (SetText(name, 0x000C, IntPtr.Zero, text.ToString(), 2, 1000, out result) == IntPtr.Zero)
             return false;
@@ -450,7 +459,7 @@ function acceptWindowsSaveDialog(destination = "") {
     $deadline = [DateTime]::UtcNow.AddSeconds(7)
     do {
       $handle = [DialogWindow]::Find(${app.pid})
-      if ($handle -ne [IntPtr]::Zero -and [DialogWindow]::Save($handle, $env:NETCATTY_TEST_SAVE_FILENAME)) {
+      if ($handle -ne [IntPtr]::Zero -and [DialogWindow]::Save($handle, $env:NETCATTY_TEST_SAVE_FILENAME, $env:NETCATTY_TEST_SAVE_DIRECTORY)) {
         exit 0
       }
       Start-Sleep -Milliseconds 100
@@ -459,7 +468,7 @@ function acceptWindowsSaveDialog(destination = "") {
   `;
   return promisify(execFile)("powershell.exe", [
     "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"),
-  ], { timeout: 11000, windowsHide: true, env: { ...process.env, NETCATTY_TEST_SAVE_FILENAME: path.basename(destination) } }).catch((error) => {
+  ], { timeout: 11000, windowsHide: true, env: { ...process.env, NETCATTY_TEST_SAVE_FILENAME: path.basename(destination), NETCATTY_TEST_SAVE_DIRECTORY: directory } }).catch((error) => {
     throw new Error("Windows Save File automation failed: " + (error.stderr?.trim() || error.code || error.signal), { cause: error });
   });
 }
@@ -858,10 +867,9 @@ windowsChecks: try {
   assert.match(shell, /powershell|pwsh/i);
   console.log("Original interface loaded in WebView2. Shell:", shell);
   const rdpDrive = process.argv.includes("--rdp-drive-fixture");
-  const rdpRecording = process.argv.includes("--rdp-recording-fixture");
   const rdpCopyWindow = process.argv.includes("--rdp-copy-window");
   if (rdpDrive || process.argv.includes("--rdpdr")) await checkRedirectedDrives({ evaluate }, profile);
-  if (rdpRecording || process.argv.includes("--recording-bridge")) await checkRecordingBridge({ evaluate });
+  if (recordingBridge) await checkRecordingBridge({ evaluate }, nativeRecordingData);
   const rdpClipboard = process.argv.includes("--rdp-clipboard-fixture");
   const clipboardFixture = { acceptSaveDialog: acceptWindowsSaveDialog, profile, transferFiles: rdpClipboard };
   const clipboardSave = rdpClipboard || process.argv.includes("--rdp-clipboard-save");
@@ -874,8 +882,9 @@ windowsChecks: try {
         recording: rdpRecording ? { profile, acceptWindowsSaveDialog } : undefined,
         openPeer: rdpCopyWindow ? () => connectWebView("#/session-window") : undefined });
   }
-  if (process.argv.includes("--vnc-fixture")) {
-    await checkVncDesktop({ request, evaluate }, process.env.NETCATTY_VNC_FIXTURE);
+  if (vncRecording || process.argv.includes("--vnc-fixture")) {
+    await checkVncDesktop({ request, evaluate }, process.env.NETCATTY_VNC_FIXTURE,
+      { recording: vncRecording ? { profile, acceptWindowsSaveDialog } : undefined });
   }
   if (process.argv.includes("--rdp-system-client")) {
     await checkRdpSystemClient({ evaluate }, process.env.NETCATTY_RDP_FIXTURE);

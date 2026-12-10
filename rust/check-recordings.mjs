@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { readFile, readdir, unlink } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import originalWebm from "../electron/bridges/webmDurationPatch.cjs";
@@ -8,7 +8,7 @@ import originalWebm from "../electron/bridges/webmDurationPatch.cjs";
 const { encodeVintSize, patchWebmDuration, readWebmDurationMs } = originalWebm;
 const json = JSON.stringify;
 
-export async function checkRecordingBridge({ evaluate }) {
+export async function checkRecordingBridge({ evaluate }, nativeDataDir) {
   const call = (method, options = {}) => evaluate(`window.netcatty.remoteDesktopRecordings.${method}(${json(options)})`);
   const entry = (id, data) => Buffer.concat([Buffer.from(id), encodeVintSize(data.length), data]);
   const ebml = entry([0x1a, 0x45, 0xdf, 0xa3], entry([0x42, 0x82], Buffer.from("webm")));
@@ -46,6 +46,9 @@ export async function checkRecordingBridge({ evaluate }) {
     assert.equal(response.headers.get("content-type"), "video/webm");
     const actual = Buffer.from(await response.arrayBuffer());
     assert.deepEqual(actual, expected);
+    if (nativeDataDir) {
+      assert.deepEqual(await readFile(path.join(nativeDataDir, "recordings", `${recordingId}.webm`)), expected);
+    }
     assert.equal(readWebmDurationMs(actual), durationMs);
     const partial = await evaluate(`(async () => {
       try {
@@ -91,21 +94,29 @@ async function waitFor(test, description, timeout = 12000) {
   assert.fail("Timed out waiting for " + description);
 }
 
-export async function checkLiveRecording({ evaluate }, hostId) {
+export async function checkLiveRecording({ evaluate }, hostId, { automatic = false, during, closeTab } = {}) {
   const record = (state, press = false) => evaluate(`(() => {
     const button = [...document.querySelectorAll('[data-recording=${state}]')].find(node => !node.disabled && node.getBoundingClientRect().width);
     if (${press}) button?.click();
     return Boolean(button);
   })()`);
   const getLog = `JSON.parse(localStorage.getItem('netcatty_connection_logs_v1') || '[]').find(log => log.hostId === ${json(hostId)} && log.recordingId)`;
-  await waitFor(() => record("false", true), "the original start recording button");
+  const previous = await evaluate(`(${getLog})?.recordingId`);
+  if (!automatic) await waitFor(() => record("false", true), "the original start recording button");
   await waitFor(() => record("true"), "the active recording pill");
+  await during?.();
   await delay(2000);
-  await waitFor(() => record("true", true), "the original stop recording button");
-  return waitFor(() => evaluate(`(${getLog})?.recordingId`), "the recording to be attached to the original connection log");
+  if (closeTab) await closeTab();
+  else await waitFor(() => record("true", true), "the original stop recording button");
+  return waitFor(async () => {
+    const current = await evaluate(`(${getLog})?.recordingId`);
+    return current && current !== previous ? current : null;
+  }, "the new recording to be attached to the original connection log");
 }
 
-export async function checkRecordingLogView({ evaluate }, recordingId, { profile, acceptWindowsSaveDialog }) {
+export async function checkRecordingLogView({ evaluate }, recordingId, {
+  profile, acceptWindowsSaveDialog, filenamePrefix = "Netcatty_RDP_Fixture_rdp_", earlierClip,
+}) {
   const selectButton = (labels) => evaluate(`(() => {
     const labels = ${json(labels)};
     const button = [...document.querySelectorAll('button')].find(node => !node.disabled && node.getBoundingClientRect().width &&
@@ -119,12 +130,24 @@ export async function checkRecordingLogView({ evaluate }, recordingId, { profile
     badge?.click();
     return Boolean(badge);
   })()`), "the original recording in the connection logs");
-  const video = await waitFor(() => evaluate(`(() => {
-    const video = document.querySelector('[data-recording-player="${recordingId}"]');
-    return video?.readyState >= 1 ? { url: video.src, poster: video.poster, duration: video.duration,
-      width: video.videoWidth, height: video.videoHeight } : null;
-  })()`), "the original connection-log player to open the WebM");
-  assert(video.duration >= 1 && video.width >= 600 && video.height >= 480, json(video));
+  const inspectClip = async (id) => {
+    const selector = json(`[data-recording-player="${id}"]`);
+    const video = await waitFor(() => evaluate(`(() => {
+      const video = document.querySelector(${selector});
+      return video?.readyState >= 1 ? { url: video.src, poster: video.poster, duration: video.duration,
+        width: video.videoWidth, height: video.videoHeight } : null;
+    })()`), "the original connection-log player to open the WebM");
+    assert(video.duration >= 1 && video.width >= 600 && video.height >= 480, json(video));
+    await evaluate(`(async () => {
+      const video = document.querySelector(${selector});
+      video.muted = true;
+      await video.play();
+    })()`);
+    await waitFor(() => evaluate(`document.querySelector(${selector})?.currentTime >= 0.15`), "decoded recording playback");
+    await evaluate(`document.querySelector(${selector})?.pause()`);
+    return video;
+  };
+  const video = await inspectClip(recordingId);
   assert(video.poster);
   assert.equal(await evaluate(`new Promise((resolve) => {
     const image = new Image();
@@ -132,22 +155,26 @@ export async function checkRecordingLogView({ evaluate }, recordingId, { profile
     image.onerror = () => resolve(false);
     image.src = ${json(video.poster)};
   })`), true);
-  const directories = [...new Set([profile, process.cwd()])];
-  const exportedPaths = async () => (await Promise.all(directories.map(async (directory) =>
-    (await readdir(directory)).filter(name => /^Netcatty_RDP_Fixture_rdp_.*\.webm$/.test(name))
-      .map(name => path.join(directory, name))))).flat();
+  const exportedPaths = async () => (await readdir(profile))
+    .filter(name => name.startsWith(filenamePrefix) && name.endsWith(".webm"))
+    .map(name => path.join(profile, name));
   const previous = new Set(await exportedPaths());
   await waitFor(() => selectButton(["Download .webm", "下载 .webm", "下載 .webm"]), "the original recording download button");
-  await acceptWindowsSaveDialog();
+  await acceptWindowsSaveDialog("", profile);
   const exported = await waitFor(async () => (await exportedPaths()).find(file => !previous.has(file)),
     "the native dialog to save the exported recording");
-  try {
-    assert.deepEqual(await readFile(exported), Buffer.from(await (await fetch(video.url)).arrayBuffer()));
-  } finally {
-    if (path.dirname(exported) !== profile) await unlink(exported);
+  assert.deepEqual(await readFile(exported), Buffer.from(await (await fetch(video.url)).arrayBuffer()));
+  if (earlierClip) {
+    await waitFor(() => evaluate(`(() => {
+      const clip = document.querySelector('[data-clip-id="${earlierClip}"]');
+      clip?.click();
+      return Boolean(clip);
+    })()`), "the earlier clip in the original recording selector");
+    const earlier = await inspectClip(earlierClip);
+    assert.notEqual(earlier.url, video.url);
   }
   await evaluate(`document.querySelector('[data-tab-type=logView][data-state=active] button[aria-label]')?.click()`);
   await waitFor(() => selectButton(["Hosts", "主机", "主機"]), "returning to the original Hosts view");
-  console.log("The original toolbar recorded a live xrdp canvas. The original connection log played the WebM, displayed its JPEG poster, and exported the exact file.");
+  console.log("The original connection log played the live desktop recording, displayed its JPEG poster, and exported the exact WebM.");
 }
 

@@ -260,6 +260,19 @@ fn main() {
     if let Some(code) = ssh::et::bootstrap_helper() {
         std::process::exit(code);
     }
+    let context = tauri::generate_context!();
+    #[cfg(all(windows, debug_assertions))]
+    let context = {
+        let mut context = context;
+        if let Some(path) =
+            std::env::var_os("NETCATTY_TEST_APP_DATA_DIR").filter(|path| !path.is_empty())
+        {
+            context.config_mut().app.app_directories_override = Some(
+                tauri::utils::config::AppDirectoriesOverride::Root(path.into()),
+            );
+        }
+        context
+    };
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder
@@ -744,7 +757,7 @@ fn main() {
             });
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("could not start the Netcatty desktop host")
         .run(|app, event| {
             #[cfg(target_os = "macos")]

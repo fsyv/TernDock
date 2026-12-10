@@ -36,7 +36,7 @@
 | 容器和 Kubernetes | Windows 原版侧栏显示 Docker 容器、详情和镜像，测试从原版切换控件选取了 Podman、nerdctl 和 Kubernetes，并显示上下文、命名空间和 Pod。回环 SSH 与原版解析器比对，核对镜像操作及 Pod 删除命令、套接字权限回退、无权限和不可达错误。Docker Desktop 的一次性容器完成启动、统计、检查、暂停、恢复、改名、重启、停止和删除。另验证了镜像详情、加标签及删除指定标签。Windows 的 kubectl 使用隔离配置连接回环 API，完成命名空间查询、Pod 查询和删除 | Podman、nerdctl、Kubernetes 实际集群，远程和各平台实机验收，容器和 Pod 的 Shell、日志及 Describe 界面流程 |
 | GPU 和 NPU 详情 | 原版 GPU 侧栏在 Windows WebView2 的回环 SSH 会话和 Linux WebKitGTK 的本地终端中显示 NVIDIA 和 Ascend 设备、显存和计算进程。Windows 本地读取真实 NVIDIA 显卡，并与驱动命令核对设备、显存容量和驱动版本。SSH 测试与原版解析器逐字段比对，覆盖分项查询、表格回退、多芯片聚合、进程去重和无设备。Linux 实际执行采集命令，测试程序模拟两种 NPU 编号查询 | Ascend 实机、macOS 及真实 Linux GPU 设备验收 |
 | 远程桌面 | Rust 接管原版 RDP 和 VNC 的会话、证书确认、网络统计及路由。Windows WebView2 与 Linux WebKitGTK 均通过已保存主机和原版证书弹窗打开真实 xrdp 与 TigerVNC 桌面，经原版画布向各自的远端终端发送键盘输入并创建测试文件。Windows 另验证了 RDP 证书拒绝和接受、信任指纹变更、复用终端的 SSH 传输、连接测试取消及一次性票据，以及 VNC 分辨率调整、只读屏蔽、持续更新和双向 Unicode 剪贴板。系统客户端入口生成 RDP 文件和 VNC 链接，支持独立的 SSH 转发及 Windows 会话凭据自动清理。RDP 剪贴板文件与单次截图保存使用 Rust 文件写入和原生保存对话框。Windows 通过原版 RDP 共享文件夹菜单连接真实 xrdp，共享文件双向读写均逐字节核对 | 系统客户端从系统确认到远端桌面的完整验收、远程桌面弹窗、共享文件夹原生选择与连接中增删的操作验收、双向剪贴板文件端到端验收、Windows RDP 服务端的 NLA 与旧 TLS、多级证书、各 VNC 认证方式与客户端扩展的完整实机回归和 macOS 验收 |
-| 远程桌面录屏 | 原版录屏工具栏和连接日志调用 Rust 后端。Windows 从真实 xrdp 桌面录制视频，在原版日志中播放、显示缩略图并经原生对话框下载 WebM。下载与源文件逐字节一致。Linux WebKitGTK 录制真实画布，验证了 MP4 输入转换及 WebM 播放。两平台通过原版 WebM 字节比对、HTTP Range、取消和删除测试。Rust 单元测试覆盖录像窗口隔离、退出清理和收藏保护 | VNC 录屏、录入远端真实音频、多段录屏和自动录屏的完整界面场景、Linux 实际远程桌面及 macOS 桌面验收 |
+| 远程桌面录屏 | Windows 在原版界面录制真实 xrdp 和 TigerVNC 桌面。VNC 自动录制和手动录制保存在同一连接日志，关闭标签页时完成第二段保存，两段均能切换并播放。RDP 和 VNC 均通过原版日志播放、JPEG 缩略图和原生对话框导出检查，导出文件与源 WebM 逐字节一致。Linux WebKitGTK 录制真实画布，验证了 MP4 输入转换及 WebM 播放。两平台通过原版 WebM 字节比对、HTTP Range、取消和删除测试。Rust 单元测试覆盖录像窗口隔离、退出清理和收藏保护 | 录入远端真实音频、Windows 安装版集中验收、Linux 实际远程桌面及 macOS 桌面验收 |
 | tmux | Windows WebView 经回环 SSH 执行 Ubuntu 24.04 容器里的 tmux 3.4。新版匹配了原版的会话、窗口、窗格和客户端解析结果，处理了过期套接字和带空格的自定义套接字。测试覆盖会话创建及启动命令、重命名、分屏、发送中文、切换窗口、断开客户端和关闭会话。原版系统侧栏的“新建”弹窗创建了真实会话 | 其他 tmux 版本和 macOS 桌面验收 |
 | SSH 算法配置 | Windows 回环服务限定旧式密钥交换和 AES-CBC、SHA-1 MAC，验证了旧设备选项和逐类覆盖。另验证了延迟 ZLIB、跳过目标 ECDSA 后仍允许跳板使用该主机密钥算法 | 库尚未实现的 MD5、RIPEMD160 和截断 MAC 变体，旧式算法的实机覆盖，主机证书的连接验收 |
 | SSH 代理与跳板 | Windows 回环服务验证了带认证的 HTTP CONNECT 和 SOCKS5、ProxyCommand 参数替换、两个跳板逐跳验证主机密钥、连接进度和取消。第一跳使用自己的代理，通过终端共用连接的 SFTP 可以在关闭终端后继续读取，配置不同路径时拒绝复用。独立 SFTP 也能经跳板连接 | macOS 本地网络许可提示、Unix ProxyCommand、其他平台的实际代理及跳板端到端验收 |
@@ -130,6 +130,7 @@ cargo clippy --locked --manifest-path rust/app/Cargo.toml --all-targets -- -D wa
 node rust/check-windows-terminal.mjs
 node rust/check-windows-terminal.mjs --native-log-dialog --restart-resume --archive-exec --keyboard-auth --key-auth --agent-auth --ssh-route --flow-leases --port-forward --system-manager --live-handoff
 node rust/check-windows-terminal.mjs --stream-handoff --live-handoff --window-zoom
+node rust/check-windows-terminal.mjs --rdp-recording-fixture --vnc-recording-fixture
 node rust/check-windows-terminal.mjs --container-system --system-manager
 node rust/check-windows-terminal.mjs --accelerators --system-manager
 node rust/check-windows-terminal.mjs --editor-window
@@ -200,7 +201,7 @@ Windows 与 Ubuntu 均通过 25 项 Rust 单元测试，其中 TightPNG 用例�
 
 `--rdpdr` 在 Windows WebView2 将共享驱动器操作与原版后端对照，核对中文文件名、按偏移读写、文件时间、目录枚举、卷信息、只读切换、截断、关闭时删除和会话重置。`--rdp-drive-fixture` 额外要求为 xrdp 测试容器启用 FUSE。Windows 的原版共享文件夹菜单显示了保存的目录，xrdp 挂载后读取了 176551 字节，并通过 RDPDR 创建新文件把相同数据写回本地。仅查询属性时使用 xrdp 0.9.24 能识别的文件不存在状态，使远端程序可以创建新文件。Windows 和 Ubuntu 各通过 32 项 Rust 单元测试，Ubuntu 的原版 RDPDR 基准通过 9 项测试。[xrdp 0.9.24 文件属性查询](https://github.com/neutrinolabs/xrdp/blob/v0.9.24/sesman/chansrv/chansrv_fuse.c#L1044)
 
-`--recording-bridge` 核对原版 WebM 时长修补后的完整字节、浏览器 Range 响应、回放授权、JPEG 缩略图和文件清理。`--rdp-recording-fixture` 另用 Windows 原版工具栏录制真实 xrdp 桌面，通过日志条目播放，使用原生对话框下载并比较文件。Ubuntu 通过 `node rust/check-linux-recordings.mjs` 驱动 WebKitGTK，验证画布采集及回放。该测试使用 `tauri-driver` 和 `WebKitWebDriver`，可通过 `NETCATTY_TEST_EXECUTABLE` 指定程序。
+`--recording-bridge` 核对原版 WebM 时长修补后的完整字节、浏览器 Range 响应、回放授权、JPEG 缩略图和文件清理。`--rdp-recording-fixture` 和 `--vnc-recording-fixture` 分别录制 `NETCATTY_RDP_FIXTURE` 和 `NETCATTY_VNC_FIXTURE` 容器内的远程桌面，并从原版连接日志播放和导出。Windows 默认调试程序在临时目录保存测试录像和导出文件，测试会核对实际写入路径。Ubuntu 通过 `node rust/check-linux-recordings.mjs` 驱动 WebKitGTK，验证画布采集及回放。该测试使用 `tauri-driver` 和 `WebKitWebDriver`，可通过 `NETCATTY_TEST_EXECUTABLE` 指定程序。
 
 录屏保留 WebM 下载格式。Ubuntu 24.04 的 WebKitGTK 使用 GStreamer 1.24.2 时会选择 MP4。Rust 先移除旧 `mp4mux` 重复发出的相邻容器头，再调用 FFmpeg 转为 WebM。调试版 DEB 已检查系统包依赖，实际安装后通过画布录制与播放测试，并完成卸载。录屏源码通过 `rust-anything record` 采集了 239 个原版时长处理用例。Windows 和 Ubuntu 各通过 33 项 Rust 单元测试。[WebKit 的 GStreamer 录制实现](https://chromium.googlesource.com/external/github.com/WebKit/webkit/+/d908463e14d12fda5a42a1d3fb9cbf61041fd261/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp)
 
