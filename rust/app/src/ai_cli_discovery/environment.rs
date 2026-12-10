@@ -201,6 +201,11 @@ pub(super) fn catalog_env_keys(backend: &str) -> &'static [&'static str] {
         "codebuddy" => CODEBUDDY_CATALOG_ENV,
         "codex" => &["OPENAI_API_KEY", "OPENAI_BASE_URL"],
         "grok" => &["GROK_CONFIG_DIR", "XAI_API_KEY"],
+        "mimo" => &[
+            "MIMOCODE_BIN", "MIMOCODE_BIN_PATH", "MIMOCODE_HOME", "MIMOCODE_CONFIG",
+            "MIMOCODE_CONFIG_DIR", "MIMOCODE_DISABLE_PROJECT_CONFIG",
+            "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+        ],
         _ => &[],
     }
 }

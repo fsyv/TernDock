@@ -318,6 +318,8 @@ if (["--hidden-start", "--tray-lifecycle", "--global-hotkey", "--native-file-dra
 }
 const profile = await mkdtemp(path.join(tmpdir(), "netcatty-rust-check-"));
 const remoteEditor = process.argv.includes("--remote-editor") ? await prepareRemoteEditor(profile) : null;
+const mimoModels = process.argv.includes("--mimo-models");
+if (mimoModels) assert(process.env.NETCATTY_TEST_MIMO_BINARY, "Set NETCATTY_TEST_MIMO_BINARY to the native MiMo CLI");
 const probe = createServer();
 await new Promise((resolve, reject) => {
   probe.once("error", reject);
@@ -341,7 +343,7 @@ const rdpRecording = process.argv.includes("--rdp-recording-fixture");
 const vncRecording = process.argv.includes("--vnc-recording-fixture");
 const networkPac = process.argv.includes("--network-pac") ? await startPacFixture() : null;
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
-const nativeData = (recordingBridge || networkPac || remoteEditor) && !process.env.NETCATTY_TEST_EXECUTABLE
+const nativeData = (recordingBridge || networkPac || remoteEditor || mimoModels) && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(profile, "native-data")
   : null;
 const appLaunch = {
@@ -753,6 +755,25 @@ windowsChecks: try {
   assert.match(info.version, /^\d+\.\d+\.\d+/);
   assert.equal(info.platform, "win32");
   if (remoteEditor) await checkRemoteEditor(evaluate, eventually, remoteEditor);
+  if (mimoModels) {
+    const home = path.join(profile, "mimo-cli 配置");
+    await mkdir(home);
+    const config = path.join(home, "mimocode.json");
+    await writeFile(config, JSON.stringify({ model: "netcatty-fixture/catalog", enabled_providers: ["netcatty-fixture"],
+      provider: { "netcatty-fixture": { name: "Netcatty", npm: "@ai-sdk/openai-compatible",
+        options: { baseURL: "http://127.0.0.1:1/v1", apiKey: "local-model-fixture" },
+        models: { catalog: { name: "Windows catalog fixture" } } } },
+    }));
+    const environment = { HOME: home, USERPROFILE: home, MIMOCODE_HOME: home, MIMOCODE_CONFIG: config,
+      XDG_CONFIG_HOME: path.join(home, "config"), XDG_DATA_HOME: path.join(home, "data"),
+      XDG_STATE_HOME: path.join(home, "state"), XDG_CACHE_HOME: path.join(home, "cache"),
+      MIMOCODE_DISABLE_PROJECT_CONFIG: "1" };
+    const args = ["mimo", null, null, null, environment, path.resolve(process.env.NETCATTY_TEST_MIMO_BINARY), null, true, false];
+    const result = await evaluate(`netcatty.aiSdkAgentListModels(...${JSON.stringify(args)})`);
+    assert.equal(result.currentModelId, "netcatty-fixture/catalog", JSON.stringify(result));
+    assert.deepEqual(result.models, [{ id: "netcatty-fixture/catalog", name: "Netcatty Windows catalog fixture" }]);
+    console.log("Windows WebView2 read the configured model from the native MiMo Code CLI.");
+  }
   if (process.argv.includes("--tool-outputs")) await checkToolOutputs(evaluate, profile);
   if (updateFixture) {
     await checkSignedUpdate({ evaluate, ended, connectWebView, eventually, fixture: updateFixture, profile });

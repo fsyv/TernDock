@@ -4,6 +4,7 @@ mod claude_catalog;
 mod catalog_store;
 #[cfg(windows)]
 mod codebuddy_catalog;
+mod mimo_catalog;
 pub(crate) use codex_app_server::turns;
 pub(crate) mod codex_login;
 mod environment;
@@ -172,7 +173,7 @@ pub(crate) async fn request_with_catalog(
                         .is_some_and(|mode| mode == "cli-login")
                 });
             // The original Codex SDK catalog is empty and uses the App Server catalog.
-            if matches!(sdk_backend.as_str(), "claude" | "codebuddy" | "codex" | "grok" | "agy") || cursor_login {
+            if matches!(sdk_backend.as_str(), "claude" | "codebuddy" | "codex" | "grok" | "agy" | "mimo") || cursor_login {
                 codex_app_server::catalog(
                     &env,
                     &sdk_backend,

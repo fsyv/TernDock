@@ -17,7 +17,7 @@ use tokio::{
 #[cfg(windows)]
 use super::codebuddy_catalog;
 use super::{
-    catalog_store, claude_catalog,
+    catalog_store, claude_catalog, mimo_catalog,
     environment::{Environment, catalog_env_keys},
     resolve_selected, run,
 };
@@ -118,6 +118,8 @@ pub(super) async fn catalog(
         "codebuddy" => codebuddy_catalog::launch(&env, command),
         "cursor" => cursor_binary(&env, cursor_configured).map(|path| (path, None))
             .ok_or_else(|| "Cursor Agent CLI was not found".into()),
+        "mimo" => mimo_catalog::binary(&env, command).map(|path| (path, None))
+            .ok_or_else(|| "MiMo Code CLI was not found".into()),
         _ => resolve_selected(&env, backend, command).map(|path| (path, None))
             .ok_or_else(|| "Agent CLI was not found".into()),
     };
@@ -175,6 +177,7 @@ pub(super) async fn catalog(
             .map_err(|_| "CodeBuddy model catalog timed out".into())
             .and_then(|result| result),
         "cursor" => cursor_catalog(&env, &binary).await,
+        "mimo" => mimo_catalog::list(&env, &binary).await,
         _ => acp_catalog(&env, backend, &binary, version).await,
     };
     match fetched {
