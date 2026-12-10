@@ -948,7 +948,15 @@ windowsChecks: try {
     };
     const scale = () => evaluate("window.devicePixelRatio");
     const fontSize = () => evaluate(`parseFloat(localStorage.getItem('netcatty_term_font_size_v1') ?? '14')`);
-    await evaluate("document.activeElement.blur()");
+    // Zoom also fires resize, which restores focus when the terminal tab is active.
+    const terminalTab = await evaluate(`document.querySelector('[data-tab-type="session"][data-state="active"]')?.dataset.tabId`);
+    assert(terminalTab, "the PowerShell session tab is active");
+    const vaultTab = '[data-tab-type="root"][data-tab-id="vault"]';
+    await evaluate(`document.querySelector(${JSON.stringify(vaultTab)}).click()`);
+    await eventually(() => evaluate(`(() => {
+      const tab = document.querySelector(${JSON.stringify(vaultTab)});
+      return tab?.dataset.state === "active" && !document.activeElement?.closest(".xterm");
+    })()`), Boolean, "the Vaults tab to own workspace shortcuts");
     const originalScale = await scale();
     const expectScale = (factor) => eventually(scale,
       (value) => Math.abs(value / originalScale - factor) < 0.01, `workspace zoom ${factor}`);
@@ -965,11 +973,12 @@ windowsChecks: try {
     await press("0");
     await expectScale(1);
 
-    assert.equal(await evaluate(`(() => {
-      const terminal = document.querySelector('.xterm-helper-textarea');
-      terminal.focus();
-      return document.activeElement === terminal;
-    })()`), true);
+    const terminalSelector = `[data-tab-type="session"][data-tab-id="${terminalTab}"]`;
+    await evaluate(`document.querySelector(${JSON.stringify(terminalSelector)}).click()`);
+    await eventually(() => evaluate(`(() => {
+      const tab = document.querySelector(${JSON.stringify(terminalSelector)});
+      return tab?.dataset.state === "active" && Boolean(document.activeElement?.matches(".xterm-helper-textarea"));
+    })()`), Boolean, "the original PowerShell terminal to regain keyboard focus");
     const initialFont = await fontSize();
     await press("=");
     await eventually(fontSize, (size) => size > initialFont, "terminal font increase");

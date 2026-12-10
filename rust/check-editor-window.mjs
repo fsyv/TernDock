@@ -39,10 +39,10 @@ async function replace(view, content) {
     const editor = [...document.querySelectorAll(".monaco-editor")].find(node =>
       node.getClientRects().length && getComputedStyle(node).visibility === "visible");
     const area = editor?.querySelector("textarea.inputarea, [role=textbox], [contenteditable=true]");
-    if (!area) return false;
+    if (!area || area.readOnly || area.getAttribute("aria-readonly") === "true") return false;
     area.focus();
     return document.activeElement === area;
-  })()`), "Monaco keyboard input");
+  })()`), "editable Monaco keyboard input");
   await view.request("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
   await view.request("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
   await view.request("Input.insertText", { text: content });
