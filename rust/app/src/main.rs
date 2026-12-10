@@ -76,7 +76,12 @@ async fn ai_cli_request(
         return Err("This window cannot query AI agent integrations".into());
     }
     window.state::<app_lock::AppLock>().require_unlocked()?;
-    ai_cli_discovery::request(request, &window.app_handle().package_info().version.to_string()).await
+    let catalog = window.path().app_data_dir().ok().map(|path| path.join("sdk-model-catalog.json"));
+    ai_cli_discovery::request_with_catalog(
+        request,
+        &window.app_handle().package_info().version.to_string(),
+        catalog.as_deref(),
+    ).await
 }
 
 #[tauri::command]

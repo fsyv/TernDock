@@ -14,7 +14,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{environment::Environment, resolve_selected, run};
+use super::{catalog_store, claude_catalog, environment::Environment, resolve_selected, run};
 
 pub(crate) mod turns;
 
@@ -66,12 +66,19 @@ fn launch(env: &Environment, command: Option<&str>) -> Result<(PathBuf, Option<P
 }
 
 struct CachedModel {
-    key: Vec<u8>,
+    alias: String,
+    exact: String,
     at: Instant,
     value: Value,
 }
 
 static CATALOG: LazyLock<Mutex<VecDeque<CachedModel>>> = LazyLock::new(Mutex::default);
+
+pub(super) struct CatalogOptions<'a> {
+    pub(super) force: bool,
+    pub(super) cache_only: bool,
+    pub(super) persisted: Option<&'a Path>,
+}
 
 pub(super) async fn catalog(
     env: &Environment,
@@ -79,24 +86,45 @@ pub(super) async fn catalog(
     command: Option<&str>,
     settings: Option<&HashMap<String, String>>,
     version: &str,
-    force: bool,
-    cache_only: bool,
+    options: CatalogOptions<'_>,
 ) -> Value {
+    let CatalogOptions { force, cache_only, persisted } = options;
     let env = env.for_catalog(settings, backend);
-    let key_material = serde_json::to_vec(&(
+    let cursor_configured = settings
+        .and_then(|settings| settings.get("NETCATTY_CURSOR_CLI_BIN"))
+        .map(String::as_str)
+        .and_then(cursor_override)
+        .or_else(|| command.and_then(cursor_override));
+    let alias = catalog_key(&(
         backend,
         command,
         env.home(),
         env.get("CODEX_HOME"),
+        env.get("PATH"),
+        persisted,
         settings.map(|vars| vars.iter().collect::<BTreeMap<_, _>>()),
-    ))
-    .unwrap_or_default();
-    let key = ring::digest::digest(&ring::digest::SHA256, &key_material);
+        match backend {
+            "claude" => super::environment::CLAUDE_CATALOG_ENV,
+            "codex" => &["OPENAI_API_KEY", "OPENAI_BASE_URL"],
+            "grok" => &["GROK_CONFIG_DIR", "XAI_API_KEY"],
+            _ => &[],
+        }.iter().map(|name| env.get(name)).collect::<Vec<_>>(),
+    ));
+    let process = match backend {
+        "codex" => launch(&env, command),
+        "claude" => claude_catalog::launch(&env, command),
+        "cursor" => cursor_binary(&env, cursor_configured).map(|path| (path, None))
+            .ok_or_else(|| "Cursor Agent CLI was not found".into()),
+        _ => resolve_selected(&env, backend, command).map(|path| (path, None))
+            .ok_or_else(|| "Agent CLI was not found".into()),
+    };
+    let exact = process.as_ref().ok().map(|process| catalog_key(&(&alias, process)));
     let saved = CATALOG
         .lock()
         .unwrap()
         .iter()
-        .find(|row| row.key == key.as_ref())
+        .rev()
+        .find(|row| row.alias == alias && exact.as_ref().is_none_or(|key| row.exact == *key))
         .map(|row| (row.value.clone(), row.at));
     if let Some((value, _)) = saved
         .as_ref()
@@ -104,15 +132,29 @@ pub(super) async fn catalog(
     {
         return value.clone();
     }
+    let on_disk = if let Some(path) = persisted {
+        let path = path.to_owned();
+        let alias = alias.clone();
+        let exact = exact.clone();
+        tokio::task::spawn_blocking(move || catalog_store::lookup(&path, &alias, exact.as_deref()))
+            .await.ok().flatten()
+    } else {
+        None
+    };
+    if let Some(entry) = on_disk.as_ref().filter(|entry| cache_only || !force && entry.fresh()) {
+        return entry.value();
+    }
     let fallback = |warning| json!({"ok":true,"currentModelId":null,"models":[],"warning":warning});
+    let last_known = || on_disk.as_ref().map(catalog_store::Entry::value)
+        .or_else(|| saved.as_ref().map(|(value, _)| value.clone()));
     if cache_only {
         return json!({"ok":true,"currentModelId":null,"models":[]});
     }
+    let (binary, script) = match process {
+        Ok(process) => process,
+        Err(error) => return last_known().unwrap_or_else(|| fallback(error)),
+    };
     let fetched = if backend == "codex" {
-        let (binary, script) = match launch(&env, command) {
-            Ok(launch) => launch,
-            Err(error) => return saved.map_or_else(|| fallback(error), |(value, _)| value),
-        };
         timeout(
             Duration::from_secs(30),
             query_catalog(&binary, script.as_deref(), &env, version),
@@ -120,37 +162,58 @@ pub(super) async fn catalog(
         .await
         .map_err(|_| "Codex App Server model catalog timed out".to_owned())
         .and_then(|result| result)
+    } else if backend == "claude" {
+        timeout(Duration::from_secs(28), claude_catalog::list(&env, &binary, script.as_deref()))
+            .await
+            .map_err(|_| "Claude Code model catalog timed out".into())
+            .and_then(|result| result)
     } else if backend == "cursor" {
-        let configured = settings
-            .and_then(|settings| settings.get("NETCATTY_CURSOR_CLI_BIN"))
-            .map(String::as_str)
-            .and_then(cursor_override)
-            .or_else(|| command.and_then(cursor_override));
-        cursor_catalog(&env, configured).await
+        cursor_catalog(&env, &binary).await
     } else {
-        acp_catalog(&env, backend, command, version).await
+        acp_catalog(&env, backend, &binary, version).await
     };
     match fetched {
-        Ok(value)
+        Ok(mut value)
             if value["models"]
                 .as_array()
                 .is_some_and(|models| !models.is_empty()) =>
         {
-            let mut cache = CATALOG.lock().unwrap();
-            cache.retain(|row| row.key != key.as_ref());
-            cache.push_back(CachedModel {
-                key: key.as_ref().to_vec(),
-                at: Instant::now(),
-                value: value.clone(),
-            });
-            while cache.len() > 16 {
-                cache.pop_front();
+            let fetched_at = chrono::Utc::now().timestamp_millis();
+            if persisted.is_some() {
+                value["source"] = json!("live");
+                value["fetchedAt"] = json!(catalog_store::timestamp(fetched_at));
+            }
+            if let Some(exact) = exact {
+                {
+                    let mut cache = CATALOG.lock().unwrap();
+                    cache.retain(|row| row.exact != exact);
+                    cache.push_back(CachedModel {
+                        alias: alias.clone(),
+                        exact: exact.clone(),
+                        at: Instant::now(),
+                        value: value.clone(),
+                    });
+                    while cache.len() > 32 {
+                        cache.pop_front();
+                    }
+                }
+                if let Some(path) = persisted {
+                    let path = path.to_owned();
+                    let value = value.clone();
+                    let _ = tokio::task::spawn_blocking(move || catalog_store::save(&path, alias, exact, &value, fetched_at)).await;
+                }
             }
             value
         }
-        Ok(value) => saved.map_or(value, |(value, _)| value),
-        Err(error) => saved.map_or_else(|| fallback(error), |(value, _)| value),
+        Ok(value) => last_known().unwrap_or(value),
+        Err(error) => last_known().unwrap_or_else(|| fallback(error)),
     }
+}
+
+fn catalog_key(value: &impl serde::Serialize) -> String {
+    let encoded = serde_json::to_vec(value).unwrap_or_default();
+    ring::digest::digest(&ring::digest::SHA256, &encoded).as_ref().iter()
+        .map(|byte| format!("{byte:02x}")).collect()
 }
 
 async fn query_catalog(
@@ -227,7 +290,21 @@ impl Connection {
         env: &Environment,
         jsonrpc: bool,
     ) -> Result<Self, String> {
+        Self::spawn_in(binary, script, args, env, jsonrpc, None)
+    }
+
+    pub(super) fn spawn_in(
+        binary: &Path,
+        script: Option<&Path>,
+        args: &[&str],
+        env: &Environment,
+        jsonrpc: bool,
+        cwd: Option<&Path>,
+    ) -> Result<Self, String> {
         let mut command = Command::new(binary);
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
         command
             .args(script)
             .args(args)
@@ -241,17 +318,17 @@ impl Connection {
         let mut child = command.spawn().map_err(error)?;
         let handle = child
             .raw_handle()
-            .ok_or("The Codex App Server process exited during launch")?;
+            .ok_or("The SDK process exited during launch")?;
         let job = netcatty_windows_webview::processes::ProcessJob::attach(handle as isize)
             .map_err(error)?;
         let input = child
             .stdin
             .take()
-            .ok_or("Codex App Server input is unavailable")?;
+            .ok_or("SDK process input is unavailable")?;
         let output = child
             .stdout
             .take()
-            .ok_or("Codex App Server output is unavailable")?;
+            .ok_or("SDK process output is unavailable")?;
         Ok(Connection {
             _job: job,
             _child: child,
@@ -293,7 +370,7 @@ fn normalize_model(model: &Value) -> Option<Value> {
     Some(row)
 }
 
-struct Connection {
+pub(super) struct Connection {
     _job: netcatty_windows_webview::processes::ProcessJob,
     _child: tokio::process::Child,
     input: ChildStdin,
@@ -305,7 +382,7 @@ struct Connection {
 }
 
 impl Connection {
-    async fn write(&mut self, mut value: Value) -> Result<(), String> {
+    pub(super) async fn write(&mut self, mut value: Value) -> Result<(), String> {
         if self.jsonrpc {
             value["jsonrpc"] = json!("2.0");
         }
@@ -359,7 +436,7 @@ impl Connection {
         self.write(json!({"id":id,"result":reply})).await
     }
 
-    async fn next_message(&mut self) -> Result<Value, String> {
+    pub(super) async fn next_message(&mut self) -> Result<Value, String> {
         const LIMIT: usize = 8 * 1024 * 1024;
         loop {
             let remaining = LIMIT + 1 - self.line.len();
@@ -369,7 +446,7 @@ impl Connection {
                 .await
                 .map_err(error)?;
             if bytes == 0 || self.line.len() > LIMIT {
-                return Err("Codex App Server output closed or exceeded its message limit".into());
+                return Err("SDK process output closed or exceeded its message limit".into());
             }
             let parsed = serde_json::from_slice(&self.line);
             self.line.clear();
@@ -489,9 +566,8 @@ pub(super) async fn cursor_login_status(env: &Environment, binary: &Path) -> (bo
     (true, parsed["userInfo"]["email"].as_str().map(str::to_owned))
 }
 
-async fn cursor_catalog(env: &Environment, configured: Option<&str>) -> Result<Value, String> {
-    let binary = cursor_binary(env, configured).ok_or("Cursor Agent CLI was not found")?;
-    let output = run_cursor(&binary, &["models"], env, Duration::from_secs(15)).await?;
+async fn cursor_catalog(env: &Environment, binary: &Path) -> Result<Value, String> {
+    let output = run_cursor(binary, &["models"], env, Duration::from_secs(15)).await?;
     if output.exit_code != Some(0) {
         return Err("Cursor Agent CLI could not list models".into());
     }
@@ -537,17 +613,16 @@ fn parse_cursor_models(stdout: &str) -> Value {
 async fn acp_catalog(
     env: &Environment,
     backend: &str,
-    configured: Option<&str>,
+    binary: &Path,
     version: &str,
 ) -> Result<Value, String> {
-    let binary = resolve_selected(env, backend, configured).ok_or("Agent CLI was not found")?;
     let args: &[&str] = if backend == "grok" {
         &["--no-auto-update", "agent", "stdio"]
     } else {
         &["acp", "--stdio"]
     };
     let result = timeout(Duration::from_secs(10), async {
-        let mut rpc = Connection::spawn(&binary, None, args, env, true)?;
+        let mut rpc = Connection::spawn(binary, None, args, env, true)?;
         let initialized = rpc.request("initialize", json!({"protocolVersion":1,"clientInfo":{"name":"netcatty","version":version},
             "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}})).await?;
         let catalog = if backend == "grok" {
@@ -571,7 +646,7 @@ async fn acp_catalog(
     } else {
         &["models"]
     };
-    let output = run(&binary, args, env, Duration::from_secs(10)).await?;
+    let output = run(binary, args, env, Duration::from_secs(10)).await?;
     if output.exit_code != Some(0) {
         return Err("Agent CLI could not list models".into());
     }

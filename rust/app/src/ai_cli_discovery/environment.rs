@@ -5,6 +5,21 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const CONFIG_LIMIT: u64 = 1024 * 1024;
+pub(super) const CLAUDE_CATALOG_ENV: &[&str] = &[
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_EXECUTABLE",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+];
 #[cfg(windows)]
 const WINDOWS_SUFFIXES: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
 
@@ -82,6 +97,7 @@ impl Environment {
             child.vars.remove(&env_key("CURSOR_API_KEY"));
         }
         let allowed: &[&str] = match backend {
+            "claude" => CLAUDE_CATALOG_ENV,
             "codex" => &["OPENAI_API_KEY", "OPENAI_BASE_URL"],
             "grok" => &["GROK_CONFIG_DIR", "XAI_API_KEY"],
             _ => &[],
@@ -92,6 +108,13 @@ impl Environment {
                 child.vars.insert(env_key(&key), value.into());
             }
         }
+        child
+    }
+
+    pub(super) fn claude_catalog_child(&self) -> Self {
+        let mut child = self.clone();
+        child.vars.remove(&env_key("CLAUDE_CODE_EXECUTABLE"));
+        child.vars.insert(env_key("CLAUDE_CODE_ENTRYPOINT"), "sdk-ts".into());
         child
     }
 

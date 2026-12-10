@@ -1,5 +1,7 @@
 mod codex_status;
 mod codex_app_server;
+mod claude_catalog;
+mod catalog_store;
 pub(crate) use codex_app_server::turns;
 pub(crate) mod codex_login;
 mod environment;
@@ -117,7 +119,16 @@ const AGENTS: &[Agent] = &[
     },
 ];
 
-pub(crate) async fn request(request: Request, version: &str) -> Result<Value, String> {
+#[cfg(test)]
+async fn request(request: Request, version: &str) -> Result<Value, String> {
+    request_with_catalog(request, version, None).await
+}
+
+pub(crate) async fn request_with_catalog(
+    request: Request,
+    version: &str,
+    persisted_catalog: Option<&Path>,
+) -> Result<Value, String> {
     let env = tokio::task::spawn_blocking(Environment::read)
         .await
         .map_err(|error| error.to_string())?;
@@ -159,15 +170,18 @@ pub(crate) async fn request(request: Request, version: &str) -> Result<Value, St
                         .is_some_and(|mode| mode == "cli-login")
                 });
             // The original Codex SDK catalog is empty and uses the App Server catalog.
-            if matches!(sdk_backend.as_str(), "codex" | "grok" | "agy") || cursor_login {
+            if matches!(sdk_backend.as_str(), "claude" | "codex" | "grok" | "agy") || cursor_login {
                 codex_app_server::catalog(
                     &env,
                     &sdk_backend,
                     agent_command.as_deref(),
                     agent_env.as_ref(),
                     version,
-                    force == Some(true),
-                    cache_only == Some(true),
+                    codex_app_server::CatalogOptions {
+                        force: force == Some(true),
+                        cache_only: cache_only == Some(true),
+                        persisted: persisted_catalog,
+                    },
                 )
                 .await
             } else {

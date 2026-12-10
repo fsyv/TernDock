@@ -101,6 +101,8 @@ Cursor 的 Windows 安装脚本和版本目录已接入原版的启动解析，C
 
 插件通过已保存 SSH 主机连接的功能已接入 Rust。首次连接沿用原版主机选择和目标确认，记住的授权绑定插件来源、保存的 SSH 主机和目标地址，撤销后释放对应连接。用 `node rust/check-windows-plugin-host-stream.mjs` 验证了原生 SSH 二进制回显、不一致的主机被拒绝、服务端仅收到一个转发通道、未启动 SSH 会话且关闭后连接释放。原版 10 项主机流用例、Rust 的 61 项常规测试和独立 TLS 用例通过。已保存主机的 UI 审查、保存并重连、撤销和安装版仍待在已连接桌面端到端验收。
 
+Windows 的 Claude Code 模型选择器已接入 Rust 的 SDK 初始化查询，沿用原版模型别名、同名消歧和推理档位。隔离配置下实际运行 Claude Code 2.1.161，读取到四个模型，未发起对话轮次。Windows 的 npm 启动脚本解析、模拟 CLI 初始化消息、模型档位以及不同连接配置的缓存隔离均已验证。当前已接入的 SDK 模型目录会保存到 `sdk-model-catalog.json`，核对了无可用 CLI 时的缓存读取、模型上限和所选推理档位保留。Claude 对话、在线账户和正式安装版的模型选择器仍待验收。
+
 ## 验证方式
 
 主机浏览器的 `--host-browser-ssh` 测试使用独立 SSH 服务器、跳板和 HTTP 服务验证路由，关闭面板后核对 SSH 连接和临时浏览目录均已释放。Windows 测试使用单独的 Tauri 应用标识符构建程序，避免 WebView2 共享同一数据目录造成代理参数冲突。Windows 的原版端口转发界面及本地、远端和动态转发也通过回归。macOS 的 SSH 浏览使用系统 WebKit 的代理接口，当前只有 macOS 14 及以上可以启用，原生验收仍待完成。[Microsoft WebView2 数据目录与代理配置](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/webview2-idl?view=webview2-1.0.4258.31) [Apple Network 代理回退](https://developer.apple.com/documentation/network/nw_proxy_config_set_failover_allowed%28_%3A_%3A%29?language=objc)
