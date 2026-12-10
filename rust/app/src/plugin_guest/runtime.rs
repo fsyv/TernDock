@@ -259,10 +259,11 @@ impl Guest {
                 request.cancel();
             }
             self.peer.streams.close();
-            if let Some(host) = self.peer.app.try_state::<super::Plugins>()
-                && host.badges.release_runtime(&self.peer.label)
-            {
-                host.emit_badges(&self.peer.app, false);
+            if let Some(host) = self.peer.app.try_state::<super::Plugins>() {
+                host.byte_streams.release(None, Some(&self.peer.label));
+                if host.badges.release_runtime(&self.peer.label) {
+                    host.emit_badges(&self.peer.app, false);
+                }
             }
             let _ = self.window.destroy();
         }
@@ -292,6 +293,10 @@ impl Drop for PendingCall<'_> {
 }
 
 impl Peer {
+    pub(super) fn label(&self) -> &str {
+        &self.label
+    }
+
     fn receive(self: &Arc<Self>, raw: &str) {
         if !self.live.load(Ordering::Acquire) {
             return;
@@ -393,7 +398,7 @@ impl Peer {
             let result = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => Err(super::GuestError { code: -32002, message: "Plugin host request was cancelled".into() }),
-                result = host.guest_call(&peer.app, &peer.plugin, &peer.label, &method, &params) => result,
+                result = host.guest_call(&peer.app, &peer.plugin, &peer, &method, &params) => result,
             };
             if let Some(cancel_id) = &cancel_id {
                 peer.inbound.lock().unwrap().remove(cancel_id);

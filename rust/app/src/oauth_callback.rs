@@ -213,7 +213,9 @@ impl OAuthCallback {
         }
         let manager = self.clone();
         let session_id = id.clone();
+        let control = crate::loopback_control::register(port);
         tokio::spawn(async move {
+            let _control = control;
             manager
                 .serve(listener, session_id, port, stop, listener_guard, deadline)
                 .await

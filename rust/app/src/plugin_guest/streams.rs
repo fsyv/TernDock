@@ -27,6 +27,7 @@ struct State {
 struct Incoming {
     open: Option<oneshot::Sender<()>>,
     chunks: Option<mpsc::Sender<Result<Vec<u8>, String>>>,
+    required_window: Option<usize>,
     window: usize,
     left: usize,
     sequence: u64,
@@ -34,6 +35,7 @@ struct Incoming {
 }
 
 struct Outbound {
+    window: usize,
     counters: Mutex<Counters>,
     changed: Notify,
     writing: tokio::sync::Mutex<()>,
@@ -74,6 +76,14 @@ fn cancel(peer: &Peer, id: &str, sequence: u64) {
 
 impl Streams {
     pub(super) fn expect(peer: &Arc<Peer>, id: String) -> Result<Reader, String> {
+        Self::expect_window(peer, id, None)
+    }
+
+    pub(super) fn expect_window(
+        peer: &Arc<Peer>,
+        id: String,
+        required_window: Option<usize>,
+    ) -> Result<Reader, String> {
         let mut state = peer.streams.0.lock().unwrap();
         reserve(&state, &id)?;
         let (opened, opening) = oneshot::channel();
@@ -83,6 +93,7 @@ impl Streams {
             Incoming {
                 open: Some(opened),
                 chunks: Some(chunks),
+                required_window,
                 window: 0,
                 left: 0,
                 sequence: 0,
@@ -99,11 +110,20 @@ impl Streams {
     }
 
     pub(super) fn open(peer: &Arc<Peer>, id: String) -> Result<Writer, String> {
+        Self::open_window(peer, id, WINDOW)
+    }
+
+    pub(super) fn open_window(
+        peer: &Arc<Peer>,
+        id: String,
+        window: usize,
+    ) -> Result<Writer, String> {
         let mut streams = peer.streams.0.lock().unwrap();
         reserve(&streams, &id)?;
         let state = Arc::new(Outbound {
+            window,
             counters: Mutex::new(Counters {
-                left: WINDOW,
+                left: window,
                 sequence: 0,
                 update: 0,
                 ended: false,
@@ -114,7 +134,7 @@ impl Streams {
         });
         emit(
             peer,
-            json!({"streamId": id, "sequence": 0, "kind": "open", "windowBytes": WINDOW}),
+            json!({"streamId": id, "sequence": 0, "kind": "open", "windowBytes": window}),
         )?;
         streams.outgoing.insert(id.clone(), state.clone());
         Ok(Writer {
@@ -156,13 +176,14 @@ impl Streams {
                 "windowUpdate" => {
                     let credit = frame["creditBytes"]
                         .as_u64()
-                        .filter(|credit| (1..=WINDOW as u64).contains(credit));
+                        .filter(|credit| (1..=stream.window as u64).contains(credit));
                     if let Some(credit) = credit.filter(|credit| {
-                        sequence == counters.update && counters.left + *credit as usize <= WINDOW
+                        sequence == counters.update
+                            && counters.left + *credit as usize <= stream.window
                     }) {
                         counters.left += credit as usize;
                         counters.update += 1;
-                        counters.ended && counters.left == WINDOW
+                        counters.ended && counters.left == stream.window
                     } else {
                         cancel(peer, id, counters.sequence + 1);
                         true
@@ -188,9 +209,13 @@ impl Streams {
         };
         if kind == "open" {
             if let Some(opened) = stream.open.take()
-                && let Some(window) = frame["windowBytes"]
-                    .as_u64()
-                    .filter(|bytes| (1024..=WINDOW as u64).contains(bytes) && sequence == 0)
+                && let Some(window) = frame["windowBytes"].as_u64().filter(|bytes| {
+                    (1024..=WINDOW as u64).contains(bytes)
+                        && sequence == 0
+                        && stream
+                            .required_window
+                            .is_none_or(|window| *bytes as usize == window)
+                })
             {
                 stream.window = window as usize;
                 stream.left = window as usize;
@@ -258,6 +283,10 @@ fn reserve(state: &State, id: &str) -> Result<(), String> {
 }
 
 impl Reader {
+    pub(super) fn has_pending_data(&self) -> bool {
+        !self.next.is_empty() || self.next.is_closed()
+    }
+
     pub(super) async fn opened(&mut self) -> Result<(), String> {
         if let Some(opening) = self.opened.take() {
             opening
@@ -318,10 +347,22 @@ impl Drop for Reader {
 }
 
 impl Writer {
+    pub(super) async fn closed(&self) {
+        loop {
+            let changed = self.state.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.state.counters.lock().unwrap().closed {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     pub(super) async fn write(&self, bytes: &[u8]) -> Result<(), String> {
         let _serial = self.state.writing.lock().await;
         let peer = self.peer.upgrade().ok_or("Plugin stream runtime closed")?;
-        for chunk in bytes.chunks(WINDOW) {
+        for chunk in bytes.chunks(self.state.window) {
             let send = async {
                 loop {
                     let changed = self.state.changed.notified();
@@ -366,7 +407,7 @@ impl Writer {
             &peer,
             json!({"streamId": self.id, "sequence": state.sequence, "kind": "end"}),
         )?;
-        if state.left == WINDOW {
+        if state.left == self.state.window {
             streams.outgoing.remove(&self.id);
         }
         Ok(())

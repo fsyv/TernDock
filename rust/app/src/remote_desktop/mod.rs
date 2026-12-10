@@ -336,7 +336,9 @@ pub async fn start_remote_desktop(
         previous.stop.cancel();
     }
     drop(sessions);
+    let control = crate::loopback_control::register(port);
     tauri::async_runtime::spawn(async move {
+        let _control = control;
         let serve = async {
             let mut ws = authorize(listener, &session, &origin, &ticket).await?;
             let result = if session.config.protocol == "vnc" {

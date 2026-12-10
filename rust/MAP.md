@@ -97,6 +97,8 @@ Cursor 的 Windows 安装脚本和版本目录已接入原版的启动解析，C
 
 已安装的 Windows x64 验收版通过 WebView2 桌面桥接连接了实际 OpenSSH。测试核对普通会话无法读取受保护文件、SFTP sudo 能读取该文件、错误 sudo 密码后可重试、拒绝 SCP sudo、关闭源终端后复用的 SFTP 会话仍可读取。实际同主机目录复制核对了中文文件、包含单引号的路径、空目录、完整字节及已有目标保护。`--sftp-sudo` 使用隔离容器，容器需装有 OpenSSH Server、sudo 和 socat，并运行 `rust/sftp-sudo-test-server.sh`，从 Windows 用 `NETCATTY_SFTP_FIXTURE` 指向容器。
 
+插件直连 TCP、TLS 和原连接中的 TLS 升级已接入 Rust 宿主，继续使用原版浏览器 SDK、授权对话框和二进制流协议。核对了连接归属、原版端点格式、批准后仍拒绝内部控制端口，以及实际 TLS 服务对未知 CA 的拒绝、自定义 CA、同一 TCP 连接切换 TLS、二进制回显和证书指纹。29 项原版直连和已保存主机流契约用例通过。隔离的 Windows WebView2 调试版加载了用原版 CLI 打包的插件，执行到端点确认时因当前会话为 `WTSDisconnected` 无法取得前台焦点。`--plugin-byte-streams` 留待已连接桌面执行，随后验证正式安装包。通过已保存 SSH 主机转发的插件流和对应持久绑定仍待移植。
+
 ## 验证方式
 
 主机浏览器的 `--host-browser-ssh` 测试使用独立 SSH 服务器、跳板和 HTTP 服务验证路由，关闭面板后核对 SSH 连接和临时浏览目录均已释放。Windows 测试使用单独的 Tauri 应用标识符构建程序，避免 WebView2 共享同一数据目录造成代理参数冲突。Windows 的原版端口转发界面及本地、远端和动态转发也通过回归。macOS 的 SSH 浏览使用系统 WebKit 的代理接口，当前只有 macOS 14 及以上可以启用，原生验收仍待完成。[Microsoft WebView2 数据目录与代理配置](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/webview2-idl?view=webview2-1.0.4258.31) [Apple Network 代理回退](https://developer.apple.com/documentation/network/nw_proxy_config_set_failover_allowed%28_%3A_%3A%29?language=objc)

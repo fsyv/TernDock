@@ -248,6 +248,7 @@ fn current_terminal(app: &AppHandle, state: &State, selection: &Selection) -> bo
 
 struct Contract {
     request: jsonschema::Validator,
+    vault_request: jsonschema::Validator,
     response: jsonschema::Validator,
     input: jsonschema::Validator,
     target: jsonschema::Validator,
@@ -269,6 +270,7 @@ fn contract() -> Result<&'static Contract, String> {
             };
             Ok(Contract {
                 request: build("HostInteractionRequest")?,
+                vault_request: build("VaultHostActionRequest")?,
                 response: build("HostInteractionResponse")?,
                 input: build("HostSingleLineInputText")?,
                 target: build("HostTerminalTarget")?,
@@ -311,15 +313,15 @@ impl Plugins {
         runtime: &str,
         params: &Value,
     ) -> Result<Value, String> {
-        contract()?
-            .request
-            .validate(params)
-            .map_err(|_| "Host interaction request is invalid")?;
         let kind = field(params, "kind")?;
         let vault = matches!(
             kind,
             "vault.selectHosts" | "vault.requestHostDraft" | "vault.requestConnect"
         );
+        let stream_review = matches!(kind, "network.stream.confirm" | "network.stream.tlsConfirm");
+        let schema = contract()?;
+        let request = if vault || stream_review { &schema.vault_request } else { &schema.request };
+        request.validate(params).map_err(|_| "Host interaction request is invalid")?;
         if vault
             && !["required", "optional"].iter().any(|key| {
                 array(&plugin.manifest["features"][*key])
@@ -374,11 +376,12 @@ impl Plugins {
             "vault.selectHosts" => ("vault.metadata", "*"),
             "vault.requestHostDraft" => ("vault.write", "*"),
             "vault.requestConnect" => ("ui.interact", "*"),
+            "network.stream.confirm" | "network.stream.tlsConfirm" => ("network.stream", field(params, "endpoint")?),
             _ => return Err("Host interaction operation is unavailable".into()),
         };
         if !declarations(plugin).any(|(name, resources)| {
             name == permission
-                && (resources.is_empty()
+                && (stream_review || resources.is_empty()
                     || resources.iter().any(|item| item == resource || item == "*"))
         }) {
             return Err(format!("Plugin permission is undeclared: {permission}"));
@@ -524,6 +527,12 @@ impl Plugins {
             active()?;
             if response["action"] == "cancel" {
                 return Ok(json!({"cancelled": true}));
+            }
+            if stream_review {
+                if response["action"] != "submit" {
+                    return Err("Network stream review action is invalid".into());
+                }
+                return Ok(json!({"cancelled":false, "approved":true, "remember":response["remember"] == true}));
             }
             if vault {
                 if response["action"] != "submit" {

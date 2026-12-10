@@ -27,6 +27,7 @@ mod external_links;
 mod global_shortcut;
 mod host_browser;
 mod http_network_proxy;
+mod loopback_control;
 #[cfg(windows)]
 mod local_file_drag;
 mod local_files;

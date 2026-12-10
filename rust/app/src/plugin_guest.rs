@@ -16,6 +16,7 @@ mod secrets;
 mod leases;
 mod authentication;
 mod network;
+mod byte_streams;
 mod runtime;
 mod terminal_providers;
 mod vault_data;
@@ -87,6 +88,7 @@ pub(crate) struct Plugins {
     leases: leases::Leases,
     authentication: authentication::Authentication,
     network: network::Network,
+    byte_streams: byte_streams::ByteStreams,
     sync_secrets: secrets::SyncSecrets,
     scopes: setting_scopes::ScopeCatalogs,
     providers: terminal_providers::Providers,
@@ -120,6 +122,7 @@ impl Plugins {
                     "vault.snippets".into(),
                     "vault.host-actions".into(),
                     "workspace.tabs".into(),
+                    "network.byte-streams".into(),
                 ],
             )?,
             data: directory.join("guest-data"),
@@ -142,6 +145,7 @@ impl Plugins {
             leases: leases::Leases::default(),
             authentication: authentication::Authentication::default(),
             network: network::Network::default(),
+            byte_streams: byte_streams::ByteStreams::default(),
             sync_secrets: secrets::SyncSecrets::default(),
             scopes: setting_scopes::ScopeCatalogs::default(),
             providers: terminal_providers::Providers::default(),
@@ -194,6 +198,7 @@ impl Plugins {
             host.sync_providers.close(None);
             host.leases.release(None);
             host.network.clear(None);
+            host.byte_streams.release(None, None);
             host.sync_secrets.clear(None);
             host.connections.close(None, None);
             host.files.close(None);
@@ -212,9 +217,11 @@ impl Plugins {
             host.importers.close(Some(label));
             host.sync_providers.close(Some(label));
             host.connections.close(Some(label), None);
+            host.byte_streams.release(None, Some(label));
             host.scopes.close(app, Some(label));
             host.vault_data.cancel(Some(label));
             if label == "main" {
+                host.byte_streams.release(None, None);
                 host.interactions.ready(false);
                 host.release_plugin_ai(app, None);
                 host.ai_context.link.ready(false);
@@ -243,6 +250,7 @@ impl Plugins {
             host.importers.close(None);
             host.sync_providers.close(None);
             host.connections.close(None, None);
+            host.byte_streams.release(None, None);
             host.files.close(None);
             host.views.close_where(app, |_, _| true, "app-locked");
             if host.badges.clear_all() {
@@ -288,6 +296,7 @@ impl Plugins {
         self.connections.close(None, Some(id));
         self.leases.release(Some(id));
         self.network.clear(Some(id));
+        self.byte_streams.release(Some(id), None);
         self.files.close(Some(id));
         self.providers.remove_plugin(id);
         self.views
@@ -319,10 +328,11 @@ impl Plugins {
         &self,
         app: &AppHandle,
         plugin: &InstalledPlugin,
-        runtime: &str,
+        peer: &Arc<runtime::Peer>,
         method: &str,
         params: &Value,
     ) -> Result<Value, GuestError> {
+        let runtime = peer.label();
         app.state::<AppLock>().require_unlocked()?;
         let current = self
             .store
@@ -356,6 +366,9 @@ impl Plugins {
             }
             "credentials.createLease" => self.create_lease(app, &current, runtime, params).await.map_err(Into::into),
             "network.request" => self.network_request(app, &current, runtime, params).await.map_err(Into::into),
+            "network.stream.connect" | "network.stream.attach" | "network.stream.close" | "network.stream.upgradeTls" => {
+                self.byte_stream_request(app, &current, peer, method, params).await
+            }
             "secrets.get" | "secrets.getPlaintext" | "secrets.set" | "secrets.delete" => {
                 self.secret_request(app, &current, method, params).await.map_err(Into::into)
             }
@@ -363,7 +376,9 @@ impl Plugins {
             | "ui.bindFileHandle" | "ui.reopenFileHandle" | "ui.revokeFileBinding" => {
                 self.file_request(app, &current, runtime, method, params).await.map_err(Into::into)
             }
-            "ui.interact" => self.interact(app, &current, runtime, params).await.map_err(Into::into),
+            "ui.interact" if !params["kind"].as_str().is_some_and(|kind| kind.starts_with("network.stream.")) => {
+                self.interact(app, &current, runtime, params).await.map_err(Into::into)
+            }
             "views.setBadge" => {
                 self.authorize(
                     app,
@@ -893,10 +908,12 @@ pub(crate) async fn plugins_request(
             host.store.reset_source(id, expected, || {
                 let _guard = host.io.lock().map_err(error)?;
                 host.clear_sidecars(id, &source)?;
-                match fs::remove_file(host.vault_source_binding_path(id, &source.id)) {
-                    Ok(()) => {},
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-                    Err(error) => return Err(error.to_string()),
+                for path in [host.vault_source_binding_path(id, &source.id), host.byte_stream_grants_path(id, &source.id)] {
+                    match fs::remove_file(path) {
+                        Ok(()) => {},
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                        Err(error) => return Err(error.to_string()),
+                    }
                 }
                 for key in ["settings", "storage", "permissions", "file-bindings", "secrets", "sync-provider-bindings"] {
                     let path = host.data.join(format!("{id}-{key}.json"));
@@ -951,6 +968,7 @@ pub(crate) async fn plugins_request(
             }
             if op == "revoke" {
                 host.clear_vault_bindings(&plugin)?;
+                host.clear_byte_stream_grants(&plugin)?;
             }
             if startup_plugin(&plugin) {
                 start_or_disable(&host, app, &plugin).await?;

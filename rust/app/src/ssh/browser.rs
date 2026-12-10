@@ -70,7 +70,12 @@ impl BrowserTunnel {
         let (link, current) = watch::channel(None);
         let (retry, requests) = mpsc::channel(1);
         let stop = CancellationToken::new();
-        tauri::async_runtime::spawn(serve(listener, current, stop.clone()));
+        let control = crate::loopback_control::register(port);
+        let browser_stop = stop.clone();
+        tauri::async_runtime::spawn(async move {
+            let _control = control;
+            serve(listener, current, browser_stop).await;
+        });
         tauri::async_runtime::spawn(
             ConnectionTask {
                 window,

@@ -50,6 +50,7 @@ reqwest = { version = "0.13", default-features = false, features = ["native-tls"
 resvg = { version = "=0.51.0", default-features = false }
 ring = "0.17"
 rquickjs = { version = "=0.15.0", features = ["futures", "parallel"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 russh = { version = "0.66", default-features = false, features = [
     "ring", "cipher-aes-ctr", "cipher-aes-gcm", "cipher-3des", "flate2",
     "hash-sha1", "kex-dh", "kex-ecdh", "key-dsa", "key-ecdsa", "key-rsa", "key-encryption",
@@ -66,11 +67,13 @@ tauri-plugin-single-instance = "2"
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "sync", "time"] }
 tokio-native-tls = "0.3"
+tokio-rustls = { version = "0.26", default-features = false }
 tokio-serial = "5.5"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 tokio-util = { version = "0.7", features = ["io"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+webpki-roots = "1"
 vnc-core = { git = "https://github.com/psmux/DeskVNC.git", rev = "74aba77c60f73ce9fc81465159896a1a2380b513" }
 vnc-transport = { git = "https://github.com/psmux/DeskVNC.git", rev = "74aba77c60f73ce9fc81465159896a1a2380b513" }
 x509-parser = "0.18"

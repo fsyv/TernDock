@@ -85,7 +85,7 @@ impl Drop for Registration {
 }
 
 enum Source {
-    Listener(TcpListener),
+    Listener(TcpListener, crate::loopback_control::Registration),
     Remote(Registration, mpsc::Receiver<Incoming>),
 }
 
@@ -106,7 +106,8 @@ pub(super) async fn bind(
             socket = TcpListener::bind((proxy::unbracket(&rule.bind_address), rule.local_port)) => {
                 let socket = socket.map_err(message)?;
                 let port = socket.local_addr().map_err(message)?.port();
-                Ok(Some(Bound { source: Source::Listener(socket), port }))
+                let control = crate::loopback_control::register(port);
+                Ok(Some(Bound { source: Source::Listener(socket, control), port }))
             }
         };
     }
@@ -191,7 +192,7 @@ impl Bound {
         let mut pipes = JoinSet::new();
         let mut disconnected = transport.disconnected.clone();
         let result = match self.source {
-            Source::Listener(listener) => loop {
+            Source::Listener(listener, _control) => loop {
                 tokio::select! {
                     biased;
                     _ = stop.cancelled() => break Ok(()),

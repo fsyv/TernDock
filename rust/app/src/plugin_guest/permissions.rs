@@ -209,7 +209,10 @@ impl Plugins {
         let identity = self.permissions.revision(plugin);
         let requested = declarations(plugin).find(|(name, resources)| {
             *name == permission
-                && (resources.is_empty() || resources.iter().any(|item| item == "*" || item == resource))
+                && (resources.is_empty() || resources.iter().any(|item| {
+                    item == "*" || item == resource
+                        || (permission == "network.stream" && super::byte_streams::same_endpoint(item, resource))
+                }))
         });
         if requested.is_none() {
             return Err(format!("Plugin permission is undeclared: {permission}"));
@@ -284,6 +287,10 @@ impl Plugins {
         self.permissions.revoke(&plugin.id);
         self.interactions.cancel(Some(&plugin.id));
         self.files.close(Some(&plugin.id));
+        self.byte_streams.release(Some(&plugin.id), None);
+        if permission == "network.stream" {
+            self.clear_byte_stream_grants(plugin)?;
+        }
         if permission == "ui.interact" {
             match std::fs::remove_file(self.file(plugin, "file-bindings")) {
                 Ok(()) => {},

@@ -44,8 +44,13 @@ impl Recordings {
         };
         let store = Arc::new(Mutex::new(Store::new(path)));
         let _ = store.lock().unwrap().cleanup(&Retention::default());
-        let server =
-            tauri::async_runtime::spawn(media::serve(listener, media.clone(), store.clone(), app));
+        let control = crate::loopback_control::register(media.address.port());
+        let server_media = media.clone();
+        let server_store = store.clone();
+        let server = tauri::async_runtime::spawn(async move {
+            let _control = control;
+            media::serve(listener, server_media, server_store, app).await
+        });
         Ok(Self {
             store,
             media,

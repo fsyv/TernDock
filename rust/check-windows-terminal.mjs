@@ -286,9 +286,9 @@ async function prepareKeyFixture(directory, subject) {
 const binary = process.env.NETCATTY_TEST_EXECUTABLE
   ? path.resolve(process.env.NETCATTY_TEST_EXECUTABLE)
   : fileURLToPath(new URL("./app/target/debug/netcatty-desktop.exe", import.meta.url));
-if (["--hidden-start", "--tray-lifecycle", "--global-hotkey", "--native-file-drag"]
+if (["--hidden-start", "--tray-lifecycle", "--global-hotkey", "--native-file-drag", "--plugin-byte-streams"]
   .some(flag => process.argv.includes(flag))) {
-  // These fixtures need Windows to deliver desktop pointer and keyboard events.
+  // These fixtures need Windows desktop input or a foreground approval window.
   const script = `
     $ErrorActionPreference = 'Stop'
     Add-Type -TypeDefinition @'
@@ -313,7 +313,7 @@ if (["--hidden-start", "--tray-lifecycle", "--global-hotkey", "--native-file-dra
   `;
   const { stdout } = await runFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
     Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true, timeout: 15000 });
-  assert.equal(stdout.trim(), "0", "Native input acceptance needs an active Windows desktop session (WTS state 0, disconnected is 4)");
+  assert.equal(stdout.trim(), "0", "Native desktop acceptance needs an active Windows session (WTS state 0, disconnected is 4)");
 }
 const profile = await mkdtemp(path.join(tmpdir(), "netcatty-rust-check-"));
 const probe = createServer();
@@ -327,7 +327,8 @@ const kubeFixture = process.argv.includes("--container-system") ? await prepareL
 const browserSsh = process.argv.includes("--host-browser-ssh");
 const browserDownloads = process.argv.includes("--host-browser-downloads");
 const plugins = process.argv.includes("--plugins");
-if (browserSsh || browserDownloads || plugins) {
+const pluginByteStreams = process.argv.includes("--plugin-byte-streams");
+if (browserSsh || browserDownloads || plugins || pluginByteStreams) {
   assert(process.env.NETCATTY_TEST_EXECUTABLE, "Use a browser fixture build with its own Tauri app identifier");
 }
 if (browserDownloads) {
@@ -343,7 +344,7 @@ const appLaunch = {
   },
   stdio: "inherit",
 };
-if (browserSsh || plugins) {
+if (browserSsh || plugins || pluginByteStreams) {
   delete appLaunch.env.WEBVIEW2_USER_DATA_FOLDER;
   appLaunch.env.TMP = profile;
   appLaunch.env.TEMP = profile;
@@ -679,7 +680,7 @@ async function connectWebView(route = "", matchesTarget = (url) => /^https?:\/\/
     const timer = setTimeout(() => {
       replies.delete(id);
       reject(new Error("Timed out waiting for CDP " + method));
-    }, plugins && method === "Runtime.evaluate" ? 60000 : 12000);
+    }, (plugins || pluginByteStreams) && method === "Runtime.evaluate" ? 60000 : 12000);
     replies.set(id, (result, error) => {
       clearTimeout(timer);
       replies.delete(id);
@@ -774,6 +775,10 @@ windowsChecks: try {
     console.log("WebView2 streamed a multi-chunk File into an owned staging file, verified its bytes, and cancelled an incomplete upload.");
   }
   if (plugins) await checkWindowsPlugins(evaluate, eventually, request);
+  if (pluginByteStreams) {
+    const { checkWindowsByteStreams } = await import("./check-windows-byte-streams.mjs");
+    await checkWindowsByteStreams(evaluate, eventually, profile, port);
+  }
   if (process.argv.includes("--mosh")) await checkMosh(evaluate);
   if (process.argv.includes("--et")) await checkEt(evaluate);
   if (process.argv.includes("--zmodem")) {
