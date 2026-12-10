@@ -118,6 +118,8 @@ Windows OpenCode 模型目录按 CLI 主版本选择原版接口。用原生 Win
 
 Windows 已通过原版聊天桥接接入 CodeBuddy 的 Observer 和 Confirm 对话，承接文本流、推理、用量、图片、停止及会话标识。`node rust/check-windows-codebuddy-chat.mjs <CodeBuddy CLI 路径>` 使用实际 CodeBuddy 2.150.0 和回环服务，验证了两轮增量回复、停止后关闭正在请求的连接、同一内存会话继续、重启 CLI 后恢复已保存会话，以及关闭会话持久化时无相应的会话文件。71 项 Rust 常规测试和原版 CodeBuddy 的 68 项 Node 用例通过。对话使用禁用工具的模式，正式账号、原版工具集成和最终安装版仍需验收。
 
+`--codebuddy-account` 以原版锁定的 SDK 0.3.258 和 CodeBuddy 2.150.0 为基准，在隔离的 Windows WebView2 中比对账户资料。使用回环地址和测试密钥，核对用户名、账户标识和其他资料与原版对应字段一致。Rust 在桌面宿主筛选资料字段，WebView 收到的结果只包含账户资料。单元用例覆盖账户缺失、请求失败以及过滤凭据。
+
 Windows 主窗口和独立会话窗口沿用原版的 `Ctrl+=`、`Ctrl+-`、`Ctrl+0` 和界面缩放档位。原版终端焦点跟踪将同组按键交给 xterm。按锚点打开终端弹窗时，以当前 WebView2 缩放比例换算避让区域。用 `node rust/check-windows-terminal.mjs --window-zoom --live-handoff` 在 Windows WebView2 验证了放大、缩小和重置。xterm 获得焦点后，缩放键只改变终端字号。同一轮核对了移动标签页时 PowerShell 进程、环境和滚动内容的保留，以及从弹窗回到原标签页。原版窗口管理的 47 项测试及沿用前端的焦点和快捷键 45 项测试通过。[WebView2 界面缩放](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/winrt/microsoft_web_webview2_core/corewebview2controller?view=webview2-winrt-1.0.3912.50)
 
 关闭分离终端时，原窗口暂时无法接收输出的情况下会保留会话和待重放内容，沿用原版的自动重试和终端显示就绪信号。恢复时从原窗口获取新通道，重放成功后再恢复标签页。新弹窗接管时取消旧弹窗的恢复。Rust 故障注入覆盖了旧通道不可用、退出前的最后输出及新弹窗接管，73 项常规测试通过。原版的交接和输出相关测试通过 109 项，跳过 4 项。Windows WebView2 的 `--live-handoff --window-zoom` 回归再次通过，核对了普通交接、原窗口先关闭及应用退出。

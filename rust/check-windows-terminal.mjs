@@ -321,8 +321,8 @@ const remoteEditor = process.argv.includes("--remote-editor") ? await prepareRem
 const mimoModels = process.argv.includes("--mimo-models");
 const openCodeModels = process.argv.includes("--opencode-models");
 const copilotModels = process.argv.includes("--copilot-models");
+const codebuddyAccount = process.argv.includes("--codebuddy-account");
 const vaultRestore = process.argv.includes("--vault-restore");
-if (vaultRestore) assert(!process.env.NETCATTY_TEST_EXECUTABLE, "Vault restore needs the isolated debug app data folder");
 if (mimoModels) assert(process.env.NETCATTY_TEST_MIMO_BINARY, "Set NETCATTY_TEST_MIMO_BINARY to the native MiMo CLI");
 const probe = createServer();
 await new Promise((resolve, reject) => {
@@ -347,7 +347,7 @@ const rdpRecording = process.argv.includes("--rdp-recording-fixture");
 const vncRecording = process.argv.includes("--vnc-recording-fixture");
 const networkPac = process.argv.includes("--network-pac") ? await startPacFixture() : null;
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
-const nativeData = (recordingBridge || networkPac || remoteEditor || mimoModels || openCodeModels || copilotModels || vaultRestore) && !process.env.NETCATTY_TEST_EXECUTABLE
+const nativeData = (recordingBridge || networkPac || remoteEditor || mimoModels || openCodeModels || copilotModels || codebuddyAccount || vaultRestore) && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(profile, "native-data")
   : null;
 const appLaunch = {
@@ -362,6 +362,13 @@ const appLaunch = {
 };
 if (nativeData) appLaunch.env.NETCATTY_TEST_APP_DATA_DIR = nativeData;
 if (networkPac) appLaunch.env.NETCATTY_TEST_PAC_URL = networkPac.url;
+if (codebuddyAccount) {
+  appLaunch.env.APPDATA = profile;
+  appLaunch.env.LOCALAPPDATA = profile;
+  for (const key of Object.keys(appLaunch.env)) {
+    if (key.toUpperCase() === "CODEBUDDY_AUTH_TOKEN") delete appLaunch.env[key];
+  }
+}
 if (copilotModels) {
   for (const key of Object.keys(appLaunch.env)) {
     if (["GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN", "COPILOT_SDK_AUTH_TOKEN", "COPILOT_CONNECTION_TOKEN"].includes(key.toUpperCase())) {
@@ -773,6 +780,10 @@ windowsChecks: try {
   if (copilotModels) {
     const { checkCopilotModels } = await import("./check-copilot-models.mjs");
     await checkCopilotModels(evaluate, profile, appLaunch.env, binary);
+  }
+  if (codebuddyAccount) {
+    const { checkCodebuddyAccount } = await import("./check-codebuddy-account.mjs");
+    await checkCodebuddyAccount(evaluate, profile, appLaunch.env);
   }
   if (mimoModels) {
     const home = path.join(profile, "mimo-cli 配置");
@@ -1318,7 +1329,10 @@ windowsChecks: try {
       if (remoteEditor) await checkRemoteEditorSettings(settings.evaluate, eventually, remoteEditor);
       if (vaultRestore) {
         const { checkVaultRestore } = await import("./check-vault-restore.mjs");
-        await checkVaultRestore(evaluate, settings.evaluate, eventually, nativeData);
+        const verification = /^Netcatty Windows Verification ([a-f\d]{8})$/i.exec(info.name);
+        assert(nativeData || verification, "Vault restore needs an isolated Windows acceptance build");
+        const directory = nativeData || path.join(process.env.APPDATA, `app.netcatty.rust.acceptance.win-${verification[1]}`);
+        await checkVaultRestore(evaluate, settings.evaluate, eventually, directory);
       }
     } finally {
       settings.socket.close();

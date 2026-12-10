@@ -1692,6 +1692,7 @@
       aiResolveCli: (options) => aiCli("resolve", options),
       aiCodexGetIntegration: (options) => aiCli("codexStatus", options),
       codexAppServerGetStatus: (agentCommand, agentEnv) => aiCli("codexAppServerStatus", { agentCommand, agentEnv }),
+      aiSdkAgentAccountInfo: (agentEnv, agentCommand) => aiCli("codebuddyAccountInfo", { agentCommand, agentEnv }),
       aiSdkAgentListModels: (sdkBackend, _cwd, _providerId, _chatSessionId, agentEnv, agentCommand, codexRuntime, force, cacheOnly) =>
         aiCli("sdkModels", { sdkBackend, agentEnv, agentCommand, codexRuntime, force, cacheOnly }),
       aiSdkAgentStream(requestId, chatSessionId, sdkBackend, prompt, cwd, _providerId, model, existingSessionId, historyMessages, images,

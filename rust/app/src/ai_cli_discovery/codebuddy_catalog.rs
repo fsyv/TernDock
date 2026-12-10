@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -27,6 +28,63 @@ const CATALOG_SETTINGS: &[&str] = &[
     r#"{"disableAllHooks":true}"#,
     "--no-session-persistence",
 ];
+const PUBLIC_ACCOUNT_FIELDS: &[&str] = &[
+    "email",
+    "organization",
+    "subscriptionType",
+    "tokenSource",
+    "apiKeySource",
+    "uid",
+    "nickname",
+    "type",
+    "userId",
+    "userName",
+    "userNickname",
+];
+
+async fn probe_legacy(
+    env: &Environment,
+    binary: &Path,
+    script: Option<&Path>,
+    directory: &Path,
+) -> Result<Value, String> {
+    let args = [STREAM_ARGS, CATALOG_SETTINGS].concat();
+    let mut child = Connection::spawn_in(binary, script, &args, env, false, Some(directory))
+        .map_err(|_| "CodeBuddy CLI could not launch")?;
+    request(&mut child, json!({"subtype":"initialize"})).await
+}
+
+pub(super) async fn account_info(env: &Environment, command: Option<&str>) -> Value {
+    let Ok((binary, script)) = launch(env, command) else {
+        return json!({"ok":true,"account":null});
+    };
+    let account = tokio::time::timeout(Duration::from_secs(28), async {
+        let directory = tempfile::Builder::new()
+            .prefix("netcatty-codebuddy-account-")
+            .tempdir()
+            .map_err(|_| "CodeBuddy CLI workspace could not be created")?;
+        probe_legacy(
+            &env.codebuddy_catalog_child(),
+            &binary,
+            script.as_deref(),
+            directory.path(),
+        )
+        .await
+    })
+    .await;
+    let account = match account {
+        Ok(Ok(response)) => {
+            let mut account = response["account"].as_object().cloned().unwrap_or_default();
+            account.retain(|key, value| {
+                PUBLIC_ACCOUNT_FIELDS.contains(&key.as_str())
+                    && (value.is_string() || value.is_number() || value.is_null())
+            });
+            Value::Object(account)
+        }
+        Ok(Err(_)) | Err(_) => Value::Null,
+    };
+    json!({"ok":true,"account":account})
+}
 
 pub(super) async fn list(
     env: &Environment,
@@ -53,8 +111,7 @@ pub(super) async fn list(
     let models = match v2 {
         Ok(models) => models,
         Err(_) => {
-            let mut child = start(&[STREAM_ARGS, CATALOG_SETTINGS].concat())?;
-            let response = request(&mut child, json!({"subtype":"initialize"})).await?;
+            let response = probe_legacy(&env, binary, script, workspace.path()).await?;
             map_models(&response["models"])
         }
     };
@@ -245,7 +302,6 @@ assert.equal(process.env.CODEBUDDY_CODE_ENTRYPOINT, 'sdk-ts');
 assert.equal(process.env.CODEBUDDY_CODE_PATH, undefined);
 assert.equal(process.env.NODE_OPTIONS, undefined);
 const profile = process.env.CODEBUDDY_API_KEY;
-assert(['raw', 'simple', 'legacy'].includes(profile));
 const v2 = args.includes('--session-id');
 let requests = 0;
 const lines = require('node:readline').createInterface({ input: process.stdin });
@@ -258,6 +314,14 @@ lines.on('line', line => {
   }));
   if (requests++ === 0) {
     assert.deepEqual(request, v2 ? {subtype:'initialize',hasPrompt:true} : {subtype:'initialize'});
+    if (profile === 'account' || profile === 'empty-account' || profile === 'account-error') {
+      assert(!v2);
+      const account = { email: 'fixture@example.test', organization: '验收', apiKeySource: 'CODEBUDDY_API_KEY', uid: 123,
+        token: 'fixture-credential', nested: { token: 'another-fixture-credential' } };
+      respond(request_id, profile === 'account' ? { account } : {}, profile === 'account-error' ? 'error' : 'success');
+      return;
+    }
+    assert(['raw', 'simple', 'legacy'].includes(profile));
     assert(v2 || profile === 'legacy');
     respond('unrelated', { models: [{ value:'wrong' }] });
     respond(request_id, v2 ? {} : {models:[{ value:'legacy',displayName:'Legacy' }]});
@@ -316,6 +380,30 @@ lines.on('line', line => {
         let legacy = load("legacy", false).await.unwrap();
         assert_eq!(legacy["models"][0]["id"], "legacy");
         assert_eq!(legacy["models"][0]["name"], "Legacy");
+        for (profile, account) in [
+            (
+                "account",
+                json!({"email":"fixture@example.test","organization":"验收","apiKeySource":"CODEBUDDY_API_KEY","uid":123}),
+            ),
+            ("empty-account", json!({})),
+            ("account-error", Value::Null),
+        ] {
+            let result = request_with_catalog(
+                Request::CodebuddyAccountInfo {
+                    agent_command: Some(cli.to_str().unwrap().into()),
+                    agent_env: Some(HashMap::from([(
+                        "CODEBUDDY_API_KEY".into(),
+                        profile.into(),
+                    )])),
+                },
+                env!("CARGO_PKG_VERSION"),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(result, json!({"ok":true,"account":account}));
+        }
         assert!(cache.is_file());
         fs::remove_file(&cli).unwrap();
         assert_eq!(load("raw", true).await.unwrap()["models"], raw["models"]);

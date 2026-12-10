@@ -52,6 +52,11 @@ pub(crate) enum Request {
         agent_command: Option<String>,
         agent_env: Option<HashMap<String, String>>,
     },
+    #[cfg(windows)]
+    CodebuddyAccountInfo {
+        agent_command: Option<String>,
+        agent_env: Option<HashMap<String, String>>,
+    },
     SdkModels {
         sdk_backend: String,
         agent_command: Option<String>,
@@ -164,6 +169,11 @@ pub(crate) async fn request_with_catalog(
         } => codex_status::check(&env, codex_path.as_deref(), agent_env.as_ref()).await,
         Request::CodexAppServerStatus { agent_command, agent_env } => {
             codex_app_server::status(&env.with_status_homes(agent_env.as_ref()), agent_command.as_deref()).await
+        }
+        #[cfg(windows)]
+        Request::CodebuddyAccountInfo { agent_command, agent_env } => {
+            let env = env.for_catalog(agent_env.as_ref(), "codebuddy");
+            codebuddy_catalog::account_info(&env, agent_command.as_deref()).await
         }
         Request::SdkModels {
             sdk_backend,
