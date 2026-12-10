@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 assert.equal(process.platform, "win32");
 const binary = path.resolve(process.env.NETCATTY_TEST_EXECUTABLE);
 const product = process.env.NETCATTY_TEST_PRODUCT_NAME;
-assert.match(product, /^Netcatty Windows Acceptance /, "Use a Windows build with its own Tauri app identifier");
+assert.match(product, /^Netcatty Windows (?:Acceptance|Verification) [a-z0-9-]+$/i, "Use a Windows build with its own Tauri app identifier");
 const profile = await mkdtemp(path.join(tmpdir(), "netcatty-rust-deep-link-check-"));
 const directory = path.join(profile, "终端 目录");
 await mkdir(directory);

@@ -11,11 +11,14 @@ const psArg = value => "'" + value.replaceAll("'", "''") + "'";
 export async function checkScripts(evaluate, eventually, profile) {
   const call = (method, ...args) => evaluate(`window.netcatty[${encode(method)}](...${encode(args)})`);
   const id = await call("startLocalSession", { cols: 100, rows: 28 });
+  const readyMarker = "NETCATTY_SCRIPT_SHELL_READY";
   await evaluate(`(() => {
     const id = ${encode(id)};
+    window.scriptFixtureOutput = "";
     window.releaseScriptOutput = window.netcatty.onSessionData(id, data => {
       window.netcatty.ackSessionFlow(id, data.length);
       if (data.includes("\\x1b[6n")) window.netcatty.writeToSession(id, "\\x1b[1;1R");
+      window.scriptFixtureOutput = (window.scriptFixtureOutput + data).slice(-16384);
     }, { replayBacklog: true });
     return true;
   })()`);
@@ -26,6 +29,13 @@ export async function checkScripts(evaluate, eventually, profile) {
     (run) => run?.status === wanted || run?.status === "failed", `script ${runId} to reach ${wanted}`);
 
   try {
+    await call("writeToSession", id, "Write-Output ('NETCATTY_SCRIPT_' + 'SHELL_READY')\r");
+    await eventually(
+      () => evaluate(`window.scriptFixtureOutput.includes(${encode(readyMarker)})`),
+      Boolean,
+      "PowerShell startup and first command",
+      15000,
+    );
     assert.deepEqual(await call("scriptRecordingStart", id), { ok: true });
     const steps = [{ type: "send", value: "Write-Output '录制命令'" }, { type: "waitForPrompt", timeoutMs: 1200 },
       { type: "send", value: "fixture-sensitive-text", sensitive: true }];

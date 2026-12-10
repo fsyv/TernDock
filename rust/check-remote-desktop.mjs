@@ -687,7 +687,7 @@ export async function checkRdpSystemClient(view, container) {
       + " $_.CommandLine -and $_.CommandLine.IndexOf($file, [StringComparison]::OrdinalIgnoreCase) -ge 0"
       + " } | Select-Object -First 1; if (-not $process) { exit 0 };"
       + (action === "stop" ? " Stop-Process -Id $process.ProcessId -ErrorAction SilentlyContinue;" : "")
-      + (action === "inspect" ? `
+      + (action === "inspect" || action === "confirm" ? `
         Add-Type -AssemblyName UIAutomationClient
         Add-Type -AssemblyName UIAutomationTypes
         $scope = [System.Windows.Automation.TreeScope]
@@ -696,6 +696,26 @@ export async function checkRdpSystemClient(view, container) {
         $windows = $item::RootElement.FindAll($scope::Children, $matchPid)
         foreach ($window in $windows) {
           $controls = $window.FindAll($scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+          if ('${action}' -eq 'confirm') {
+            $visible=@($controls | Where-Object { -not $_.Current.IsOffscreen })
+            $warning=$visible | Where-Object { $_.Current.AutomationId -eq '13471' }
+            $destination=$visible | Where-Object { $_.Current.AutomationId -eq '16307' -and $_.Current.Name -eq '127.0.0.1' }
+            $connect=$visible | Where-Object { $_.Current.AutomationId -eq '1' -and $_.Current.ClassName -eq 'Button' } | Select-Object -First 1
+            if ($warning -and $destination -and $connect -and $window.Current.ClassName -eq '#32770') {
+              $pattern=$null
+              if ($connect.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) {
+                $pattern.Invoke()
+              } else {
+                Add-Type -Namespace Netcatty -Name RdpFixtureClick -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);'
+                $button=[IntPtr]$connect.Current.NativeWindowHandle
+                if ($button -eq [IntPtr]::Zero -or -not [Netcatty.RdpFixtureClick]::PostMessageW($button,0x00f5,[IntPtr]::Zero,[IntPtr]::Zero)) {
+                  exit 4
+                }
+              }
+              [Console]::WriteLine('FIXTURE_CONNECTED')
+              exit 0
+            }
+          }
           foreach ($control in $controls) {
             $current = $control.Current
             if ($current.AutomationId -and -not $current.IsOffscreen) {
@@ -708,6 +728,7 @@ export async function checkRdpSystemClient(view, container) {
     const result = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
       env: { ...process.env, NETCATTY_TEST_RDP_FILE: file }, timeout: 8000, windowsHide: true,
     });
+    if (action === "confirm") return result.stdout.trim() === "FIXTURE_CONNECTED";
     return action === "inspect" ? result.stdout.split(/\r?\n/) : /^\d+$/.test(result.stdout.trim());
   };
   try {
@@ -742,12 +763,20 @@ export async function checkRdpSystemClient(view, container) {
     };
     await until(() => findMstsc(), "the Windows system client with the generated file");
     await until(() => readCredential(), "the Windows domain-password session credential");
+    let nativeControls = [];
     const observed = await until(async () => {
       if (requests.length) return "connection";
-      const controls = await findMstsc("inspect");
-      return (controls.includes("VerificationCheckBox") || (controls.includes("MainInstruction")
-        && controls.includes("CommandButton_1"))) ? "Windows confirmation" : null;
-    }, "the native Windows RDP connection or confirmation dialog", 16000);
+      nativeControls = await findMstsc("inspect");
+      if (nativeControls.includes("13471") && nativeControls.includes("16307") && nativeControls.includes("1")) {
+        assert(await findMstsc("confirm"), "the fixture's loopback publisher prompt");
+        await until(() => requests.length > 0, "native RDP connected through the dedicated SSH route", 12000);
+        return "connection after confirmation";
+      }
+      return (nativeControls.includes("VerificationCheckBox") || (nativeControls.includes("MainInstruction")
+        && nativeControls.includes("CommandButton_1"))) ? "Windows confirmation" : null;
+    }, "the native Windows RDP connection or confirmation dialog", 16000).catch(error => {
+      throw new Error("The native RDP window did not connect. Controls: " + nativeControls.filter(Boolean).join(", "), { cause: error });
+    });
     if (observed === "Windows confirmation") {
       const socket = createConnection({ host: loopback, port: Number(address[2]) });
       let reply = Buffer.alloc(0);
