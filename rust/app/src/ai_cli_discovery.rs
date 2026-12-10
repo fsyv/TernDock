@@ -47,7 +47,6 @@ pub(crate) enum Request {
         sdk_backend: String,
         agent_command: Option<String>,
         agent_env: Option<HashMap<String, String>>,
-        codex_runtime: Option<String>,
         force: Option<bool>,
         cache_only: Option<bool>,
     },
@@ -147,11 +146,30 @@ pub(crate) async fn request(request: Request, version: &str) -> Result<Value, St
         Request::CodexAppServerStatus { agent_command, agent_env } => {
             codex_app_server::status(&env.with_status_homes(agent_env.as_ref()), agent_command.as_deref()).await
         }
-        Request::SdkModels { sdk_backend, agent_command, agent_env, codex_runtime, force, cache_only } => {
-            let runner = codex_runtime.as_deref();
-            if sdk_backend == "codex" && runner.is_none_or(|runner| runner != "sdk")
-                || matches!(sdk_backend.as_str(), "grok" | "agy") {
-                codex_app_server::catalog(&env, &sdk_backend, agent_command.as_deref(), agent_env.as_ref(), version, force == Some(true), cache_only == Some(true)).await
+        Request::SdkModels {
+            sdk_backend,
+            agent_command,
+            agent_env,
+            force,
+            cache_only,
+        } => {
+            let cursor_login = sdk_backend == "cursor"
+                && agent_env.as_ref().is_some_and(|env| {
+                    env.get("NETCATTY_CURSOR_AUTH_MODE")
+                        .is_some_and(|mode| mode == "cli-login")
+                });
+            // The original Codex SDK catalog is empty and uses the App Server catalog.
+            if matches!(sdk_backend.as_str(), "codex" | "grok" | "agy") || cursor_login {
+                codex_app_server::catalog(
+                    &env,
+                    &sdk_backend,
+                    agent_command.as_deref(),
+                    agent_env.as_ref(),
+                    version,
+                    force == Some(true),
+                    cache_only == Some(true),
+                )
+                .await
             } else {
                 json!({"ok":true,"currentModelId":null,"models":[]})
             }
@@ -162,17 +180,16 @@ pub(crate) async fn request(request: Request, version: &str) -> Result<Value, St
 async fn discover(env: &Environment, cursor_key_present: bool) -> Value {
     let mut seen_paths = HashSet::new();
     let candidates = AGENTS.iter().copied().filter_map(|agent| {
-        let command = if agent.command == "cursor" {
-            "cursor-agent"
+        let path = if agent.command == "cursor" {
+            codex_app_server::cursor_binary(env, None)
         } else {
-            agent.command
-        };
-        let path = env.resolve(command)?;
+            env.resolve(agent.command)
+        }?;
         seen_paths.insert(path.clone()).then_some((agent, path))
     });
     let results: Vec<_> = futures_util::future::join_all(candidates.map(|(agent, path)| async move {
         let mut detected = if agent.command == "cursor" {
-            cursor_presence(env, Some(path), cursor_key_present)
+            cursor_presence(env, Some(path), cursor_key_present).await
         } else {
             let version = probe_version(&path, env).await?;
             let auth = auth_source(agent.command, env);
@@ -200,7 +217,12 @@ async fn resolve(
         return unavailable();
     }
     if command == "cursor" {
-        return cursor_presence(env, env.resolve("cursor-agent"), cursor_key_present);
+        return cursor_presence(
+            env,
+            codex_app_server::cursor_binary(env, custom_path),
+            cursor_key_present,
+        )
+        .await;
     }
     let Some(path) = resolve_selected(env, command, custom_path) else {
         return unavailable();
@@ -224,18 +246,25 @@ fn resolve_selected(
     }
 }
 
-fn cursor_presence(env: &Environment, binary: Option<PathBuf>, has_settings_key: bool) -> Value {
+async fn cursor_presence(env: &Environment, binary: Option<PathBuf>, has_settings_key: bool) -> Value {
     let has_environment_key = env.has_value("CURSOR_API_KEY");
+    let api_key_ok = has_settings_key || has_environment_key;
+    let (cli_login_ok, email) = match binary.as_deref() {
+        Some(path) => codex_app_server::cursor_login_status(env, path).await,
+        None => (false, None),
+    };
     let auth_source = if has_settings_key {
         Some("settings")
     } else if has_environment_key {
         Some("CURSOR_API_KEY")
+    } else if cli_login_ok {
+        Some("cli-login")
     } else {
         None
     };
     json!({"path":binary,"binPath":binary,"version":binary.as_ref().map(|_| "Cursor Agent CLI"),
-        "available":false,"installed":binary.is_some(),"authenticated":auth_source.is_some(),"authSource":auth_source,
-        "cliEmail":null,"cliBinPath":binary,"cliLoginOk":false,"apiKeyOk":auth_source.is_some(),"sdkInstalled":false})
+        "available":cli_login_ok,"installed":binary.is_some(),"authenticated":auth_source.is_some(),"authSource":auth_source,
+        "cliEmail":email,"cliBinPath":binary,"cliLoginOk":cli_login_ok,"apiKeyOk":api_key_ok,"sdkInstalled":false})
 }
 
 fn auth_source(command: &str, env: &Environment) -> Option<&'static str> {
@@ -397,6 +426,70 @@ fn strip_ansi(text: &str) -> String {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn lists_cursor_login_models_and_uses_the_catalog_cache() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("Cursor Agent.cmd");
+        std::fs::write(
+            &path,
+            concat!(
+                "@echo off\r\n",
+                "if defined CURSOR_API_KEY exit /b 8\r\n",
+                "if \"%~1 %~2 %~3\"==\"status --format json\" (\r\n",
+                "  echo {\"status\":\"authenticated\",\"userInfo\":{\"email\":\"fixture@example.net\"}}\r\n",
+                "  exit /b 1\r\n",
+                ")\r\n",
+                "if not \"%~1\"==\"models\" exit /b 9\r\n",
+                "echo Available models\r\n",
+                "echo auto - Auto\r\n",
+                "echo composer-2.5 - Composer  2.5 ^(current, default^)\r\n",
+                "echo composer-2.5 - Duplicate\r\n",
+            ),
+        )
+        .unwrap();
+        let cli = HashMap::from([
+            ("NETCATTY_CURSOR_AUTH_MODE".into(), "cli-login".into()),
+            (
+                "NETCATTY_CURSOR_CLI_BIN".into(),
+                path.to_str().unwrap().into(),
+            ),
+            ("CURSOR_API_KEY".into(), "fixture-only".into()),
+        ]);
+        let models = |cache_only| Request::SdkModels {
+            sdk_backend: "cursor".into(),
+            agent_command: None,
+            agent_env: Some(cli.clone()),
+            force: None,
+            cache_only: Some(cache_only),
+        };
+        let version = env!("CARGO_PKG_VERSION");
+        let status = request(
+            Request::Resolve {
+                command: "cursor".into(),
+                custom_path: Some(path.to_str().unwrap().into()),
+                api_key_present: Some(true),
+            },
+            version,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status["cliLoginOk"], true);
+        assert_eq!(status["cliEmail"], "fixture@example.net");
+        assert_eq!(status["authSource"], "settings");
+        assert_eq!(
+            request(models(false), version).await.unwrap(),
+            json!({
+                "ok":true, "currentModelId":"composer-2.5",
+                "models":[{"id":"auto","name":"Auto"},{"id":"composer-2.5","name":"Composer 2.5"}]
+            })
+        );
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            request(models(true), version).await.unwrap()["currentModelId"],
+            "composer-2.5"
+        );
+    }
 
     #[tokio::test]
     async fn resolves_windows_shim_and_reads_codex_status_from_the_selected_home() {

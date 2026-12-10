@@ -119,6 +119,13 @@ pub(super) async fn catalog(
         .await
         .map_err(|_| "Codex App Server model catalog timed out".to_owned())
         .and_then(|result| result)
+    } else if backend == "cursor" {
+        let configured = settings
+            .and_then(|settings| settings.get("NETCATTY_CURSOR_CLI_BIN"))
+            .map(String::as_str)
+            .and_then(cursor_override)
+            .or_else(|| command.and_then(cursor_override));
+        cursor_catalog(&env, configured).await
     } else {
         acp_catalog(&env, backend, command, version).await
     };
@@ -382,6 +389,91 @@ impl Connection {
             }
         }
     }
+}
+
+fn cursor_override(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let stem = Path::new(value).file_stem()?.to_str()?;
+    (!stem.eq_ignore_ascii_case("cursor") && !value.eq_ignore_ascii_case("cursor-agent"))
+        .then_some(value)
+}
+
+pub(super) fn cursor_binary(env: &Environment, configured: Option<&str>) -> Option<PathBuf> {
+    let configured = configured.and_then(cursor_override);
+    resolve_selected(env, "cursor-agent", configured).or_else(|| {
+        if configured.is_some() {
+            return None;
+        }
+        let directory = PathBuf::from(env.get("LOCALAPPDATA")?).join("cursor-agent");
+        ["cursor-agent.exe", "cursor-agent.cmd"]
+            .map(|name| directory.join(name))
+            .into_iter()
+            .find(|path| path.is_file())
+    })
+}
+
+pub(super) async fn cursor_login_status(env: &Environment, binary: &Path) -> (bool, Option<String>) {
+    let env = env.for_catalog(None, "cursor");
+    let Ok(output) = run(binary, &["status", "--format", "json"], &env, Duration::from_secs(8)).await
+    else {
+        return (false, None);
+    };
+    let raw = output.stdout.trim_start_matches('\u{feff}').trim();
+    let parsed: Option<Value> = serde_json::from_str(raw).ok().or_else(|| {
+        let candidate = raw.get(raw.find('{')?..=raw.rfind('}')?)?;
+        serde_json::from_str(candidate).ok()
+    });
+    let Some(parsed) = parsed.filter(|value: &Value| {
+        value["isAuthenticated"] == true || value["status"] == "authenticated"
+    }) else {
+        return (false, None);
+    };
+    (true, parsed["userInfo"]["email"].as_str().map(str::to_owned))
+}
+
+async fn cursor_catalog(env: &Environment, configured: Option<&str>) -> Result<Value, String> {
+    let binary = cursor_binary(env, configured).ok_or("Cursor Agent CLI was not found")?;
+    let output = run(&binary, &["models"], env, Duration::from_secs(15)).await?;
+    if output.exit_code != Some(0) {
+        return Err("Cursor Agent CLI could not list models".into());
+    }
+    if output.stdout.len() > 1024 * 1024 {
+        return Err("Cursor Agent CLI model catalog is too large".into());
+    }
+    Ok(parse_cursor_models(&output.stdout))
+}
+
+fn parse_cursor_models(stdout: &str) -> Value {
+    static ROW: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^([a-zA-Z0-9][a-zA-Z0-9._-]*)\s+-\s+(.+)$").unwrap()
+    });
+    static CURRENT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\s*\(\s*current(?:\s*,\s*default)?\s*\)\s*").unwrap()
+    });
+    static SPACING: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\s{2,}").unwrap());
+    let mut models = Vec::new();
+    let mut seen = HashSet::new();
+    let mut current = None;
+    for line in stdout.lines() {
+        let Some(row) = ROW.captures(line.trim()) else {
+            continue;
+        };
+        let id = row.get(1).unwrap().as_str();
+        if !seen.insert(id) {
+            continue;
+        }
+        let name = row.get(2).unwrap().as_str().trim();
+        if CURRENT.is_match(name) {
+            current = Some(id);
+        }
+        let name = CURRENT.replace_all(name, " ");
+        let name = SPACING.replace_all(&name, " ");
+        let name = name.trim();
+        models.push(json!({ "id": id, "name": if name.is_empty() { id } else { name } }));
+    }
+    let current = current.or_else(|| seen.contains("auto").then_some("auto"));
+    json!({"ok":true,"currentModelId":current,"models":models})
 }
 
 async fn acp_catalog(

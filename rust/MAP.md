@@ -89,6 +89,10 @@ Windows x64 安装验收使用原版 `e9d1ac164`、Rust 宿主提交 `3c45a81fe`
 
 实际后台启动和再次普通启动恢复已观察到。系统托盘点击恢复和 Explorer 文件拖放在当前 Windows 的原生输入测试中尚未通过。多供应商 SDK、外部 MCP、插件代理执行和正式更新源仍未达到 Windows 完整交付条件。
 
+续查时 Windows Terminal Services 报告当前用户会话状态为 `WTSDisconnected`。托盘、快捷键和 Explorer 拖放测试现在先核对会话状态。两项真实鼠标操作仍需在已连接的 Windows 桌面复验。
+
+后续源码已接入 Cursor Agent CLI 本地登录检查及登录模式的模型目录，保留原版的当前模型标记和登录环境。Codex 的 SDK 选项通过 App Server 取得原版回退目录。Cursor 的 Windows 测试通过本地 CLI 夹具验证了登录、模型列表和缓存，当前源码的 55 项 Rust 单元测试通过。以上改动待纳入下一份 Windows 安装验收包。
+
 ## 验证方式
 
 主机浏览器的 `--host-browser-ssh` 测试使用独立 SSH 服务器、跳板和 HTTP 服务验证路由，关闭面板后核对 SSH 连接和临时浏览目录均已释放。Windows 测试使用单独的 Tauri 应用标识符构建程序，避免 WebView2 共享同一数据目录造成代理参数冲突。Windows 的原版端口转发界面及本地、远端和动态转发也通过回归。macOS 的 SSH 浏览使用系统 WebKit 的代理接口，当前只有 macOS 14 及以上可以启用，原生验收仍待完成。[Microsoft WebView2 数据目录与代理配置](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/webview2-idl?view=webview2-1.0.4258.31) [Apple Network 代理回退](https://developer.apple.com/documentation/network/nw_proxy_config_set_failover_allowed%28_%3A_%3A%29?language=objc)

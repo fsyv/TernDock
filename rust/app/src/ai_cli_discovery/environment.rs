@@ -78,6 +78,9 @@ impl Environment {
 
     pub fn for_catalog(&self, options: Option<&HashMap<String, String>>, backend: &str) -> Self {
         let mut child = self.with_status_homes(options);
+        if backend == "cursor" {
+            child.vars.remove(&env_key("CURSOR_API_KEY"));
+        }
         let allowed: &[&str] = match backend {
             "codex" => &["OPENAI_API_KEY", "OPENAI_BASE_URL"],
             "grok" => &["GROK_CONFIG_DIR", "XAI_API_KEY"],

@@ -285,6 +285,35 @@ async function prepareKeyFixture(directory, subject) {
 const binary = process.env.NETCATTY_TEST_EXECUTABLE
   ? path.resolve(process.env.NETCATTY_TEST_EXECUTABLE)
   : fileURLToPath(new URL("./app/target/debug/netcatty-desktop.exe", import.meta.url));
+if (["--hidden-start", "--tray-lifecycle", "--global-hotkey", "--native-file-drag"]
+  .some(flag => process.argv.includes(flag))) {
+  // These fixtures need Windows to deliver desktop pointer and keyboard events.
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    Add-Type -TypeDefinition @'
+    using System;
+    using System.Runtime.InteropServices;
+    public static class FixtureSession {
+      [DllImport("wtsapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+      private static extern bool WTSQuerySessionInformation(IntPtr server, int session, int info, out IntPtr value, out int length);
+      [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr value);
+      public static int State() {
+        IntPtr value;
+        int length;
+        int id = System.Diagnostics.Process.GetCurrentProcess().SessionId;
+        if (!WTSQuerySessionInformation(IntPtr.Zero, id, 8, out value, out length)) {
+          throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+        try { return Marshal.ReadInt32(value); } finally { WTSFreeMemory(value); }
+      }
+    }
+'@
+    [FixtureSession]::State()
+  `;
+  const { stdout } = await runFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+    Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true, timeout: 15000 });
+  assert.equal(stdout.trim(), "0", "Native input acceptance needs an active Windows desktop session (WTS state 0, disconnected is 4)");
+}
 const profile = await mkdtemp(path.join(tmpdir(), "netcatty-rust-check-"));
 const probe = createServer();
 await new Promise((resolve, reject) => {
