@@ -291,6 +291,9 @@ impl Plugins {
         if permission == "network.stream" {
             self.clear_byte_stream_grants(plugin)?;
         }
+        if permission == super::byte_streams::HOST_PERMISSION {
+            self.clear_stream_host_bindings(plugin)?;
+        }
         if permission == "ui.interact" {
             match std::fs::remove_file(self.file(plugin, "file-bindings")) {
                 Ok(()) => {},

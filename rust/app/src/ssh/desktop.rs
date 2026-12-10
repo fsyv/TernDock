@@ -195,3 +195,138 @@ pub(crate) fn cancel_prompts(window: &WebviewWindow, session_id: &str) {
     let sessions = window.state::<SshSessions>();
     sessions.cancel_host_keys(window.label(), session_id);
 }
+
+// This connection is dedicated to an approved plugin stream. No local listener
+// or terminal session is opened.
+#[cfg(windows)]
+pub(crate) struct PluginTunnel(Arc<Transport>);
+
+#[cfg(windows)]
+impl Drop for PluginTunnel {
+    fn drop(&mut self) {
+        self.0.abort.cancel();
+    }
+}
+
+#[cfg(windows)]
+pub(crate) async fn open_plugin_tunnel(
+    window: WebviewWindow,
+    mut options: SshOptions,
+    output: Channel<TerminalEvent>,
+    expected_host: &str,
+    hostname: &str,
+    port: u16,
+) -> Result<(Box<dyn Stream>, PluginTunnel), String> {
+    struct PromptGuard<'a>(&'a WebviewWindow, &'a str);
+    impl Drop for PromptGuard<'_> {
+        fn drop(&mut self) {
+            cancel_prompts(self.0, self.1);
+        }
+    }
+
+    if options.host_id.as_deref() != Some(expected_host) {
+        return Err("Reviewed server connection is unavailable".into());
+    }
+    let id = format!("plugin-stream-{}", uuid::Uuid::new_v4());
+    options.session_id.clone_from(&id);
+    options.boot_epoch = None;
+    options.agent_forwarding = Some(false);
+    options.validate()?;
+    let _prompt = PromptGuard(&window, &id);
+    let tunnel = PluginTunnel(authenticate(window.clone(), options, output, "external").await?);
+    let channel = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tunnel
+            .0
+            .connection
+            .channel_open_direct_tcpip(hostname, u32::from(port), "127.0.0.1", 0),
+    )
+    .await
+    .map_err(|_| "The selected destination did not respond")?
+    .map_err(message)?;
+    Ok((Box::new(channel.into_stream()), tunnel))
+}
+
+#[cfg(all(windows, test))]
+mod tests {
+    use super::*;
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    #[ignore = "requires the local SSH fixture from check-windows-plugin-host-stream.mjs"]
+    fn approved_plugin_tunnel_forwards_bytes_without_starting_a_session() {
+        let fixture_path = std::env::var_os("NETCATTY_TEST_PLUGIN_TUNNEL").unwrap();
+        let fixture: Value = serde_json::from_slice(&std::fs::read(fixture_path).unwrap()).unwrap();
+        let target_port = u16::try_from(fixture["targetPort"].as_u64().unwrap()).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let profile = workspace.path().join("webview");
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        let lock = crate::app_lock::AppLock::load(workspace.path().join("app-lock.json")).unwrap();
+        let app = tauri::Builder::default()
+            .any_thread()
+            .manage(SshSessions::default())
+            .manage(lock)
+            .setup(move |app| {
+                let window = WebviewWindowBuilder::new(
+                    app,
+                    "ssh-test",
+                    WebviewUrl::External("about:blank".parse()?),
+                )
+                .visible(false)
+                .data_directory(profile)
+                .build()?;
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let run = async {
+                        let options: SshOptions =
+                            serde_json::from_value(fixture["options"].clone()).map_err(message)?;
+                        let output = Channel::new(|_| Ok(()));
+                        if open_plugin_tunnel(
+                            window.clone(),
+                            options,
+                            output.clone(),
+                            "another-host",
+                            "127.0.0.1",
+                            target_port,
+                        )
+                        .await
+                        .is_ok()
+                        {
+                            return Err("Mismatched saved host was accepted".into());
+                        }
+                        let options: SshOptions =
+                            serde_json::from_value(fixture["options"].clone()).map_err(message)?;
+                        let (mut stream, _tunnel) = open_plugin_tunnel(
+                            window,
+                            options,
+                            output,
+                            "fixture-host",
+                            "127.0.0.1",
+                            target_port,
+                        )
+                        .await?;
+                        let payload = [0, 255, 13, 10, 128, 42, 200];
+                        stream.write_all(&payload).await.map_err(message)?;
+                        stream.flush().await.map_err(message)?;
+                        let mut received = [0; 7];
+                        stream.read_exact(&mut received).await.map_err(message)?;
+                        if received != payload {
+                            return Err("SSH stream did not preserve bytes".into());
+                        }
+                        Ok::<_, String>(())
+                    };
+                    let result = tokio::time::timeout(std::time::Duration::from_secs(18), run)
+                        .await
+                        .unwrap_or_else(|_| Err("SSH stream fixture timed out".into()));
+                    let _ = result_tx.send(result);
+                    handle.exit(0);
+                });
+                Ok(())
+            })
+            .build(tauri::generate_context!())
+            .unwrap();
+        app.run_return(|_, _| {});
+        result_rx.try_recv().unwrap().unwrap();
+    }
+}

@@ -5,13 +5,16 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow};
-use tokio::sync::mpsc;
+use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow, ipc::Channel};
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use super::{InstalledPlugin, Plugins, array, field, permissions::declarations};
 use crate::app_lock::AppLock;
-use crate::terminal::flow::{self, OutputFlow};
+use crate::terminal::{
+    TerminalEvent,
+    flow::{self, OutputFlow},
+};
 
 const EVENT: &str = "netcatty:plugins:host-interaction";
 const DURATION: Duration = Duration::from_secs(60);
@@ -33,9 +36,21 @@ struct Pending {
     id: Uuid,
     token: Option<Uuid>,
     plugin: String,
-    reply: mpsc::Sender<Value>,
+    reply: mpsc::Sender<Response>,
     terminal: bool,
     committing: bool,
+    host_stream: bool,
+}
+
+enum Response {
+    Action(Value),
+    Stream(Box<HostStreamCommit>),
+}
+
+pub(super) struct HostStreamCommit {
+    pub(super) options: crate::ssh::SshOptions,
+    pub(super) output: Channel<TerminalEvent>,
+    pub(super) completed: oneshot::Sender<()>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -181,6 +196,37 @@ impl Interactions {
     }
 
     pub(super) fn respond(&self, response: &Value) -> Result<Value, String> {
+        self.respond_with(response, None)
+    }
+
+    pub(super) async fn commit_stream(
+        &self,
+        response: &Value,
+        options: crate::ssh::SshOptions,
+        output: Channel<TerminalEvent>,
+    ) -> Result<Value, String> {
+        let (completed, completion) = oneshot::channel();
+        let result = self.respond_with(
+            response,
+            Some(HostStreamCommit {
+                options,
+                output,
+                completed,
+            }),
+        )?;
+        if result == true {
+            completion
+                .await
+                .map_err(|_| "Reviewed host connection could not be opened")?;
+        }
+        Ok(result)
+    }
+
+    fn respond_with(
+        &self,
+        response: &Value,
+        prepared: Option<HostStreamCommit>,
+    ) -> Result<Value, String> {
         contract()?
             .response
             .validate(response)
@@ -205,10 +251,19 @@ impl Interactions {
         else {
             return Ok(json!(false));
         };
-        if active.reply.try_send(response.clone()).is_err() {
+        let commit_stream =
+            active.host_stream && active.committing && response["action"] == "commit";
+        if commit_stream != prepared.is_some() {
             return Ok(json!(false));
         }
-        if active.committing && response["action"] == "commit" {
+        let reply = match prepared {
+            Some(prepared) => Response::Stream(Box::new(prepared)),
+            None => Response::Action(response.clone()),
+        };
+        if active.reply.try_send(reply).is_err() {
+            return Ok(json!(false));
+        }
+        if !active.host_stream && active.committing && response["action"] == "commit" {
             let completion = Uuid::new_v4();
             active.token = Some(completion);
             active.committing = false;
@@ -217,6 +272,96 @@ impl Interactions {
             active.token = None;
             Ok(json!(true))
         }
+    }
+
+    fn begin(
+        &self,
+        window: &WebviewWindow,
+        plugin: &str,
+        terminal: bool,
+        host_stream: bool,
+    ) -> Result<(RequestGuard<'_>, mpsc::Receiver<Response>), String> {
+        let id = Uuid::new_v4();
+        let (reply, responses) = mpsc::channel(2);
+        let mut state = self.0.lock().unwrap();
+        if !state.ready || state.active.is_some() {
+            return Err("Host interaction limit reached or the window is unavailable".into());
+        }
+        let now = Instant::now();
+        let rate = state.rates.entry(plugin.into()).or_insert((now, 0));
+        if now.duration_since(rate.0) >= DURATION {
+            *rate = (now, 0);
+        }
+        if rate.1 >= 60 {
+            return Err("Host interaction limit reached".into());
+        }
+        rate.1 += 1;
+        state.active = Some(Pending {
+            id,
+            plugin: plugin.into(),
+            token: None,
+            reply,
+            terminal,
+            committing: false,
+            host_stream,
+        });
+        Ok((
+            RequestGuard {
+                interactions: self,
+                window: window.clone(),
+                id,
+            },
+            responses,
+        ))
+    }
+
+    pub(super) async fn review_host_stream(
+        &self,
+        window: &WebviewWindow,
+        plugin: &InstalledPlugin,
+        mut event: Value,
+        active: impl Fn() -> Result<(), String>,
+    ) -> Result<Option<ReviewedHostStream<'_>>, String> {
+        active()?;
+        let (guard, mut responses) = self.begin(window, &plugin.id, false, true)?;
+        event["requestId"] = json!(guard.id);
+        event["pluginId"] = json!(plugin.id);
+        event["pluginVersion"] = json!(plugin.active_version);
+        event["expiresAt"] =
+            json!(chrono::Utc::now().timestamp_millis() + DURATION.as_millis() as i64);
+        let mut remember = false;
+        let review = async {
+            if event["phase"] != "commit" {
+                self.present(window, guard.id, event.clone())?;
+                let response = receive_action(&mut responses).await?;
+                active()?;
+                match response["action"].as_str() {
+                    Some("cancel") => return Ok(None),
+                    Some("submit") => remember = response["remember"] == true,
+                    _ => return Err("Host stream review did not authorize the connection".into()),
+                }
+            }
+            event["phase"] = json!("commit");
+            self.present(window, guard.id, event)?;
+            let response = responses
+                .recv()
+                .await
+                .ok_or("Host stream review was revoked")?;
+            active()?;
+            match response {
+                Response::Stream(commit) => Ok::<_, String>(Some(commit)),
+                Response::Action(action) if action["action"] == "cancel" => Ok(None),
+                _ => Err("Host stream review did not commit".into()),
+            }
+        };
+        let approved = tokio::time::timeout(DURATION, review)
+            .await
+            .map_err(|_| "Host stream review expired")??;
+        Ok(approved.map(|commit| ReviewedHostStream {
+            commit: *commit,
+            remember,
+            _guard: guard,
+        }))
     }
 
     fn present(&self, window: &WebviewWindow, id: Uuid, mut event: Value) -> Result<(), String> {
@@ -235,6 +380,59 @@ impl Interactions {
         window
             .emit_to(EventTarget::webview(window.label()), EVENT, event)
             .map_err(|error| error.to_string())
+    }
+}
+
+pub(super) struct ReviewedHostStream<'a> {
+    pub(super) commit: HostStreamCommit,
+    pub(super) remember: bool,
+    _guard: RequestGuard<'a>,
+}
+
+async fn receive_action(responses: &mut mpsc::Receiver<Response>) -> Result<Value, String> {
+    match responses.recv().await {
+        Some(Response::Action(action)) => Ok(action),
+        _ => Err("Host interaction was revoked".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn host_stream_commit_requires_native_options_and_consumes_its_token() {
+        let interactions = Interactions::default();
+        let id = Uuid::new_v4();
+        let token = Uuid::new_v4();
+        let (reply, mut received) = mpsc::channel(2);
+        interactions.0.lock().unwrap().active = Some(Pending {
+            id,
+            token: Some(token),
+            plugin: "test".into(),
+            reply,
+            terminal: false,
+            committing: true,
+            host_stream: true,
+        });
+        let response = json!({"requestId":id,"actionToken":token,"action":"commit"});
+        assert_eq!(interactions.respond(&response).unwrap(), false);
+        assert!(received.try_recv().is_err());
+
+        let native_commit = interactions.commit_stream(
+            &response,
+            serde_json::from_value(json!({"hostname":"localhost","hostId":"test-server"})).unwrap(),
+            Channel::new(|_| Ok(())),
+        );
+        let (native_commit, _) = tokio::join!(native_commit, async {
+            let Some(Response::Stream(commit)) = received.recv().await else {
+                panic!("Expected the native stream options");
+            };
+            assert_eq!(interactions.respond(&response).unwrap(), false);
+            commit.completed.send(()).unwrap();
+        });
+        assert_eq!(native_commit.unwrap(), true);
+        assert!(received.try_recv().is_err());
     }
 }
 
@@ -313,6 +511,18 @@ impl Plugins {
         runtime: &str,
         params: &Value,
     ) -> Result<Value, String> {
+        self.interact_with_stream_permission(app, plugin, runtime, params, "network.stream")
+            .await
+    }
+
+    pub(super) async fn interact_with_stream_permission(
+        &self,
+        app: &AppHandle,
+        plugin: &InstalledPlugin,
+        runtime: &str,
+        params: &Value,
+        stream_permission: &str,
+    ) -> Result<Value, String> {
         let kind = field(params, "kind")?;
         let vault = matches!(
             kind,
@@ -320,8 +530,14 @@ impl Plugins {
         );
         let stream_review = matches!(kind, "network.stream.confirm" | "network.stream.tlsConfirm");
         let schema = contract()?;
-        let request = if vault || stream_review { &schema.vault_request } else { &schema.request };
-        request.validate(params).map_err(|_| "Host interaction request is invalid")?;
+        let request = if vault || stream_review {
+            &schema.vault_request
+        } else {
+            &schema.request
+        };
+        request
+            .validate(params)
+            .map_err(|_| "Host interaction request is invalid")?;
         if vault
             && !["required", "optional"].iter().any(|key| {
                 array(&plugin.manifest["features"][*key])
@@ -376,12 +592,15 @@ impl Plugins {
             "vault.selectHosts" => ("vault.metadata", "*"),
             "vault.requestHostDraft" => ("vault.write", "*"),
             "vault.requestConnect" => ("ui.interact", "*"),
-            "network.stream.confirm" | "network.stream.tlsConfirm" => ("network.stream", field(params, "endpoint")?),
+            "network.stream.confirm" | "network.stream.tlsConfirm" => {
+                (stream_permission, field(params, "endpoint")?)
+            }
             _ => return Err("Host interaction operation is unavailable".into()),
         };
         if !declarations(plugin).any(|(name, resources)| {
             name == permission
-                && (stream_review || resources.is_empty()
+                && (stream_review
+                    || resources.is_empty()
                     || resources.iter().any(|item| item == resource || item == "*"))
         }) {
             return Err(format!("Plugin permission is undeclared: {permission}"));
@@ -465,36 +684,10 @@ impl Plugins {
             }
         }
         active()?;
-        let id = Uuid::new_v4();
-        let (reply, mut responses) = mpsc::channel(2);
-        {
-            let mut state = self.interactions.0.lock().unwrap();
-            if !state.ready || state.active.is_some() {
-                return Err("Host interaction limit reached or the window is unavailable".into());
-            }
-            let now = Instant::now();
-            let rate = state.rates.entry(plugin.id.clone()).or_insert((now, 0));
-            if now.duration_since(rate.0) >= DURATION {
-                *rate = (now, 0);
-            }
-            if rate.1 >= 60 {
-                return Err("Host interaction limit reached".into());
-            }
-            rate.1 += 1;
-            state.active = Some(Pending {
-                id,
-                plugin: plugin.id.clone(),
-                token: None,
-                reply,
-                terminal: selection.is_some(),
-                committing: false,
-            });
-        }
-        let _guard = RequestGuard {
-            interactions: &self.interactions,
-            window: window.clone(),
-            id,
-        };
+        let (_guard, mut responses) =
+            self.interactions
+                .begin(&window, &plugin.id, selection.is_some(), false)?;
+        let id = _guard.id;
         if mode == "allow" && kind.starts_with("clipboard.") {
             let value = self
                 .clipboard_interaction(kind, &normalized, &active)
@@ -520,10 +713,7 @@ impl Plugins {
         }
         let flow = async {
             self.interactions.present(&window, id, event.clone())?;
-            let response = responses
-                .recv()
-                .await
-                .ok_or("Host interaction was revoked")?;
+            let response = receive_action(&mut responses).await?;
             active()?;
             if response["action"] == "cancel" {
                 return Ok(json!({"cancelled": true}));
@@ -532,7 +722,9 @@ impl Plugins {
                 if response["action"] != "submit" {
                     return Err("Network stream review action is invalid".into());
                 }
-                return Ok(json!({"cancelled":false, "approved":true, "remember":response["remember"] == true}));
+                return Ok(
+                    json!({"cancelled":false, "approved":true, "remember":response["remember"] == true}),
+                );
             }
             if vault {
                 if response["action"] != "submit" {
@@ -559,20 +751,14 @@ impl Plugins {
                 }
                 event["phase"] = json!("commit");
                 self.interactions.present(&window, id, event)?;
-                let commit = responses
-                    .recv()
-                    .await
-                    .ok_or("Host interaction was revoked")?;
+                let commit = receive_action(&mut responses).await?;
                 if commit["action"] == "cancel" {
                     return Ok(json!({"cancelled":true}));
                 }
                 if commit["action"] != "commit" {
                     return Err("Host action did not commit".into());
                 }
-                let complete = responses
-                    .recv()
-                    .await
-                    .ok_or("Host interaction was revoked")?;
+                let complete = receive_action(&mut responses).await?;
                 active()?;
                 if complete["action"] != "complete" {
                     return Err("Host action did not complete".into());
@@ -608,10 +794,7 @@ impl Plugins {
                 event["phase"] = json!("preview");
                 event["previewText"] = preview.clone();
                 self.interactions.present(&window, id, event)?;
-                let response = responses
-                    .recv()
-                    .await
-                    .ok_or("Host interaction was revoked")?;
+                let response = receive_action(&mut responses).await?;
                 active()?;
                 match response["action"].as_str() {
                     Some("cancel") => return Ok(json!({"cancelled": true})),

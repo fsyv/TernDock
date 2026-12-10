@@ -16,7 +16,7 @@ async function sshForwardFixture(t, { destinationPort, rejectForward = false, st
     client.on("authentication", (ctx) => {
       if (stallAuth) return;
       if (ctx.method === "password" && ctx.username === "fixture" && ctx.password === password) ctx.accept();
-      else ctx.reject();
+      else ctx.reject(["password"]);
     });
     client.on("ready", () => {
       client.on("session", (_accept, reject) => { sessions++; reject(); });

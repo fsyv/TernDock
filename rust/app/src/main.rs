@@ -519,6 +519,8 @@ fn main() {
                 #[cfg(windows)]
                 plugin_guest::plugins_request,
                 #[cfg(windows)]
+                plugin_guest::commit_plugin_host_stream,
+                #[cfg(windows)]
                 plugin_guest::plugin_catalog_request,
                 #[cfg(windows)]
                 plugin_guest::connections::start_plugin_connection,

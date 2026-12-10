@@ -1,6 +1,7 @@
 mod endpoint;
 mod relay;
 mod tls;
+mod via_host;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -26,8 +27,12 @@ use super::{
     runtime::Peer,
     streams::{Reader, Streams, Writer},
 };
+use crate::ssh::desktop::{PluginTunnel, Stream};
 
 const FEATURE: &str = "network.byte-streams";
+const HOST_FEATURE: &str = "network.host-byte-streams";
+const DIRECT_PERMISSION: &str = "network.stream";
+pub(super) const HOST_PERMISSION: &str = "network.hostStream";
 const WINDOW: usize = 65_536;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -40,9 +45,16 @@ enum Command {
     Upgrade(Value, Reply),
 }
 
+type Transport = Box<dyn Stream>;
+
 enum Socket {
-    Plain(TcpStream),
-    Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
+    Plain(Transport),
+    Tls(Box<tokio_rustls::client::TlsStream<Transport>>),
+}
+
+struct ReadyStream {
+    socket: Socket,
+    hosted: Option<via_host::ReadyHost>,
 }
 
 #[derive(Clone)]
@@ -61,6 +73,7 @@ struct Record {
     owner: Owner,
     stop: CancellationToken,
     commands: mpsc::Sender<Command>,
+    binding: Option<String>,
 }
 
 #[derive(Default)]
@@ -88,6 +101,19 @@ impl Drop for Reservation {
                 records.closed.pop_front();
             }
         }
+    }
+}
+
+impl Reservation {
+    fn bind(&self, token: &str) -> Result<(), GuestError> {
+        let mut records = self.records.lock().unwrap();
+        let record = records
+            .open
+            .get_mut(&self.id)
+            .filter(|entry| !entry.stop.is_cancelled())
+            .ok_or_else(denied)?;
+        record.binding = Some(token.into());
+        Ok(())
     }
 }
 
@@ -120,6 +146,7 @@ impl ByteStreams {
                 },
                 stop: stop.clone(),
                 commands,
+                binding: None,
             },
         );
         Ok((
@@ -144,6 +171,17 @@ impl ByteStreams {
         records
             .closed
             .retain(|(_, owner)| !owner.matches(plugin, runtime));
+    }
+
+    pub(super) fn release_binding(&self, plugin: &str, token: &str) {
+        let records = self.0.lock().unwrap();
+        for entry in records
+            .open
+            .values()
+            .filter(|entry| entry.owner.plugin == plugin && entry.binding.as_deref() == Some(token))
+        {
+            entry.stop.cancel();
+        }
     }
 
     fn request(
@@ -215,6 +253,21 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn revoking_a_saved_tunnel_only_releases_connections_for_that_binding() {
+        let streams = ByteStreams::default();
+        let (first, _) = streams.reserve("plugin", "runtime").ok().unwrap();
+        let (other_binding, _) = streams.reserve("plugin", "runtime").ok().unwrap();
+        let (other_plugin, _) = streams.reserve("another", "another").ok().unwrap();
+        assert!(first.bind("first").is_ok());
+        assert!(other_binding.bind("second").is_ok());
+        assert!(other_plugin.bind("first").is_ok());
+        streams.release_binding("plugin", "first");
+        assert!(first.stop.is_cancelled());
+        assert!(!other_binding.stop.is_cancelled());
+        assert!(!other_plugin.stop.is_cancelled());
+    }
 }
 
 impl Plugins {
@@ -235,6 +288,18 @@ impl Plugins {
         let schema = contract()?;
         let validator = match method {
             "network.stream.connect" => &schema.connect,
+            "network.stream.connectViaHost" => {
+                if !array(&plugin.manifest["features"]["required"])
+                    .iter()
+                    .any(|feature| feature == HOST_FEATURE)
+                {
+                    return Err(failure(
+                        -32012,
+                        "Host byte stream feature was not negotiated",
+                    ));
+                }
+                &schema.host_connect
+            }
             "network.stream.upgradeTls" => &schema.upgrade,
             _ => &schema.handle,
         };
@@ -242,7 +307,14 @@ impl Plugins {
             .validate(params)
             .map_err(|_| failure(-32003, "Byte stream parameters violate the contract"))?;
         if method == "network.stream.connect" {
-            return self.connect_byte_stream(app, plugin, peer, params).await;
+            return self
+                .connect_byte_stream(app, plugin, peer, params, false)
+                .await;
+        }
+        if method == "network.stream.connectViaHost" {
+            return self
+                .connect_byte_stream(app, plugin, peer, params, true)
+                .await;
         }
         let id = Uuid::parse_str(field(params, "handleId")?)
             .map_err(|_| failure(-32003, "Byte stream handle is invalid"))?;
@@ -275,12 +347,22 @@ impl Plugins {
         plugin: &InstalledPlugin,
         peer: &Arc<Peer>,
         params: &Value,
+        hosted: bool,
     ) -> Result<Value, GuestError> {
         let endpoint = Endpoint::parse(field(params, "endpoint")?)
             .map_err(|message| failure(-32003, message))?;
         let revision = self.permissions.revision(plugin);
         let (reservation, commands) = self.byte_streams.reserve(&plugin.id, peer.label())?;
         let setup = async {
+            if hosted {
+                let request = via_host::Request {
+                    app,
+                    plugin,
+                    runtime: peer.label(),
+                    revision: &revision,
+                };
+                return via_host::connect(self, request, params, &endpoint, &reservation).await;
+            }
             let local = self
                 .authorize_byte_endpoint(
                     app,
@@ -292,18 +374,20 @@ impl Plugins {
                 )
                 .await?;
             self.assert_extension(app, plugin, &revision)?;
-            let socket = timeout(CONNECT_TIMEOUT, async {
-                let addr = endpoint
-                    .resolve(local)
-                    .await
-                    .map_err(|message| failure(-32007, message))?;
-                TcpStream::connect(addr)
-                    .await
-                    .map_err(|_| failure(-32014, "Byte stream transport connection failed"))
-            })
-            .await
-            .map_err(|_| failure(-32004, "Byte stream connection timed out"))??;
-            if endpoint.tls {
+            let socket: Transport = Box::new(
+                timeout(CONNECT_TIMEOUT, async {
+                    let addr = endpoint
+                        .resolve(local)
+                        .await
+                        .map_err(|message| failure(-32007, message))?;
+                    TcpStream::connect(addr)
+                        .await
+                        .map_err(|_| failure(-32014, "Byte stream transport connection failed"))
+                })
+                .await
+                .map_err(|_| failure(-32004, "Byte stream connection timed out"))??,
+            );
+            let socket = if endpoint.tls {
                 let tls = tls::connect(socket, &endpoint, params)
                     .await
                     .map_err(|message| failure(-32007, message))?;
@@ -313,24 +397,48 @@ impl Plugins {
                     peer.label(),
                     tls.review.as_ref(),
                     &revision,
+                    DIRECT_PERMISSION,
                 )
                 .await?;
-                Ok::<_, GuestError>(Socket::Tls(Box::new(tls.socket)))
+                Socket::Tls(Box::new(tls.socket))
             } else {
-                Ok(Socket::Plain(socket))
-            }
+                Socket::Plain(socket)
+            };
+            Ok(Some(ReadyStream {
+                socket,
+                hosted: None,
+            }))
         };
-        let socket = tokio::select! {
+        let ready = tokio::select! {
             biased;
             _ = reservation.stop.cancelled() => return Err(failure(-32001, "Byte stream connection cancelled")),
             result = setup => result?,
         };
+        let Some(ReadyStream { socket, hosted }) = ready else {
+            return Ok(json!({"cancelled":true}));
+        };
         self.assert_extension(app, plugin, &revision)?;
+        if reservation.stop.is_cancelled() {
+            return Err(failure(-32001, "Byte stream connection cancelled"));
+        }
         let input_id = format!("byte-in-{}", Uuid::new_v4());
         let output_id = format!("byte-out-{}", Uuid::new_v4());
         let input = Streams::expect_window(peer, input_id.clone(), Some(WINDOW))?;
-        let descriptor = json!({"handleId":reservation.id,"endpoint":endpoint.name,
+        let mut descriptor = json!({"handleId":reservation.id,"endpoint":endpoint.name,
             "inputStreamId":input_id,"outputStreamId":output_id,"windowBytes":WINDOW});
+        let permission = if hosted.is_some() {
+            HOST_PERMISSION
+        } else {
+            DIRECT_PERMISSION
+        };
+        let (tunnel, completed) = if let Some(hosted) = hosted {
+            if let Some(token) = hosted.binding {
+                descriptor["hostBindingToken"] = json!(token);
+            }
+            (Some(hosted.tunnel), Some(hosted.completed))
+        } else {
+            (None, None)
+        };
         let connection = Connection {
             app: app.clone(),
             plugin: plugin.clone(),
@@ -341,10 +449,15 @@ impl Plugins {
             commands,
             input,
             output_id,
+            permission,
+            _tunnel: tunnel,
         };
         self.permissions
-            .audit(&plugin.id, "network.stream.open", "network.stream", "allow");
+            .audit(&plugin.id, "network.stream.open", permission, "allow");
         tauri::async_runtime::spawn(connection.run(socket));
+        if let Some(completed) = completed {
+            let _ = completed.send(());
+        }
         Ok(descriptor)
     }
 
@@ -401,6 +514,7 @@ impl Plugins {
         runtime: &str,
         review: Option<&Value>,
         revision: &str,
+        permission: &str,
     ) -> Result<(), GuestError> {
         let Some(request) = review else {
             return Ok(());
@@ -411,7 +525,9 @@ impl Plugins {
             field(request, "fingerprint256")?
         );
         if !self.has_byte_stream_grant(plugin, &grant)? {
-            let result = self.interact(app, plugin, runtime, request).await?;
+            let result = self
+                .interact_with_stream_permission(app, plugin, runtime, request, permission)
+                .await?;
             if result["approved"] != true {
                 return Err(failure(-32007, "TLS certificate was rejected by user"));
             }
@@ -485,6 +601,8 @@ struct Connection {
     commands: mpsc::Receiver<Command>,
     input: Reader,
     output_id: String,
+    permission: &'static str,
+    _tunnel: Option<PluginTunnel>,
 }
 
 impl Connection {
@@ -498,7 +616,7 @@ impl Connection {
         self.app.state::<Plugins>().permissions.audit(
             &self.plugin.id,
             "network.stream.close",
-            "network.stream",
+            self.permission,
             "allow",
         );
     }
@@ -584,6 +702,7 @@ impl Connection {
                 self.peer.label(),
                 tls.review.as_ref(),
                 &self.revision,
+                self.permission,
             )
             .await?;
             host.assert_extension(&self.app, &self.plugin, &self.revision)?;
@@ -644,6 +763,7 @@ fn denied() -> GuestError {
 
 struct Contract {
     connect: jsonschema::Validator,
+    host_connect: jsonschema::Validator,
     handle: jsonschema::Validator,
     upgrade: jsonschema::Validator,
 }
@@ -664,6 +784,7 @@ fn contract() -> Result<&'static Contract, String> {
             };
             Ok(Contract {
                 connect: build("ByteStreamConnectRequest")?,
+                host_connect: build("HostByteStreamConnectRequest")?,
                 handle: build("ByteStreamHandleRequest")?,
                 upgrade: build("ByteStreamUpgradeTlsRequest")?,
             })

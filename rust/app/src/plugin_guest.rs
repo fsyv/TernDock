@@ -123,6 +123,7 @@ impl Plugins {
                     "vault.host-actions".into(),
                     "workspace.tabs".into(),
                     "network.byte-streams".into(),
+                    "network.host-byte-streams".into(),
                 ],
             )?,
             data: directory.join("guest-data"),
@@ -366,7 +367,7 @@ impl Plugins {
             }
             "credentials.createLease" => self.create_lease(app, &current, runtime, params).await.map_err(Into::into),
             "network.request" => self.network_request(app, &current, runtime, params).await.map_err(Into::into),
-            "network.stream.connect" | "network.stream.attach" | "network.stream.close" | "network.stream.upgradeTls" => {
+            "network.stream.connect" | "network.stream.connectViaHost" | "network.stream.attach" | "network.stream.close" | "network.stream.upgradeTls" => {
                 self.byte_stream_request(app, &current, peer, method, params).await
             }
             "secrets.get" | "secrets.getPlaintext" | "secrets.set" | "secrets.delete" => {
@@ -728,6 +729,21 @@ impl Plugins {
             self.badges.list(locked),
         );
     }
+}
+
+#[tauri::command]
+pub(crate) async fn commit_plugin_host_stream(
+    window: WebviewWindow,
+    response: Value,
+    connection_options: crate::ssh::SshOptions,
+    output: tauri::ipc::Channel<crate::terminal::TerminalEvent>,
+) -> Result<Value, String> {
+    if window.label() != "main" || response["action"] != "commit" {
+        return Err("Reviewed host connection is unavailable".into());
+    }
+    window.state::<AppLock>().require_unlocked()?;
+    window.state::<Plugins>().interactions
+        .commit_stream(&response, connection_options, output).await
 }
 
 #[tauri::command]

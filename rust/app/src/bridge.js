@@ -1790,6 +1790,9 @@
       onPluginVaultDataRequest: (callback) => subscribe("netcatty:plugins:vault-data-request", callback, undefined, ownWindowEvent()),
       setPluginTerminalTarget: (target) => plugins("terminalTarget", target),
       respondPluginInteraction: (payload) => plugins("interactionResponse", payload),
+      openPluginHostStream: ({ response, connectionOptions }) => invoke("commit_plugin_host_stream", {
+        response, connectionOptions, output: new window.__TAURI__.core.Channel(authenticationEvent),
+      }),
       onPluginInteraction: (callback) => subscribe("netcatty:plugins:host-interaction", callback, undefined, ownWindowEvent()),
       resetPluginSource: (pluginId, expectedSourceId) => plugins("resetSource", { pluginId, expectedSourceId }),
       listPluginSources: () => pluginMarket("sources"),

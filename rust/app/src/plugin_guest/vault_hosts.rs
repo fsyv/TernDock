@@ -111,7 +111,9 @@ impl Plugins {
             let mut host = json!({"target":target,"metadata":metadata});
             if durable {
                 let token = random_token("hb_")?;
-                bindings.retain(|_, binding| binding["hostId"] != host_id);
+                bindings.retain(|_, binding| {
+                    binding["hostId"] != host_id || !binding["endpoint"].is_null()
+                });
                 bindings.insert(
                     hash(&token),
                     json!({"hostId":host_id,"createdAt":chrono::Utc::now().timestamp_micros()}),
@@ -121,16 +123,7 @@ impl Plugins {
             hosts.push(host);
         }
         if durable {
-            if bindings.len() > 128 {
-                let mut order: Vec<_> = bindings
-                    .iter()
-                    .map(|(key, binding)| (binding["createdAt"].as_i64().unwrap_or(0), key.clone()))
-                    .collect();
-                order.sort();
-                for (_, key) in order.iter().take(order.len() - 128) {
-                    bindings.remove(key);
-                }
-            }
+            trim_bindings(&mut bindings);
             self.write_values(&path, &bindings)?;
         }
         targets.extend(pending);
@@ -165,14 +158,67 @@ impl Plugins {
         plugin: &InstalledPlugin,
         token: &str,
     ) -> Result<String, String> {
+        self.bound_host_id(plugin, token, None)
+    }
+
+    pub(super) fn bound_stream_host(
+        &self,
+        plugin: &InstalledPlugin,
+        token: &str,
+        endpoint: &str,
+    ) -> Result<String, String> {
+        self.bound_host_id(plugin, token, Some(endpoint))
+    }
+
+    fn bound_host_id(
+        &self,
+        plugin: &InstalledPlugin,
+        token: &str,
+        endpoint: Option<&str>,
+    ) -> Result<String, String> {
         let path = self.vault_binding_path(plugin)?;
         let _io = self.io.lock().unwrap();
         let bindings = self.read_values(&path)?;
         bindings
             .get(&hash(token))
+            .filter(|row| endpoint.is_none_or(|name| row["endpoint"] == name))
             .and_then(|row| row["hostId"].as_str())
             .map(str::to_owned)
             .ok_or("Host binding is invalid, expired, or was revoked".into())
+    }
+
+    pub(super) fn bind_stream_host(
+        &self,
+        plugin: &InstalledPlugin,
+        host_id: &str,
+        endpoint: &str,
+        revision: &str,
+    ) -> Result<String, String> {
+        let path = self.vault_binding_path(plugin)?;
+        let _io = self.io.lock().unwrap();
+        if self.permissions.revision(plugin) != revision {
+            return Err("Plugin authorization changed during the request".into());
+        }
+        let mut bindings = self.read_values(&path)?;
+        let token = random_token("hb_")?;
+        bindings.retain(|_, row| row["hostId"] != host_id || row["endpoint"] != endpoint);
+        bindings.insert(hash(&token), json!({
+            "hostId":host_id, "endpoint":endpoint, "createdAt":chrono::Utc::now().timestamp_micros()
+        }));
+        trim_bindings(&mut bindings);
+        self.write_values(&path, &bindings)?;
+        Ok(token)
+    }
+
+    pub(super) fn clear_stream_host_bindings(
+        &self,
+        plugin: &InstalledPlugin,
+    ) -> Result<(), String> {
+        let path = self.vault_binding_path(plugin)?;
+        let _io = self.io.lock().unwrap();
+        let mut bindings = self.read_values(&path)?;
+        bindings.retain(|_, row| row["endpoint"].is_null());
+        self.write_values(&path, &bindings)
     }
 
     pub(super) fn clear_vault_bindings(&self, plugin: &InstalledPlugin) -> Result<(), String> {
@@ -193,12 +239,22 @@ impl Plugins {
             "vault.revokeHostBinding" => {
                 validate("VaultHostBindingRevokeParams", params)?;
                 let token = field(params, "hostBindingToken")?;
+                let permissions = super::permissions::declarations(plugin);
+                if !permissions.into_iter().any(|(name, resources)| {
+                    matches!(
+                        name,
+                        "vault.hostExec" | "network.hostStream" | "vault.metadata"
+                    ) && (resources.is_empty() || resources.iter().any(|item| item == "*"))
+                }) {
+                    return Err("Plugin permission to revoke a host binding is undeclared".into());
+                }
                 let path = self.vault_binding_path(plugin)?;
                 let _io = self.io.lock().unwrap();
                 let mut bindings = self.read_values(&path)?;
                 let revoked = bindings.remove(&hash(token)).is_some();
                 if revoked {
                     self.write_values(&path, &bindings)?;
+                    self.byte_streams.release_binding(&plugin.id, token);
                 }
                 Ok(json!({"revoked":revoked}))
             }
@@ -249,6 +305,19 @@ impl Plugins {
                 Ok(json!({"hosts":items}))
             }
             _ => Err("Unknown Vault host binding operation".into()),
+        }
+    }
+}
+
+fn trim_bindings(bindings: &mut BTreeMap<String, Value>) {
+    if bindings.len() > 128 {
+        let mut order: Vec<_> = bindings
+            .iter()
+            .map(|(key, binding)| (binding["createdAt"].as_i64().unwrap_or(0), key.clone()))
+            .collect();
+        order.sort();
+        for (_, key) in order.iter().take(order.len() - 128) {
+            bindings.remove(key);
         }
     }
 }

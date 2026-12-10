@@ -97,7 +97,9 @@ Cursor 的 Windows 安装脚本和版本目录已接入原版的启动解析，C
 
 已安装的 Windows x64 验收版通过 WebView2 桌面桥接连接了实际 OpenSSH。测试核对普通会话无法读取受保护文件、SFTP sudo 能读取该文件、错误 sudo 密码后可重试、拒绝 SCP sudo、关闭源终端后复用的 SFTP 会话仍可读取。实际同主机目录复制核对了中文文件、包含单引号的路径、空目录、完整字节及已有目标保护。`--sftp-sudo` 使用隔离容器，容器需装有 OpenSSH Server、sudo 和 socat，并运行 `rust/sftp-sudo-test-server.sh`，从 Windows 用 `NETCATTY_SFTP_FIXTURE` 指向容器。
 
-插件直连 TCP、TLS 和原连接中的 TLS 升级已接入 Rust 宿主，继续使用原版浏览器 SDK、授权对话框和二进制流协议。核对了连接归属、原版端点格式、批准后仍拒绝内部控制端口，以及实际 TLS 服务对未知 CA 的拒绝、自定义 CA、同一 TCP 连接切换 TLS、二进制回显和证书指纹。29 项原版直连和已保存主机流契约用例通过。隔离的 Windows WebView2 调试版加载了用原版 CLI 打包的插件，执行到端点确认时因当前会话为 `WTSDisconnected` 无法取得前台焦点。`--plugin-byte-streams` 留待已连接桌面执行，随后验证正式安装包。通过已保存 SSH 主机转发的插件流和对应持久绑定仍待移植。
+插件直连 TCP、TLS 和原连接中的 TLS 升级已接入 Rust 宿主，继续使用原版浏览器 SDK、授权对话框和二进制流协议。核对了连接归属、原版端点格式、批准后仍拒绝内部控制端口，以及实际 TLS 服务对未知 CA 的拒绝、自定义 CA、同一 TCP 连接切换 TLS、二进制回显和证书指纹。29 项原版直连和已保存主机流契约用例通过。隔离的 Windows WebView2 调试版加载了用原版 CLI 打包的插件，执行到端点确认时因当前会话为 `WTSDisconnected` 无法取得前台焦点。`--plugin-byte-streams` 留待已连接桌面执行，随后验证正式安装包。
+
+插件通过已保存 SSH 主机连接的功能已接入 Rust。首次连接沿用原版主机选择和目标确认，记住的授权绑定插件来源、保存的 SSH 主机和目标地址，撤销后释放对应连接。用 `node rust/check-windows-plugin-host-stream.mjs` 验证了原生 SSH 二进制回显、不一致的主机被拒绝、服务端仅收到一个转发通道、未启动 SSH 会话且关闭后连接释放。原版 10 项主机流用例、Rust 的 61 项常规测试和独立 TLS 用例通过。已保存主机的 UI 审查、保存并重连、撤销和安装版仍待在已连接桌面端到端验收。
 
 ## 验证方式
 

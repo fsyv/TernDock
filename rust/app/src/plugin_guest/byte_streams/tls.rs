@@ -12,7 +12,7 @@ use rustls::{
     pki_types::{CertificateDer, ServerName, UnixTime, pem::PemObject},
 };
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use x509_parser::parse_x509_certificate;
 
@@ -69,17 +69,17 @@ impl ServerCertVerifier for ReviewVerifier {
     }
 }
 
-pub(super) struct Handshake {
-    pub(super) socket: TlsStream<TcpStream>,
+pub(super) struct Handshake<T> {
+    pub(super) socket: TlsStream<T>,
     pub(super) result: Value,
     pub(super) review: Option<Value>,
 }
 
-pub(super) async fn connect(
-    socket: TcpStream,
+pub(super) async fn connect<T: AsyncRead + AsyncWrite + Unpin>(
+    socket: T,
     endpoint: &super::Endpoint,
     options: &Value,
-) -> Result<Handshake, String> {
+) -> Result<Handshake<T>, String> {
     let servername = options["servername"].as_str();
     let name = ServerName::try_from(servername.unwrap_or(&endpoint.host).to_owned())
         .map_err(|_| "Byte stream TLS server name is invalid")?;
@@ -178,7 +178,7 @@ mod tests {
     use rustls::{ServerConfig, pki_types::PrivateKeyDer};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
-        net::TcpListener,
+        net::{TcpListener, TcpStream},
     };
     use tokio_rustls::TlsAcceptor;
 
