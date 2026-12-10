@@ -322,6 +322,7 @@ const mimoModels = process.argv.includes("--mimo-models");
 const openCodeModels = process.argv.includes("--opencode-models");
 const copilotModels = process.argv.includes("--copilot-models");
 const copilotChat = process.argv.includes("--copilot-chat");
+const providerChat = process.argv.includes("--provider-chat");
 const codebuddyAccount = process.argv.includes("--codebuddy-account");
 const vaultRestore = process.argv.includes("--vault-restore");
 const sftpRelay = process.argv.includes("--sftp-relay");
@@ -349,7 +350,7 @@ const rdpRecording = process.argv.includes("--rdp-recording-fixture");
 const vncRecording = process.argv.includes("--vnc-recording-fixture");
 const networkPac = process.argv.includes("--network-pac") ? await startPacFixture() : null;
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
-const nativeData = (recordingBridge || networkPac || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
+const nativeData = (recordingBridge || networkPac || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || providerChat || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(profile, "native-data")
   : null;
 const appLaunch = {
@@ -812,6 +813,10 @@ windowsChecks: try {
   if (copilotChat) {
     const { checkCopilotChat } = await import("./check-copilot-chat.mjs");
     await checkCopilotChat(evaluate, eventually, profile);
+  }
+  if (providerChat) {
+    const { checkProviderChat } = await import("./check-provider-chat.mjs");
+    await checkProviderChat(evaluate, eventually, profile);
   }
   if (codebuddyAccount) {
     const { checkCodebuddyAccount } = await import("./check-codebuddy-account.mjs");

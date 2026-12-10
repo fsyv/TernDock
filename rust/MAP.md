@@ -112,6 +112,8 @@ Windows MiMo Code 模型目录沿用原版的 `/config/providers` 读取方式�
 
 Windows OpenCode 模型目录按 CLI 主版本选择原版接口。用原生 Windows x64 的 OpenCode 1.17.9 和 2.2.0 对比了原版 SDK 与 Rust WebView2，两者在隔离配置下分别返回相同的 1 个及 10 个模型，默认模型一致。回环用例验证了 2.x 在收到提供者更新时重取目录、保留模型别名以及筛掉禁用模型。实时读取结束后退出 CLI，模型结果沿用原有缓存。共享的 OpenCode 与 MiMo 目录转换通过 `rust-anything gate` 的 293 个录制用例和 40 个补充用例。[OpenCode 文档](https://opencode.ai/docs/)
 
+Windows Rust 宿主通过原版聊天桥接接入 OpenCode 1.x、2.x 和 MiMo Code 的 Observer、Confirm 对话。`--provider-chat` 用原生 Windows x64 的 OpenCode 1.17.9、2.2.0 和 MiMo Code 0.1.15 分别连接回环模型。实测验证了中文增量回复、CLI 重启后用同一会话 ID 续聊、上一轮上下文、停止后关闭模型请求。三种协议均沿用现有的本地 CLI 启动和鉴权，当前对话路径的工具权限为拒绝。正式账户、工具集成和安装版仍待验收。对应的原版 Node 套件在 Windows 上通过 129 项，另有 5 项在 MiMo 夹具及 OpenCode 路径或版本探测用例中失败。
+
 `--copilot-models` 使用原版固定的 Windows x64 Copilot CLI 1.0.59。原版 SDK 1.0.0 与 Rust WebView2 在各自的隔离配置中返回相同的 6 个模型。Rust 沿用 stdio 版本协商和模型条目转换，测试覆盖旧版握手、npm 启动脚本解析和按登录配置隔离缓存。调试版资源中的 CLI 和许可文件与原版依赖的 SHA-256 一致。Copilot、OpenCode 和 MiMo 的共享目录转换通过 `rust-anything gate` 的 314 个录制用例和 36 个补充用例。Copilot 登录账户和最终安装版的模型选择器仍需验收。
 
 Windows Rust 宿主通过原版聊天桥接接入 Copilot Observer 和 Confirm 对话。`--copilot-chat` 使用本地 stdio 测试进程，校验增量文本、推理结束标记、附件、最终文本回退、同一会话续聊以及停止后退出进程。测试请求同时验证了工具禁用配置和权限请求拒绝。原版 Copilot 驱动的 37 项 Node 测试通过。隔离的原生 Copilot CLI 另通过了会话初始化和工具元数据查询。正式账户对话、工具集成和安装版验收仍待完成。

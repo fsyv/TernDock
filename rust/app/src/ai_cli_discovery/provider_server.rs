@@ -19,6 +19,7 @@ pub(super) struct Options<'a> {
     pub(super) config: &'a str,
     pub(super) startup: Duration,
     pub(super) reports_password: bool,
+    pub(super) conversation: bool,
 }
 
 pub(super) struct Server {
@@ -34,13 +35,35 @@ impl Server {
         path: &str,
         accept: &str,
     ) -> Result<reqwest::Response, reqwest::Error> {
-        self.client
-            .get(format!("http://127.0.0.1:{}{path}", self.port))
-            .basic_auth(self.user, Some(&self.password))
-            .header(reqwest::header::ACCEPT, accept)
-            .send()
+        self.send(reqwest::Method::GET, path, accept, None, None)
             .await?
             .error_for_status()
+    }
+
+    pub(super) async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        accept: &str,
+        directory: Option<&Path>,
+        body: Option<&Value>,
+    ) -> Result<reqwest::Response, reqwest::Error> {
+        let mut url = url::Url::parse(&format!("http://127.0.0.1:{}/", self.port))
+            .expect("valid CLI loopback URL");
+        url.set_path(path);
+        if let Some(directory) = directory {
+            url.query_pairs_mut()
+                .append_pair("directory", &directory.to_string_lossy());
+        }
+        let mut request = self
+            .client
+            .request(method, url)
+            .basic_auth(self.user, Some(&self.password))
+            .header(reqwest::header::ACCEPT, accept);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        request.send().await
     }
 }
 
@@ -49,18 +72,17 @@ pub(super) async fn read_json(mut response: reqwest::Response) -> Result<Value, 
     while let Some(bytes) = response
         .chunk()
         .await
-        .map_err(|_| "Could not read the model catalog")?
+        .map_err(|_| "Could not read the AI CLI response")?
     {
         if contents.len().saturating_add(bytes.len()) > 4 * 1024 * 1024 {
-            return Err("Model catalog is too large".into());
+            return Err("AI CLI response is too large".into());
         }
         contents.extend_from_slice(&bytes);
     }
     if contents.is_empty() {
         return Ok(Value::Null);
     }
-    serde_json::from_slice(&contents)
-        .map_err(|_| "The CLI returned an invalid model catalog".into())
+    serde_json::from_slice(&contents).map_err(|_| "The AI CLI returned invalid JSON".into())
 }
 
 pub(super) async fn with_server<T, F>(
@@ -93,6 +115,14 @@ where
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .creation_flags(0x0800_0000);
+    if options.conversation {
+        command
+            .env(format!("{}_DISABLE_PROJECT_CONFIG", options.prefix), "true")
+            .env(
+                format!("{}_DISABLE_DEFAULT_PLUGINS", options.prefix),
+                "true",
+            );
+    }
     drop(listener);
     let mut process = command
         .spawn()
@@ -137,7 +167,7 @@ where
     };
     tokio::select! {
         result = catalog => result,
-        _ = logs => Err("The model catalog CLI stopped while loading models".into()),
+        _ = logs => Err("The AI CLI stopped during the request".into()),
     }
 }
 

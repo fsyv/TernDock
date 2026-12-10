@@ -29,6 +29,7 @@ pub(super) async fn list(env: &Environment, binary: &Path) -> Result<Value, Stri
         config: r#"{"autoupdate":false}"#,
         startup: Duration::from_secs(10),
         reports_password: false,
+        conversation: false,
     };
     let query = provider_server::with_server(env, binary, options, |server| async move {
         let response = server

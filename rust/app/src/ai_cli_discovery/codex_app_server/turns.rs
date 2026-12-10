@@ -17,6 +17,7 @@ use crate::app_lock::AppLock;
 mod claude;
 mod codebuddy;
 mod copilot;
+mod providers;
 
 #[derive(Default)]
 pub(crate) struct Turns(
@@ -67,6 +68,12 @@ enum Authority {
     CodeBuddy(codebuddy::Profile),
     Copilot {
         cli: PathBuf,
+        profile: Vec<u8>,
+        protected: bool,
+    },
+    Provider {
+        binary: PathBuf,
+        protocol: providers::Protocol,
         profile: Vec<u8>,
         protected: bool,
     },
@@ -140,12 +147,12 @@ pub(crate) async fn sdk_agent_start(
     verify(&window)?;
     if !matches!(
         request.sdk_backend.as_str(),
-        "claude" | "codebuddy" | "copilot"
+        "claude" | "codebuddy" | "copilot" | "opencode" | "mimo"
     ) && (request.sdk_backend != "codex"
         || request.codex_runtime.as_deref() != Some("app-server"))
     {
         return Ok(
-            json!({"ok":false,"error":"Select Claude Code, CodeBuddy, GitHub Copilot, or Codex App Server for this Windows integration"}),
+            json!({"ok":false,"error":"This SDK backend is not available for Windows conversations"}),
         );
     }
     if request.permission_mode.as_deref() == Some("auto") {
@@ -188,6 +195,7 @@ pub(crate) async fn sdk_agent_start(
                 "claude" => claude::run(&window, &request, &output).await,
                 "codebuddy" => codebuddy::run(&window, &request, &output, &turn).await,
                 "copilot" => copilot::run(&window, &request, &output, &turn).await,
+                "opencode" | "mimo" => providers::run(&window, &request, &output, &turn).await,
                 _ => run_codex(&window, &request, &output, receiver).await,
             }
         };
@@ -270,7 +278,10 @@ pub(crate) async fn sdk_agent_control(
     match operation.as_str() {
         "cancel" => {
             if let Some(turn) = turn {
-                if matches!(turn.backend.as_str(), "codebuddy" | "copilot") {
+                if matches!(
+                    turn.backend.as_str(),
+                    "codebuddy" | "copilot" | "opencode" | "mimo"
+                ) {
                     turn.interrupt.cancel();
                 } else {
                     turn.cancel.cancel();

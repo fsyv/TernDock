@@ -28,11 +28,7 @@ pub(super) fn binary(env: &Environment, command: Option<&str>) -> Option<PathBuf
 }
 
 pub(super) async fn list(env: &Environment, binary: &Path) -> Result<Value, String> {
-    let output = run(binary, &["--version"], env, Duration::from_secs(8)).await;
-    let v2 = output
-        .ok()
-        .and_then(|output| major_version(&output.merged()))
-        .is_some_and(|major| major >= 2);
+    let v2 = is_v2(env, binary).await;
     let config = if v2 {
         let caller = env
             .get("OPENCODE_CONFIG_CONTENT")
@@ -55,6 +51,7 @@ pub(super) async fn list(env: &Environment, binary: &Path) -> Result<Value, Stri
         config: &config,
         startup: Duration::from_secs(60),
         reports_password: v2,
+        conversation: false,
     };
     let query = provider_server::with_server(env, binary, options, |server| async move {
         let mut catalog = if v2 {
@@ -69,6 +66,14 @@ pub(super) async fn list(env: &Environment, binary: &Path) -> Result<Value, Stri
     timeout(Duration::from_secs(70), query)
         .await
         .map_err(|_| "OpenCode model catalog timed out".to_owned())?
+}
+
+pub(super) async fn is_v2(env: &Environment, binary: &Path) -> bool {
+    run(binary, &["--version"], env, Duration::from_secs(8))
+        .await
+        .ok()
+        .and_then(|output| major_version(&output.merged()))
+        .is_some_and(|major| major >= 2)
 }
 
 fn major_version(output: &str) -> Option<u32> {

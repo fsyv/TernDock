@@ -225,7 +225,23 @@ fn turn_args(model: Option<&str>, resume: Option<&str>) -> Result<Vec<String>, S
     Ok(args)
 }
 
-pub(super) fn resume_id(backend: &str, encoded: &str, cli_path: &Path, configured: Option<&str>) -> Option<String> {
+pub(super) fn resume_id(
+    backend: &str,
+    encoded: &str,
+    cli_path: &Path,
+    configured: Option<&str>,
+) -> Option<String> {
+    uuid::Uuid::parse_str(&resume_token(backend, encoded, cli_path, configured)?)
+        .ok()
+        .map(|id| id.to_string())
+}
+
+pub(super) fn resume_token(
+    backend: &str,
+    encoded: &str,
+    cli_path: &Path,
+    configured: Option<&str>,
+) -> Option<String> {
     let encoded = encoded.trim();
     if encoded.len() > 4096 {
         return None;
@@ -241,13 +257,13 @@ pub(super) fn resume_id(backend: &str, encoded: &str, cli_path: &Path, configure
             && identity["binPath"]
                 .as_str()
                 .is_some_and(|path| Path::new(path) == cli_path))
-        .then(|| session_id(&identity["id"]))
+        .then(|| identity["id"].as_str().map(str::to_owned))
         .flatten();
     }
     if configured.is_some_and(|path| path.contains(['/', '\\', ':'])) {
         return None;
     }
-    uuid::Uuid::parse_str(encoded).ok().map(|id| id.to_string())
+    Some(encoded.to_owned())
 }
 
 fn session_id(value: &Value) -> Option<String> {
