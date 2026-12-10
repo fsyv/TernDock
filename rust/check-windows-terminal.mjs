@@ -45,7 +45,7 @@ import { checkHostBrowserDownloads } from "./check-host-browser-downloads.mjs";
 import { checkWindowsHiddenStart, checkWindowsShortcut, checkWindowsTray } from "./check-windows-tray.mjs";
 import { prepareLocalKube } from "./check-container-system.mjs";
 import { checkTmux } from "./check-tmux.mjs";
-import { checkLiveHandoff, closeHomeWithMovedTerminal } from "./check-handoff.mjs";
+import { checkLiveHandoff, checkStreamHandoffs, closeHomeWithMovedTerminal } from "./check-handoff.mjs";
 import { checkGeneratedKeys, checkVaultBackups } from "./check-vault-backups.mjs";
 import { checkScripts } from "./check-scripts.mjs";
 import { checkSftpSudo } from "./check-sftp-sudo.mjs";
@@ -1441,7 +1441,6 @@ windowsChecks: try {
   await evaluate("window.netcatty.closeSession('fixture-serial', { bootEpoch: 9 })");
   assert.equal(await Promise.race([serialPeerClosed.then(() => true), delay(3000).then(() => false)]), true);
   console.log("Windows serial pipe passed auto-login, GB18030, binary writes and bidirectional YMODEM against the original Electron peer.");
-
   const fixtureKey = ssh2.utils.generateKeyPairSync("ed25519").private;
   const fixtureIdentity = ssh2.utils.generateKeyPairSync("ed25519");
   if (process.argv.includes("--agent-auth")) agentFixture = await prepareAgentFixture(fixtureIdentity, profile);
@@ -2974,6 +2973,9 @@ windowsChecks: try {
     })()`);
   }
 
+  if (process.argv.includes("--stream-handoff")) {
+    await checkStreamHandoffs({ request, evaluate }, connectWebView);
+  }
   const shutdownMarker = path.join(profile, "session-log-finalized.txt");
   await evaluate(`(() => {
     const api = window.netcatty;

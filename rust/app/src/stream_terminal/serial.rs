@@ -132,6 +132,8 @@ pub async fn start_serial(
         };
         let stop_bits = match options.stop_bits.unwrap_or(1.0) {
             1.0 | 0.0 => StopBits::One,
+            #[cfg(windows)]
+            1.5 => StopBits::One,
             2.0 => StopBits::Two,
             _ => return Err("The serial driver does not support the selected stop bits".into()),
         };
@@ -139,6 +141,8 @@ pub async fn start_serial(
             "none" => Parity::None,
             "odd" => Parity::Odd,
             "even" => Parity::Even,
+            #[cfg(windows)]
+            "mark" | "space" => Parity::Even,
             _ => return Err("The serial driver does not support the selected parity".into()),
         };
         let flow_control = match options.flow_control.as_deref().unwrap_or("none") {
@@ -151,14 +155,21 @@ pub async fn start_serial(
             .baud_rate
             .filter(|baud| *baud > 0)
             .unwrap_or(115_200);
-        tokio_serial::new(path, baud)
+        let port = tokio_serial::new(path, baud)
             .data_bits(data_bits)
             .stop_bits(stop_bits)
             .parity(parity)
             .flow_control(flow_control)
             .open_native_async()
-            .map(|port| Box::new(port) as Box<dyn StreamIo>)
-            .map_err(|error| format!("Failed to open serial port: {error}"))
+            .map_err(|error| format!("Failed to open serial port: {error}"))?;
+        #[cfg(windows)]
+        netcatty_windows_webview::serial::set_extended_format(
+            &port,
+            options.stop_bits,
+            options.parity.as_deref(),
+        )
+        .map_err(|error| format!("Failed to configure serial port: {error}"))?;
+        Ok(Box::new(port) as Box<dyn StreamIo>)
     };
     start(
         window,

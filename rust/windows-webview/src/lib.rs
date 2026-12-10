@@ -7,6 +7,7 @@ pub mod pdf;
 pub mod processes;
 pub mod sandbox;
 pub mod screen_capture;
+pub mod serial;
 pub mod desktop;
 
 use std::cell::RefCell;

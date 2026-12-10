@@ -43,8 +43,8 @@
 | SSH 端口转发 | Windows 回环服务逐字节确认本地、远程和动态 SOCKS5 转发，覆盖自动分配端口、启动状态、重复规则复用、占用端口、主机密钥确认时取消、远端晚于取消返回的监听结果及连接断开后的清理。使用原版规则列表完成启动、确认主机密钥、传输、停止。三类转发复用了终端连接，停止转发后终端继续收发 | 其他平台实机验收、托盘入口、应用重启后的自动启动与重连场景 |
 | SSH 私钥和证书 | Windows 回环服务验证了加密 OpenSSH 私钥粘贴和文件引用、原版口令弹窗重试与取消、跳过后使用下一把密钥、选择记住口令后再次登录，以及关闭连接时回收口令请求。使用签发的用户证书验证了内嵌密钥和文件引用两种登录方式 | 各平台 Keychain 生成、导入、导出，其他加密私钥格式及实机证书服务器 |
 | SSH Agent | Windows 使用独立的命名管道和 Cygwin 套接字服务验证了代理状态、按主机配置选取身份、公钥文件引用，以及服务器校验代理签名。转发测试验证了远端可读取代理公钥，最后一个终端关闭后转发通道关闭，复用 SSH 的 SFTP 仍可使用 | 实际 Pageant 和 Unix 套接字、macOS Keychain 自动加载、FIDO 及其交互提示 |
-| Telnet | Windows 桌面回环测试验证分段协商、回显、窗口尺寸、GB18030 提示识别和自动登录、二进制输入、主动关闭 | 移动会话及实机复测 |
-| 串口 | 接入硬件端口枚举和 Windows 本地命名管道。桌面测试用命名管道验证 GB18030、自动登录、多字节退格和二进制输入，并和原版 YMODEM 实现双向传输、逐字节核对及取消 | 硬件回环与各平台端口配置实测，Mark/Space 校验和 1.5 停止位，日志和移动会话 |
+| Telnet | Windows 桌面回环测试验证分段协商、回显、窗口尺寸、GB18030 提示识别和自动登录、二进制输入、主动关闭。通过原版标签页菜单移出并返回，核对同一连接、中文输入、滚动内容及分离窗口内协商的新回显状态 | 实机复测及安装版验收 |
+| 串口 | 接入硬件端口枚举和 Windows 本地命名管道。桌面测试验证 GB18030、自动登录、多字节退格、二进制输入及同一管道连接在标签页移出和返回时保持。和原版 YMODEM 实现双向传输、逐字节核对及取消。原版的 Mark、Space 校验和 1.5 停止位已接入 Windows 串口驱动配置，单元测试核对了字段和值，并验证其他配置字段未被覆盖。[Windows 串口数据格式](https://learn.microsoft.com/en-us/windows/desktop/api/Winbase/ns-winbase-dcb) | 实体 COM 端口的校验与停止位、硬件回环、日志及安装版验收 |
 | SFTP | 回环服务验证直连、复用 SSH 会话、中文路径、文本编辑及流式上传下载。Windows 原版双栏文件面板通过右键复制目录。上传测试覆盖暂停、断线重连和桌面程序重启后的续传，检查服务端从已确认的偏移继续写入，并逐字节比对结果。损坏的临时文件被拒绝 | 下载及跨主机续传的端到端验收、远端同机目录复制、Sudo 模式和异常完整回归 |
 | SCP | Windows WebView 测试经回环 SSH 调用 OpenSSH 的 SCP 收发端，验证了强制 SCP、强制 SFTP 拒绝回退、自动回退、复用终端连接、中文路径、编辑、权限、重命名、上传下载、混合 SCP/SFTP 复制、取消及压缩上传 | 各平台实机服务器、符号链接和非 UTF-8 文件名端到端验收，以及原界面的连接和文件操作全流程 |
 | 文件归档 | 原版文件面板通过右键解压真实归档。在 Windows 验证了 TAR、ZIP、四种压缩 TAR 和独立 GZIP，核对中文路径和空目录。回环 SSH 用原版命令作对照执行 TAR.GZ 与 ZIP 的远程压缩、解压及覆盖冲突处理。Windows WebView 桥接测试验证了打包下载的中文目录、空目录、传输事件、冲突回退和传输中取消，以及压缩上传的进度、暂停继续、取消、远端合并和失败回滚 | 各平台文件属性与链接、受限 SSH 服务器、原界面归档及压缩传输的完整验收 |
@@ -129,6 +129,7 @@ cargo test --locked --manifest-path rust/app/Cargo.toml
 cargo clippy --locked --manifest-path rust/app/Cargo.toml --all-targets -- -D warnings
 node rust/check-windows-terminal.mjs
 node rust/check-windows-terminal.mjs --native-log-dialog --restart-resume --archive-exec --keyboard-auth --key-auth --agent-auth --ssh-route --flow-leases --port-forward --system-manager --live-handoff
+node rust/check-windows-terminal.mjs --stream-handoff --live-handoff --window-zoom
 node rust/check-windows-terminal.mjs --container-system --system-manager
 node rust/check-windows-terminal.mjs --accelerators --system-manager
 node rust/check-windows-terminal.mjs --editor-window

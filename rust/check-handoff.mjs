@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import iconv from "iconv-lite";
 
 const before = "Handoff-Screen-Before-中文";
 const during = "Handoff-Screen-During-中文";
@@ -79,6 +82,130 @@ export async function checkRemoteHandoff(evaluate, connectWebView, session, coun
     console.log("Moving the original saved-host tab and returning it preserved its live SSH channel without reconnecting or opening another shell.");
   } finally {
     popup.socket.close();
+  }
+}
+
+export async function checkStreamHandoffs(home, connectWebView) {
+  const { evaluate } = home;
+  for (const protocol of ["telnet", "serial"]) {
+    const id = `handoff-${protocol}-${randomUUID()}`;
+    const telnet = protocol === "telnet";
+    const hostname = telnet ? "127.0.0.1" : `\\\\.\\pipe\\${id}`;
+    const peers = new Set();
+    let opened = 0;
+    let traffic = Buffer.alloc(0);
+    const server = createServer((peer) => {
+      opened++;
+      peers.add(peer);
+      peer.on("error", () => {});
+      peer.once("close", () => peers.delete(peer));
+      peer.on("data", (data) => { traffic = Buffer.concat([traffic, data]); });
+      if (telnet) peer.write(Buffer.from([255, 252, 1]));
+      peer.write(iconv.encode("\r\n连接就绪\r\n", "GB18030"));
+    });
+    const label = `Handoff ${protocol} fixture`;
+    let popup;
+    let session;
+    let seeded = false;
+    try {
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        if (telnet) server.listen(0, hostname, resolve);
+        else server.listen(hostname, resolve);
+      });
+      const host = { id, label, protocol, hostname, username: "", charset: "GB18030", createdAt: Date.now() };
+      if (telnet) host.port = server.address().port;
+      else host.serialConfig = { path: hostname, baudRate: 115200, dataBits: 8, stopBits: 1, parity: "none",
+        flowControl: "none", localEcho: false, lineMode: false };
+      await evaluate(`(() => {
+        const key = 'netcatty_hosts_v1';
+        const oldValue = localStorage.getItem(key);
+        const newValue = JSON.stringify([...JSON.parse(oldValue || '[]'), ${JSON.stringify(host)}]);
+        localStorage.setItem(key, newValue);
+        window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage }));
+        [...document.querySelectorAll('button')].find((button) =>
+          /^(Hosts|主机|主機)$/i.test(button.getAttribute('aria-label') || button.title || button.textContent.trim())
+        )?.click();
+      })()`);
+      seeded = true;
+      await until(() => evaluate(`(() => {
+        const card = document.querySelector('[data-host-id="${id}"]');
+        card?.click();
+        return Boolean(card);
+      })()`), `the original ${protocol} host card`);
+      session = await until(() => evaluate(`([...document.querySelectorAll('[data-tab-id]')]
+        .find((tab) => tab.textContent.includes(${JSON.stringify(label)}))?.dataset.tabId)`), `${protocol} tab`);
+      const selector = `[data-session-id="${session}"]`;
+      const tab = `[data-tab-id="${session}"]`;
+      const peer = await until(() => peers.values().next().value, `${protocol} peer`);
+      const write = async (view, marker, root) => {
+        await type(view, marker, root);
+        await until(() => traffic.includes(iconv.encode(marker, "GB18030")), `${protocol} input ${marker}`);
+      };
+      const output = async (view, marker) => {
+        await view.evaluate(`(() => {
+          window.stopStreamOutput?.();
+          window.streamOutput = '';
+          window.stopStreamOutput = window.netcatty.onSessionData(${JSON.stringify(session)}, (chunk) => {
+            window.streamOutput += chunk;
+          });
+        })()`);
+        peer.write(iconv.encode(`\r\n${marker}\r\n`, "GB18030"));
+        await until(() => view.evaluate(`window.streamOutput.includes(${JSON.stringify(marker)})`), `${protocol} output ${marker}`);
+        await view.evaluate("window.stopStreamOutput?.()");
+      };
+      await write(home, "原窗输入", selector);
+      await evaluate(`(() => {
+        window.handoffStreamSnapshot = null;
+        window.stopStreamSnapshot = window.netcatty.onTerminalSessionApplySnapshot((payload) => {
+          if (payload.sessionId === ${JSON.stringify(session)}) window.handoffStreamSnapshot = payload.snapshot;
+          return false;
+        });
+      })()`);
+      await output(home, "原窗输出保持");
+      popup = await openMovedTerminal(evaluate, connectWebView, session);
+      await write(popup, "分离窗输入");
+      if (telnet) {
+        peer.write(Buffer.from([255, 251, 1]));
+        await until(() => popup.evaluate(`window.netcatty.getTelnetEchoMode(${JSON.stringify(session)})`),
+          "remote echo enabled in the popup", (mode) => mode.success && mode.remoteEcho);
+      }
+      await output(popup, "分离窗输出保持");
+      const closed = new Promise((resolve) => popup.socket.addEventListener("close", () => resolve(true), { once: true }));
+      void popup.evaluate("window.netcatty.windowClose()").catch(() => {});
+      assert.equal(await Promise.race([closed, delay(13000).then(() => false)]), true);
+      popup = undefined;
+      await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(tab)}))`), `the same ${protocol} tab returned`);
+      await evaluate(`document.querySelector(${JSON.stringify(tab)})?.click()`);
+      const snapshot = await until(() => evaluate("window.handoffStreamSnapshot"), `${protocol} return snapshot`);
+      assert(snapshot.includes("原窗输出保持") && snapshot.includes("分离窗输出保持"));
+      if (telnet) {
+        const mode = await evaluate(`window.netcatty.getTelnetEchoMode(${JSON.stringify(session)})`);
+        assert.equal(mode.remoteEcho, true);
+      }
+      await write(home, "返回后输入", selector);
+      assert.equal(opened, 1);
+      assert(peers.has(peer));
+      await evaluate(`document.querySelector(${JSON.stringify(`${tab} button[aria-label]`)})?.click()`);
+      await until(() => peers.size === 0, `closed ${protocol} peer`);
+      console.log(`The original ${protocol} tab kept the same connection, GB18030 input, and scrollback through the Windows popup handoff.`);
+    } finally {
+      if (popup?.socket.readyState === WebSocket.OPEN) {
+        void popup.evaluate("window.netcatty.windowClose()").catch(() => {});
+        popup.socket.close();
+      }
+      for (const peer of peers) peer.destroy();
+      server.close();
+      if (seeded) await evaluate(`(() => {
+        window.stopStreamOutput?.();
+        window.stopStreamSnapshot?.();
+        const key = 'netcatty_hosts_v1';
+        const oldValue = localStorage.getItem(key);
+        const newValue = JSON.stringify(JSON.parse(oldValue || '[]').filter((host) => host.id !== ${JSON.stringify(id)}));
+        localStorage.setItem(key, newValue);
+        window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage }));
+      })()`).catch(() => {});
+    }
   }
 }
 
