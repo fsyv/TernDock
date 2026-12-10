@@ -1669,7 +1669,7 @@
         aiCli("sdkModels", { sdkBackend, agentEnv, agentCommand, codexRuntime, force, cacheOnly }),
       aiSdkAgentStream(requestId, chatSessionId, sdkBackend, prompt, cwd, _providerId, model, existingSessionId, historyMessages, images,
         _toolIntegrationMode, _defaultTargetSession, userSkillsContext, agentEnv, agentCommand, codexRuntime, permissionMode,
-        _codebuddyOptions, _chooseGrokMode, allowNativeUserQuestions) {
+        codebuddyOptions, _chooseGrokMode, allowNativeUserQuestions) {
         const output = new window.__TAURI__.core.Channel(({ kind, event, error, value }) => {
           if (kind === "interaction-request" || kind === "interaction-cleared") {
             const listeners = kind === "interaction-request" ? codexQuestionListeners : codexQuestionClearedListeners;
@@ -1681,7 +1681,7 @@
           }
         });
         return invoke("sdk_agent_start", { request: { requestId, chatSessionId, sdkBackend, prompt, cwd, model, existingSessionId, historyMessages, images,
-          userSkillsContext, agentEnv, agentCommand, codexRuntime, permissionMode, allowNativeUserQuestions }, output });
+          userSkillsContext, agentEnv, agentCommand, codexRuntime, permissionMode, codebuddyOptions, allowNativeUserQuestions }, output });
       },
       aiSdkAgentSteer: (requestId, chatSessionId, prompt, images) => invoke("sdk_agent_control", { operation: "steer", request: { requestId, chatSessionId, prompt, images } }),
       aiSdkAgentCancel: (requestId, chatSessionId) => invoke("sdk_agent_control", { operation: "cancel", request: { requestId, chatSessionId } }),

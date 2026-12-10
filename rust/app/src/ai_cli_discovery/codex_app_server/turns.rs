@@ -15,12 +15,14 @@ use super::{Connection, Environment, launch};
 use crate::app_lock::AppLock;
 
 mod claude;
+mod codebuddy;
 
 #[derive(Default)]
 pub(crate) struct Turns(
     Mutex<HashMap<String, Arc<Active>>>,
     Mutex<HashMap<String, PrivateThread>>,
     Mutex<HashMap<String, Question>>,
+    Mutex<HashMap<String, codebuddy::Session>>,
 );
 
 struct Question {
@@ -61,12 +63,14 @@ enum Authority {
         profile: Vec<u8>,
         protected: bool,
     },
+    CodeBuddy(codebuddy::Profile),
 }
 
 struct Active {
     owner: String,
     chat: String,
     cancel: CancellationToken,
+    interrupt: CancellationToken,
     steer: mpsc::Sender<Steer>,
     backend: String,
 }
@@ -86,6 +90,9 @@ impl Turns {
                 turn.cancel.cancel();
             }
         }
+        self.3.lock().unwrap().retain(|id, session| {
+            !(owner.is_none_or(|owner| owner == session.owner()) && chat.is_none_or(|chat| chat == id))
+        });
     }
 }
 
@@ -107,6 +114,7 @@ pub(crate) struct Request {
     images: Option<Vec<Value>>,
     history_messages: Option<Vec<Value>>,
     allow_native_user_questions: Option<bool>,
+    codebuddy_options: Option<codebuddy::Options>,
 }
 
 fn verify(window: &WebviewWindow) -> Result<(), String> {
@@ -123,13 +131,12 @@ pub(crate) async fn sdk_agent_start(
     output: Channel<Value>,
 ) -> Result<Value, String> {
     verify(&window)?;
-    let claude = request.sdk_backend == "claude";
-    if !claude
+    if !matches!(request.sdk_backend.as_str(), "claude" | "codebuddy")
         && (request.sdk_backend != "codex"
             || request.codex_runtime.as_deref() != Some("app-server"))
     {
         return Ok(
-            json!({"ok":false,"error":"Select Claude Code or Codex App Server for this Windows integration"}),
+            json!({"ok":false,"error":"Select Claude Code, CodeBuddy, or Codex App Server for this Windows integration"}),
         );
     }
     if request.permission_mode.as_deref() == Some("auto") {
@@ -149,6 +156,7 @@ pub(crate) async fn sdk_agent_start(
         owner: window.label().into(),
         chat: request.chat_session_id.clone(),
         cancel: CancellationToken::new(),
+        interrupt: CancellationToken::new(),
         steer,
         backend: request.sdk_backend.clone(),
     });
@@ -167,10 +175,10 @@ pub(crate) async fn sdk_agent_start(
     }
     tauri::async_runtime::spawn(async move {
         let stream = async {
-            if claude {
-                claude::run(&window, &request, &output).await
-            } else {
-                run_codex(&window, &request, &output, receiver).await
+            match request.sdk_backend.as_str() {
+                "claude" => claude::run(&window, &request, &output).await,
+                "codebuddy" => codebuddy::run(&window, &request, &output, &turn).await,
+                _ => run_codex(&window, &request, &output, receiver).await,
             }
         };
         let result = tokio::select! {
@@ -252,7 +260,11 @@ pub(crate) async fn sdk_agent_control(
     match operation.as_str() {
         "cancel" => {
             if let Some(turn) = turn {
-                turn.cancel.cancel();
+                if turn.backend == "codebuddy" {
+                    turn.interrupt.cancel();
+                } else {
+                    turn.cancel.cancel();
+                }
             }
             Ok(json!({"ok":true}))
         }

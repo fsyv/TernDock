@@ -25,6 +25,10 @@ const CODEBUDDY_CATALOG_ENV: &[&str] = &[
     "CODEBUDDY_API_KEY",
     "CODEBUDDY_AUTH_TOKEN",
     "CODEBUDDY_INTERNET_ENVIRONMENT",
+    "CODEBUDDY_BASE_URL",
+    "CODEBUDDY_MODEL",
+    "CODEBUDDY_BIG_SLOW_MODEL",
+    "CODEBUDDY_SMALL_FAST_MODEL",
 ];
 #[cfg(windows)]
 const WINDOWS_SUFFIXES: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
@@ -131,6 +135,14 @@ impl Environment {
             child.vars.insert(env_key(name), value.into());
         }
         child
+    }
+
+    #[cfg(windows)]
+    pub(super) fn with_codebuddy_thinking_budget(mut self, budget: Option<u64>) -> Self {
+        if let Some(budget) = budget {
+            self.vars.insert(env_key("MAX_THINKING_TOKENS"), budget.to_string().into());
+        }
+        self
     }
 
     pub fn status_key(

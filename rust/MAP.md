@@ -105,7 +105,9 @@ Windows 的 Claude Code 模型选择器已接入 Rust 的 SDK 初始化查询，
 
 Claude Code 在 Observer 和 Confirm 模式下的对话已接入原版聊天桥接，支持增量文本、推理、用量、图片和纯文本附件，沿用原版会话标识与隐私处理。用 `node rust/check-windows-claude-chat.mjs` 运行真实 Windows Claude Code 和回环服务，验证了两轮增量回复、同一会话恢复和中途取消后关闭请求。回环服务核对了两轮上下文、取消前发送的第三轮消息以及工具列表为空。Rust 的 67 项常规测试和该独立原生用例通过。正式账户、安装版聊天界面和原版工具调用仍待验收。
 
-Windows CodeBuddy 模型选择器沿用原版的 SDK 查询顺序、推理档位及默认值，并使用按连接配置区分的模型缓存。用原版锁定的 `@tencent-ai/agent-sdk` 0.3.258 附带的 CodeBuddy 2.150.0，在隔离配置下通过 Rust 读取了 17 个模型。测试覆盖精简目录、旧版回退、Windows npm 启动入口和缓存隔离。69 项 Rust 常规测试、独立的 CodeBuddy 用例、187 项原版 Node 测试和应用目标的严格 Clippy 通过。当前覆盖模型查询，CodeBuddy 对话与安装版界面仍需验收。
+Windows CodeBuddy 模型选择器沿用原版的 SDK 查询顺序、推理档位及默认值，并使用按连接配置区分的模型缓存。用原版锁定的 `@tencent-ai/agent-sdk` 0.3.258 附带的 CodeBuddy 2.150.0，在隔离配置下通过 Rust 读取了 17 个模型。测试覆盖精简目录、旧版回退、Windows npm 启动入口和缓存隔离。模型目录接入时，69 项 Rust 常规测试、独立的 CodeBuddy 用例、187 项原版 Node 测试和应用目标的严格 Clippy 通过。
+
+Windows 已通过原版聊天桥接接入 CodeBuddy 的 Observer 和 Confirm 对话，承接文本流、推理、用量、图片、停止及会话标识。`node rust/check-windows-codebuddy-chat.mjs <CodeBuddy CLI 路径>` 使用实际 CodeBuddy 2.150.0 和回环服务，验证了两轮增量回复、停止后关闭正在请求的连接、同一内存会话继续、重启 CLI 后恢复已保存会话，以及关闭会话持久化时无相应的会话文件。71 项 Rust 常规测试和原版 CodeBuddy 的 68 项 Node 用例通过。对话使用禁用工具的模式，正式账号、原版工具集成和最终安装版仍需验收。
 
 ## 验证方式
 

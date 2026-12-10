@@ -271,6 +271,10 @@ async fn query_catalog(
 }
 
 impl Connection {
+    fn is_running(&mut self) -> bool {
+        self._child.try_wait().is_ok_and(|status| status.is_none())
+    }
+
     async fn start(
         binary: &Path,
         script: Option<&Path>,

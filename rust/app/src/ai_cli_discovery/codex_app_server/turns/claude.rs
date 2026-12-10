@@ -54,7 +54,7 @@ pub(super) async fn run(
     let mut previous = request
         .existing_session_id
         .as_deref()
-        .and_then(|id| resume_id(id, cli_path, request.agent_command.as_deref()));
+        .and_then(|id| resume_id("claude", id, cli_path, request.agent_command.as_deref()));
     let state = window.state::<Turns>();
     let (remembered, changed_profile) = {
         let threads = state.1.lock().unwrap();
@@ -225,7 +225,7 @@ fn turn_args(model: Option<&str>, resume: Option<&str>) -> Result<Vec<String>, S
     Ok(args)
 }
 
-fn resume_id(encoded: &str, cli_path: &Path, configured: Option<&str>) -> Option<String> {
+pub(super) fn resume_id(backend: &str, encoded: &str, cli_path: &Path, configured: Option<&str>) -> Option<String> {
     let encoded = encoded.trim();
     if encoded.len() > 4096 {
         return None;
@@ -236,7 +236,7 @@ fn resume_id(encoded: &str, cli_path: &Path, configured: Option<&str>) -> Option
             .ok()?;
         let identity: Value = serde_json::from_str(&decoded).ok()?;
         return (identity["v"] == 1
-            && identity["backend"] == "claude"
+            && identity["backend"] == backend
             && identity["runtime"] == "sdk"
             && identity["binPath"]
                 .as_str()
@@ -256,7 +256,7 @@ fn session_id(value: &Value) -> Option<String> {
         .map(|id| id.to_string())
 }
 
-fn prepare_attachments(attachments: &[Value]) -> Result<Vec<Value>, String> {
+pub(super) fn prepare_attachments(attachments: &[Value]) -> Result<Vec<Value>, String> {
     if attachments.len() > 8 {
         return Err("Too many Claude Code attachments".into());
     }
@@ -315,7 +315,7 @@ async fn send_prompt(
 }
 
 #[derive(Debug, PartialEq)]
-enum Message<'a> {
+pub(super) enum Message<'a> {
     Session(String),
     Text(&'a str),
     Thinking(&'a str),
@@ -325,16 +325,25 @@ enum Message<'a> {
 }
 
 #[derive(Default)]
-struct Decoder {
+pub(super) struct Decoder {
     session: Option<String>,
     streamed_text: bool,
     streamed_thinking: bool,
     reasoning: Option<u64>,
     content: bool,
+    text: bool,
 }
 
 impl Decoder {
     fn decode<'a>(&mut self, frame: &'a Value) -> Result<Vec<Message<'a>>, String> {
+        self.decode_with_fallback(frame, None)
+    }
+
+    pub(super) fn decode_with_fallback<'a>(
+        &mut self,
+        frame: &'a Value,
+        fallback: Option<&'a str>,
+    ) -> Result<Vec<Message<'a>>, String> {
         let mut messages = Vec::new();
         match frame["type"].as_str() {
             Some("system") if frame["subtype"] == "init" => {
@@ -362,6 +371,7 @@ impl Decoder {
                             {
                                 self.streamed_text = true;
                                 self.content = true;
+                                self.text = true;
                                 messages.push(Message::Text(text));
                             }
                         }
@@ -396,6 +406,7 @@ impl Decoder {
                                 block["text"].as_str().filter(|text| !text.is_empty())
                             {
                                 self.content = true;
+                                self.text = true;
                                 messages.push(Message::Text(text));
                             }
                         }
@@ -416,6 +427,11 @@ impl Decoder {
             }
             Some("control_request") => return Err(tool_error()),
             Some("result") => {
+                if !self.text && let Some(text) = fallback {
+                    self.content = true;
+                    self.text = true;
+                    messages.push(Message::Text(text));
+                }
                 if frame["is_error"] == true || frame["subtype"] != "success" || !self.content {
                     return Err("Claude Code could not complete the turn. Check the CLI login and provider settings.".into());
                 }
@@ -468,13 +484,13 @@ mod tests {
             )
         };
         assert_eq!(
-            resume_id(&token("claude"), executable, Some("claude")),
+            resume_id("claude", &token("claude"), executable, Some("claude")),
             Some(SESSION.into())
         );
-        assert!(resume_id(&token("codex"), executable, None).is_none());
-        assert!(resume_id(&token("claude"), Path::new("another.exe"), None).is_none());
-        assert!(resume_id(SESSION, executable, Some("C:\\Other\\claude.exe")).is_none());
-        assert_eq!(resume_id(SESSION, executable, None), Some(SESSION.into()));
+        assert!(resume_id("claude", &token("codex"), executable, None).is_none());
+        assert!(resume_id("claude", &token("claude"), Path::new("another.exe"), None).is_none());
+        assert!(resume_id("claude", SESSION, executable, Some("C:\\Other\\claude.exe")).is_none());
+        assert_eq!(resume_id("claude", SESSION, executable, None), Some(SESSION.into()));
     }
 
     #[test]

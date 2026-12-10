@@ -9,7 +9,8 @@ use super::{
     resolve_selected,
 };
 
-const CATALOG_ARGS: &[&str] = &[
+pub(super) const EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
+pub(super) const STREAM_ARGS: &[&str] = &[
     "--input-format=stream-json",
     "--output-format=stream-json",
     "--verbose",
@@ -20,6 +21,8 @@ const CATALOG_ARGS: &[&str] = &[
     "",
     "--permission-mode",
     "dontAsk",
+];
+const CATALOG_SETTINGS: &[&str] = &[
     "--settings",
     r#"{"disableAllHooks":true}"#,
     "--no-session-persistence",
@@ -41,7 +44,7 @@ pub(super) async fn list(
     };
 
     let session_id = uuid::Uuid::new_v4().to_string();
-    let mut args = CATALOG_ARGS.to_vec();
+    let mut args = [STREAM_ARGS, CATALOG_SETTINGS].concat();
     args.extend(["--session-id", &session_id]);
     let v2 = match start(&args) {
         Ok(mut child) => v2_models(&mut child).await,
@@ -50,7 +53,7 @@ pub(super) async fn list(
     let models = match v2 {
         Ok(models) => models,
         Err(_) => {
-            let mut child = start(CATALOG_ARGS)?;
+            let mut child = start(&[STREAM_ARGS, CATALOG_SETTINGS].concat())?;
             let response = request(&mut child, json!({"subtype":"initialize"})).await?;
             map_models(&response["models"])
         }
@@ -59,7 +62,7 @@ pub(super) async fn list(
 }
 
 async fn v2_models(child: &mut Connection) -> Result<Vec<Value>, String> {
-    request(child, json!({"subtype":"initialize","hasPrompt":true})).await?;
+    initialize(child).await?;
     let models_request = json!({"subtype":"get_available_models"});
     let raw = request(child, models_request.clone()).await?;
     if raw["rawModels"]
@@ -70,6 +73,12 @@ async fn v2_models(child: &mut Connection) -> Result<Vec<Value>, String> {
     }
     let simple = request(child, models_request).await?;
     Ok(map_models(&simple["availableModels"]))
+}
+
+pub(super) async fn initialize(child: &mut Connection) -> Result<(), String> {
+    request(child, json!({"subtype":"initialize","hasPrompt":true}))
+        .await
+        .map(|_| ())
 }
 
 async fn request(child: &mut Connection, payload: Value) -> Result<Value, String> {
@@ -98,7 +107,6 @@ async fn request(child: &mut Connection, payload: Value) -> Result<Value, String
 }
 
 fn map_models(models: &Value) -> Vec<Value> {
-    const EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
     models
         .as_array()
         .into_iter()
