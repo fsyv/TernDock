@@ -22,6 +22,8 @@ mod algorithms;
 pub(crate) mod auth;
 pub(crate) mod browser;
 pub(crate) mod desktop;
+#[cfg(windows)]
+pub(crate) mod editor_bridge;
 pub(crate) mod diagnostics;
 pub(crate) mod et;
 mod exec;
@@ -90,6 +92,8 @@ struct Transport {
     hostname: String,
     username: String,
     port: u16,
+    #[cfg(windows)]
+    host_id: Option<String>,
     file_protocol: sftp::FileProtocol,
     single_channel: bool,
     forwarding: Arc<agent::forwarding::Forwarder>,
@@ -390,13 +394,14 @@ impl client::Handler for HostVerifier {
         channel: Channel<client::Msg>,
         connected_address: &str,
         connected_port: u32,
-        _originator_address: &str,
-        _originator_port: u32,
+        originator_address: &str,
+        originator_port: u32,
         reply: client::ChannelOpenHandle,
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
-        self.remote_forwards
-            .incoming(connected_address, connected_port, channel, reply);
+        self.remote_forwards.incoming(
+            (connected_address, connected_port), (originator_address, originator_port), channel, reply,
+        );
         Ok(())
     }
 

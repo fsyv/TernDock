@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { copyFile, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { createConnection, createServer } from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
 import original from "../electron/bridges/externalEditorBridge.cjs";
@@ -11,6 +13,7 @@ export async function prepareRemoteEditor(profile) {
   const source = path.join(bin, "capture.rs");
   const executable = path.join(bin, "capture.exe");
   const output = path.join(profile, "remote-editor-argv");
+  const sshConfig = path.join(profile, "SSH fixture config");
   await writeFile(source, `fn main() {
       let output = std::path::PathBuf::from(std::env::var_os("NETCATTY_TEST_EDITOR_ARGV").unwrap());
       let pending = output.with_extension("pending");
@@ -24,11 +27,58 @@ export async function prepareRemoteEditor(profile) {
   return {
     executable,
     output,
+    sshConfig,
+    remoteListeners: new Map(),
     env: {
       PATH: [bin, process.env.PATH].filter(Boolean).join(path.delimiter),
       NETCATTY_TEST_EDITOR_ARGV: output,
+      NETCATTY_TEST_SSH_CONFIG_FILE: sshConfig,
     },
   };
+}
+
+export function serveEditorForwards(client, fixture) {
+  const { remoteListeners } = fixture;
+  const leases = new Set();
+  client.on("close", () => {
+    for (const port of leases) {
+      remoteListeners.get(port)?.close();
+      remoteListeners.delete(port);
+    }
+  });
+  client.on("tcpip", (accept, reject, { destIP, destPort }) => {
+    if (destIP !== "127.0.0.1" || destPort !== 8077) return reject();
+    const channel = accept();
+    channel.on("error", () => channel.destroy());
+    channel.pipe(channel);
+  });
+  client.on("request", (accept, reject, kind, { bindAddr, bindPort }) => {
+    if (bindAddr !== "127.0.0.1") return reject();
+    if (kind === "cancel-tcpip-forward" && leases.delete(bindPort)) {
+      remoteListeners.get(bindPort)?.close();
+      remoteListeners.delete(bindPort);
+      accept();
+      return;
+    }
+    if (kind !== "tcpip-forward" || bindPort !== 0) return reject();
+    const listener = createServer(socket => {
+      socket.on("error", () => socket.destroy());
+      client.forwardOut(bindAddr, listener.address().port, socket.remoteAddress, socket.remotePort, (error, channel) => {
+        if (error) return socket.destroy();
+        channel.on("error", () => socket.destroy());
+        channel.on("close", () => socket.destroy());
+        socket.on("close", () => channel.destroy());
+        socket.pipe(channel).pipe(socket);
+      });
+    });
+    listener.once("error", reject);
+    listener.listen(0, bindAddr, () => {
+      const port = listener.address().port;
+      remoteListeners.set(port, listener);
+      leases.add(port);
+      accept(port);
+    });
+  });
 }
 
 async function capturedArguments(eventually, fixture, label) {
@@ -149,4 +199,119 @@ export async function checkRemoteEditorSftp(evaluate, eventually, fixture, sshOp
     sshTarget: `${host.username}@${host.hostname}:${host.port}`, remotePath, kind: "file" });
   assert.deepEqual(await capturedArguments(eventually, fixture, "SFTP menu launched Zed"), spec.args);
   console.log("The original SFTP context menu opened a Unicode file from a loopback SSH host in the external editor.");
+}
+
+export async function checkRemoteEditorBridge(evaluate, eventually, fixture, sshOptions, knownHost, file) {
+  const status = () => evaluate("netcatty.externalEditor.getBridgeConfigStatus()");
+  assert.equal((await status()).sshConfigPath, fixture.sshConfig, "use the isolated debug OpenSSH config");
+  const config = "# Retain the existing configuration\r\nHost *\r\n    ProxyCommand none\r\n";
+  await writeFile(fixture.sshConfig, config);
+  const installed = await evaluate("netcatty.externalEditor.installBridgeConfig()");
+  assert.equal(installed.upToDate, true);
+  const newConfig = await readFile(fixture.sshConfig, "utf8");
+  assert(newConfig.includes(config.slice(config.indexOf("Host *"))));
+  assert(newConfig.indexOf("Host *.netcatty") < newConfig.indexOf("Host *\r\n"));
+
+  const hostId = "remote-editor-bridge-fixture";
+  const options = { ...sshOptions, hostId, knownHosts: [knownHost] };
+  const id = await evaluate(`netcatty.openSftp(${JSON.stringify(options)})`);
+  const payload = {
+    ...sshOptions, hostId, password: undefined, editorId: "zed", connectionMode: "bridge", sftpId: id,
+    bridgeHost: "original-editor-fixture.netcatty", remotePath: file.path, kind: "file",
+  };
+  const invoke = () => evaluate(`netcatty.externalEditor.openRemote(${JSON.stringify(payload)})`);
+  const run = promisify(execFile);
+  const sshArgs = ["-F", fixture.sshConfig, "-o", "ConnectTimeout=8", "-o", "IdentityAgent=none", payload.bridgeHost];
+  const processOptions = { cwd: path.dirname(fixture.sshConfig), windowsHide: true, timeout: 20000 };
+  const ssh = () => run("ssh.exe", [...sshArgs, "netcatty-editor-fixture"], processOptions);
+  try {
+    const launched = await invoke();
+    assert.equal(launched.connectionMode, "bridge");
+    assert.equal(launched.sshTarget, payload.bridgeHost);
+    const argv = await capturedArguments(eventually, fixture, "SFTP bridge launch arguments");
+    assert.deepEqual(argv, [`ssh://${payload.bridgeHost}${file.path}`]);
+    const command = await ssh();
+    assert.equal(command.stdout, "bridge stdout 中文\n");
+    assert.equal(command.stderr, "bridge stderr\n");
+
+    const batch = path.join(processOptions.cwd, "bridge-sftp.batch");
+    await writeFile(batch, `get ${file.path} bridge-received.bin\n`);
+    await run("sftp.exe", ["-b", batch, ...sshArgs], processOptions);
+    assert.deepEqual(await readFile(path.join(processOptions.cwd, "bridge-received.bin")), file.contents);
+    await checkOpenSshForwards(eventually, fixture, sshArgs, processOptions);
+
+    await assert.rejects(run("ssh.exe", ["-F", fixture.sshConfig, "unregistered.netcatty", "netcatty-editor-fixture"], processOptions),
+      failure => failure.stderr.includes("No authorized active Netcatty SSH connection"));
+  } finally {
+    await evaluate(`netcatty.closeSftp(${JSON.stringify(id)})`);
+  }
+  await assert.rejects(invoke(), /No active SSH connection/);
+  await assert.rejects(ssh(), failure => failure.stderr.includes("No authorized active Netcatty SSH connection"));
+  const reconnected = await evaluate(`netcatty.openSftp(${JSON.stringify(options)})`);
+  try {
+    assert.equal((await ssh()).stdout, "bridge stdout 中文\n");
+  } finally {
+    await evaluate(`netcatty.closeSftp(${JSON.stringify(reconnected)})`);
+  }
+  const removed = await evaluate("netcatty.externalEditor.removeBridgeConfig()");
+  assert.equal(removed.installed, false);
+  assert.equal(await readFile(fixture.sshConfig, "utf8"), original.removeSshBridgeConfigContent(newConfig));
+  fixture.discoveryPath = installed.discoveryPath;
+  console.log("Windows OpenSSH and SFTP reused the active Netcatty SSH connection, worked after reconnect, and preserved the existing SSH config.");
+}
+
+async function checkOpenSshForwards(eventually, fixture, sshArgs, options) {
+  const echo = createServer(socket => {
+    socket.on("error", () => socket.destroy());
+    socket.pipe(socket);
+  });
+  const listen = (server) => new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve(server.address().port));
+  });
+  const reservation = createServer();
+  const localPort = await listen(reservation);
+  await new Promise(resolve => reservation.close(resolve));
+  const echoPort = await listen(echo);
+  const alias = sshArgs.at(-1);
+  const child = spawn("ssh.exe", [...sshArgs.slice(0, -1), "-o", "ExitOnForwardFailure=yes", "-N",
+    "-L", `127.0.0.1:${localPort}:127.0.0.1:8077`, "-R", `127.0.0.1:0:127.0.0.1:${echoPort}`, alias],
+  { cwd: options.cwd, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+  const ended = once(child, "close");
+  let diagnostics = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", data => { diagnostics += data; });
+  const exchange = async port => {
+    const socket = createConnection({ host: "127.0.0.1", port, signal: AbortSignal.timeout(6000) });
+    socket.on("error", () => {});
+    const bytes = Buffer.from([1, 0, 255, 128, 13, 10]);
+    try {
+      await once(socket, "connect");
+      socket.write(bytes);
+      const seen = [];
+      let length = 0;
+      while (length < bytes.length) {
+        const [chunk] = await once(socket, "data");
+        seen.push(chunk);
+        length += chunk.length;
+      }
+      assert.deepEqual(Buffer.concat(seen), bytes);
+    } finally {
+      socket.destroy();
+    }
+  };
+  try {
+    const remotePort = await eventually(() => {
+      if (child.exitCode !== null) throw new Error(diagnostics);
+      return fixture.remoteListeners.keys().next().value;
+    }, Boolean, "OpenSSH requested a remote listening port");
+    await exchange(localPort);
+    await exchange(remotePort);
+  } finally {
+    if (child.exitCode === null) child.kill();
+    await ended;
+    echo.close();
+  }
+  await eventually(() => fixture.remoteListeners.size === 0, Boolean, "OpenSSH released the remote listening port");
+  console.log("The external editor bridge relayed binary data through OpenSSH local and reverse TCP forwarding.");
 }

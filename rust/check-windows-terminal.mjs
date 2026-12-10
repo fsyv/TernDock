@@ -27,7 +27,7 @@ import { checkNativeClipboardSaves, checkRdpSystemClient, checkRemoteDesktop, ch
 import { checkRedirectedDrives } from "./check-rdpdr.mjs";
 import { checkRecordingBridge } from "./check-recordings.mjs";
 import { checkEditorWindow } from "./check-editor-window.mjs";
-import { checkRemoteEditor, checkRemoteEditorSettings, checkRemoteEditorSftp, prepareRemoteEditor } from "./check-remote-editor.mjs";
+import { checkRemoteEditor, checkRemoteEditorBridge, checkRemoteEditorSettings, checkRemoteEditorSftp, prepareRemoteEditor, serveEditorForwards } from "./check-remote-editor.mjs";
 import { checkToolOutputs } from "./check-tool-outputs.mjs";
 import { checkWindowsFileDrag } from "./check-windows-file-drag.mjs";
 import { checkSignedUpdate, startSignedUpdateFixture } from "./check-windows-update.mjs";
@@ -1616,6 +1616,7 @@ windowsChecks: try {
     sshClients.add(client);
     client.on("error", () => {});
     client.on("close", () => sshClients.delete(client));
+    if (remoteEditor) serveEditorForwards(client, remoteEditor);
     client.on("authentication", (context) => {
       authenticationAttempts += 1;
       if (agentFixture && context.username === "netcatty-agent-fixture") {
@@ -1689,10 +1690,20 @@ windowsChecks: try {
           remoteArchives.scp.sftpRequests++;
           reject();
         } else {
-          serveFixtureFiles(accept(), sftpStorage);
+          const sftp = accept();
+          if (remoteEditor) sftp.once("end", () => sftp.end());
+          serveFixtureFiles(sftp, sftpStorage);
         }
       });
       session.on("exec", (accept, reject, { command }) => {
+        if (remoteEditor && command === "netcatty-editor-fixture") {
+          const stream = accept();
+          stream.write("bridge stdout 中文\n");
+          stream.stderr.write("bridge stderr\n");
+          stream.exit(0);
+          stream.end();
+          return;
+        }
         if (scpOnly) {
           const scp = remoteArchives.scp;
           if (command === scp.home) {
@@ -2264,11 +2275,15 @@ windowsChecks: try {
     const remotePath = "/远程 #编辑.txt";
     sftpStorage.files.set(remotePath, Buffer.from("Remote editor fixture\n"));
     const key = ssh2.utils.parseKey(fixtureKey).getPublicSSH();
-    await checkRemoteEditorSftp(evaluate, eventually, remoteEditor, sshOptions, {
+    const knownHost = {
       id: "remote-editor-fixture-key", hostname: sshOptions.hostname, port: sshOptions.port,
       keyType: "ssh-ed25519", fingerprint: rejectUntrusted.prompt.fingerprint,
       publicKey: `ssh-ed25519 ${key.toString("base64")}`, addedAt: Date.now(),
-    }, remotePath);
+    };
+    await checkRemoteEditorSftp(evaluate, eventually, remoteEditor, sshOptions, knownHost, remotePath);
+    const bridgeFile = { path: "/remote-editor-bridge.bin", contents: Buffer.from([0, 13, 10, 255, 19, 1]) };
+    sftpStorage.files.set(bridgeFile.path, bridgeFile.contents);
+    await checkRemoteEditorBridge(evaluate, eventually, remoteEditor, sshOptions, knownHost, bridgeFile);
   }
 
   console.log("Loopback SFTP passed direct key authentication, directory listing, Unicode paths, editing, rename and delete.");
@@ -3044,6 +3059,9 @@ windowsChecks: try {
     console.error("Window shutdown state", { logsFlushed, remainingPages: pages.map(page => page.title) });
   }
   assert.deepEqual(exit, { code: 0, signal: null });
+  if (remoteEditor?.discoveryPath) {
+    await assert.rejects(stat(remoteEditor.discoveryPath), { code: "ENOENT" });
+  }
   assert.throws(() => process.kill(uiShellPid, 0), { code: "ESRCH" });
   assert.equal(await readFile(shutdownMarker, "utf8"), "最终记录已保存");
   console.log("Desktop waited for the session log finalizer, then closed and terminated the local shell.");

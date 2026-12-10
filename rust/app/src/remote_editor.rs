@@ -1,4 +1,7 @@
+pub(crate) mod bridge;
+mod config_text;
 mod path;
+pub(crate) mod proxy;
 
 use std::env;
 use std::os::windows::process::CommandExt;
@@ -214,15 +217,24 @@ pub async fn open_remote_editor(window: WebviewWindow, payload: Value) -> Result
         } else {
             PathBuf::from(configured)
         };
-        if payload["connectionMode"].as_str() != Some("direct") {
-            return Err("SSH channel bridge is unavailable".into());
-        }
-        let target = direct_target(&payload["directSshTarget"])?;
         if has_argument_control(configured) {
             return Err("Executable path contains invalid characters".into());
         }
         let executable = native_executable(&executable)?;
-        let (args, uri) = launch_args(editor, kind, target, path, &payload["customArgs"]);
+        let (mode, target) = if payload["connectionMode"].as_str() == Some("direct") {
+            (
+                "direct",
+                direct_target(&payload["directSshTarget"])?.to_owned(),
+            )
+        } else {
+            (
+                "bridge",
+                window
+                    .state::<bridge::Bridge>()
+                    .register(&window, &payload)?,
+            )
+        };
+        let (args, uri) = launch_args(editor, kind, &target, path, &payload["customArgs"]);
         window.state::<AppLock>().require_unlocked()?;
         Command::new(executable)
             .args(args)
@@ -238,7 +250,7 @@ pub async fn open_remote_editor(window: WebviewWindow, payload: Value) -> Result
             "sshTarget": target,
             "remotePath": path,
             "displayUri": uri,
-            "connectionMode": "direct",
+            "connectionMode": mode,
         }))
     })
     .await

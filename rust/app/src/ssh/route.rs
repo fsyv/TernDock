@@ -215,6 +215,8 @@ pub(super) async fn authenticate(
                 hostname: hostname.into(),
                 username: hop.username.clone(),
                 port,
+                #[cfg(windows)]
+                host_id: hop.host_id.clone(),
                 file_protocol: sftp::FileProtocol::parse(
                     hop.extra.get("fileProtocol").and_then(Value::as_str),
                 ),

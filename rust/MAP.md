@@ -9,7 +9,7 @@
 | 登录时启动 | 原版设置读取 Windows 的当前用户启动项及系统批准状态。隔离注册表用例覆盖含中文和空格的路径、系统禁用、重新启用以及其他启动项的保留。Windows 从调试 NSIS 提取的程序和 Linux WebKitGTK 均验证了后台启动、第二次后台启动不弹窗及恢复窗口。Windows 确认原版渲染器完成加载仍保持后台，临时托盘图标在首次恢复后按设置消失。macOS 使用 Service Management 的主应用登录项及系统发出的登录事件，ARM64 和 Intel 绑定均通过类型检查。Linux 的系统登录选项沿用原版的不可用状态 | Windows 安装版实际登录及卸载钩子执行，macOS 已签名安装版在系统设置中注册、授权和登录验收 |
 | 全局窗口快捷键 | 原版快捷键设置接入 Rust 的原生注册，保留默认组合键和录制的按键符号，窗口切换继续发出原版输入焦点恢复事件。Windows 和 Linux X11 的键盘事件验证了隐藏、恢复、最小化后重新聚焦和取消注册。Windows 另验证了焦点在设置窗口时切回主窗口、无效组合键替换和另一进程占用快捷键。macOS 全屏时延后执行隐藏，并允许在恢复窗口时取消该请求 | 三平台安装版、macOS 全屏 Space、Linux Wayland 验收 |
 | 独立编辑器 | Windows WebView2 和 Linux WebKitGTK 通过原版双栏文件面板打开本地文件并分离 Monaco。测试验证了原版编辑器按钮保存中文、源窗口与编辑器窗口取消关闭、带未保存内容停靠、再次分离，以及通过关闭弹窗保存并关闭。三次保存均核对了实际文件字节。原版窗口与前端回归共通过 29 项 | 真实远程 SFTP 的保存与重连、多源窗口并发、渲染器崩溃恢复及 macOS 验收 |
-| 远程外部编辑器 | Windows 可检测 Zed、VS Code、Cursor 和 Windsurf。原有直接 OpenSSH 模式可打开远程文件或目录，保留自定义编辑器的参数替换。WebView2 对照原版核对了四款编辑器的检测结果和六次原生进程调用的实际参数。通过原版 SFTP 设置选择了直接模式，再使用原版远程文件右键菜单启动测试编辑器并核对 Unicode 文件路径。路径编码经 `rust-anything` 匹配 243 个录制样本和 67 个补充样本 | 默认的 `*.netcatty` 会话复用模式和 OpenSSH 配置管理、实际编辑器端到端连接与安装版验收 |
+| 远程外部编辑器 | Windows 可检测 Zed、VS Code、Cursor 和 Windsurf。原版 SFTP 设置可选择直接 OpenSSH，并从远程文件右键菜单启动测试编辑器。四款编辑器的检测结果与六次原生调用的参数均和原版匹配。默认的 `*.netcatty` 模式经过 Windows OpenSSH 和 SFTP 验证，覆盖活动会话复用、断开后重连、命令输出与错误输出、实际文件字节、本地和远程端口转发、拒绝未注册主机以及退出时清理。隔离 OpenSSH 配置的规则顺序及移除结果与原版一致。`rust-anything` 比对了 243 个路径样本、67 个补充路径样本和 165 个配置样本 | 第三方编辑器连接远程主机的实机验收、终端 OSC 入口和正式 Windows 安装版验收 |
 | 本地文件和目录打开 | 原版传输目标定位和系统默认程序入口接入 Rust 后端。Linux WebKitGTK 在隔离配置中使用测试用系统启动器，核对带中文与空格的文件和目录路径，以及空路径与不存在路径的错误结果 | 原版菜单到真实文件管理器和默认程序的三平台验收 |
 | 网页链接 | 原版外部链接优先交给系统浏览器，启动失败时打开使用独立浏览数据的 Tauri 窗口。Linux 从应用页面点击新窗口链接，并使用回环网站和测试用系统启动器验证了跳转、子窗口 Cookie、网页无法调用应用命令、手动关闭及初始页面加载失败时清理。Windows WebView2 验证了应用元数据及拒绝文件 URL | Windows 与 macOS 的系统浏览器及回退窗口验收、macOS 14 以下的浏览会话持久化 |
 | 内嵌主机浏览器 | 原版面板调用 Rust 创建原生子 WebView。Windows WebView2 和 Linux WebKitGTK 连接回环网页，验证等待打开的链接、标题、重定向、前进后退、标签页切换与排序和关闭。网页无法调用桌面命令，不同主机不共享 Cookie。Linux 从原版终端工具栏打开面板，通过地址栏加载网页，通过新标签按钮添加标签，还用实际鼠标点击子视图内的链接打开新标签。两平台的 SSH 浏览测试覆盖主机密钥拒绝与接受、连接断开和重试、独立面板的会话隔离、跳板及远端域名解析。代理断开期间，本地对照端口未收到网页请求。地址处理经 `rust-anything` 匹配 67 个录制样本和两轮补充样本，原版面板逻辑的 20 项测试通过 | SSH 主机菜单完整流程、HTTPS 证书提示、覆盖层快照、键盘快捷键、站点图标、macOS SSH 浏览以及三平台安装版验收 |
@@ -145,7 +145,7 @@ node rust/check-windows-terminal.mjs --rdp-recording-fixture --vnc-recording-fix
 node rust/check-windows-terminal.mjs --container-system --system-manager
 node rust/check-windows-terminal.mjs --accelerators --system-manager
 node rust/check-windows-terminal.mjs --editor-window
-node rust/check-windows-terminal.mjs --remote-editor
+node rust/check-windows-terminal.mjs --remote-editor --port-forward
 node rust/check-windows-terminal.mjs --oauth-callback
 rust-anything diff rust/command-path-rs
 rust-anything gate rust/command-path-rs

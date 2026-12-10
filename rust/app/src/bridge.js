@@ -1751,6 +1751,9 @@
         : { backend: "conpty", buildNumber: netcattyWindowsBuild },
       externalEditor: {
         detect: () => invoke("detect_remote_editors"),
+        getBridgeConfigStatus: () => invoke("remote_editor_bridge_status"),
+        installBridgeConfig: () => invoke("install_remote_editor_bridge"),
+        removeBridgeConfig: () => invoke("remove_remote_editor_bridge"),
         openRemote: (payload) => invoke("open_remote_editor", { payload }),
       },
       getSystemInfo: () => invoke("get_system_info"),

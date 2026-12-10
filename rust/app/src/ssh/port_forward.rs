@@ -19,6 +19,24 @@ use super::{SshOptions, SshSessions, TerminalEvent, Transport, auth, authenticat
 pub(super) use streams::RemoteRoutes;
 pub(super) type EndpointKey = [u8; 32];
 
+#[cfg(windows)]
+pub(super) async fn forward_to_editor(
+    transport: Arc<Transport>,
+    editor: russh::server::Handle,
+    address: String,
+    port: u16,
+    stop: CancellationToken,
+) -> Result<(u16, tokio::task::JoinHandle<()>), String> {
+    let rule = ListenerOptions {
+        kind: ForwardType::Remote, bind_address: address.clone(), local_port: port,
+        target_host: String::new(), target_port: 0,
+    };
+    let bound = streams::bind(&transport, &rule, &stop).await?.ok_or("Forward cancelled")?;
+    let port = bound.port;
+    let task = tokio::spawn(bound.run_editor(transport, address, editor, stop));
+    Ok((port, task))
+}
+
 pub(super) async fn endpoint_key(options: &SshOptions, route: &Digest) -> EndpointKey {
     let mut digest = Context::new(&SHA256);
     digest.update(route.as_ref());

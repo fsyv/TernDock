@@ -51,6 +51,20 @@ struct SessionEntry {
 }
 
 impl SftpSessions {
+    #[cfg(windows)]
+    pub(super) fn editor_transport(&self, owner: &str, id: &str) -> Option<Arc<Transport>> {
+        self.get(owner, id).ok().map(|session| session.ssh.clone())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn find_editor_transport(&self, owner: &str, matches: impl Fn(&Transport) -> bool) -> Option<Arc<Transport>> {
+        self.0.lock().ok()?.values()
+            .filter(|entry| !entry.closing && entry.connection.owner == owner)
+            .map(|entry| &entry.connection.ssh)
+            .find(|transport| matches(transport))
+            .cloned()
+    }
+
     fn get(&self, owner: &str, id: &str) -> Result<Arc<SftpConnection>, String> {
         self.0
             .lock()

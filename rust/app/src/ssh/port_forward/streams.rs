@@ -25,6 +25,8 @@ pub(in crate::ssh) struct RemoteRoutes(Mutex<HashMap<(String, u16), mpsc::Sender
 struct Incoming {
     channel: Channel<client::Msg>,
     reply: client::ChannelOpenHandle,
+    #[cfg(windows)]
+    origin: (String, u32),
 }
 
 fn normalized(address: &str) -> String {
@@ -49,16 +51,16 @@ fn matches_bind(bind: &str, address: &str) -> bool {
 impl RemoteRoutes {
     pub(in crate::ssh) fn incoming(
         &self,
-        address: &str,
-        port: u32,
+        destination: (&str, u32),
+        #[cfg_attr(not(windows), allow(unused_variables))] origin: (&str, u32),
         channel: Channel<client::Msg>,
         reply: client::ChannelOpenHandle,
     ) {
-        let Ok(port) = u16::try_from(port) else {
+        let Ok(port) = u16::try_from(destination.1) else {
             return;
         };
         let routes = self.0.lock().unwrap();
-        let address = normalized(address);
+        let address = normalized(destination.0);
         let recipient = routes.get(&(address.clone(), port)).or_else(|| {
             let mut matches = routes.iter().filter_map(|((bind, bound_port), listener)| {
                 (*bound_port == port && matches_bind(bind, &address)).then_some(listener)
@@ -68,7 +70,12 @@ impl RemoteRoutes {
         });
         if let Some(recipient) = recipient {
             // A dropped reply rejects unsolicited, stopped, or saturated routes.
-            let _ = recipient.try_send(Incoming { channel, reply });
+            let _ = recipient.try_send(Incoming {
+                channel,
+                reply,
+                #[cfg(windows)]
+                origin: (origin.0.to_owned(), origin.1),
+            });
         }
     }
 }
@@ -183,6 +190,45 @@ pub(super) async fn bind(
 }
 
 impl Bound {
+    #[cfg(windows)]
+    pub(super) async fn run_editor(
+        self,
+        transport: Arc<Transport>,
+        address: String,
+        editor: russh::server::Handle,
+        stop: CancellationToken,
+    ) {
+        let Source::Remote(registration, mut incoming) = self.source else {
+            return;
+        };
+        let mut disconnected = transport.disconnected.clone();
+        let port = u32::from(self.port);
+        let mut channels = JoinSet::new();
+        loop {
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => break,
+                _ = disconnected.changed() => break,
+                _ = channels.join_next(), if !channels.is_empty() => {},
+                incoming = incoming.recv(), if channels.len() < CONNECTION_LIMIT => {
+                    let Some(remote) = incoming else { break };
+                    let address = address.clone();
+                    let editor = editor.clone();
+                    channels.spawn(async move {
+                        if let Ok(Ok(local)) = timeout(OPEN_TIMEOUT,
+                            editor.channel_open_forwarded_tcpip(address, port, remote.origin.0, remote.origin.1)).await {
+                            remote.reply.accept().await;
+                            let _ = copy_bidirectional(&mut local.into_stream(), &mut remote.channel.into_stream()).await;
+                        }
+                    });
+                }
+            }
+        }
+        drop(registration);
+        channels.shutdown().await;
+        unbind(&transport, &address, self.port).await;
+    }
+
     pub(super) async fn run(
         self,
         transport: Arc<Transport>,

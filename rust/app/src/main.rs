@@ -256,6 +256,10 @@ fn release_window_services(app: &tauri::AppHandle, label: &str) {
 
 fn main() {
     #[cfg(windows)]
+    if let Some(code) = remote_editor::proxy::bootstrap() {
+        std::process::exit(code);
+    }
+    #[cfg(windows)]
     if let Some(code) = ssh::keygen::fido::bootstrap_helper() {
         std::process::exit(code);
     }
@@ -282,7 +286,8 @@ fn main() {
         .manage(appearance::Appearance::default())
         .manage(local_file_drag::LocalFileDrags::default())
         .manage(ssh::keygen::fido::Prompts::default())
-        .manage(auto_update::AutoUpdate::default());
+        .manage(auto_update::AutoUpdate::default())
+        .manage(remote_editor::bridge::Bridge::default());
     builder
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             #[cfg(windows)]
@@ -427,6 +432,12 @@ fn main() {
                 remote_editor::detect_remote_editors,
                 #[cfg(windows)]
                 remote_editor::open_remote_editor,
+                #[cfg(windows)]
+                remote_editor::bridge::remote_editor_bridge_status,
+                #[cfg(windows)]
+                remote_editor::bridge::install_remote_editor_bridge,
+                #[cfg(windows)]
+                remote_editor::bridge::remove_remote_editor_bridge,
                 external_links::open_external_link,
                 http_network_proxy::get_http_network_proxy,
                 http_network_proxy::set_http_network_proxy,
@@ -771,6 +782,8 @@ fn main() {
                 let _ = desktop_tray::reveal_main(app);
             }
             if matches!(event, tauri::RunEvent::Exit) {
+                #[cfg(windows)]
+                app.state::<remote_editor::bridge::Bridge>().stop();
                 #[cfg(windows)]
                 app.state::<ai_cli_discovery::codex_login::Logins>().cancel_all();
                 #[cfg(windows)]
