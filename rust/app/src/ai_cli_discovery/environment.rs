@@ -206,6 +206,11 @@ pub(super) fn catalog_env_keys(backend: &str) -> &'static [&'static str] {
             "MIMOCODE_CONFIG_DIR", "MIMOCODE_DISABLE_PROJECT_CONFIG",
             "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
         ],
+        "opencode" => &[
+            "OPENCODE_BIN", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR",
+            "OPENCODE_DISABLE_PROJECT_CONFIG", "OPENCODE_DISABLE_MODELS_FETCH",
+            "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+        ],
         _ => &[],
     }
 }

@@ -17,7 +17,7 @@ use tokio::{
 #[cfg(windows)]
 use super::codebuddy_catalog;
 use super::{
-    catalog_store, claude_catalog, mimo_catalog,
+    catalog_store, claude_catalog, mimo_catalog, opencode_catalog,
     environment::{Environment, catalog_env_keys},
     resolve_selected, run,
 };
@@ -120,6 +120,8 @@ pub(super) async fn catalog(
             .ok_or_else(|| "Cursor Agent CLI was not found".into()),
         "mimo" => mimo_catalog::binary(&env, command).map(|path| (path, None))
             .ok_or_else(|| "MiMo Code CLI was not found".into()),
+        "opencode" => opencode_catalog::binary(&env, command).map(|path| (path, None))
+            .ok_or_else(|| "OpenCode CLI not found or not runnable".into()),
         _ => resolve_selected(&env, backend, command).map(|path| (path, None))
             .ok_or_else(|| "Agent CLI was not found".into()),
     };
@@ -178,6 +180,7 @@ pub(super) async fn catalog(
             .and_then(|result| result),
         "cursor" => cursor_catalog(&env, &binary).await,
         "mimo" => mimo_catalog::list(&env, &binary).await,
+        "opencode" => opencode_catalog::list(&env, &binary).await,
         _ => acp_catalog(&env, backend, &binary, version).await,
     };
     match fetched {

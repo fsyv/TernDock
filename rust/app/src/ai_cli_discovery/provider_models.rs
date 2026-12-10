@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
@@ -97,7 +97,7 @@ fn default_models(value: &Value) -> Vec<String> {
         .collect()
 }
 
-pub fn normalize(data: &Value) -> Value {
+fn provider_models(data: &Value, hidden_provider: Option<&str>) -> Vec<Value> {
     let mut models = Vec::new();
     for provider in data["providers"].as_array().into_iter().flatten() {
         let id = if present(&provider["id"]) {
@@ -105,7 +105,7 @@ pub fn normalize(data: &Value) -> Value {
         } else {
             &provider["providerID"]
         };
-        if !present(id) || id.as_str() == Some("mimo") {
+        if !present(id) || hidden_provider.is_some_and(|hidden| id.as_str() == Some(hidden)) {
             continue;
         }
         let provider_name = if present(&provider["name"]) {
@@ -125,6 +125,11 @@ pub fn normalize(data: &Value) -> Value {
             );
         }
     }
+    models
+}
+
+pub(super) fn mimo(data: &Value) -> Value {
+    let models = provider_models(data, Some("mimo"));
     let visible: HashSet<_> = models
         .iter()
         .filter_map(|model| model["id"].as_str())
@@ -139,4 +144,109 @@ pub fn normalize(data: &Value) -> Value {
                 .map(str::to_owned)
         });
     json!({"currentModelId":current,"models":models})
+}
+
+fn default_v1(value: &Value) -> Option<String> {
+    if let Some(id) = value.as_str() {
+        return id.contains('/').then(|| id.to_owned());
+    }
+    if let Some(id) = value["model"].as_str().filter(|id| id.contains('/')) {
+        return Some(id.to_owned());
+    }
+    for (provider, model) in [("providerID", "modelID"), ("provider", "model")] {
+        if let (Some(provider), Some(model)) = (value[provider].as_str(), value[model].as_str()) {
+            return Some(format!("{provider}/{model}"));
+        }
+    }
+    entries(value).into_iter().find_map(|(provider, item)| {
+        if let Some(id) = item
+            .as_str()
+            .filter(|id| !id.is_empty() && !provider.is_empty())
+        {
+            return Some(if id.contains('/') {
+                id.to_owned()
+            } else {
+                format!("{provider}/{id}")
+            });
+        }
+        let id = item["modelID"].as_str()?;
+        let provider = item["providerID"].as_str().unwrap_or(&provider);
+        Some(format!("{provider}/{id}"))
+    })
+}
+
+pub(super) fn opencode_v1(data: &Value) -> Value {
+    json!({"currentModelId":default_v1(&data["default"]),"models":provider_models(data, None)})
+}
+
+fn v2_id(model: &Value) -> Option<String> {
+    let provider = model["providerID"]
+        .as_str()
+        .filter(|provider| !provider.is_empty());
+    let catalog_id = model["id"].as_str().unwrap_or_default();
+    if let Some(provider) = provider.filter(|_| !catalog_id.is_empty()) {
+        let prefix = format!("{provider}/");
+        return Some(if catalog_id.starts_with(&prefix) {
+            catalog_id.to_owned()
+        } else {
+            format!("{prefix}{catalog_id}")
+        });
+    }
+    if catalog_id.contains('/') {
+        return Some(catalog_id.to_owned());
+    }
+    let provider = provider?;
+    let id = model["modelID"].as_str().filter(|id| !id.is_empty())?;
+    Some(format!("{provider}/{id}"))
+}
+
+pub(super) fn opencode_v2(models: &Value, providers: &Value, default: &Value) -> Value {
+    let names: HashMap<_, _> = payload(providers)
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|provider| {
+            let id = provider["id"].as_str().filter(|id| !id.is_empty())?;
+            let name = &provider["name"];
+            Some((
+                id,
+                if present(name) {
+                    display(name)
+                } else {
+                    Cow::Borrowed(id)
+                },
+            ))
+        })
+        .collect();
+    let rows: Vec<_> = payload(models)
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| {
+            if model["enabled"] == false {
+                return None;
+            }
+            let id = v2_id(model)?;
+            let (namespace, fallback) = id
+                .split_once('/')
+                .filter(|(provider, _)| !provider.is_empty())
+                .unwrap_or((&id, &id));
+            let provider = if present(&model["providerID"]) {
+                display(&model["providerID"])
+            } else {
+                Cow::Borrowed(namespace)
+            };
+            let provider_name = names.get(provider.as_ref()).unwrap_or(&provider);
+            let name = ["name", "modelID"]
+                .into_iter()
+                .find_map(|key| present(&model[key]).then(|| display(&model[key])))
+                .unwrap_or(Cow::Borrowed(fallback));
+            Some(json!({"id":id,"name":format!("{provider_name} {name}")}))
+        })
+        .collect();
+    json!({"currentModelId":v2_id(payload(default)),"models":rows})
+}
+
+fn payload(value: &Value) -> &Value {
+    value.get("data").unwrap_or(value)
 }

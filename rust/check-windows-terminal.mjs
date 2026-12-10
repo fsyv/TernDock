@@ -319,6 +319,7 @@ if (["--hidden-start", "--tray-lifecycle", "--global-hotkey", "--native-file-dra
 const profile = await mkdtemp(path.join(tmpdir(), "netcatty-rust-check-"));
 const remoteEditor = process.argv.includes("--remote-editor") ? await prepareRemoteEditor(profile) : null;
 const mimoModels = process.argv.includes("--mimo-models");
+const openCodeModels = process.argv.includes("--opencode-models");
 if (mimoModels) assert(process.env.NETCATTY_TEST_MIMO_BINARY, "Set NETCATTY_TEST_MIMO_BINARY to the native MiMo CLI");
 const probe = createServer();
 await new Promise((resolve, reject) => {
@@ -343,7 +344,7 @@ const rdpRecording = process.argv.includes("--rdp-recording-fixture");
 const vncRecording = process.argv.includes("--vnc-recording-fixture");
 const networkPac = process.argv.includes("--network-pac") ? await startPacFixture() : null;
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
-const nativeData = (recordingBridge || networkPac || remoteEditor || mimoModels) && !process.env.NETCATTY_TEST_EXECUTABLE
+const nativeData = (recordingBridge || networkPac || remoteEditor || mimoModels || openCodeModels) && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(profile, "native-data")
   : null;
 const appLaunch = {
@@ -755,6 +756,10 @@ windowsChecks: try {
   assert.match(info.version, /^\d+\.\d+\.\d+/);
   assert.equal(info.platform, "win32");
   if (remoteEditor) await checkRemoteEditor(evaluate, eventually, remoteEditor);
+  if (openCodeModels) {
+    const { checkOpenCodeModels } = await import("./check-opencode-models.mjs");
+    await checkOpenCodeModels(evaluate, profile);
+  }
   if (mimoModels) {
     const home = path.join(profile, "mimo-cli 配置");
     await mkdir(home);
