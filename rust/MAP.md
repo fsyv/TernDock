@@ -114,11 +114,15 @@ Windows OpenCode 模型目录按 CLI 主版本选择原版接口。用原生 Win
 
 `--copilot-models` 使用原版固定的 Windows x64 Copilot CLI 1.0.59。原版 SDK 1.0.0 与 Rust WebView2 在各自的隔离配置中返回相同的 6 个模型。Rust 沿用 stdio 版本协商和模型条目转换，测试覆盖旧版握手、npm 启动脚本解析和按登录配置隔离缓存。调试版资源中的 CLI 和许可文件与原版依赖的 SHA-256 一致。Copilot、OpenCode 和 MiMo 的共享目录转换通过 `rust-anything gate` 的 314 个录制用例和 36 个补充用例。Copilot 登录账户和最终安装版的模型选择器仍需验收。
 
-`--vault-restore` 在隔离的 Windows WebView2 调试版中打开原版「同步与云」设置。验证了设置主密钥前禁止恢复、设置后可以取消或确认恢复，两个窗口读到恢复后的主机，以及自动创建的加密保护快照能取回恢复前的主机。此流程仍需纳入最终安装版验收。
+`--vault-restore` 从原版「同步与云」设置验证主密钥限制、取消和确认恢复。两个窗口读到恢复后的主机，自动创建的加密保护快照也能取回恢复前的主机。
 
 Windows 已通过原版聊天桥接接入 CodeBuddy 的 Observer 和 Confirm 对话，承接文本流、推理、用量、图片、停止及会话标识。`node rust/check-windows-codebuddy-chat.mjs <CodeBuddy CLI 路径>` 使用实际 CodeBuddy 2.150.0 和回环服务，验证了两轮增量回复、停止后关闭正在请求的连接、同一内存会话继续、重启 CLI 后恢复已保存会话，以及关闭会话持久化时无相应的会话文件。71 项 Rust 常规测试和原版 CodeBuddy 的 68 项 Node 用例通过。对话使用禁用工具的模式，正式账号、原版工具集成和最终安装版仍需验收。
 
 `--codebuddy-account` 以原版锁定的 SDK 0.3.258 和 CodeBuddy 2.150.0 为基准，在隔离的 Windows WebView2 中比对账户资料。使用回环地址和测试密钥，核对用户名、账户标识和其他资料与原版对应字段一致。Rust 在桌面宿主筛选资料字段，WebView 收到的结果只包含账户资料。单元用例覆盖账户缺失、请求失败以及过滤凭据。
+
+Windows x64 的隔离验收构建 `1.2.4` 基于原版 `e9d1ac164` 和 Rust 提交 `add066ac1`。NSIS 在当前用户下实际安装并登记了 `1.2.4`，安装包 SHA-256 为 `276FB7F7AE64EAD625773C66FDDD8FF5B10EA3B906BCB136428CA921C75B5F55`。已安装程序启动原版界面，核对了随包 ConPTY、OpenConsole、Mosh、Eternal Terminal 和 Copilot 资源。两次独立运行分别通过 Copilot 目录、Vault 恢复、SSH 密钥生成、分块上传暂存及取消，以及 CodeBuddy 账户资料用例。两次均通过 PowerShell、SSH、SFTP、Telnet、串口、YMODEM、归档、分离设置窗口、日志写完后退出的回归。Rust 常规测试 77 项通过，6 项保持忽略，严格 Clippy 通过。原生桌面的托盘点击和 Explorer 拖放仍需在已连接的桌面进行验收。
+
+同一安装版通过 xrdp 的 TLS 登录、终端键盘输入和 RDP 标签复制到独立窗口。TigerVNC 测试覆盖画面、键盘、只读、分辨率调整、连续更新和双向 Unicode 剪贴板。对话工具输出通过原版与 Rust 双向读取并拒绝受篡改的内容。应用正常退出，远程桌面测试容器恢复到停止状态。
 
 Windows 主窗口和独立会话窗口沿用原版的 `Ctrl+=`、`Ctrl+-`、`Ctrl+0` 和界面缩放档位。原版终端焦点跟踪将同组按键交给 xterm。按锚点打开终端弹窗时，以当前 WebView2 缩放比例换算避让区域。用 `node rust/check-windows-terminal.mjs --window-zoom --live-handoff` 在 Windows WebView2 验证了放大、缩小和重置。xterm 获得焦点后，缩放键只改变终端字号。同一轮核对了移动标签页时 PowerShell 进程、环境和滚动内容的保留，以及从弹窗回到原标签页。原版窗口管理的 47 项测试及沿用前端的焦点和快捷键 45 项测试通过。[WebView2 界面缩放](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/winrt/microsoft_web_webview2_core/corewebview2controller?view=webview2-winrt-1.0.3912.50)
 
