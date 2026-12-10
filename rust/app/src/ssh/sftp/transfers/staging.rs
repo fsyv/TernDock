@@ -1,6 +1,8 @@
-use std::io::ErrorKind;
+use std::fs::FileTimes;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use ring::digest::{Context, SHA256};
 use russh_sftp::client::fs::File as RemoteFile;
@@ -19,6 +21,22 @@ use super::{
 
 pub(super) trait TransferReader: AsyncRead + AsyncSeek + Unpin + Send {}
 impl<T: AsyncRead + AsyncSeek + Unpin + Send> TransferReader for T {}
+
+const MTIME_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub(super) async fn preserve_local_mtime(file: &File, mtime: u64) {
+    let Some(time) = UNIX_EPOCH.checked_add(Duration::from_secs(mtime)) else {
+        return;
+    };
+    let _ = tokio::time::timeout(MTIME_TIMEOUT, async {
+        let file = file.try_clone().await?.into_std().await;
+        let times = FileTimes::new().set_accessed(time).set_modified(time);
+        tokio::task::spawn_blocking(move || file.set_times(times))
+            .await
+            .map_err(io::Error::other)?
+    })
+    .await;
+}
 
 pub(super) enum Writer {
     Local(File),
@@ -367,7 +385,11 @@ impl Stage {
         Ok((writer, offset, digest))
     }
 
-    pub(super) async fn install(&self, written: u64) -> Result<(), TransferError> {
+    pub(super) async fn install(
+        &self,
+        written: u64,
+        source_mtime: Option<u64>,
+    ) -> Result<(), TransferError> {
         match self {
             Self::Relay(_) => Ok(()),
             Self::Local { at, target } => {
@@ -392,6 +414,17 @@ impl Stage {
                 let attrs = sftp.metadata(at.clone()).await.map_err(failed)?;
                 if attrs.size != Some(written) {
                     return Err(failed("Written remote file has an unexpected size"));
+                }
+                if let Some(mtime) = source_mtime.and_then(|seconds| u32::try_from(seconds).ok()) {
+                    let update = sftp.set_metadata(
+                        at.clone(),
+                        FileAttributes {
+                            atime: Some(mtime),
+                            mtime: Some(mtime),
+                            ..Default::default()
+                        },
+                    );
+                    let _ = tokio::time::timeout(MTIME_TIMEOUT, update).await;
                 }
                 if let Some(permissions) = existing
                     .as_ref()
@@ -573,7 +606,7 @@ mod tests {
         writer.write(&tail).await.unwrap();
         writer.sync().await.unwrap();
         writer.close().await.unwrap();
-        stage.install(total).await.unwrap();
+        stage.install(total, None).await.unwrap();
         assert_eq!(fs::read(&target_path).await.unwrap(), source_contents);
         assert!(!at.exists());
     }

@@ -153,6 +153,8 @@ async fn copy_between_hosts(
     let mut leg = transfer.clone();
     leg.download_checkpoint_bytes = None;
     leg.upload_checkpoint_bytes = None;
+    let mut remote = open_source(transfer, Some(source)).await?;
+    let source_mtime = remote.source_mtime;
 
     // A retry may keep only the remote destination's partial upload. Rebuild
     // a missing local relay before using that remote checkpoint.
@@ -166,7 +168,6 @@ async fn copy_between_hosts(
     {
         match relay.open(false, false).await {
             Ok(file) if file.metadata().await.map_err(failed)?.len() == saved.downloaded => {
-                let mut remote = open_source(transfer, Some(source)).await?;
                 tokio::select! {
                     biased;
                     cancelled = control.stopped() => return Err(cancelled),
@@ -190,12 +191,11 @@ async fn copy_between_hosts(
             saved.fingerprint.clone(),
         );
         leg.checkpoint_bytes = Some(saved.downloaded);
-        let input = open_source(&leg, Some(source)).await?;
         let size = run_copy(
             window,
             &leg,
             control,
-            input,
+            remote,
             Stage::Relay(relay.clone()),
             false,
         )
@@ -217,6 +217,7 @@ async fn copy_between_hosts(
             modified: metadata.modified().ok(),
         },
         total: Some(metadata.len()),
+        source_mtime,
     };
     let stage = Stage::remote(&leg, target).await?;
     run_copy(window, &leg, control, input, stage, false).await

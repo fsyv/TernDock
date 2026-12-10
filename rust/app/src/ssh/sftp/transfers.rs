@@ -594,7 +594,7 @@ async fn run(
         let target = target.ok_or_else(|| failed("Missing destination SFTP session"))?;
         return relay::run(window, transfer, control, &source, target).await;
     }
-    run_sftp(window, transfer, control, source, target, false).await
+    run_sftp(window, transfer, control, source, target).await
 }
 
 async fn run_sftp(
@@ -603,7 +603,6 @@ async fn run_sftp(
     control: &Control,
     source: Option<Arc<SftpConnection>>,
     target: Option<Arc<SftpConnection>>,
-    relayed: bool,
 ) -> Result<u64, TransferError> {
     let input = open_source(transfer, source.as_deref()).await?;
     let stage = match transfer.target_type {
@@ -625,13 +624,14 @@ async fn run_sftp(
             Stage::remote(transfer, target).await?
         }
     };
-    run_copy(window, transfer, control, input, stage, relayed).await
+    run_copy(window, transfer, control, input, stage, false).await
 }
 
 struct Input<'a> {
     reader: Box<dyn TransferReader>,
     guard: SourceGuard<'a>,
     total: Option<u64>,
+    source_mtime: Option<u64>,
 }
 
 async fn open_source<'a>(
@@ -709,6 +709,7 @@ async fn open_source<'a>(
 
     Ok(Input {
         reader,
+        source_mtime: guard.mtime(),
         guard,
         total,
     })
@@ -726,6 +727,7 @@ async fn run_copy(
         mut reader,
         guard: source_guard,
         total,
+        source_mtime,
     } = input;
     if control.snapshot().phase.stopped() {
         return Err(control.stopped().await);
@@ -749,11 +751,17 @@ async fn run_copy(
         relayed,
     };
     let copied = copy(&context, reader.as_mut(), &mut writer, offset, digest).await;
+    if copied.is_ok()
+        && let (Stage::Local { .. }, Writer::Local(file), Some(mtime)) =
+            (&stage, &writer, source_mtime)
+    {
+        staging::preserve_local_mtime(file, mtime).await;
+    }
     let closed = writer.close().await;
     let result = async {
         let written = copied?;
         closed?;
-        stage.install(written).await?;
+        stage.install(written, source_mtime).await?;
         Ok(written)
     }
     .await;
@@ -884,6 +892,17 @@ enum SourceGuard<'a> {
 }
 
 impl SourceGuard<'_> {
+    fn mtime(&self) -> Option<u64> {
+        match self {
+            Self::Local { modified, .. } => modified
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|elapsed| elapsed.as_secs()),
+            Self::Remote { modified, .. } => modified.map(u64::from),
+            Self::Relay { .. } => None,
+        }
+        .filter(|seconds| *seconds > 0)
+    }
+
     async fn verify(&self) -> Result<bool, TransferError> {
         let (unchanged, grew) = match self {
             Self::Local {

@@ -68,7 +68,7 @@ pub(in crate::ssh::sftp) async fn realpath(
 pub(crate) struct Attributes {
     pub(crate) kind: &'static str,
     pub(crate) size: Option<u64>,
-    mtime: u64,
+    pub(crate) mtime: u64,
     mode: Option<String>,
     inode: Option<u64>,
     owner: Option<String>,
@@ -412,6 +412,16 @@ impl<'a> UploadStage<'a> {
             "[ ! -L {target} ] && [ ! -d {target} ] && chmod {mode:04o} -- {stage} && mv -f -- {stage} {target}"
         );
         run(self.ssh, command).await
+    }
+
+    pub(crate) async fn preserve_mtime(&self, seconds: u64) {
+        let Ok(stage) = quoted(&self.path, self.gb18030) else {
+            return;
+        };
+        let command = format!(
+            "touch -d @{seconds} -- {stage} 2>/dev/null || touch -t \"$(date -u -r {seconds} +%Y%m%d%H%M.%S 2>/dev/null || date -u -d @{seconds} +%Y%m%d%H%M.%S 2>/dev/null)\" -- {stage} 2>/dev/null || true"
+        );
+        let _ = exec::run(self.ssh, command, Duration::from_secs(15), false).await;
     }
 
     pub(crate) async fn cleanup(&self) {

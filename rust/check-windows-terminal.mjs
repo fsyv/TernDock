@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, stat, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -499,9 +499,12 @@ function acceptWindowsSaveDialog(destination = "", directory = "") {
   });
 }
 
+const sourceMtime = 1_600_000_001;
+
 function serveFixtureFiles(sftp, storage) {
   const { STATUS_CODE: status } = ssh2.utils.sftp;
   const { files, modes, directories } = storage;
+  const mtimes = storage.mtimes ??= new Map();
   const open = new Map();
   let nextHandle = 1;
   const attributes = (bytes, name) => ({
@@ -509,7 +512,7 @@ function serveFixtureFiles(sftp, storage) {
     size: bytes.length,
     uid: 1000,
     gid: 1000,
-    mtime: 1_700_000_000,
+    mtime: mtimes.get(name) ?? 1_700_000_000,
     atime: 1_700_000_000,
   });
   const directoryAttributes = { ...attributes(Buffer.alloc(0)), mode: 0o40755 };
@@ -641,6 +644,7 @@ function serveFixtureFiles(sftp, storage) {
     if (files.has(filename) && attrs.mode !== undefined) {
       modes.set(filename, 0o100000 | (attrs.mode & 0o7777));
     }
+    if (files.has(filename) && attrs.mtime !== undefined) mtimes.set(filename, attrs.mtime);
     sftp.status(rid, status.OK);
   });
   sftp.on("FSETSTAT", (rid, handle, attrs) => {
@@ -672,10 +676,15 @@ function serveFixtureFiles(sftp, storage) {
       modes.set(newPath, modes.get(oldPath));
       modes.delete(oldPath);
     }
+    if (mtimes.has(oldPath)) {
+      mtimes.set(newPath, mtimes.get(oldPath));
+      mtimes.delete(oldPath);
+    }
     sftp.status(rid, status.OK);
   });
   sftp.on("REMOVE", (rid, filename) => {
     modes.delete(filename);
+    mtimes.delete(filename);
     sftp.status(rid, files.delete(filename) ? status.OK : status.NO_SUCH_FILE);
   });
 }
@@ -1601,6 +1610,7 @@ windowsChecks: try {
     scpCommands.add(originalScpShell.buildStatCommand(scpStage));
     scpCommands.add("mkdir -p -- " + quote(scpRemote) + " && (umask 077; set -C; : > " + quote(scpStage) + ")");
     scpCommands.add(originalScpShell.buildUnlinkCommand(scpStage));
+    scpCommands.add(`touch -d @${sourceMtime} -- ${quote(scpStage)} 2>/dev/null || touch -t "$(date -u -r ${sourceMtime} +%Y%m%d%H%M.%S 2>/dev/null || date -u -d @${sourceMtime} +%Y%m%d%H%M.%S 2>/dev/null)" -- ${quote(scpStage)} 2>/dev/null || true`);
     for (const file of scpPaths) {
       scpCommands.add(originalScpShell.buildStatCommand(file));
       scpCommands.add(originalScpShell.buildRealpathCommand(file));
@@ -2041,10 +2051,12 @@ windowsChecks: try {
   const destination = path.join(profile, "download.bin");
   const transferContents = Buffer.alloc(190_123).map((_, offset) => offset % 251);
   await writeFile(source, transferContents);
+  await utimes(source, sourceMtime + 0.75, sourceMtime + 0.75);
   const tree = path.join(profile, "transfer-tree");
   const largeTreeFile = path.join(tree, "blocker.bin");
   await mkdir(path.join(tree, "中文", "空目录"), { recursive: true });
   await writeFile(path.join(tree, "中文", "说明.txt"), "目录传输");
+  await utimes(path.join(tree, "中文", "说明.txt"), sourceMtime, sourceMtime);
   await writeFile(largeTreeFile, Buffer.alloc(870_000, 0x35));
   const treeScan = await evaluate(`(async () => {
     const api = window.netcatty;
@@ -2311,6 +2323,7 @@ windowsChecks: try {
     }
   }, (value) => value === "目录传输", "folder copy from the original SFTP file panel");
   const largeSource = await readFile(largeTreeFile);
+  assert.equal(Math.floor((await stat(otherPaneFile)).mtimeMs / 1000), sourceMtime, "Local copy preserves the source timestamp");
   await eventually(async () => {
     try {
       return await readFile(path.join(otherPaneTarget, "transfer-tree", "blocker.bin"));
@@ -2364,7 +2377,9 @@ windowsChecks: try {
   }
 
   console.log("Loopback SFTP passed direct key authentication, directory listing, Unicode paths, editing, rename and delete.");
-  console.log("SFTP streamed upload and download matched every byte.");
+  assert.equal(sftpStorage.mtimes.get("/上传.bin"), sourceMtime, "SFTP upload preserves the source timestamp");
+  assert.equal(Math.floor((await stat(destination)).mtimeMs / 1000), sourceMtime, "SFTP download preserves the source timestamp");
+  console.log("SFTP streamed upload and download matched every byte and preserved source timestamps.");
 
   if (process.argv.includes("--external-editor")) {
     const call = (method, ...args) => evaluate(`window.netcatty[${JSON.stringify(method)}](...${JSON.stringify(args)})`);
@@ -2918,6 +2933,7 @@ windowsChecks: try {
       const localDownload = path.join(profile, "scp-restored.bin");
       const binaryContents = Buffer.concat([archiveContents, Buffer.from([0, 1, 2, 255])]);
       await writeFile(localUpload, binaryContents);
+      await utimes(localUpload, sourceMtime, sourceMtime);
       await writeFile(localDownload, "previous local copy");
       try {
         assert.equal(await evaluate(`window.netcatty.writeSftp(${JSON.stringify(scpId)}, ${JSON.stringify(scp.edited)}, 'new text\\r\\n')`), true);
@@ -2927,11 +2943,13 @@ windowsChecks: try {
           targetPath: scp.upload, targetSftpId: scpId, resumable: true,
         }), { transferId: "scp-upload", totalBytes: binaryContents.length });
         assert.deepEqual(await readFile(path.join(scp.directory, "uploaded.bin")), binaryContents);
+        assert.equal(Math.floor((await stat(path.join(scp.directory, "uploaded.bin"))).mtimeMs / 1000), sourceMtime);
         assert.deepEqual(await transfer({
           transferId: "scp-download", sourceType: "sftp", targetType: "local", sourcePath: scp.upload,
           sourceSftpId: scpId, targetPath: localDownload, resumable: true,
         }), { transferId: "scp-download", totalBytes: binaryContents.length });
         assert.deepEqual(await readFile(localDownload), binaryContents);
+        assert.equal(Math.floor((await stat(localDownload)).mtimeMs / 1000), sourceMtime);
         const cancelDownload = {
           transferId: "scp-interrupted", sourceType: "sftp", targetType: "local", sourcePath: scp.cancelling,
           sourceSftpId: scpId, targetPath: localDownload, resumable: true,
@@ -2947,6 +2965,7 @@ windowsChecks: try {
           sourceSftpId: scpId, targetSftpId: id, targetPath: "/scp-passed.bin",
         }), { transferId: "scp-to-sftp", totalBytes: binaryContents.length });
         assert.deepEqual(sftpStorage.files.get("/scp-passed.bin"), binaryContents);
+        assert.equal(sftpStorage.mtimes.get("/scp-passed.bin"), sourceMtime);
         assert.deepEqual(await transfer({
           transferId: "sftp-to-scp", sourceType: "sftp", targetType: "sftp", sourcePath: "/scp-passed.bin",
           sourceSftpId: id, targetSftpId: scpId, targetPath: scp.relay,
@@ -2964,6 +2983,7 @@ windowsChecks: try {
           ];
         })()`), [true, true, true, true]);
         assert.deepEqual(await readFile(path.join(scp.directory, "renamed.bin")), binaryContents);
+        assert.equal(Math.floor((await stat(path.join(scp.directory, "renamed.bin"))).mtimeMs / 1000), sourceMtime);
         assert.deepEqual(await evaluate(`window.netcatty.checkCompressedUploadSupport(${JSON.stringify(scpId)})`), {
           supported: true, localTar: true, remoteTar: true,
         });

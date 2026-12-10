@@ -7,6 +7,7 @@ import ssh2 from "ssh2";
 export async function checkSftpRelay({ evaluate, eventually, profile, sourceId, sourceStorage, source, hostKey, contents, serveFiles }) {
   const sourcePath = "/resume/源文件.bin";
   const targetPath = "/resume/跨主机.bin";
+  const sourceMtime = 1_555_000_001;
   const previous = Buffer.from("previous destination");
   const targetStorage = {
     files: new Map([[targetPath, previous]]), directories: new Set(["/", "/resume"]),
@@ -57,6 +58,7 @@ export async function checkSftpRelay({ evaluate, eventually, profile, sourceId, 
     })()`);
     targetId = await openTarget();
     sourceStorage.files.set(sourcePath, contents);
+    sourceStorage.mtimes.set(sourcePath, sourceMtime);
     sourceStorage.downloadProbe = { name: sourcePath, opens: 0, failAt: 1_200_000 };
     const options = {
       transferId: id, sourceType: "sftp", targetType: "sftp", sourcePath, targetPath,
@@ -141,6 +143,7 @@ export async function checkSftpRelay({ evaluate, eventually, profile, sourceId, 
     assert.equal(targetStorage.resumeWrites[0], interrupted.uploadCheckpointBytes);
     assert.deepEqual(targetStorage.files.get(targetPath), contents);
     assert.equal(targetStorage.modes.get(targetPath), 0o100640);
+    assert.equal(targetStorage.mtimes.get(targetPath), sourceMtime);
     assert(!(await readdir(temp.path)).some((name) => name.startsWith("relay-")));
 
     const cancelId = "cancel-cross-host-relay";

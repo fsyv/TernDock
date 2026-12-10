@@ -6,8 +6,8 @@ use tauri::{Emitter, WebviewWindow};
 use tokio::fs::{self, File};
 
 use super::{
-    Control, Endpoint, SourceGuard, Stage, TRANSFER_EVENT, Transfer, TransferError, TransferReader,
-    failed, filename_encoding, path_bytes, run_sftp,
+    Control, Endpoint, Input, SourceGuard, Stage, TRANSFER_EVENT, Transfer, TransferError, failed,
+    filename_encoding, open_source, path_bytes, run_copy, staging::preserve_local_mtime,
 };
 use crate::ssh::sftp::{SftpConnection, scp};
 
@@ -68,11 +68,22 @@ impl Job<'_> {
         source: &SftpConnection,
         file: &mut File,
         hop: Hop,
-    ) -> Result<u64, TransferError> {
+    ) -> Result<(u64, Option<u64>), TransferError> {
         let encoding =
             filename_encoding(self.transfer.source_encoding.as_deref()).map_err(failed)?;
         let gb18030 = encoding.use_gb18030(&source.gb18030);
-        scp::wire::download(
+        let stat = scp::stat(&source.ssh, &self.transfer.source_path, gb18030, true);
+        let source_mtime = tokio::select! {
+            biased;
+            _ = self.stopped() => return Err(TransferError::Cancelled),
+            result = tokio::time::timeout(Duration::from_secs(15), stat) => result,
+        }
+        .ok()
+        .and_then(Result::ok)
+        .flatten()
+        .map(|attrs| attrs.mtime)
+        .filter(|mtime| *mtime > 0);
+        let written = scp::wire::download(
             &source.ssh,
             &self.transfer.source_path,
             gb18030,
@@ -83,17 +94,19 @@ impl Job<'_> {
         )
         .await
         .map_err(failed)?
-        .ok_or(TransferError::Cancelled)
+        .ok_or(TransferError::Cancelled)?;
+        Ok((written, source_mtime))
     }
 
     async fn send(
         &self,
         target: &SftpConnection,
-        input: &mut Box<dyn TransferReader>,
-        source: &SourceGuard<'_>,
-        size: u64,
+        mut input: Input<'_>,
         hop: Hop,
     ) -> Result<u64, TransferError> {
+        let size = input
+            .total
+            .ok_or_else(|| failed("The server did not report the SCP upload size"))?;
         let encoding =
             filename_encoding(self.transfer.target_encoding.as_deref()).map_err(failed)?;
         let gb18030 = encoding.use_gb18030(&target.gb18030);
@@ -106,7 +119,7 @@ impl Job<'_> {
                 &target.ssh,
                 &stage.path,
                 gb18030,
-                input,
+                &mut input.reader,
                 (size, 0o600),
                 self.reporter(hop),
                 self.stopped(),
@@ -114,9 +127,12 @@ impl Job<'_> {
             .await
             .map_err(failed)?
             .ok_or(TransferError::Cancelled)?;
-            source.verify().await?;
+            input.guard.verify().await?;
             if !self.control.try_commit() {
                 return Err(TransferError::Cancelled);
+            }
+            if let Some(mtime) = input.source_mtime {
+                stage.preserve_mtime(mtime).await;
             }
             stage.install(sent, 0o644).await.map_err(failed)?;
             Ok(sent)
@@ -152,32 +168,29 @@ pub(super) async fn run(
             .map_err(failed)?;
         let path = temp.path().join("relay");
         let mut file = File::create_new(&path).await.map_err(failed)?;
-        job.receive(source, &mut file, Hop::Download).await?;
+        let (_, source_mtime) = job.receive(source, &mut file, Hop::Download).await?;
         drop(file);
 
         let mut relayed = transfer.clone();
         relayed.source_path = path.to_string_lossy().into_owned();
         relayed.source_sftp_id = None;
         relayed.source_type = Endpoint::Local;
-        if !target.is_scp() {
-            return run_sftp(
-                window,
-                &relayed,
-                control,
-                None,
-                Some(Arc::clone(target)),
-                true,
-            )
-            .await;
+        let mut input = open_source(&relayed, None).await?;
+        input.source_mtime = source_mtime;
+        if target.is_scp() {
+            return job.send(target, input, Hop::Upload).await;
         }
-        return send_local(&job, target, &relayed.source_path, Hop::Upload).await;
+        let stage = Stage::remote(&relayed, Arc::clone(target)).await?;
+        return run_copy(window, &relayed, control, input, stage, true).await;
     }
 
     let target = target
         .filter(|target| target.is_scp())
         .ok_or_else(|| failed("Missing destination SCP connection"))?;
     if transfer.source_type == Endpoint::Local {
-        return send_local(&job, target, &transfer.source_path, Hop::Direct).await;
+        return job
+            .send(target, open_source(transfer, None).await?, Hop::Direct)
+            .await;
     }
 
     let source = source.ok_or_else(|| failed("Missing source file connection"))?;
@@ -188,19 +201,23 @@ pub(super) async fn run(
     if !metadata.is_regular() {
         return Err(failed("The transfer source is not a regular remote file"));
     }
-    let length = metadata
-        .size
-        .ok_or_else(|| failed("The server did not report the SCP upload size"))?;
-    let mut file: Box<dyn TransferReader> =
-        Box::new(sftp.open(path.clone()).await.map_err(failed)?);
+    if metadata.size.is_none() {
+        return Err(failed("The server did not report the SCP upload size"));
+    }
+    let reader = Box::new(sftp.open(path.clone()).await.map_err(failed)?);
     let guard = SourceGuard::Remote {
         connection: source,
         path,
         size: metadata.size,
         modified: metadata.mtime,
     };
-    job.send(target, &mut file, &guard, length, Hop::Direct)
-        .await
+    let input = Input {
+        reader,
+        source_mtime: guard.mtime(),
+        guard,
+        total: metadata.size,
+    };
+    job.send(target, input, Hop::Direct).await
 }
 
 async fn receive_local(job: &Job<'_>, source: &SftpConnection) -> Result<u64, TransferError> {
@@ -210,15 +227,17 @@ async fn receive_local(job: &Job<'_>, source: &SftpConnection) -> Result<u64, Tr
     };
     let mut output = File::create_new(at).await.map_err(failed)?;
     let result = job.receive(source, &mut output, Hop::Direct).await;
-    let synced = output.sync_all().await.map_err(failed);
-    drop(output);
     let result = async {
-        let written = result?;
-        synced?;
+        let (written, source_mtime) = result?;
+        output.sync_all().await.map_err(failed)?;
         if !job.control.try_commit() {
             return Err(TransferError::Cancelled);
         }
-        stage.install(written).await?;
+        if let Some(mtime) = source_mtime {
+            preserve_local_mtime(&output, mtime).await;
+        }
+        drop(output);
+        stage.install(written, None).await?;
         Ok(written)
     }
     .await;
@@ -226,28 +245,4 @@ async fn receive_local(job: &Job<'_>, source: &SftpConnection) -> Result<u64, Tr
         let _ = fs::remove_file(at).await;
     }
     result
-}
-
-async fn send_local(
-    job: &Job<'_>,
-    target: &SftpConnection,
-    path: &str,
-    hop: Hop,
-) -> Result<u64, TransferError> {
-    if !fs::metadata(path).await.map_err(failed)?.is_file() {
-        return Err(failed("The SCP upload source is not a regular file"));
-    }
-    let file = File::open(path).await.map_err(failed)?;
-    let current = file.metadata().await.map_err(failed)?;
-    if !current.is_file() {
-        return Err(failed("The SCP upload source is not a regular file"));
-    }
-    let guard = SourceGuard::Local {
-        path,
-        size: current.len(),
-        modified: current.modified().ok(),
-    };
-    let mut reader: Box<dyn TransferReader> = Box::new(file);
-    job.send(target, &mut reader, &guard, current.len(), hop)
-        .await
 }
