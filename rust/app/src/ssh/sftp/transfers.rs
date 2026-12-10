@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -17,10 +17,11 @@ use super::{SftpConnection, SftpSessions, filename_encoding, message, missing, p
 pub mod compressed;
 pub mod control;
 pub mod packed;
+mod relay;
 mod scp_transfer;
 pub mod same_host;
 pub mod staging;
-use control::{Control, Phase};
+use control::{Control, Phase, ResumeStage};
 use staging::{Stage, TransferReader, Writer, prefix_fingerprint, verify_fingerprint};
 
 const TRANSFER_EVENT: &str = "netcatty:transfer:global";
@@ -33,6 +34,7 @@ pub struct Transfers(Mutex<Registry>);
 
 struct Registry {
     active: HashMap<TransferKey, ActiveTransfer>,
+    cleaning: HashSet<String>,
     pending_cancels: VecDeque<(TransferKey, Instant)>,
     queue: VecDeque<QueuedTransfer>,
     resource_counts: HashMap<String, usize>,
@@ -43,6 +45,7 @@ impl Default for Registry {
     fn default() -> Self {
         Self {
             active: HashMap::new(),
+            cleaning: HashSet::new(),
             pending_cancels: VecDeque::new(),
             queue: VecDeque::new(),
             resource_counts: HashMap::new(),
@@ -119,7 +122,9 @@ impl Transfers {
     fn start_auxiliary(&self, owner: &str, id: &str, epoch: u64) -> Result<Arc<Control>, String> {
         let key = (owner.to_owned(), id.to_owned());
         let mut registry = self.0.lock().map_err(message)?;
-        if registry.active.contains_key(&key) {
+        if registry.active.keys().any(|(_, active_id)| active_id == id)
+            || registry.cleaning.contains(id)
+        {
             return Err("Transfer is already running".into());
         }
         let control = Arc::new(Control::new(false, false, epoch, 0));
@@ -207,6 +212,8 @@ pub struct Transfer {
     lifecycle_epoch: Option<u64>,
     #[serde(default)]
     is_directory: bool,
+    #[serde(default)]
+    same_host: bool,
     parent_task_id: Option<String>,
     directory_entry_index: Option<u64>,
     directory_entry_identity: Option<Value>,
@@ -214,6 +221,7 @@ pub struct Transfer {
     #[serde(default)]
     resumable: bool,
     source_fingerprint: Option<String>,
+    resume_stage: Option<ResumeStage>,
     download_checkpoint_bytes: Option<u64>,
     upload_checkpoint_bytes: Option<u64>,
     global_concurrency: Option<usize>,
@@ -268,6 +276,13 @@ impl Transfer {
             .max(self.download_checkpoint_bytes.unwrap_or_default())
             .max(self.upload_checkpoint_bytes.unwrap_or_default())
     }
+
+    fn uses_relay(&self) -> bool {
+        !self.scp
+            && self.source_type == Endpoint::Sftp
+            && self.target_type == Endpoint::Sftp
+            && (self.resumable || (!self.same_host && self.source_sftp_id != self.target_sftp_id))
+    }
     fn resource_keys(&self) -> Vec<String> {
         let mut keys = Vec::new();
         for (host, session) in [
@@ -296,8 +311,8 @@ impl Transfer {
         keys
     }
 
-    fn event(&self, kind: &str) -> Value {
-        json!({
+    fn event(&self, kind: &str, control: &Control) -> Value {
+        let mut event = json!({
             "type": kind,
             "transferId": self.transfer_id,
             "direction": match (&self.source_type, &self.target_type) {
@@ -321,9 +336,9 @@ impl Transfer {
             "parentTaskId": self.parent_task_id,
             "directoryEntryIndex": self.directory_entry_index,
             "directoryEntryIdentity": self.directory_entry_identity,
-            "checkpointBytes": self.checkpoint(),
-            "resumeStage": "direct",
-        })
+        });
+        control.snapshot().add_checkpoint(&mut event);
+        event
     }
 }
 
@@ -441,10 +456,15 @@ pub async fn start_transfer(
         transfer.lifecycle_epoch.unwrap_or_default(),
         transfer.checkpoint(),
     ));
+    if transfer.uses_relay() {
+        relay::initialize(&transfer, &control);
+    }
     let state = window.state::<Transfers>();
     let waiting = {
         let mut registry = state.0.lock().map_err(message)?;
-        if registry.active.contains_key(&key) {
+        if registry.active.keys().any(|(_, active_id)| active_id == id)
+            || registry.cleaning.contains(id)
+        {
             return Err("Transfer is already running".into());
         }
         registry.prune_cancels();
@@ -485,7 +505,7 @@ pub async fn start_transfer(
     };
     let result = async {
         if let Some(wait) = waiting {
-            let _ = window.emit(TRANSFER_EVENT, transfer.event("queued"));
+            let _ = window.emit(TRANSFER_EVENT, transfer.event("queued", &control));
             tokio::select! {
                 biased;
                 result = control.stopped() => return Err(result),
@@ -495,12 +515,12 @@ pub async fn start_transfer(
         if control.snapshot().phase.stopped() {
             return Err(control.stopped().await);
         }
-        let _ = window.emit(TRANSFER_EVENT, transfer.event("started"));
+        let _ = window.emit(TRANSFER_EVENT, transfer.event("started", &control));
         run(&window, &transfer, &control).await
     }
     .await;
     let final_state = control.finish();
-    let (event, reply) = match result {
+    let (event, mut reply) = match result {
         Ok(count) => (
             json!({ "type": "completed", "transferred": count, "totalBytes": count }),
             json!({ "transferId": id, "totalBytes": count }),
@@ -523,8 +543,10 @@ pub async fn start_transfer(
     notification["endedAt"] = json!(clock_ms());
     notification["parentTaskId"] = json!(transfer.parent_task_id);
     notification["lifecycleEpoch"] = json!(final_state.epoch);
-    notification["sourceFingerprint"] = json!(final_state.fingerprint);
-    notification["resumeStage"] = json!("direct");
+    final_state.add_checkpoint(&mut notification);
+    if reply.get("checkpointBytes").is_some() && final_state.stage != ResumeStage::Direct {
+        final_state.add_checkpoint(&mut reply);
+    }
     notification["directoryEntryIndex"] = json!(transfer.directory_entry_index);
     notification["directoryEntryIdentity"] = json!(transfer.directory_entry_identity);
     {
@@ -567,6 +589,11 @@ async fn run(
         return scp_transfer::run(window, transfer, control, source.as_ref(), target.as_ref())
             .await;
     }
+    if transfer.uses_relay() {
+        let source = source.ok_or_else(|| failed("Missing source SFTP session"))?;
+        let target = target.ok_or_else(|| failed("Missing destination SFTP session"))?;
+        return relay::run(window, transfer, control, &source, target).await;
+    }
     run_sftp(window, transfer, control, source, target, false).await
 }
 
@@ -578,7 +605,40 @@ async fn run_sftp(
     target: Option<Arc<SftpConnection>>,
     relayed: bool,
 ) -> Result<u64, TransferError> {
-    let (mut reader, source_guard, total) = match transfer.source_type {
+    let input = open_source(transfer, source.as_deref()).await?;
+    let stage = match transfer.target_type {
+        Endpoint::Local => {
+            let target = Path::new(&transfer.target_path);
+            if transfer.source_type == Endpoint::Local
+                && let (Ok(source), Ok(destination)) = (
+                    tokio::fs::canonicalize(&transfer.source_path).await,
+                    tokio::fs::canonicalize(target).await,
+                )
+                && source == destination
+            {
+                return Err(failed("Source and destination are the same file"));
+            }
+            Stage::local(transfer)?
+        }
+        Endpoint::Sftp => {
+            let target = target.ok_or_else(|| failed("Missing destination SFTP session"))?;
+            Stage::remote(transfer, target).await?
+        }
+    };
+    run_copy(window, transfer, control, input, stage, relayed).await
+}
+
+struct Input<'a> {
+    reader: Box<dyn TransferReader>,
+    guard: SourceGuard<'a>,
+    total: Option<u64>,
+}
+
+async fn open_source<'a>(
+    transfer: &'a Transfer,
+    source: Option<&'a SftpConnection>,
+) -> Result<Input<'a>, TransferError> {
+    let (reader, guard, total) = match transfer.source_type {
         Endpoint::Local => {
             let metadata = tokio::fs::metadata(&transfer.source_path)
                 .await
@@ -603,9 +663,7 @@ async fn run_sftp(
             )
         }
         Endpoint::Sftp => {
-            let source = source
-                .as_ref()
-                .ok_or_else(|| failed("Missing source SFTP session"))?;
+            let source = source.ok_or_else(|| failed("Missing source SFTP session"))?;
             let encoding =
                 filename_encoding(transfer.source_encoding.as_deref()).map_err(failed)?;
             let path = path_bytes(&transfer.source_path, encoding.use_gb18030(&source.gb18030));
@@ -649,26 +707,26 @@ async fn run_sftp(
         }
     };
 
-    let stage = match transfer.target_type {
-        Endpoint::Local => {
-            let target = Path::new(&transfer.target_path);
-            if transfer.source_type == Endpoint::Local
-                && let (Ok(source), Ok(destination)) = (
-                    tokio::fs::canonicalize(&transfer.source_path).await,
-                    tokio::fs::canonicalize(target).await,
-                )
-                && source == destination
-            {
-                return Err(failed("Source and destination are the same file"));
-            }
-            Stage::local(transfer)?
-        }
-        Endpoint::Sftp => {
-            let target = target.ok_or_else(|| failed("Missing destination SFTP session"))?;
-            Stage::remote(transfer, target).await?
-        }
-    };
+    Ok(Input {
+        reader,
+        guard,
+        total,
+    })
+}
 
+async fn run_copy(
+    window: &WebviewWindow,
+    transfer: &Transfer,
+    control: &Control,
+    input: Input<'_>,
+    stage: Stage,
+    relayed: bool,
+) -> Result<u64, TransferError> {
+    let Input {
+        mut reader,
+        guard: source_guard,
+        total,
+    } = input;
     if control.snapshot().phase.stopped() {
         return Err(control.stopped().await);
     }
@@ -781,14 +839,13 @@ impl TransferContext<'_> {
             return;
         }
         let total = self.total.unwrap_or(transferred);
-        let transferred = if self.relayed {
-            total / 2 + transferred.div_ceil(2)
-        } else {
-            transferred
+        let transferred = match state.stage {
+            ResumeStage::Download => transferred / 2,
+            ResumeStage::Upload => total / 2 + transferred / 2,
+            ResumeStage::Direct if self.relayed => total / 2 + transferred.div_ceil(2),
+            ResumeStage::Direct => transferred,
         };
-        let _ = self.window.emit(
-            TRANSFER_EVENT,
-            json!({
+        let mut event = json!({
                 "type": "progress",
                 "transferId": self.transfer.transfer_id,
                 "transferred": transferred,
@@ -796,16 +853,14 @@ impl TransferContext<'_> {
                 "speed": speed,
                 "phase": "transferring",
                 "resumable": self.transfer.resumable,
-                "checkpointBytes": state.checkpoint,
-                "sourceFingerprint": state.fingerprint,
-                "resumeStage": "direct",
                 "parentTaskId": self.transfer.parent_task_id,
                 "directoryEntryIndex": self.transfer.directory_entry_index,
                 "directoryEntryIdentity": self.transfer.directory_entry_identity,
                 "lifecycleEpoch": state.epoch,
                 "lifecycleState": "transferring",
-            }),
-        );
+        });
+        state.add_checkpoint(&mut event);
+        let _ = self.window.emit(TRANSFER_EVENT, event);
     }
 }
 
@@ -820,6 +875,11 @@ enum SourceGuard<'a> {
         path: SftpString,
         size: Option<u64>,
         modified: Option<u32>,
+    },
+    Relay {
+        file: &'a relay::RelayFile,
+        size: u64,
+        modified: Option<SystemTime>,
     },
 }
 
@@ -858,6 +918,17 @@ impl SourceGuard<'_> {
                     current.is_regular()
                         && (grew || current.size == *size && current.mtime == *modified),
                     grew,
+                )
+            }
+            Self::Relay {
+                file,
+                size,
+                modified,
+            } => {
+                let current = file.read().await?.metadata().await.map_err(failed)?;
+                (
+                    current.len() == *size && current.modified().ok() == *modified,
+                    false,
                 )
             }
         };
@@ -935,7 +1006,7 @@ async fn copy(
     let mut last_report = started;
     let mut transferred = offset;
     control.checkpoint(offset, prefix_fingerprint(&digest, offset));
-    if context.transfer.checkpoint() > 0 {
+    if context.transfer.checkpoint() > 0 || control.snapshot().stage != ResumeStage::Direct {
         context.progress(offset, 0.0);
     }
     let mut buffer = vec![0; 64 * 1024];
@@ -984,7 +1055,13 @@ async fn copy(
         return Err(failed("The transfer source shrank during the transfer"));
     }
     writer.sync().await?;
-    if context.transfer.resumable {
+    if control.snapshot().stage == ResumeStage::Download {
+        let fingerprint = format!(
+            "sha256:p{transferred}:{}",
+            staging::hex_digest(digest.clone().finish().as_ref())
+        );
+        control.checkpoint(transferred, Some(fingerprint));
+    } else if context.transfer.resumable {
         control.checkpoint(transferred, prefix_fingerprint(&digest, transferred));
     }
     loop {
@@ -1011,7 +1088,7 @@ async fn copy(
                 result = verify => result?,
             }
         }
-        if control.try_commit() {
+        if control.snapshot().stage == ResumeStage::Download || control.try_commit() {
             return Ok(transferred);
         }
     }

@@ -4,7 +4,17 @@ use tauri::{Emitter, Manager, WebviewWindow};
 use tokio::sync::watch;
 
 use super::{TRANSFER_EVENT, TransferError, TransferKey, Transfers, failed};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum ResumeStage {
+    #[default]
+    Direct,
+    Download,
+    Upload,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Phase {
@@ -31,7 +41,22 @@ pub(super) struct State {
     pub(super) checkpoint: u64,
     pub(super) fingerprint: Option<String>,
     pub(super) reason: Option<String>,
+    pub(super) stage: ResumeStage,
+    pub(super) downloaded: u64,
+    pub(super) uploaded: u64,
     queued: bool,
+}
+
+impl State {
+    pub(super) fn add_checkpoint(&self, payload: &mut Value) {
+        payload["checkpointBytes"] = json!(self.checkpoint);
+        payload["sourceFingerprint"] = json!(self.fingerprint);
+        payload["resumeStage"] = json!(self.stage);
+        if self.stage != ResumeStage::Direct {
+            payload["downloadCheckpointBytes"] = json!(self.downloaded);
+            payload["uploadCheckpointBytes"] = json!(self.uploaded);
+        }
+    }
 }
 
 pub(super) struct Control {
@@ -47,6 +72,9 @@ impl Control {
             checkpoint,
             fingerprint: None,
             reason: None,
+            stage: ResumeStage::Direct,
+            downloaded: 0,
+            uploaded: 0,
             queued,
         });
         Self { resumable, state }
@@ -119,6 +147,33 @@ impl Control {
     pub(super) fn checkpoint(&self, bytes: u64, fingerprint: Option<String>) {
         self.state.send_modify(|state| {
             state.checkpoint = bytes;
+            match state.stage {
+                ResumeStage::Direct => state.fingerprint = fingerprint,
+                ResumeStage::Download => {
+                    state.downloaded = bytes;
+                    state.fingerprint = fingerprint;
+                }
+                ResumeStage::Upload => state.uploaded = bytes,
+            }
+        });
+    }
+
+    pub(super) fn relay_stage(
+        &self,
+        stage: ResumeStage,
+        downloaded: u64,
+        uploaded: u64,
+        fingerprint: Option<String>,
+    ) {
+        self.state.send_modify(|state| {
+            state.stage = stage;
+            state.downloaded = downloaded;
+            state.uploaded = uploaded;
+            state.checkpoint = if stage == ResumeStage::Upload {
+                uploaded
+            } else {
+                downloaded
+            };
             state.fingerprint = fingerprint;
         });
     }
@@ -213,14 +268,9 @@ fn unavailable() -> Value {
 }
 
 fn lifecycle(window: &WebviewWindow, id: &str, kind: &str, snapshot: &State) {
-    let _ = window.emit(
-        TRANSFER_EVENT,
-        json!({
+    let mut payload = json!({
             "transferId": id,
             "type": kind,
-            "checkpointBytes": snapshot.checkpoint,
-            "sourceFingerprint": snapshot.fingerprint,
-            "resumeStage": "direct",
             "lifecycleEpoch": snapshot.epoch,
             "lifecycleState": match kind {
                 "pausing" => "pausing",
@@ -228,8 +278,9 @@ fn lifecycle(window: &WebviewWindow, id: &str, kind: &str, snapshot: &State) {
                 _ if snapshot.queued => "queued",
                 _ => "transferring",
             },
-        }),
-    );
+    });
+    snapshot.add_checkpoint(&mut payload);
+    let _ = window.emit(TRANSFER_EVENT, payload);
 }
 
 #[tauri::command]
@@ -254,10 +305,9 @@ pub async fn pause_transfer(window: WebviewWindow, transfer_id: String) -> Value
         return json!({ "success": false, "superseded": true, "supersededBy": "resume" });
     }
     lifecycle(&window, &transfer_id, "paused", &result);
-    json!({
-        "success": true, "checkpointBytes": result.checkpoint, "resumeStage": "direct",
-        "sourceFingerprint": result.fingerprint, "lifecycleEpoch": result.epoch,
-    })
+    let mut reply = json!({"success": true, "lifecycleEpoch": result.epoch});
+    result.add_checkpoint(&mut reply);
+    reply
 }
 
 #[tauri::command]

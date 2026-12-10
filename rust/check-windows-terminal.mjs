@@ -323,6 +323,7 @@ const openCodeModels = process.argv.includes("--opencode-models");
 const copilotModels = process.argv.includes("--copilot-models");
 const codebuddyAccount = process.argv.includes("--codebuddy-account");
 const vaultRestore = process.argv.includes("--vault-restore");
+const sftpRelay = process.argv.includes("--sftp-relay");
 if (mimoModels) assert(process.env.NETCATTY_TEST_MIMO_BINARY, "Set NETCATTY_TEST_MIMO_BINARY to the native MiMo CLI");
 const probe = createServer();
 await new Promise((resolve, reject) => {
@@ -347,7 +348,7 @@ const rdpRecording = process.argv.includes("--rdp-recording-fixture");
 const vncRecording = process.argv.includes("--vnc-recording-fixture");
 const networkPac = process.argv.includes("--network-pac") ? await startPacFixture() : null;
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
-const nativeData = (recordingBridge || networkPac || remoteEditor || mimoModels || openCodeModels || copilotModels || codebuddyAccount || vaultRestore) && !process.env.NETCATTY_TEST_EXECUTABLE
+const nativeData = (recordingBridge || networkPac || remoteEditor || mimoModels || openCodeModels || copilotModels || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(profile, "native-data")
   : null;
 const appLaunch = {
@@ -614,8 +615,10 @@ function serveFixtureFiles(sftp, storage) {
     old.copy(updated);
     bytes.copy(updated, position);
     files.set(name, updated);
-    if (name.startsWith("/tree/.netcatty-") || name.startsWith("/resume/.netcatty-")) {
+    if (name.startsWith("/tree/.netcatty-")) {
       setTimeout(() => sftp.status(rid, status.OK), 65);
+    } else if (name.startsWith("/resume/.netcatty-")) {
+      setTimeout(() => sftp.status(rid, status.OK), storage.resumeWriteDelay ?? 65);
     } else if (storage.holdWrites?.has(name)) {
       storage.holdWrites.get(name).push(() => sftp.status(rid, status.OK));
     } else {
@@ -3147,6 +3150,14 @@ windowsChecks: try {
     await evaluate(`netcatty.closeSftp(${JSON.stringify(recoveredDownloadId)})`);
   }
   console.log("SFTP resumed a bounded download across connections, kept an empty snapshot empty, and preserved the destination after a remote rewrite.");
+
+  if (sftpRelay) {
+    const { checkSftpRelay } = await import("./check-sftp-relay.mjs");
+    await checkSftpRelay({
+      evaluate, eventually, profile, sourceId: newSftpId, sourceStorage: sftpStorage,
+      source: resumeSshOptions, hostKey: fixtureKey, contents: resumeContents, serveFiles: serveFixtureFiles,
+    });
+  }
 
   let restartTransfer;
   if (process.argv.includes("--restart-resume")) {

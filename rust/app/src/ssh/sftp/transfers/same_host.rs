@@ -125,7 +125,7 @@ async fn copy(
         };
         let _ = window
             .app_handle()
-            .emit(TRANSFER_EVENT, transfer.event("started"));
+            .emit(TRANSFER_EVENT, transfer.event("started", control));
     }
     let outcome = exec::run_cancellable(
         &connection.ssh,

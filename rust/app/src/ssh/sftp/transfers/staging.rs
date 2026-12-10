@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{
     SftpConnection, SftpSessions, Transfer, TransferError, Transfers, control::Control, failed,
-    filename_encoding, install_remote, missing, path_bytes,
+    filename_encoding, install_remote, message, missing, path_bytes, relay::RelayFile,
 };
 
 pub(super) trait TransferReader: AsyncRead + AsyncSeek + Unpin + Send {}
@@ -83,6 +83,7 @@ pub(super) enum Stage {
         at: PathBuf,
         target: PathBuf,
     },
+    Relay(RelayFile),
     Remote {
         at: SftpString,
         target: SftpString,
@@ -93,7 +94,7 @@ pub(super) enum Stage {
     },
 }
 
-fn stage_name(id: &str, source: &str, target: &str, reusable: bool) -> String {
+pub(super) fn stage_name(id: &str, source: &str, target: &str, reusable: bool) -> String {
     if reusable {
         let mut hash = Context::new(&SHA256);
         for value in [id, source, target] {
@@ -213,6 +214,25 @@ async fn verify_staged_prefix(
     Ok(())
 }
 
+async fn resume_local_stage(
+    mut file: File,
+    maximum: u64,
+    control: &Control,
+    source: &mut dyn TransferReader,
+    digest: &mut Context,
+) -> Result<(Writer, u64, u64), TransferError> {
+    let size = file.metadata().await.map_err(failed)?.len();
+    let offset = size.min(maximum);
+    if offset > 0 {
+        tokio::select! {
+            biased;
+            error = control.stopped() => return Err(error),
+            verified = verify_staged_prefix(source, &mut file, offset, digest) => verified?,
+        }
+    }
+    Ok((Writer::Local(file), size, offset))
+}
+
 impl Stage {
     pub(super) fn local(transfer: &Transfer) -> Result<Self, TransferError> {
         let target = PathBuf::from(&transfer.target_path);
@@ -303,17 +323,11 @@ impl Stage {
                     .open(at)
                     .await
                     .map_err(failed)?;
-                let size = existing.map_or(0, |info| info.len());
-                let offset = size.min(maximum);
-                let mut file = file;
-                if offset > 0 {
-                    tokio::select! {
-                        biased;
-                        error = control.stopped() => return Err(error),
-                        verified = verify_staged_prefix(source, &mut file, offset, &mut digest) => verified?,
-                    }
-                }
-                (Writer::Local(file), size, offset)
+                resume_local_stage(file, maximum, control, source, &mut digest).await?
+            }
+            Self::Relay(relay) => {
+                let file = relay.open_for_download(transfer.resumable).await?;
+                resume_local_stage(file, maximum, control, source, &mut digest).await?
             }
             Self::Remote { at, connection, .. } => {
                 let sftp = connection.sftp().map_err(failed)?;
@@ -355,6 +369,7 @@ impl Stage {
 
     pub(super) async fn install(&self, written: u64) -> Result<(), TransferError> {
         match self {
+            Self::Relay(_) => Ok(()),
             Self::Local { at, target } => {
                 if let Ok(previous) = fs::symlink_metadata(target).await
                     && previous.is_file()
@@ -408,6 +423,7 @@ impl Stage {
 
     pub(super) async fn unlink(&self) {
         match self {
+            Self::Relay(relay) => relay.unlink().await,
             Self::Local { at, .. } => {
                 let _ = fs::remove_file(at).await;
             }
@@ -430,6 +446,19 @@ pub struct Cleanup {
     target_encoding: Option<String>,
 }
 
+struct CleanupGuard<'a> {
+    transfers: &'a Transfers,
+    id: &'a str,
+}
+
+impl Drop for CleanupGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut registry) = self.transfers.0.lock() {
+            registry.cleaning.remove(self.id);
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn cleanup_transfer_artifacts(
     window: WebviewWindow,
@@ -438,16 +467,32 @@ pub async fn cleanup_transfer_artifacts(
     if payload.transfer_id.is_empty() {
         return Err("Missing transfer ID".into());
     }
-    let key = (window.label().into(), payload.transfer_id.clone());
-    if window
-        .state::<Transfers>()
-        .0
-        .lock()
-        .unwrap()
-        .active
-        .contains_key(&key)
+    let state = window.state::<Transfers>();
+    let _cleanup = {
+        let mut registry = state.0.lock().map_err(message)?;
+        if registry
+            .active
+            .keys()
+            .any(|(_, id)| id == &payload.transfer_id)
+            || !registry.cleaning.insert(payload.transfer_id.clone())
+        {
+            return Ok(json!({ "success": false, "reason": "Transfer is still active" }));
+        }
+        CleanupGuard {
+            transfers: &state,
+            id: &payload.transfer_id,
+        }
+    };
+    if let Ok(relay) = RelayFile::in_temp(
+        &window,
+        &payload.transfer_id,
+        &payload.source_path,
+        &payload.target_path,
+        true,
+    )
+    .await
     {
-        return Ok(json!({ "success": false, "reason": "Transfer is still active" }));
+        relay.unlink().await;
     }
     let name = stage_name(
         &payload.transfer_id,
