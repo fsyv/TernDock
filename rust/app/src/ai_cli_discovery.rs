@@ -400,6 +400,7 @@ mod tests {
 
     #[tokio::test]
     async fn resolves_windows_shim_and_reads_codex_status_from_the_selected_home() {
+        let version = env!("CARGO_PKG_VERSION");
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("验收 CLI.cmd");
         std::fs::write(
@@ -422,11 +423,14 @@ mod tests {
         )
         .unwrap();
         let input = path.with_extension("").to_str().unwrap().to_owned();
-        let resolved = request(Request::Resolve {
-            command: "codex".into(),
-            custom_path: Some(input),
-            api_key_present: None,
-        })
+        let resolved = request(
+            Request::Resolve {
+                command: "codex".into(),
+                custom_path: Some(input),
+                api_key_present: None,
+            },
+            version,
+        )
         .await
         .unwrap();
         assert_eq!(
@@ -439,10 +443,13 @@ mod tests {
         )]
         .into_iter()
         .collect();
-        let status = request(Request::CodexStatus {
-            codex_path: Some(path.to_str().unwrap().into()),
-            agent_env: Some(opts),
-        })
+        let status = request(
+            Request::CodexStatus {
+                codex_path: Some(path.to_str().unwrap().into()),
+                agent_env: Some(opts),
+            },
+            version,
+        )
         .await
         .unwrap();
         assert_eq!(status["state"], "connected_custom_config");
@@ -452,18 +459,21 @@ mod tests {
         assert_eq!(status["customConfig"]["model"], "fixture-model");
         assert_eq!(status["customConfig"]["hasHardcodedApiKey"], true);
         assert!(!status.to_string().contains("synthetic-secret"));
-        let missing = request(Request::Resolve {
-            command: "codex".into(),
-            custom_path: Some(
-                directory
-                    .path()
-                    .join("missing.exe")
-                    .to_str()
-                    .unwrap()
-                    .into(),
-            ),
-            api_key_present: None,
-        })
+        let missing = request(
+            Request::Resolve {
+                command: "codex".into(),
+                custom_path: Some(
+                    directory
+                        .path()
+                        .join("missing.exe")
+                        .to_str()
+                        .unwrap()
+                        .into(),
+                ),
+                api_key_present: None,
+            },
+            version,
+        )
         .await
         .unwrap();
         assert_eq!(missing, unavailable());

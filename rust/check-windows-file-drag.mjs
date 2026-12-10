@@ -43,7 +43,7 @@ async function openLocalPane(evaluate, directory) {
 }
 
 export async function checkWindowsFileDrag({ evaluate }, appPid, profile) {
-  assert.match(process.env.NETCATTY_TEST_PRODUCT_NAME, /^Netcatty Windows Acceptance /);
+  assert.match(process.env.NETCATTY_TEST_PRODUCT_NAME, /^Netcatty Windows (?:Acceptance|Verification) [a-z0-9-]+$/i);
   const name = "panel-fixture.tgz";
   const source = path.join(profile, name);
   const target = path.join(profile, "Explorer 放置验收");
