@@ -294,6 +294,7 @@ lines.on('line', line => {
                 },
                 env!("CARGO_PKG_VERSION"),
                 Some(&cache),
+                None,
             )
         };
         let raw = load("raw", false).await.unwrap();

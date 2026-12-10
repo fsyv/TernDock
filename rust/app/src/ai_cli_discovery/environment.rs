@@ -211,6 +211,10 @@ pub(super) fn catalog_env_keys(backend: &str) -> &'static [&'static str] {
             "OPENCODE_DISABLE_PROJECT_CONFIG", "OPENCODE_DISABLE_MODELS_FETCH",
             "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
         ],
+        "copilot" => &[
+            "COPILOT_CLI_PATH", "COPILOT_HOME", "COPILOT_DISABLE_KEYTAR", "COPILOT_TELEMETRY_DISABLED",
+            "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR",
+        ],
         _ => &[],
     }
 }

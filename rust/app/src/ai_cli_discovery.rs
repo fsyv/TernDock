@@ -6,6 +6,7 @@ mod catalog_store;
 mod codebuddy_catalog;
 mod mimo_catalog;
 mod opencode_catalog;
+mod copilot_catalog;
 mod provider_models;
 mod provider_server;
 pub(crate) use codex_app_server::turns;
@@ -127,13 +128,14 @@ const AGENTS: &[Agent] = &[
 
 #[cfg(test)]
 async fn request(request: Request, version: &str) -> Result<Value, String> {
-    request_with_catalog(request, version, None).await
+    request_with_catalog(request, version, None, None).await
 }
 
 pub(crate) async fn request_with_catalog(
     request: Request,
     version: &str,
     persisted_catalog: Option<&Path>,
+    bundled_copilot: Option<&Path>,
 ) -> Result<Value, String> {
     let env = tokio::task::spawn_blocking(Environment::read)
         .await
@@ -176,7 +178,7 @@ pub(crate) async fn request_with_catalog(
                         .is_some_and(|mode| mode == "cli-login")
                 });
             // The original Codex SDK catalog is empty and uses the App Server catalog.
-            if matches!(sdk_backend.as_str(), "claude" | "codebuddy" | "codex" | "grok" | "agy" | "mimo" | "opencode") || cursor_login {
+            if matches!(sdk_backend.as_str(), "claude" | "codebuddy" | "codex" | "grok" | "agy" | "mimo" | "opencode" | "copilot") || cursor_login {
                 codex_app_server::catalog(
                     &env,
                     &sdk_backend,
@@ -187,6 +189,7 @@ pub(crate) async fn request_with_catalog(
                         force: force == Some(true),
                         cache_only: cache_only == Some(true),
                         persisted: persisted_catalog,
+                        bundled_copilot,
                     },
                 )
                 .await

@@ -1,7 +1,9 @@
 {
   "bundle": {
     "resources": {
-      "../../node_modules/node-pty/third_party/conpty/1.23.251008001/win10-x64/": "conpty/"
+      "../../node_modules/node-pty/third_party/conpty/1.23.251008001/win10-x64/": "conpty/",
+      "../../node_modules/@github/copilot-win32-x64/copilot.exe": "copilot/copilot.exe",
+      "../../node_modules/@github/copilot-win32-x64/LICENSE.md": "copilot/LICENSE.md"
     }
   }
 }

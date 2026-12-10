@@ -60,7 +60,7 @@ Windows 是当前交付目标。以下已记录的安装验收以原版 `f06188b
 
 - x64 调试 NSIS 实际安装后启动原版界面。回归通过 PowerShell、SSH 主机密钥确认与连接、SFTP、分离 Monaco 编辑器、归档、会话日志、串口和 Telnet。SSH、SFTP、Telnet 和串口使用受控测试服务或命名管道。
 - 独立签名测试源完成 `0.0.1` 到 `0.0.2` 的 NSIS 实际升级。应用拒绝篡改的安装包，安装签名版本前保存会话日志，随后重启并保留 WebView 数据及更新设置。Windows 卸载注册项显示升级后的版本。正式升级渠道需要单独配置生产地址和公钥。[Tauri 更新签名](https://v2.tauri.app/plugin/updater/)
-- Windows WebView2 使用 DPAPI 实际保存 Vault 备份，并读取三种存储格式。测试和原版比对了内容摘要及预览，还覆盖了并发去重、保留策略和清理。GUI 的 Vault 恢复流程仍待验收。
+- Windows WebView2 使用 DPAPI 实际保存 Vault 备份，并读取三种存储格式。测试和原版比对了内容摘要及预览，还覆盖了并发去重、保留策略和清理。
 - Windows 生成的 RSA、Ed25519 和三个 ECDSA 曲线密钥均由原版 SSH 库解析并核对。FIDO2 通过替代 OpenSSH 设备程序验证原版 PIN、触摸提示和错误 PIN 后的恢复。回环 SSH 服务实际校验安全密钥签名，也覆盖取消和经确认回退到密码。系统对 Windows Hello 探测返回 `DeviceNotPresent`，同一配置的密码解锁通过。物理安全密钥和 Windows Hello 认证仍待实机确认。
 - 原版脚本录制输出通过 `rust-anything gate` 的 220 个录制用例和 79 个补充用例。WebView2 的脚本能驱动 PowerShell，核对真实输出与日志，并覆盖观察模式的写入限制、暂停、继续和停止。
 - 远端 SFTP 外部编辑测试执行了原子保存，核对了上传后的实际文件内容及临时文件清理。WebView2 文件暂存通过了多块文件逐字节核对和中途取消。
@@ -111,6 +111,10 @@ Windows CodeBuddy 模型选择器沿用原版的 SDK 查询顺序、推理档位
 Windows MiMo Code 模型目录沿用原版的 `/config/providers` 读取方式、自动渠道过滤和默认模型选择。原版 SDK 与 Rust WebView2 都使用小米发布的 Windows x64 CLI 0.1.15 读取隔离配置中的同一个模型。原生进程测试验证了请求认证、按配置区分缓存及退出后释放监听端口。模型条目与默认值转换通过 `rust-anything gate` 的 39 个录制用例。[小米 MiMo Code 文档](https://mimo.mi.com/docs/zh-CN/integration/mimo-code)
 
 Windows OpenCode 模型目录按 CLI 主版本选择原版接口。用原生 Windows x64 的 OpenCode 1.17.9 和 2.2.0 对比了原版 SDK 与 Rust WebView2，两者在隔离配置下分别返回相同的 1 个及 10 个模型，默认模型一致。回环用例验证了 2.x 在收到提供者更新时重取目录、保留模型别名以及筛掉禁用模型。实时读取结束后退出 CLI，模型结果沿用原有缓存。共享的 OpenCode 与 MiMo 目录转换通过 `rust-anything gate` 的 293 个录制用例和 40 个补充用例。[OpenCode 文档](https://opencode.ai/docs/)
+
+`--copilot-models` 使用原版固定的 Windows x64 Copilot CLI 1.0.59。原版 SDK 1.0.0 与 Rust WebView2 在各自的隔离配置中返回相同的 6 个模型。Rust 沿用 stdio 版本协商和模型条目转换，测试覆盖旧版握手、npm 启动脚本解析和按登录配置隔离缓存。调试版资源中的 CLI 和许可文件与原版依赖的 SHA-256 一致。Copilot、OpenCode 和 MiMo 的共享目录转换通过 `rust-anything gate` 的 314 个录制用例和 36 个补充用例。Copilot 登录账户和最终安装版的模型选择器仍需验收。
+
+`--vault-restore` 在隔离的 Windows WebView2 调试版中打开原版「同步与云」设置。验证了设置主密钥前禁止恢复、设置后可以取消或确认恢复，两个窗口读到恢复后的主机，以及自动创建的加密保护快照能取回恢复前的主机。此流程仍需纳入最终安装版验收。
 
 Windows 已通过原版聊天桥接接入 CodeBuddy 的 Observer 和 Confirm 对话，承接文本流、推理、用量、图片、停止及会话标识。`node rust/check-windows-codebuddy-chat.mjs <CodeBuddy CLI 路径>` 使用实际 CodeBuddy 2.150.0 和回环服务，验证了两轮增量回复、停止后关闭正在请求的连接、同一内存会话继续、重启 CLI 后恢复已保存会话，以及关闭会话持久化时无相应的会话文件。71 项 Rust 常规测试和原版 CodeBuddy 的 68 项 Node 用例通过。对话使用禁用工具的模式，正式账号、原版工具集成和最终安装版仍需验收。
 

@@ -81,10 +81,12 @@ async fn ai_cli_request(
     }
     window.state::<app_lock::AppLock>().require_unlocked()?;
     let catalog = window.path().app_data_dir().ok().map(|path| path.join("sdk-model-catalog.json"));
+    let copilot = window.path().resource_dir().ok().map(|path| path.join("copilot/copilot.exe"));
     ai_cli_discovery::request_with_catalog(
         request,
         &window.app_handle().package_info().version.to_string(),
         catalog.as_deref(),
+        copilot.as_deref(),
     ).await
 }
 

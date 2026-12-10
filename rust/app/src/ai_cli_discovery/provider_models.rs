@@ -250,3 +250,17 @@ pub(super) fn opencode_v2(models: &Value, providers: &Value, default: &Value) ->
 fn payload(value: &Value) -> &Value {
     value.get("data").unwrap_or(value)
 }
+
+pub(super) fn copilot(models: &Value) -> Vec<Value> {
+    models
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|model| present(&model["id"]))
+        .map(|model| {
+            let id = &model["id"];
+            let name = &model["name"];
+            json!({"id":id,"name":if present(name) {name} else {id}})
+        })
+        .collect()
+}

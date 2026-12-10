@@ -320,6 +320,9 @@ const profile = await mkdtemp(path.join(tmpdir(), "netcatty-rust-check-"));
 const remoteEditor = process.argv.includes("--remote-editor") ? await prepareRemoteEditor(profile) : null;
 const mimoModels = process.argv.includes("--mimo-models");
 const openCodeModels = process.argv.includes("--opencode-models");
+const copilotModels = process.argv.includes("--copilot-models");
+const vaultRestore = process.argv.includes("--vault-restore");
+if (vaultRestore) assert(!process.env.NETCATTY_TEST_EXECUTABLE, "Vault restore needs the isolated debug app data folder");
 if (mimoModels) assert(process.env.NETCATTY_TEST_MIMO_BINARY, "Set NETCATTY_TEST_MIMO_BINARY to the native MiMo CLI");
 const probe = createServer();
 await new Promise((resolve, reject) => {
@@ -344,7 +347,7 @@ const rdpRecording = process.argv.includes("--rdp-recording-fixture");
 const vncRecording = process.argv.includes("--vnc-recording-fixture");
 const networkPac = process.argv.includes("--network-pac") ? await startPacFixture() : null;
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
-const nativeData = (recordingBridge || networkPac || remoteEditor || mimoModels || openCodeModels) && !process.env.NETCATTY_TEST_EXECUTABLE
+const nativeData = (recordingBridge || networkPac || remoteEditor || mimoModels || openCodeModels || copilotModels || vaultRestore) && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(profile, "native-data")
   : null;
 const appLaunch = {
@@ -359,6 +362,13 @@ const appLaunch = {
 };
 if (nativeData) appLaunch.env.NETCATTY_TEST_APP_DATA_DIR = nativeData;
 if (networkPac) appLaunch.env.NETCATTY_TEST_PAC_URL = networkPac.url;
+if (copilotModels) {
+  for (const key of Object.keys(appLaunch.env)) {
+    if (["GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN", "COPILOT_SDK_AUTH_TOKEN", "COPILOT_CONNECTION_TOKEN"].includes(key.toUpperCase())) {
+      delete appLaunch.env[key];
+    }
+  }
+}
 if (browserSsh || plugins || pluginByteStreams) {
   delete appLaunch.env.WEBVIEW2_USER_DATA_FOLDER;
   appLaunch.env.TMP = profile;
@@ -759,6 +769,10 @@ windowsChecks: try {
   if (openCodeModels) {
     const { checkOpenCodeModels } = await import("./check-opencode-models.mjs");
     await checkOpenCodeModels(evaluate, profile);
+  }
+  if (copilotModels) {
+    const { checkCopilotModels } = await import("./check-copilot-models.mjs");
+    await checkCopilotModels(evaluate, profile, appLaunch.env, binary);
   }
   if (mimoModels) {
     const home = path.join(profile, "mimo-cli 配置");
@@ -1298,10 +1312,14 @@ windowsChecks: try {
     return (await response.json()).some((target) =>
       target.type === "page" && target.url?.endsWith("#/settings"));
   }, Boolean, "original settings window");
-  if (remoteEditor) {
+  if (remoteEditor || vaultRestore) {
     const settings = await connectWebView("#/settings");
     try {
-      await checkRemoteEditorSettings(settings.evaluate, eventually, remoteEditor);
+      if (remoteEditor) await checkRemoteEditorSettings(settings.evaluate, eventually, remoteEditor);
+      if (vaultRestore) {
+        const { checkVaultRestore } = await import("./check-vault-restore.mjs");
+        await checkVaultRestore(evaluate, settings.evaluate, eventually, nativeData);
+      }
     } finally {
       settings.socket.close();
     }

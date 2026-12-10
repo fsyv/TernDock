@@ -17,7 +17,7 @@ use tokio::{
 #[cfg(windows)]
 use super::codebuddy_catalog;
 use super::{
-    catalog_store, claude_catalog, mimo_catalog, opencode_catalog,
+    catalog_store, claude_catalog, copilot_catalog, mimo_catalog, opencode_catalog,
     environment::{Environment, catalog_env_keys},
     resolve_selected, run,
 };
@@ -84,6 +84,7 @@ pub(super) struct CatalogOptions<'a> {
     pub(super) force: bool,
     pub(super) cache_only: bool,
     pub(super) persisted: Option<&'a Path>,
+    pub(super) bundled_copilot: Option<&'a Path>,
 }
 
 pub(super) async fn catalog(
@@ -94,7 +95,7 @@ pub(super) async fn catalog(
     version: &str,
     options: CatalogOptions<'_>,
 ) -> Value {
-    let CatalogOptions { force, cache_only, persisted } = options;
+    let CatalogOptions { force, cache_only, persisted, bundled_copilot } = options;
     let env = env.for_catalog(settings, backend);
     let cursor_configured = settings
         .and_then(|settings| settings.get("NETCATTY_CURSOR_CLI_BIN"))
@@ -122,6 +123,8 @@ pub(super) async fn catalog(
             .ok_or_else(|| "MiMo Code CLI was not found".into()),
         "opencode" => opencode_catalog::binary(&env, command).map(|path| (path, None))
             .ok_or_else(|| "OpenCode CLI not found or not runnable".into()),
+        "copilot" => copilot_catalog::launch(&env, command, bundled_copilot)
+            .ok_or_else(|| "GitHub Copilot CLI was not found".into()),
         _ => resolve_selected(&env, backend, command).map(|path| (path, None))
             .ok_or_else(|| "Agent CLI was not found".into()),
     };
@@ -181,6 +184,7 @@ pub(super) async fn catalog(
         "cursor" => cursor_catalog(&env, &binary).await,
         "mimo" => mimo_catalog::list(&env, &binary).await,
         "opencode" => opencode_catalog::list(&env, &binary).await,
+        "copilot" => copilot_catalog::list(&env, &binary, script.as_deref()).await,
         _ => acp_catalog(&env, backend, &binary, version).await,
     };
     match fetched {
