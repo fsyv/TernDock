@@ -9,7 +9,8 @@ export async function checkCopilotModels(evaluate, profile, env, binary) {
     const home = path.join(profile, `Copilot ${runtime} 配置`);
     await mkdir(home);
     return {
-      HOME: home, USERPROFILE: home, COPILOT_HOME: home, GH_CONFIG_DIR: path.join(home, "gh"),
+      HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
+      COPILOT_HOME: home, GH_CONFIG_DIR: path.join(home, "gh"),
       COPILOT_DISABLE_KEYTAR: "1", COPILOT_TELEMETRY_DISABLED: "1",
     };
   };

@@ -4,7 +4,9 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import ssh2 from "ssh2";
 
-export async function checkSftpRelay({ evaluate, eventually, profile, sourceId, sourceStorage, source, hostKey, contents, serveFiles }) {
+export async function checkSftpRelay({
+  evaluate, eventually, profile, sourceId, sourceStorage, source, hostKey, contents, serveFiles, restart,
+}) {
   const sourcePath = "/resume/源文件.bin";
   const targetPath = "/resume/跨主机.bin";
   const sourceMtime = 1_555_000_001;
@@ -31,14 +33,26 @@ export async function checkSftpRelay({ evaluate, eventually, profile, sourceId, 
   const port = server.address().port;
   const temporary = path.join(profile, "relay-temp");
   const previousTemp = await evaluate("netcatty.getTempDirInfo()");
-  const call = (name, ...args) => evaluate(`netcatty[${JSON.stringify(name)}](...${JSON.stringify(args)})`);
-  const openTarget = () => call("openSftp", {
+  const bridge = (evaluateBridge) => (name, ...args) =>
+    evaluateBridge(`netcatty[${JSON.stringify(name)}](...${JSON.stringify(args)})`);
+  const call = bridge(evaluate);
+  const target = {
     hostname: "127.0.0.1", port, username: "relay-fixture", authMethod: "password", password: "relay-password",
     knownHosts: [{ ...source.knownHosts[0], port }],
-  });
+  };
+  const openTarget = () => call("openSftp", target);
+  const restoreTemp = async (callBridge) => {
+    if (previousTemp.isCustom) await callBridge("setCustomTempDir", previousTemp.path);
+    else await callBridge("resetCustomTempDir");
+  };
+  const close = () => {
+    for (const client of clients) client.end();
+    server.close();
+  };
   const id = "cross-host-relay";
   let targetId;
   let reconnectedSourceId;
+  let waitingForRestart = false;
   const events = () => evaluate("window.relayEvents");
   const start = (options) => evaluate(`void (window.relayTransfer = netcatty.startStreamTransfer(${JSON.stringify(options)}))`);
   const activeProgress = (stage) => eventually(events, (rows) => rows.some((event) =>
@@ -160,14 +174,64 @@ export async function checkSftpRelay({ evaluate, eventually, profile, sourceId, 
     assert.deepEqual(targetStorage.files.get(targetPath), contents);
     assert(!(await readdir(temp.path)).some((name) => name.startsWith("relay-")));
     console.log("Cross-host SFTP paused and reconnected both stages at separate checkpoints, rejected corrupted relay data, and preserved destination permissions.");
+
+    if (restart) {
+      sourceStorage.downloadProbe = undefined;
+      const restartId = "cross-host-relay-restart";
+      const restartPath = "/resume/跨主机重启.bin";
+      const restarting = { ...options, transferId: restartId, targetPath: restartPath, sourceSftpId: reconnectedSourceId, targetSftpId: targetId };
+      targetStorage.files.set(restartPath, previous);
+      targetStorage.resumeWriteDelay = 200;
+      await start(restarting);
+      await eventually(events, (rows) => rows.some((event) => event.transferId === restartId
+        && event.type === "progress" && event.resumeStage === "upload" && event.uploadCheckpointBytes > 0
+      ), "durable upload checkpoint before restarting the desktop");
+      const paused = await call("pauseTransfer", restartId);
+      assert.equal(paused.success, true, paused.reason);
+      assert.equal(paused.resumeStage, "upload");
+      assert.equal(paused.downloadCheckpointBytes, contents.length);
+      assert(paused.uploadCheckpointBytes > 0 && paused.uploadCheckpointBytes < contents.length);
+      assert.deepEqual(targetStorage.files.get(restartPath), previous);
+      const beforeRestart = await spool(temp.path);
+      assert.deepEqual(await readFile(beforeRestart), contents);
+
+      waitingForRestart = true;
+      return {
+        close,
+        async resume(restartedEvaluate) {
+          const callRestarted = bridge(restartedEvaluate);
+          assert.equal((await callRestarted("getTempDirInfo")).path, temp.path);
+          assert.deepEqual(await readFile(beforeRestart), contents);
+          const sourceSftpId = await callRestarted("openSftp", source);
+          const targetSftpId = await callRestarted("openSftp", target);
+          try {
+            targetStorage.resumeWrites.length = 0;
+            targetStorage.resumeWriteDelay = undefined;
+            const result = await callRestarted("startStreamTransfer", {
+              ...restarting, ...paused, sourceSftpId, targetSftpId, lifecycleEpoch: paused.lifecycleEpoch + 1,
+            });
+            assert.deepEqual(result, { transferId: restartId, totalBytes: contents.length });
+            assert.equal(targetStorage.resumeWrites[0], paused.uploadCheckpointBytes);
+            assert.deepEqual(targetStorage.files.get(restartPath), contents);
+            assert.equal(targetStorage.mtimes.get(restartPath), sourceMtime);
+            assert(!(await readdir(temp.path)).some((name) => name.startsWith("relay-")));
+            console.log("A fresh desktop process reused the cross-host SFTP relay and resumed at the previous upload checkpoint.");
+          } finally {
+            await callRestarted("closeSftp", sourceSftpId).catch(() => {});
+            await callRestarted("closeSftp", targetSftpId).catch(() => {});
+            await restoreTemp(callRestarted).catch(() => {});
+          }
+        },
+      };
+    }
   } finally {
     sourceStorage.downloadProbe = undefined;
-    if (targetId) await call("closeSftp", targetId).catch(() => {});
-    if (reconnectedSourceId) await call("closeSftp", reconnectedSourceId).catch(() => {});
-    if (previousTemp.isCustom) await call("setCustomTempDir", previousTemp.path).catch(() => {});
-    else await call("resetCustomTempDir").catch(() => {});
-    await evaluate("window.releaseRelayEvents?.()").catch(() => {});
-    for (const client of clients) client.end();
-    server.close();
+    if (!waitingForRestart) {
+      if (targetId) await call("closeSftp", targetId).catch(() => {});
+      if (reconnectedSourceId) await call("closeSftp", reconnectedSourceId).catch(() => {});
+      await restoreTemp(call).catch(() => {});
+      await evaluate("window.releaseRelayEvents?.()").catch(() => {});
+      close();
+    }
   }
 }

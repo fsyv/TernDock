@@ -69,6 +69,9 @@ export async function checkEditorWindow(home, connect, file) {
     await replace(peer, saved);
     await until(() => click(peer, save), "Save to Remote in the detached editor");
     await until(async () => (await readFile(file, "utf8")) === saved, "the detached editor's file bytes");
+    await until(() => peer.evaluate(`[...document.querySelectorAll('button')].some(button =>
+      !button.disabled && ${js(save)}.includes(button.textContent.trim())
+    )`), "the detached editor to finish saving");
     await replace(peer, dirty);
     const hasPrompt = () => peer.evaluate(`[...document.querySelectorAll('[role=alertdialog],[role=dialog]')].some(node =>
       node.textContent.includes('editor-window.txt'))`);

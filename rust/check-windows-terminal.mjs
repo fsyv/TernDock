@@ -778,6 +778,7 @@ async function interfaceReady(evaluate) {
 let socket;
 let restartedSocket;
 let restartedApp;
+let relayRestart;
 let sshFixture;
 let agentFixture;
 let telnetFixture;
@@ -3173,9 +3174,10 @@ windowsChecks: try {
 
   if (sftpRelay) {
     const { checkSftpRelay } = await import("./check-sftp-relay.mjs");
-    await checkSftpRelay({
+    relayRestart = await checkSftpRelay({
       evaluate, eventually, profile, sourceId: newSftpId, sourceStorage: sftpStorage,
       source: resumeSshOptions, hostKey: fixtureKey, contents: resumeContents, serveFiles: serveFixtureFiles,
+      restart: process.argv.includes("--restart-resume"),
     });
   }
 
@@ -3260,11 +3262,13 @@ windowsChecks: try {
     assert.equal(sftpStorage.resumeWrites[0], restartTransfer.checkpointBytes);
     assert.deepEqual(sftpStorage.files.get(restartTransfer.targetPath), resumeContents);
     assert.equal(temporaryResumeFile(), undefined);
+    if (relayRestart) await relayRestart.resume(webview.evaluate);
     void webview.evaluate("window.netcatty.setCloseToTray(false).then(() => window.netcatty.windowClose())").catch(() => {});
     assert.deepEqual(await Promise.race([restartedEnded, delay(6000).then(() => null)]), { code: 0, signal: null });
     console.log("A fresh desktop process resumed the upload at the previous durable offset.");
   }
 } finally {
+  relayRestart?.close();
   updateFixture?.close();
   networkPac?.close();
   kubeFixture?.close();

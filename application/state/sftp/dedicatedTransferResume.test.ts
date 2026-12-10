@@ -2259,8 +2259,9 @@ test(`large-history replace recovery retransfers retained completed children int
   const root = await fs.promises.mkdtemp(`${tempDirBridge.getTempFilePath("folder-rebuild-test")}-`);
   const finalPath = path.join(root, "final");
   const stage = `${finalPath}.netcatty-retained-replace.part`;
+  const retainedTarget = path.join(stage, "b.txt");
   await fs.promises.mkdir(stage);
-  await fs.promises.writeFile(path.join(stage, "b.txt"), "old contents");
+  await fs.promises.writeFile(retainedTarget, "old contents");
   const parent: TransferTask = {
     id: "retained-replace", fileName: "folder", sourcePath: "/remote/folder", targetPath: finalPath,
     stagedTargetPath: stage, replaceExistingTarget: true, sourceConnectionId: "old-sftp", targetConnectionId: "local",
@@ -2269,11 +2270,11 @@ test(`large-history replace recovery retransfers retained completed children int
   };
   const retained: TransferTask = {
     ...parent, id: "retained-replace-b", parentTaskId: parent.id, isDirectory: false,
-    sourcePath: "/remote/folder/b.txt", targetPath: `${stage}/b.txt`, fileName: "b.txt",
+    sourcePath: "/remote/folder/b.txt", targetPath: retainedTarget, fileName: "b.txt",
     status: completeDuringSetup ? "interrupted" : "completed", totalBytes: 10, transferredBytes: 10, checkpointBytes: 10,
     sourceLastModified: 2, directoryEntryIndex: 1,
     directoryEntryIdentity: createDirectoryEntryIdentity({
-      sourcePath: "/remote/folder/b.txt", targetPath: `${stage}/b.txt`, size: 10, lastModified: 2,
+      sourcePath: "/remote/folder/b.txt", targetPath: retainedTarget, size: 10, lastModified: 2,
     }),
   };
   store.upsertTasks([parent, retained]);
