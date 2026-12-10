@@ -6,6 +6,12 @@
   "build": {
     "frontendDist": "../../dist"
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": []
+    }
+  },
   "app": {
     "withGlobalTauri": true,
     "windows": [],

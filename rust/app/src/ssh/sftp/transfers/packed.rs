@@ -271,7 +271,7 @@ async fn run(
         .state::<SftpSessions>()
         .get(window.label(), &options.sftp_id)
         .map_err(failed)?;
-    if connection.ssh.single_channel {
+    if connection.ssh.single_channel || connection.sudo {
         return Ok(Outcome::Fallback("unsupported"));
     }
     let encoding = filename_encoding(options.encoding.as_deref()).map_err(failed)?;

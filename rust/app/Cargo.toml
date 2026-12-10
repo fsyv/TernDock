@@ -9,7 +9,7 @@ publish = false
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-arboard = { version = "3", default-features = false }
+arboard = { version = "3", default-features = false, features = ["image-data"] }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio"] }
 aws-smithy-http-client = { version = "1", features = ["hyper-014", "rt-tokio", "rustls-ring"] }
 aws-smithy-runtime-api = { version = "1", features = ["client"] }
@@ -32,18 +32,24 @@ hyper-legacy = { package = "hyper", version = "0.14", default-features = false, 
 hyper-tls-legacy = { package = "hyper-tls", version = "0.5" }
 icu_collator = "2"
 icu_locale_core = "2"
-image = { version = "0.25", default-features = false, features = ["png"] }
+icu_normalizer = "2"
+image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
 indexmap = "2"
 ipnet = "2"
 ironrdp-rdcleanpath = "0.3.1"
+jsonschema = { version = "=0.58.3", default-features = false }
 lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"] }
+node-semver = "=2.2.0"
 open = { version = "5.4", features = ["shellexecute-on-windows"] }
 percent-encoding = "2"
 portable-pty = "0.9"
 quick-xml = "0.42"
+rand = "0.10"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy", "http2", "socks"] }
+resvg = { version = "=0.51.0", default-features = false }
 ring = "0.17"
+rquickjs = { version = "=0.15.0", features = ["futures", "parallel"] }
 russh = { version = "0.66", default-features = false, features = [
     "ring", "cipher-aes-ctr", "cipher-aes-gcm", "cipher-3des", "flate2",
     "hash-sha1", "kex-dh", "kex-ecdh", "key-dsa", "key-ecdsa", "key-rsa", "key-encryption",
@@ -68,14 +74,16 @@ uuid = { version = "1", features = ["v4"] }
 vnc-core = { git = "https://github.com/psmux/DeskVNC.git", rev = "74aba77c60f73ce9fc81465159896a1a2380b513" }
 vnc-transport = { git = "https://github.com/psmux/DeskVNC.git", rev = "74aba77c60f73ce9fc81465159896a1a2380b513" }
 x509-parser = "0.18"
-zip = { version = "9", default-features = false, features = ["bzip2", "chrono", "deflate-flate2-zlib-rs", "deflate64", "lzma", "ppmd", "xz", "zstd"] }
+zip = { version = "=9.9.0", default-features = false, features = ["bzip2", "chrono", "deflate-flate2-zlib-rs", "deflate64", "lzma", "ppmd", "xz", "zstd"] }
 zeroize = "1"
 zmodem2 = "0.7.3"
 zstd = "0.14"
 
 [target.'cfg(windows)'.dependencies]
+quircs = "0.10.3"
 netcatty-windows-credentials = { path = "../windows-credentials" }
 netcatty-windows-webview = { path = "../windows-webview" }
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["native-tls", "system-proxy"] }
 windows-dpapi = "0.2"
 winreg = "0.56"
 
@@ -94,5 +102,6 @@ security-framework = "3.7"
 unsafe_code = "forbid"
 
 [patch.crates-io]
+portable-pty = { path = "../vendor/portable-pty" }
 tauri = { path = "../vendor/tauri" }
 wry = { path = "../vendor/wry" }

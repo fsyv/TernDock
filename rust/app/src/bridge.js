@@ -20,6 +20,8 @@
   const s3 = (operation, config, syncedFile = null) =>
     invokeBrowserAction("s3_sync", { operation, config: config ?? null, syncedFile });
   const aiCallbacks = new Map();
+  const codexQuestionListeners = new Set();
+  const codexQuestionClearedListeners = new Set();
   const aiPendingStarts = new Map();
   let aiEventListener;
   const listenAiStream = (kind, requestId, callback) => {
@@ -61,6 +63,8 @@
   const hostKeyListeners = new Set();
   const hostKeyCancelledListeners = new Set();
   const chainProgressListeners = new Set();
+  const sftpProgressListeners = new Set();
+  const connectionReuseFallbackListeners = new Set();
   const portForwardRuntimeListeners = new Set();
   const portForwardStatusListeners = new Map();
   let portForwardWatch;
@@ -71,6 +75,7 @@
   const passphraseTimeoutListeners = new Set();
   const passphraseCancelledListeners = new Set();
   const passphraseFailedListeners = new Set();
+  const pasteWriteListeners = new Set();
   const logFinalizers = new Set();
   const automaticLogs = new Map();
   const manualLogs = new Map();
@@ -89,6 +94,7 @@
         display: new Set(),
         exit: new Set(),
         drains: new Set(),
+        authenticationFailures: new Set(),
         moshReady: new Set(),
         zmodem: new Set(),
         zmodemOverwrite: new Set(),
@@ -110,6 +116,15 @@
   }
 
   function authenticationEvent(event) {
+    if (event.kind === "sftpProgress") {
+      const { sessionId, label, status, detail } = event.request;
+      for (const callback of sftpProgressListeners) deliver(() => callback(sessionId, label, status, detail ?? undefined));
+      return;
+    }
+    if (event.kind === "connectionReuseFallback") {
+      for (const callback of connectionReuseFallbackListeners) deliver(() => callback(event.sessionId, event.sourceSessionId));
+      return;
+    }
     if (event.kind === "chainProgress") {
       const { sessionId, hop, total, label, status, error, address } = event.request;
       for (const callback of chainProgressListeners) {
@@ -192,6 +207,8 @@
       if (recording?.active) void stopRecording(id, recording).catch(report);
       if (state.closing) return;
       for (const callback of state.exit) deliver(callback, state.exitEvent);
+    } else if (event.kind === "authFailed") {
+      for (const callback of state.authenticationFailures) deliver(callback, event.request);
     } else if (event.kind === "telnet") {
       for (const callback of state.telnet.get(event.name) || []) deliver(callback, event.payload);
     } else if (event.kind === "moshReady") {
@@ -211,6 +228,9 @@
 
   const sendBytes = (sessionId, bytes, options) => {
     const args = { sessionId, bytes: Array.from(bytes) };
+    if (sessions.get(sessionId)?.command === "start_plugin_connection") {
+      return invoke("write_plugin_connection", args);
+    }
     if (usesStreamTerminal(sessionId)) {
       return invoke("write_stream", {
         ...args, binary: options?.binary === true, automated: options?.automated === true,
@@ -233,9 +253,20 @@
   }
 
   function writeToSession(sessionId, data, options) {
+    const requestId = options?.pasteRequestId;
+    const sendReceipt = (details) => {
+      if (typeof requestId !== "string" || requestId.length === 0) return;
+      for (const callback of pasteWriteListeners) {
+        deliver(callback, { sessionId, requestId, ...details });
+      }
+    };
     const state = sessions.get(sessionId);
-    if (!state || state.closing) return;
+    if (!state || state.closing) {
+      sendReceipt({ done: true });
+      return;
+    }
     const epoch = state.inputEpoch;
+    let completed = false;
     state.writes = state.writes.then(async () => {
       if (sessions.get(sessionId) !== state || epoch !== state.inputEpoch) return;
       const delay = Number(options?.lineDelayMs);
@@ -250,11 +281,16 @@
       for (let index = 0; index < lines.length; index += 1) {
         if (sessions.get(sessionId) !== state || epoch !== state.inputEpoch) break;
         await sendBytes(sessionId, inputBytes(lines[index], options?.binary), options);
-        if (index + 1 < lines.length) {
+        if (sessions.get(sessionId) !== state || epoch !== state.inputEpoch) break;
+        completed = index + 1 === lines.length;
+        sendReceipt(completed ? { index, done: true } : { index });
+        if (!completed) {
           await new Promise((resolve) => setTimeout(resolve, delay));
         }
       }
-    }).catch(report);
+    }).catch(report).finally(() => {
+      if (!completed) sendReceipt({ done: true });
+    });
   }
 
   const windowAction = (action, title) => invoke("window_action", { action, title });
@@ -272,11 +308,11 @@
   const handoff = (sessionId, authorization, action, fields) =>
     invoke("terminal_handoff", { sessionId, authorization, request: { ...fields, action } });
   const snapshotReply = (requestId, response) => send("terminal_snapshot_reply", { requestId, response });
-  const subscribe = (eventName, callback, onReady) => {
+  const subscribe = (eventName, callback, onReady, options) => {
     let active = true;
     const listener = window.__TAURI__.event.listen(eventName, ({ payload }) => {
       if (active) deliver(callback, payload);
-    });
+    }, options);
     void listener.then(() => { if (active) onReady?.(); }).catch(report);
     return () => {
       active = false;
@@ -543,6 +579,109 @@
     onStats: (callback) => subscribe("netcatty:remote-desktop:stats", callback),
   });
 
+  const ownWindowEvent = () => ({ target: {
+    kind: "WebviewWindow",
+    label: window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label,
+  } });
+  const launchEvents = (() => {
+    const listeners = new Map();
+    const startup = new Set();
+    let settled = false;
+    let ready;
+    return {
+      start() {
+        return ready ??= Promise.all([
+          window.__TAURI__.event.listen("netcatty:launch-intent", ({ payload }) => {
+            for (const callback of listeners.get(payload.kind) ?? []) deliver(callback, payload);
+          }, ownWindowEvent()),
+          window.__TAURI__.event.listen("netcatty:startup:coldStartIntentsSettled", () => {
+            settled = true;
+            for (const callback of startup) deliver(callback);
+            startup.clear();
+          }, ownWindowEvent()),
+        ]);
+      },
+      listen(kind, callback) {
+        if (!listeners.has(kind)) listeners.set(kind, new Set());
+        const group = listeners.get(kind);
+        group.add(callback);
+        return () => group.delete(callback);
+      },
+      settled(callback) {
+        startup.add(callback);
+        if (settled) queueMicrotask(() => { if (startup.delete(callback)) deliver(callback); });
+        return () => startup.delete(callback);
+      },
+    };
+  })();
+  const isWindows = navigator.userAgent.includes("Windows");
+  const nativeDropPaths = new WeakMap();
+  let activeFileDrag;
+  if (isWindows) window.addEventListener("drop", (event) => {
+    if (!event.isTrusted || !activeFileDrag || !event.dataTransfer) return;
+    const files = Array.from(event.dataTransfer.files);
+    const paths = activeFileDrag.paths;
+    if (files.length !== paths.length || files.some((file, index) =>
+      file.name.toLowerCase() !== paths[index].split(/[\\/]/).at(-1).toLowerCase())) return;
+    files.forEach((file, index) => nativeDropPaths.set(file, paths[index]));
+  }, true);
+  const launchPreference = (kind, enabled) => invoke("launch_preferences", { kind, enabled });
+  const setAppearance = (op, fields) => invoke("set_appearance", { request: { op, ...fields } });
+  const aiCli = (op, fields = {}) => invoke("ai_cli_request", { request: { op, ...fields } });
+  const plugins = (op, request = {}) => invoke("plugins_request", { op, request });
+  const pluginSync = (operation, request = {}) => plugins("syncProvider", {
+    ...request, operation, requestId: request.requestId || crypto.randomUUID(),
+  });
+  const fromBase64 = (data) => typeof Uint8Array.fromBase64 === "function"
+    ? Uint8Array.fromBase64(data) : Uint8Array.from(atob(data), (byte) => byte.charCodeAt(0));
+  const pluginMarket = (op, fields = {}) => invoke("plugin_catalog_request", { request: { op, ...fields } });
+  const uploadStages = new Map();
+  const uploadStage = (op, fields) => invoke("upload_stage", { request: { op, ...fields } });
+  const toolOutput = (op, fields = {}) => invoke("tool_output", { request: { op, ...fields } });
+  async function stageUploadFile(file, transferId) {
+    if (!file || typeof file.stream !== "function") throw new Error("Upload file streaming is unavailable");
+    uploadStages.get(transferId)?.abort(new Error("Upload staging superseded"));
+    const controller = new AbortController();
+    const { signal } = controller;
+    uploadStages.set(transferId, controller);
+    let reader;
+    let id;
+    let completed;
+    const cancelRead = () => { void reader?.cancel(signal.reason).catch(() => {}); };
+    try {
+      const stage = await uploadStage("open", { name: file.name || "upload.bin", size: file.size });
+      id = stage.stageId;
+      signal.throwIfAborted();
+      reader = file.stream().getReader();
+      signal.addEventListener("abort", cancelRead, { once: true });
+      const limit = 512 * 1024;
+      while (true) {
+        signal.throwIfAborted();
+        const { done, value } = await reader.read();
+        signal.throwIfAborted();
+        if (done) break;
+        if (!value?.byteLength) continue;
+        for (let offset = 0; offset < value.byteLength; offset += limit) {
+          signal.throwIfAborted();
+          const chunk = value.subarray(offset, offset + limit);
+          await uploadStage("write", { id, data: desktopBase64(chunk) });
+        }
+      }
+      const result = await uploadStage("finish", { id });
+      completed = result.localPath;
+      signal.throwIfAborted();
+      return completed;
+    } catch (error) {
+      if (completed) await uploadStage("delete", { path: completed }).catch(() => {});
+      else if (id) await uploadStage("abort", { id }).catch(() => {});
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", cancelRead);
+      reader?.releaseLock();
+      if (uploadStages.get(transferId) === controller) uploadStages.delete(transferId);
+    }
+  }
+
   const api = {
     remoteDesktop,
     remoteDesktopRecordings,
@@ -613,6 +752,14 @@
       chainProgressListeners.add(callback);
       return () => chainProgressListeners.delete(callback);
     },
+    onSftpConnectionProgress(callback) {
+      sftpProgressListeners.add(callback);
+      return () => sftpProgressListeners.delete(callback);
+    },
+    onConnectionReuseFallback(callback) {
+      connectionReuseFallbackListeners.add(callback);
+      return () => connectionReuseFallbackListeners.delete(callback);
+    },
     async startPortForward(options) {
       await watchPortForwards();
       const output = new window.__TAURI__.core.Channel(authenticationEvent);
@@ -651,6 +798,7 @@
       portForwardRuntimeListeners.add(callback);
       return () => portForwardRuntimeListeners.delete(callback);
     },
+    generateKeyPair: (options) => invoke("generate_key_pair", { options }),
     checkSshAgent: (options) => invoke("check_ssh_agent", {
       options: typeof options === "string" ? { identityAgent: options } : options,
     }),
@@ -808,6 +956,7 @@
     revealSessionLog: ({ sessionId }) => locateSessionLog(sessionId, true),
     selectApplication: () => invoke("select_application"),
     openExternal: (url) => invokeBrowserAction("open_external_link", { url }),
+    focusHostBrowser: (hostId) => invokeBrowserAction("focus_host_browser", { hostId }),
     openHostBrowser: (options) => invokeBrowserAction("open_host_browser", {
       options, output: new window.__TAURI__.core.Channel(authenticationEvent),
     }),
@@ -835,6 +984,27 @@
     aiFetch: (url, method, headers, body, providerId, _skipHostCheck, followRedirects, skipTLSVerify, requestId) =>
       invoke("ai_fetch", { request: { url, method, headers, body, providerId, followRedirects: Boolean(followRedirects), skipTLSVerify: Boolean(skipTLSVerify), requestId } }),
     aiChatStream,
+    aiPrivacySetConfig: (payload) => invoke("ai_privacy", { operation: "configure", payload: payload ?? null }),
+    aiPrivacyStatus: () => invoke("ai_privacy", { operation: "status", payload: null }),
+    aiPrivacyTransform: (payload) => invoke("ai_privacy", { operation: "transform", payload }),
+    aiPrivacyClearSession: (sessionId) => invoke("ai_privacy", { operation: "clear", payload: sessionId }),
+    aiUserSkillsGetStatus: () => invoke("ai_skills", { operation: "status", payload: null }),
+    aiUserSkillsOpenFolder: () => invoke("ai_skills", { operation: "open", payload: null }),
+    aiUserSkillsBuildContext: (prompt, selectedSkillSlugs) =>
+      invoke("ai_skills", { operation: "context", payload: { prompt, selectedSkillSlugs } }),
+    aiChatSaveTextFile: ({ name, content } = {}) =>
+      invoke("ai_chat_save_text_file", { input: { name, content } }),
+    aiSessionsBackupWrite: (payload) => invoke("ai_sessions_backup", { operation: "write", payload: payload ?? null }),
+    aiSessionsBackupReadLatest: () => invoke("ai_sessions_backup", { operation: "readLatest", payload: null }),
+    aiSessionsBackupExport: (payload) => invoke("ai_sessions_backup", { operation: "export", payload: payload ?? null }),
+    aiSessionsBackupImport: () => invoke("ai_sessions_backup", { operation: "import", payload: null }),
+    getCrashLogs: () => invoke("crash_log", { operation: "list", payload: null }),
+    readCrashLog: (fileName) => invoke("crash_log", { operation: "read", payload: fileName }),
+    clearCrashLogs: () => invoke("crash_log", { operation: "clear", payload: null }),
+    openCrashLogsDir: () => invoke("crash_log", { operation: "open", payload: null }),
+    logDiagnostic: (payload) => invoke("crash_log", { operation: "diagnostic", payload: payload ?? null }),
+    notifySettingsChanged: (payload) => send("settings_changed", { payload }),
+    onSettingsChanged: (callback) => subscribe("netcatty:settings:changed", callback, undefined, ownWindowEvent()),
     async aiChatCancel(requestId) {
       const pending = aiPendingStarts.get(requestId);
       if (pending) pending.cancelled = true;
@@ -970,6 +1140,7 @@
       },
       fileProtocol: options?.fileProtocol,
       sudo: options?.sudo,
+      password: options?.sudo === true ? options.password : undefined,
     }),
     closeSftp: (sftpId) => invoke("close_sftp", { sftpId }),
     retainSftpTransferSession: (sftpId, leaseId) => invoke("retain_sftp_transfer_session", { sftpId, leaseId }),
@@ -1016,6 +1187,46 @@
       return invoke("download_packed_sftp", { options, progress });
     },
     startStreamTransfer: (transfer) => invoke("start_transfer", { transfer }),
+    readRemoteHistory: (sessionId, limit) => invoke("read_remote_history", { sessionId, limit: limit ?? null }),
+    sameHostCopyDirectory: (sftpId, sourcePath, targetPath, encoding, transferId) =>
+      invoke("same_host_copy_directory", { request: { sftpId, sourcePath, targetPath, encoding, transferId } }),
+    downloadSftpToTempWithProgress: (sftpId, remotePath, fileName, encoding, transferId) =>
+      invoke("download_sftp_edit", { options: { sftpId, remotePath, fileName, encoding, transferId } }),
+    startFileWatch: (localPath, remotePath, sftpId, encoding) =>
+      invoke("sftp_editor_watch", { request: { op: "start", localPath, remotePath, sftpId, encoding } }),
+    stopFileWatch: (watchId, cleanupTempFile = false) =>
+      invoke("sftp_editor_watch", { request: { op: "stop", watchId, cleanupTempFile } }),
+    listFileWatches: () => invoke("sftp_editor_watch", { request: { op: "list" } }),
+    registerTempFile: (sftpId, localPath) => invoke("sftp_editor_watch", { request: { op: "register", sftpId, localPath } }),
+    unregisterTempFile: (sftpId, localPath) => invoke("sftp_editor_watch", { request: { op: "unregister", sftpId, localPath } }),
+    async deleteTempFile(localPath) {
+      const editor = await invoke("sftp_editor_watch", { request: { op: "delete", localPath } });
+      return editor?.success ? editor : uploadStage("delete", { path: localPath });
+    },
+    stageUploadFile,
+    getToolOutputPersistenceStatus: () => toolOutput("status"),
+    writeToolOutputTemp: (record, content) => toolOutput("write", { record, content }),
+    restoreToolOutputTemp: (handleId, chatSessionId) => toolOutput("restore", { handleId, chatSessionId }),
+    readToolOutputTemp: (path, request) => toolOutput("read", { path, request }),
+    deleteToolOutputTemp: (path) => toolOutput("delete", { path }),
+    deleteChatToolOutputsTemp: (chatSessionId) => toolOutput("deleteChat", { chatSessionId }),
+    deleteTerminalToolOutputsTemp: (chatSessionId, terminalSessionId) => toolOutput("deleteChatTerminal", { chatSessionId, terminalSessionId }),
+    deleteTerminalToolOutputsEverywhereTemp: (terminalSessionId) => toolOutput("deleteTerminal", { terminalSessionId }),
+    async cancelStagedUploadFile(transferId) {
+      const controller = uploadStages.get(transferId);
+      controller?.abort(new Error("Upload staging cancelled"));
+      return { success: Boolean(controller) };
+    },
+    onFileWatchSynced: (callback) => subscribe("netcatty:filewatch:synced", callback),
+    onFileWatchError: (callback) => subscribe("netcatty:filewatch:error", callback),
+    onFileWatchStopped: (callback) => subscribe("netcatty:filewatch:stopped", callback),
+    getTempDirInfo: () => invoke("temp_directory", { request: { op: "info" } }),
+    chooseTempDir: () => invoke("temp_directory", { request: { op: "choose" } }),
+    setCustomTempDir: (directory) => invoke("temp_directory", { request: { op: "set", directory } }),
+    resetCustomTempDir: () => invoke("temp_directory", { request: { op: "reset" } }),
+    clearTempDir: () => invoke("temp_directory", { request: { op: "clear" } }),
+    getTempDirPath: () => invoke("temp_directory", { request: { op: "path" } }),
+    openTempDir: () => invoke("temp_directory", { request: { op: "open" } }),
     checkCompressedUploadSupport: (sftpId) => invoke("check_compressed_upload_support", { sftpId }),
     startCompressedUpload: (request) => invoke("start_compressed_upload", { request }),
     pauseCompressedUpload: (compressionId) => invoke("pause_compressed_upload", { compressionId }),
@@ -1105,6 +1316,21 @@
     renameLocalFile: (oldPath, newPath) => localFiles({ kind: "rename", oldPath, newPath }),
     deleteLocalFile: (path, expectedType) => localFiles({ kind: "delete", path, expectedType }),
     writeToSession,
+    onAuthFailed(sessionId, callback) {
+      const listeners = sessionFor(sessionId).authenticationFailures;
+      listeners.add(callback);
+      return () => listeners.delete(callback);
+    },
+    getSshDebugLogInfo: () => invoke("ssh_debug_log_info"),
+    openSshDebugLogDir: () => invoke("open_ssh_debug_log_dir"),
+    onTerminalPasteWrite(callback) {
+      pasteWriteListeners.add(callback);
+      return () => pasteWriteListeners.delete(callback);
+    },
+    execCommand: (options) => invoke("export_ssh_key", {
+      options,
+      output: new window.__TAURI__.core.Channel(authenticationEvent),
+    }),
     interruptSession(sessionId, _trace, options) {
       const state = sessions.get(sessionId);
       if (!state) return;
@@ -1113,7 +1339,11 @@
         void sendBytes(sessionId, Uint8Array.of(3)).catch(report);
       }
     },
-    resizeSession: (sessionId, cols, rows) => send("resize_local", { sessionId, cols, rows }),
+    resizeSession: (sessionId, cols, rows) => {
+      if (sessions.get(sessionId)?.command === "start_plugin_connection") {
+        send("control_plugin_connection", { sessionId, operation: "resize", payload: { columns: cols, rows } });
+      } else send("resize_local", { sessionId, cols, rows });
+    },
     ackSessionFlow: acknowledge,
     setSessionFlowPaused: (sessionId, paused) => send("flow_local", { sessionId, paused: Boolean(paused) }),
     setSessionFlowPausedAndWait: (sessionId, paused) =>
@@ -1144,7 +1374,9 @@
         state.closing = true;
         state.inputEpoch += 1;
       }
-      await invoke("close_local", { sessionId, bootEpoch });
+      if (state?.command === "start_plugin_connection") {
+        await invoke("control_plugin_connection", { sessionId, operation: "close", payload: {}, bootEpoch });
+      } else await invoke("close_local", { sessionId, bootEpoch });
       if (unscoped && isCurrent()) {
         await Promise.all([automaticLogs.get(sessionId), manualLogs.get(sessionId)]
           .filter((recording) => recording?.active)
@@ -1181,7 +1413,8 @@
     discoverShells: () => invoke("discover_shells"),
     getDefaultShell: () => invoke("default_shell"),
     validatePath: (path, kind) => invoke("validate_path", { path, kind }),
-    rendererReady: () => void windowAction("renderer-ready").catch(report),
+    rendererReady: () => void (isWindows ? launchEvents.start() : Promise.resolve())
+      .then(() => windowAction("renderer-ready")).catch(report),
     windowMinimize: () => windowAction("minimize"),
     windowMaximize: async () => {
       await windowAction("maximize");
@@ -1324,6 +1557,14 @@
     onWindowFullScreenChanged: (callback) => observeWindowState("fullscreen", callback),
     onWindowMaximizeChanged: (callback) => observeWindowState("maximized", callback),
     readClipboardText: () => invoke("clipboard_text", { text: null }),
+    previewTotp: (payload) => invoke("preview_totp", { payload: payload ?? null }),
+    readClipboardFiles: () => invoke("clipboard_data", { operation: "files" }),
+    readClipboardImage: () => invoke("clipboard_data", { operation: "image" }),
+    hasClipboardImage: () => invoke("clipboard_data", { operation: "hasImage" }),
+    async readClipboardImagePng() {
+      const bytes = new Uint8Array(await invoke("clipboard_image_png"));
+      return bytes.length ? bytes : null;
+    },
     writeClipboardText: async (text) => {
       await invoke("clipboard_text", { text });
       return true;
@@ -1337,6 +1578,9 @@
     requestAppLockPasswordChange: (input) => appLock("password", input),
     setAppLockRuntimeLocked: (reason) => appLock("lock", { reason }),
     requestAppLockUnlock: (currentPassword) => appLock("unlock", { currentPassword }),
+    getAppLockSystemUnlockStatus: () => appLock("system-status"),
+    setAppLockSystemUnlockEnabled: (input) => appLock("system-settings", input),
+    requestAppLockSystemUnlock: () => appLock("system-unlock"),
     reportAppLockActivity: () => appLock("activity"),
     onAppLockRuntimeStateChanged: (callback) => subscribe("netcatty:appLock:runtimeStateChanged", callback),
     onAppLockSettingsChanged: (callback) => subscribe("netcatty:appLock:settingsChanged", callback),
@@ -1344,6 +1588,250 @@
     credentialsAvailable: () => invoke("credentials_available"),
     credentialsEncrypt: (value) => invoke("credentials_field", { value, encrypt: true }),
     credentialsDecrypt: (value) => invoke("credentials_field", { value, encrypt: false }),
+    getVaultBackupCapabilities: () => invoke("vault_backup", { request: { op: "capabilities" } }),
+    createVaultBackup: (options) => invoke("vault_backup", {
+      request: { op: "create", options: options ?? {}, locale: new Intl.Collator().resolvedOptions().locale },
+    }),
+    listVaultBackups: () => invoke("vault_backup", { request: { op: "list" } }),
+    readVaultBackup: ({ id } = {}) => invoke("vault_backup", { request: { op: "read", id } }),
+    trimVaultBackups: ({ maxCount } = {}) => invoke("vault_backup", { request: { op: "trim", maxCount: maxCount ?? null } }),
+    clearVaultBackups: () => invoke("vault_backup", { request: { op: "clear" } }),
+    openVaultBackupDir: () => invoke("vault_backup", { request: { op: "openDir" } }),
+    onVaultBackupsChanged: (callback) => subscribe("netcatty:vaultBackups:changed", () => callback()),
+    scriptRecordingStart: (sessionId) => invoke("script_recording", { sessionId, request: { op: "start" } }),
+    scriptRecordingStop: (sessionId) => invoke("script_recording", { sessionId, request: { op: "stop" } }),
+    scriptRecordingAppendStep: (sessionId, step) => invoke("script_recording", { sessionId, request: { op: "append", step } }),
+    scriptRun: (params) => invoke("script_run", { params }),
+    scriptStop: (runId) => invoke("script_control", { request: { op: "stop", runId } }),
+    scriptPause: (runId) => invoke("script_control", { request: { op: "pause", runId } }),
+    scriptResume: (runId) => invoke("script_control", { request: { op: "resume", runId } }),
+    scriptGetRuns: (sessionId) => invoke("script_control", { request: { op: "list", sessionId } }),
+    scriptDialogResponse: (requestId, value, cancelled) => invoke("script_control", { request: { op: "reply", requestId, dialog: true, value, cancelled } }),
+    scriptScreenSnapshotResponse: (requestId, value) => invoke("script_control", { request: { op: "reply", requestId, dialog: false, value } }),
+    onScriptRunsUpdated: (callback) => subscribe("netcatty:script:runs-updated", callback),
+    onScriptDialogRequest: (callback) => subscribe("netcatty:script:dialog-request", callback),
+    onScriptScreenSnapshotRequest: (callback) => subscribe("netcatty:script:screen-snapshot-request", callback),
+    onScriptSessionInput: (callback) => subscribe("netcatty:script:session-input", callback),
+    ...(isWindows ? {
+      onSshDeepLink: (callback) => launchEvents.listen("ssh", callback),
+      onTelnetDeepLink: (callback) => launchEvents.listen("telnet", callback),
+      onJmsDeepLink: (callback) => launchEvents.listen("jms", callback),
+      onOpenTerminalPath: (callback) => launchEvents.listen("terminalPath", callback),
+      onColdStartIntentsSettled: (callback) => launchEvents.settled(callback),
+      getSshDeepLinkEnabled: () => launchPreference("ssh"),
+      setSshDeepLinkEnabled: (enabled) => launchPreference("ssh", enabled),
+      getJmsDeepLinkEnabled: () => launchPreference("jms"),
+      setJmsDeepLinkEnabled: (enabled) => launchPreference("jms", enabled),
+      getExplorerContextMenuEnabled: () => launchPreference("explorer"),
+      setExplorerContextMenuEnabled: (enabled) => launchPreference("explorer", enabled),
+      setTheme: (theme) => setAppearance("theme", { theme }),
+      setBackgroundColor: (color) => setAppearance("background", { color }),
+      setWindowOpacity: (opacity) => setAppearance("opacity", { opacity }),
+      setWindowBackgroundBlur: async () => false,
+      setAppIconVariant: (variant) => setAppearance("icon", { variant }),
+      setLanguage: (language) => setAppearance("language", { language }),
+      onLanguageChanged: (callback) => subscribe("netcatty:languageChanged", callback, undefined, ownWindowEvent()),
+      onSystemThemeChanged: (callback) => subscribe("netcatty:system-theme-changed", callback, undefined, ownWindowEvent()),
+      showSystemNotification: (payload) => invoke("show_notification", { payload: payload ?? {} }),
+      aiDiscoverAgents: (options) => aiCli("discover", options),
+      aiPrewarmShellEnv: () => aiCli("prewarm"),
+      aiResolveCli: (options) => aiCli("resolve", options),
+      aiCodexGetIntegration: (options) => aiCli("codexStatus", options),
+      codexAppServerGetStatus: (agentCommand, agentEnv) => aiCli("codexAppServerStatus", { agentCommand, agentEnv }),
+      aiSdkAgentListModels: (sdkBackend, _cwd, _providerId, _chatSessionId, agentEnv, agentCommand, codexRuntime, force, cacheOnly) =>
+        aiCli("sdkModels", { sdkBackend, agentEnv, agentCommand, codexRuntime, force, cacheOnly }),
+      aiSdkAgentStream(requestId, chatSessionId, sdkBackend, prompt, cwd, _providerId, model, existingSessionId, historyMessages, images,
+        _toolIntegrationMode, _defaultTargetSession, userSkillsContext, agentEnv, agentCommand, codexRuntime, permissionMode,
+        _codebuddyOptions, _chooseGrokMode, allowNativeUserQuestions) {
+        const output = new window.__TAURI__.core.Channel(({ kind, event, error, value }) => {
+          if (kind === "interaction-request" || kind === "interaction-cleared") {
+            const listeners = kind === "interaction-request" ? codexQuestionListeners : codexQuestionClearedListeners;
+            for (const callback of listeners) deliver(callback, value);
+            return;
+          }
+          for (const callback of aiCallbacks.get(`sdk-${kind}:${requestId}`) ?? []) {
+            deliver(callback, kind === "event" ? event : error);
+          }
+        });
+        return invoke("sdk_agent_start", { request: { requestId, chatSessionId, sdkBackend, prompt, cwd, model, existingSessionId, historyMessages, images,
+          userSkillsContext, agentEnv, agentCommand, codexRuntime, permissionMode, allowNativeUserQuestions }, output });
+      },
+      aiSdkAgentSteer: (requestId, chatSessionId, prompt, images) => invoke("sdk_agent_control", { operation: "steer", request: { requestId, chatSessionId, prompt, images } }),
+      aiSdkAgentCancel: (requestId, chatSessionId) => invoke("sdk_agent_control", { operation: "cancel", request: { requestId, chatSessionId } }),
+      aiSdkAgentCleanup: (chatSessionId) => invoke("sdk_agent_control", { operation: "cleanup", request: { chatSessionId } }),
+      onCodexAppServerInteractionRequest(callback) {
+        codexQuestionListeners.add(callback);
+        return () => codexQuestionListeners.delete(callback);
+      },
+      onCodexAppServerInteractionCleared(callback) {
+        codexQuestionClearedListeners.add(callback);
+        return () => codexQuestionClearedListeners.delete(callback);
+      },
+      respondCodexAppServerInteraction: (request) => invoke("sdk_agent_control", { operation: "interaction", request }),
+      cancelCodexAppServerInteractionTimeout: (interactionId) => invoke("sdk_agent_control", { operation: "interactionReview", request: { interactionId } }),
+      onAiSdkAgentEvent: (requestId, callback) => listenAiStream("sdk-event", requestId, callback),
+      onAiSdkAgentDone: (requestId, callback) => listenAiStream("sdk-done", requestId, callback),
+      onAiSdkAgentError: (requestId, callback) => listenAiStream("sdk-error", requestId, callback),
+      aiCodexStartLogin: (options) => invoke("codex_login", { operation: "start", input: options ?? {} }),
+      aiCodexGetLoginSession: (sessionId) => invoke("codex_login", { operation: "get", input: { sessionId } }),
+      aiCodexCancelLogin: (sessionId) => invoke("codex_login", { operation: "cancel", input: { sessionId } }),
+      aiCodexLogout: (options) => invoke("codex_login", { operation: "logout", input: options ?? {} }),
+      async startLocalFileDrag(request) {
+        const gesture = { requestId: request?.requestId, paths: [...(request?.paths ?? [])] };
+        activeFileDrag = gesture;
+        try { return await invoke("start_local_file_drag", { request }); }
+        finally { if (activeFileDrag === gesture) activeFileDrag = undefined; }
+      },
+      cancelLocalFileDrag(requestId) {
+        if (activeFileDrag?.requestId === requestId) activeFileDrag = undefined;
+        send("cancel_local_file_drag", { requestId });
+      },
+      getPathForFile: (file) => nativeDropPaths.get(file) ?? "",
+      getSessionPwd: (sessionId, options) => invoke("session_pwd", { sessionId, options: options ?? null }),
+      readLocalSessionDirectory: (sessionId, operation, path) => invoke("read_local_session_directory", { sessionId, operation, path }),
+      scanTotpQrFromScreen: () => invoke("scan_totp_screen"),
+      ptyGetChildProcesses: (sessionId) => invoke("pty_get_child_processes", { sessionId }),
+      clearSessionPtyBuffer: (sessionId) => send("clear_pty_screen", { sessionId }),
+      getWindowsPtyInfo: () => netcattyWindowsBuild === null
+        ? { backend: "conpty" }
+        : { backend: "conpty", buildNumber: netcattyWindowsBuild },
+      getSystemInfo: () => invoke("get_system_info"),
+      confirmCloseBusy: (payload) => invoke("confirm_close_busy", { payload: payload ?? null }),
+      readLocalSessionGitHead: async () => ({ kind: "unavailable" }),
+      listLocalSessionGitBranches: async () => ({ kind: "unavailable" }),
+      readLocalSessionGitChanges: async () => ({ kind: "unavailable" }),
+      onFidoPromptRequest: (callback) => subscribe("netcatty:fido-prompt-request", callback, undefined, ownWindowEvent()),
+      onFidoPromptTimeout: (callback) => subscribe("netcatty:fido-prompt-timeout", callback, undefined, ownWindowEvent()),
+      onFidoPromptCancelled: (callback) => subscribe("netcatty:fido-prompt-cancelled", callback, undefined, ownWindowEvent()),
+      respondFidoPrompt: (requestId, response, cancelled = false) => invoke("respond_fido_prompt", { requestId, response, cancelled }),
+      getPluginRuntimeStatus: () => plugins("status"),
+      getPluginSourceBinding: (pluginId) => plugins("sourceBinding", { pluginId }),
+      listPluginExtensionProviders: (options) => plugins("extensionProviders", options ?? {}),
+      updatePluginCredentialCatalog: (entries) => plugins("credentialCatalog", { entries }),
+      respondPluginAuthenticationChallenge: (response) => plugins("authenticationResponse", response),
+      onPluginAuthenticationChallenge: (callback) => subscribe("netcatty:plugins:authentication-challenge", callback, undefined, ownWindowEvent()),
+      invokePluginExtensionProvider: (request) => plugins("extensionInvoke", { requestId: crypto.randomUUID(), ...request }),
+      cancelPluginExtensionRequest: (requestId) => plugins("extensionCancel", { requestId }),
+      startPluginConnection: (options) => startSession("start_plugin_connection", { requestId: crypto.randomUUID(), ...options }),
+      writePluginConnection: (sessionId, data) => invoke("write_plugin_connection", { sessionId, bytes: Array.from(data) }),
+      controlPluginConnection: (sessionId, operation, payload) => invoke("control_plugin_connection", { sessionId, operation, payload: payload ?? {} }),
+      onPluginConnectionClosed: (callback) => subscribe("netcatty:plugins:connection-closed", callback, undefined, ownWindowEvent()),
+      async selectPluginImporterFile() {
+        const selection = await plugins("importerSelect");
+        return selection && { ...selection, sample: Uint8Array.from(atob(selection.sample), (byte) => byte.charCodeAt(0)) };
+      },
+      releasePluginImporterFile: (selectionToken) => plugins("importerRelease", { selectionToken }),
+      detectPluginImporter: (request) => plugins("importerDetect", { requestId: crypto.randomUUID(), ...request, sample: desktopBase64(request.sample) }),
+      parsePluginImporterFile: (request) => plugins("importerParse", { requestId: crypto.randomUUID(), ...request }),
+      onPluginImporterProgress: (callback) => subscribe("netcatty:plugins:importer-progress", callback, undefined, ownWindowEvent()),
+      pluginSyncConnect: (request) => pluginSync("connect", request),
+      pluginSyncDisconnect: (request) => pluginSync("disconnect", request),
+      pluginSyncGetAccount: (request) => pluginSync("getAccount", request),
+      pluginSyncGetCapabilities: (request) => pluginSync("getCapabilities", request),
+      async pluginSyncReadObject(request) {
+        const result = await pluginSync("readObject", request);
+        return typeof result.data === "string" ? { ...result, data: fromBase64(result.data) } : result;
+      },
+      async pluginSyncReadChunk(request) {
+        const result = await pluginSync("readChunk", request);
+        return { ...result, chunk: fromBase64(result.chunk) };
+      },
+      pluginSyncWriteObject: (request) => pluginSync("writeObject", { ...request, data: desktopBase64(request.data) }),
+      pluginSyncWriteBegin: (request) => pluginSync("writeBegin", request),
+      pluginSyncWriteChunk: (request) => pluginSync("writeChunk", { ...request, chunk: desktopBase64(request.chunk) }),
+      pluginSyncWriteCommit: (request) => pluginSync("writeCommit", request),
+      pluginSyncDeleteObject: (request) => pluginSync("deleteObject", request),
+      pluginSyncPutSecret: (request) => plugins("syncPutSecret", request ?? {}),
+      pluginSyncDeleteSecrets: (request) => plugins("syncDeleteSecrets", request ?? {}),
+      pluginSyncRestoreSecrets: (request) => plugins("syncRestoreSecrets", request ?? {}),
+      collectPluginSyncSidecars: () => plugins("collectSidecars"),
+      applyPluginSyncSidecars: (bundle) => plugins("applySidecars", bundle ?? { version: 1, entries: [] }),
+      pluginHostReady: () => netcattyPluginHostAvailable,
+      getPluginScopeCatalog: () => plugins("getScopeCatalog"),
+      setPluginScopeCatalog: (catalog) => plugins("setScopeCatalog", catalog),
+      onPluginScopeCatalogChanged: (callback) => subscribe("netcatty:plugins:scope-catalog-changed", callback, undefined, ownWindowEvent()),
+      setPluginInteractionReady: (ready) => plugins("interactionReady", { ready }),
+      setPluginAIHostReady: (ready) => plugins("aiHostReady", { ready }),
+      respondPluginAIHost: (response) => plugins("aiHostResponse", response),
+      onPluginAIHostRequest: (callback) => subscribe("netcatty:plugins:ai-host-request", callback, undefined, ownWindowEvent()),
+      getPluginAiSidebarState: () => plugins("aiSidebarState"),
+      onPluginAiSidebarStateChanged: (callback) => subscribe("netcatty:plugins:ai-sidebar-state-changed", callback),
+      onPluginAiSidebarCommand: (callback) => subscribe("netcatty:plugins:ai-sidebar-command", callback),
+      invokePluginAiTool: (request) => plugins("aiSidebarInvokeTool", request),
+      setPluginVaultDataReady: (ready) => plugins("vaultDataReady", { ready }),
+      respondPluginVaultData: (response) => plugins("vaultDataResponse", response),
+      onPluginVaultDataRequest: (callback) => subscribe("netcatty:plugins:vault-data-request", callback, undefined, ownWindowEvent()),
+      setPluginTerminalTarget: (target) => plugins("terminalTarget", target),
+      respondPluginInteraction: (payload) => plugins("interactionResponse", payload),
+      onPluginInteraction: (callback) => subscribe("netcatty:plugins:host-interaction", callback, undefined, ownWindowEvent()),
+      resetPluginSource: (pluginId, expectedSourceId) => plugins("resetSource", { pluginId, expectedSourceId }),
+      listPluginSources: () => pluginMarket("sources"),
+      addPluginSource: (source) => pluginMarket("addSource", source),
+      updatePluginSource: (source) => pluginMarket("updateSource", source),
+      removePluginSource: (id, disablePlugins) => pluginMarket("removeSource", { id, disablePlugins }),
+      listPluginCatalog: (sourceId) => pluginMarket("catalog", { sourceId }),
+      getPluginAuthorPresentation: (request) => pluginMarket("author", { request }),
+      onPluginCatalogChanged: (callback) => subscribe("netcatty:plugins:catalog-changed", callback),
+      getPluginCatalogReadme: (id, selectionToken, sourceId) => pluginMarket("readme", { id, selectionToken, sourceId }),
+      getPluginCatalogReadmeImages: (id, selectionToken, sourceId) => pluginMarket("readmeImages", { id, selectionToken, sourceId }),
+      getPluginCatalogBrandIcon: (id, selectionToken, sourceId) => pluginMarket("brandIcon", { id, selectionToken, sourceId }),
+      installCatalogPlugin: (id, selectionToken, sourceId, acceptedSourceId) => pluginMarket("install", { id, selectionToken, sourceId, acceptedSourceId }),
+      prepareGitHubPlugin: (repository) => pluginMarket("githubPrepare", { repository }),
+      installGitHubPlugin: (token) => pluginMarket("githubInstall", { token }),
+      discardGitHubPlugin: (token) => pluginMarket("githubDiscard", { token }),
+      listPlugins: () => plugins("list"),
+      installPluginPackage: (archivePath, options) => plugins("install", { archivePath, enable: options?.enable === true }),
+      setPluginEnabled: (pluginId, enabled) => plugins("enabled", { pluginId, enabled }),
+      restartPlugin: (pluginId) => plugins("restart", { pluginId }),
+      getPluginLogStatus: () => plugins("logStatus"),
+      configurePluginLogs: (settings) => plugins("logConfigure", settings),
+      openPluginLogFolder: () => plugins("logOpen"),
+      exportPluginLogs: () => plugins("logExport"),
+      clearPluginLogs: () => plugins("logClear"),
+      revokePluginPermissions: (pluginId) => plugins("revoke", { pluginId }),
+      getPluginPermissions: (pluginId) => plugins("permissions", { pluginId }),
+      setPluginPermissionMode: (pluginId, permission, mode, policyRevision) => plugins("permissionMode", { pluginId, permission, mode, policyRevision }),
+      setPluginPermissionReady: (ready) => plugins("permissionReady", { ready }),
+      respondPluginPermission: (response) => plugins("permissionResponse", response),
+      onPluginPermission: (callback) => subscribe("netcatty:plugins:permission-prompt", callback, undefined, ownWindowEvent()),
+      uninstallPlugin: (pluginId) => plugins("uninstall", { pluginId }),
+      getPluginContributions: (options) => plugins("contributions", options),
+      getPluginBrandIcon: (pluginId) => plugins("brandIcon", { pluginId }),
+      getPluginContributionIcon: (pluginId, icon) => plugins("contributionIcon", { pluginId, icon }),
+      openHostDrawnPluginView: (request) => plugins("viewOpen", request),
+      prewarmHostDrawnPluginView: (viewId) => plugins("viewPrewarm", { viewId }),
+      closeHostDrawnPluginView: (instanceId) => plugins("viewClose", { instanceId }),
+      sendHostDrawnPluginViewEvent: (instanceId, event) => plugins("viewEvent", { instanceId, event }),
+      getPluginViewResource: (request) => plugins("viewResource", request),
+      onHostDrawnPluginViewUpdate: (callback) => subscribe("netcatty:plugins:host-ui-update", callback, undefined, ownWindowEvent()),
+      onPluginViewClosed: (callback) => subscribe("netcatty:plugins:view-closed", callback, undefined, ownWindowEvent()),
+      listPluginViewBadges: () => plugins("viewBadges"),
+      onPluginViewBadgesChanged: (callback) => subscribe("netcatty:plugins:view-badges-changed", callback),
+      onPluginContributionsChanged: (callback) => subscribe("netcatty:plugins:contributions-changed", callback),
+      getPluginThemes: () => plugins("themes"),
+      applyPluginTheme: (request) => plugins("applyTheme", request),
+      onPluginThemesChanged: (callback) => subscribe("netcatty:plugins:themes-changed", () => callback()),
+      executePluginCommand: (command, args, context) => plugins("command", { command, args, context }),
+      updatePluginSetting: (pluginId, settingId, value, scopeId) => plugins("updateSetting", { pluginId, settingId, value, scopeId }),
+      resetPluginSetting: (pluginId, settingId, scopeId) => plugins("resetSetting", { pluginId, settingId, scopeId }),
+      setPluginEnvironment: (environment) => plugins("environment", environment),
+      listPluginTerminalProviders: (options) => plugins("terminalProviders", options),
+      providePluginTerminal: (request) => plugins("terminalProvide", request),
+      cancelPluginTerminalRequest: (requestId) => plugins("terminalCancel", { requestId }),
+      publishPluginTerminalSessionEvent: (event) => plugins("terminalSessionEvent", event),
+      checkForUpdate: () => invoke("auto_update", { request: { op: "check" } }),
+      downloadUpdate: () => invoke("auto_update", { request: { op: "download" } }),
+      installUpdate: () => invoke("auto_update", { request: { op: "install" } }),
+      getUpdateStatus: () => invoke("auto_update", { request: { op: "status" } }),
+      getAutoUpdate: () => invoke("auto_update", { request: { op: "getPreference" } }),
+      setAutoUpdate: (enabled) => invoke("auto_update", { request: { op: "setPreference", enabled } }),
+      onUpdateAvailable: (callback) => subscribe("netcatty:update:update-available", callback),
+      onUpdateNotAvailable: (callback) => subscribe("netcatty:update:update-not-available", () => callback()),
+      onUpdateDownloadProgress: (callback) => subscribe("netcatty:update:download-progress", callback),
+      onUpdateDownloaded: (callback) => subscribe("netcatty:update:downloaded", () => callback()),
+      onUpdateError: (callback) => subscribe("netcatty:update:error", callback),
+      onUpdateNeedsSave: (callback) => subscribe("netcatty:update:needs-save", () => callback()),
+    } : {}),
   };
 
   Object.defineProperty(window, "netcatty", { value: Object.freeze(api) });

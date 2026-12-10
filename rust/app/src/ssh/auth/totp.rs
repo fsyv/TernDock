@@ -72,23 +72,40 @@ fn is_otp_prompt(prompts: &[Prompt], context: &str, extra: Option<&str>) -> bool
 
 struct Totp {
     key: hmac::Key,
+    algorithm: &'static str,
     digits: u32,
     period: u32,
+    uri: String,
+    issuer: String,
+    label: String,
 }
 
 impl Totp {
     fn parse(uri: &str) -> Option<Self> {
-        let mut algorithm = hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY;
+        Self::parse_input(uri).ok()
+    }
+
+    fn parse_input(uri: &str) -> Result<Self, &'static str> {
+        let uri = uri.trim();
+        if uri.is_empty() {
+            return Err("empty");
+        }
+        let lower = uri.to_ascii_lowercase();
+        if lower.starts_with("otpauth-migration:") {
+            return Err("migration");
+        }
+        let mut algorithm = "SHA1";
         let mut digits = 6;
         let mut period = 30;
-        let secret = if uri.contains(':') {
-            let uri = Url::parse(uri).ok()?;
-            if uri.scheme() != "otpauth"
-                || !uri
-                    .host_str()
-                    .is_some_and(|host| host.eq_ignore_ascii_case("totp"))
-            {
-                return None;
+        let mut issuer = String::new();
+        let mut label = String::new();
+        let secret = if lower.starts_with("otpauth:") {
+            let uri = Url::parse(uri).map_err(|_| "invalid-uri")?;
+            match uri.host_str().map(str::to_ascii_lowercase).as_deref() {
+                Some("totp") => {}
+                Some("hotp") => return Err("hotp"),
+                None | Some("") => return Err("invalid-uri"),
+                _ => return Err("unsupported-type"),
             }
             let params: Vec<_> = uri.query_pairs().collect();
             let param = |name: &str| {
@@ -97,41 +114,99 @@ impl Totp {
                     .find(|(key, _)| key == name)
                     .map(|(_, value)| value.as_ref())
             };
+            let secret = param("secret")
+                .filter(|text| !text.trim().is_empty())
+                .ok_or("missing-secret")?;
+            let secret = valid_secret(secret)?;
             if let Some(name) = param("algorithm").filter(|value| !value.is_empty()) {
                 algorithm = match name.replace('-', "").to_ascii_uppercase().as_str() {
-                    "SHA1" => hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
-                    "SHA256" => hmac::HMAC_SHA256,
-                    "SHA512" => hmac::HMAC_SHA512,
-                    _ => return None,
+                    "SHA1" => "SHA1",
+                    "SHA256" => "SHA256",
+                    "SHA512" => "SHA512",
+                    _ => return Err("invalid-algorithm"),
                 };
             }
             if let Some(number) = param("digits")
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
             {
-                digits = number.parse().ok()?;
+                digits = parse_integer(number)
+                    .filter(|value| (6..=8).contains(value))
+                    .ok_or("invalid-digits")?;
             }
             if let Some(number) = param("period")
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
             {
-                period = number.parse().ok()?;
+                period = parse_integer(number)
+                    .filter(|value| (1..=300).contains(value))
+                    .ok_or("invalid-period")?;
             }
-            base32(param("secret")?)?
+            let raw_label = uri.path().strip_prefix('/').unwrap_or(uri.path());
+            let decoded = percent_encoding::percent_decode_str(raw_label)
+                .decode_utf8()
+                .map_err(|_| "invalid-uri")?;
+            label = decoded.trim().into();
+            issuer = param("issuer").unwrap_or_default().trim().into();
+            if let Some((prefix, rest)) = label.split_once(':') {
+                if issuer.is_empty() {
+                    issuer = prefix.trim().into();
+                    label = rest.trim().into();
+                } else if prefix.to_lowercase() == issuer.to_lowercase() {
+                    label = rest.trim().into();
+                }
+            }
+            secret
         } else {
-            base32(uri)?
+            valid_secret(uri)?
         };
-        if !(10..=128).contains(&secret.len())
-            || !(6..=8).contains(&digits)
-            || !(1..=300).contains(&period)
-        {
-            return None;
+        let hmac_algorithm = match algorithm {
+            "SHA256" => hmac::HMAC_SHA256,
+            "SHA512" => hmac::HMAC_SHA512,
+            _ => hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
+        };
+        let account = if label.is_empty() {
+            if issuer.is_empty() {
+                "TOTP".into()
+            } else {
+                issuer.clone()
+            }
+        } else if issuer.is_empty() || label.starts_with(&format!("{issuer}:")) {
+            label.clone()
+        } else {
+            format!("{issuer}:{label}")
+        };
+        let encoded_account = encode_component(&account);
+        let mut parameters = url::form_urlencoded::Serializer::new(String::new());
+        parameters
+            .append_pair("secret", &encode_base32(&secret))
+            .append_pair("algorithm", algorithm)
+            .append_pair("digits", &digits.to_string())
+            .append_pair("period", &period.to_string());
+        if !issuer.is_empty() {
+            parameters.append_pair("issuer", &issuer);
         }
-        Some(Self {
-            key: hmac::Key::new(algorithm, &secret),
+        let uri = format!("otpauth://totp/{encoded_account}?{}", parameters.finish());
+        Ok(Self {
+            key: hmac::Key::new(hmac_algorithm, &secret),
+            algorithm,
             digits,
             period,
+            uri,
+            issuer,
+            label,
         })
+    }
+
+    fn preview(&self) -> serde_json::Value {
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        serde_json::json!({"ok": true, "uri": self.uri, "code": self.code(seconds),
+            "secondsRemaining": u64::from(self.period) - seconds % u64::from(self.period),
+            "period": self.period, "algorithm": self.algorithm, "digits": self.digits,
+            "issuer": self.issuer, "label": self.label})
     }
 
     fn code(&self, seconds: u64) -> String {
@@ -146,6 +221,163 @@ impl Totp {
             width = self.digits as usize
         )
     }
+}
+
+fn parse_integer(text: &str) -> Option<u32> {
+    let radix = match text.as_bytes().get(..2) {
+        Some(b"0x" | b"0X") => Some(16),
+        Some(b"0o" | b"0O") => Some(8),
+        Some(b"0b" | b"0B") => Some(2),
+        _ => None,
+    };
+    if let Some(radix) = radix {
+        return u32::from_str_radix(&text[2..], radix).ok();
+    }
+    let value = text.parse::<f64>().ok()?;
+    (value.fract() == 0.0 && value >= 0.0 && value <= u32::MAX as f64).then_some(value as u32)
+}
+
+fn encode_component(value: &str) -> String {
+    use std::fmt::Write;
+    let mut result = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+            result.push(byte as char);
+        } else {
+            let _ = write!(result, "%{byte:02X}");
+        }
+    }
+    result
+}
+
+fn valid_secret(text: &str) -> Result<Vec<u8>, &'static str> {
+    base32(text)
+        .filter(|secret| (10..=128).contains(&secret.len()))
+        .ok_or("invalid-secret")
+}
+
+fn encode_base32(bytes: &[u8]) -> String {
+    const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut output = String::new();
+    let mut bits = 0;
+    let mut value = 0u32;
+    for byte in bytes {
+        value = value << 8 | u32::from(*byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            output.push(BASE32[(value >> bits & 31) as usize] as char);
+        }
+    }
+    if bits != 0 {
+        output.push(BASE32[(value << (5 - bits) & 31) as usize] as char);
+    }
+    output
+}
+
+#[tauri::command]
+pub fn preview_totp(
+    window: tauri::WebviewWindow,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use tauri::Manager;
+    window
+        .state::<crate::app_lock::AppLock>()
+        .require_unlocked()?;
+    let text = payload["text"].as_str().or_else(|| payload["uri"].as_str());
+    Ok(
+        match text.filter(|text| text.encode_utf16().count() <= 4096) {
+            Some(text) => evaluate(text),
+            None => serde_json::json!({"ok": false, "error": "invalid"}),
+        },
+    )
+}
+
+fn evaluate(text: &str) -> serde_json::Value {
+    match Totp::parse_input(text) {
+        Ok(parsed) => parsed.preview(),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    }
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn scan_totp_screen(window: tauri::WebviewWindow) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    use tauri::Manager;
+    window
+        .state::<crate::app_lock::AppLock>()
+        .require_unlocked()?;
+    let monitors = match window.available_monitors() {
+        Ok(monitors) => monitors,
+        Err(_) => return Ok(json!({"ok": false, "error": "unavailable"})),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        window
+            .state::<crate::app_lock::AppLock>()
+            .require_unlocked()?;
+        let mut capture_count = 0;
+        let mut permission_denied = false;
+        let mut saw_hotp = false;
+        let mut saw_migration = false;
+        let mut decoder = quircs::Quirc::default();
+        for monitor in &monitors {
+            let size = monitor.size();
+            let position = monitor.position();
+            let mut image = match netcatty_windows_webview::screen_capture::grayscale(
+                position.x,
+                position.y,
+                size.width,
+                size.height,
+            ) {
+                Ok(image) => image,
+                Err(error) => {
+                    permission_denied |= error.kind() == std::io::ErrorKind::PermissionDenied;
+                    continue;
+                }
+            };
+            capture_count += 1;
+            for invert in [false, true] {
+                if invert {
+                    image.iter_mut().for_each(|value| *value = 255 - *value);
+                }
+                for code in decoder
+                    .identify(size.width as usize, size.height as usize, &image)
+                    .flatten()
+                {
+                    let Ok(decoded) = code.decode() else { continue };
+                    let Ok(text) = std::str::from_utf8(&decoded.payload) else {
+                        continue;
+                    };
+                    match Totp::parse_input(text) {
+                        Ok(totp) => {
+                            window
+                                .state::<crate::app_lock::AppLock>()
+                                .require_unlocked()?;
+                            return Ok(totp.preview());
+                        }
+                        Err("hotp") => saw_hotp = true,
+                        Err("migration") => saw_migration = true,
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+        let error = if saw_hotp {
+            "hotp"
+        } else if saw_migration {
+            "migration"
+        } else if capture_count == 0 && permission_denied {
+            "screen-permission-denied"
+        } else if capture_count == 0 && !monitors.is_empty() {
+            "unavailable"
+        } else {
+            "not-found"
+        };
+        Ok(json!({"ok": false, "error": error}))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn base32(input: &str) -> Option<Vec<u8>> {

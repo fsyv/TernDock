@@ -1,0 +1,575 @@
+use std::{
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{ChildStdin, ChildStdout, Command},
+    time::timeout,
+};
+
+use super::{environment::Environment, resolve_selected, run};
+
+pub(crate) mod turns;
+
+pub(super) async fn status(env: &Environment, command: Option<&str>) -> Value {
+    let (binary, script) = match launch(env, command) {
+        Ok(launch) => launch,
+        Err(error) => return json!({"ok":true,"available":false,"error":error}),
+    };
+    let mut args = vec!["app-server", "--help"];
+    if let Some(script) = script.as_deref().and_then(Path::to_str) {
+        args.insert(0, script);
+    }
+    let result = run(&binary, &args, env, Duration::from_secs(5)).await;
+    match result {
+        Ok(output) if output.exit_code == Some(0) => {
+            let text = output.merged().to_ascii_lowercase();
+            if ["run the app server", "--listen", "--stdio"]
+                .iter()
+                .any(|flag| text.contains(flag))
+            {
+                json!({"ok":true,"available":true})
+            } else {
+                json!({"ok":true,"available":false,"error":"This Codex CLI does not advertise App Server support."})
+            }
+        }
+        Ok(output) => json!({"ok":true,"available":false,"error":output.merged()}),
+        Err(error) => json!({"ok":true,"available":false,"error":error}),
+    }
+}
+
+fn launch(env: &Environment, command: Option<&str>) -> Result<(PathBuf, Option<PathBuf>), String> {
+    let binary = resolve_selected(env, "codex", command).ok_or("Codex CLI not found")?;
+    let extension = binary
+        .extension()
+        .and_then(|suffix| suffix.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "cmd" | "bat" | "ps1" => Err(
+            "Codex App Server requires a native Codex executable or a JavaScript entry point"
+                .into(),
+        ),
+        "js" | "cjs" | "mjs" => env
+            .resolve("node")
+            .map(|node| (node, Some(binary)))
+            .ok_or("Node.js was not found for the configured Codex entry point".into()),
+        _ => Ok((binary, None)),
+    }
+}
+
+struct CachedModel {
+    key: Vec<u8>,
+    at: Instant,
+    value: Value,
+}
+
+static CATALOG: LazyLock<Mutex<VecDeque<CachedModel>>> = LazyLock::new(Mutex::default);
+
+pub(super) async fn catalog(
+    env: &Environment,
+    backend: &str,
+    command: Option<&str>,
+    settings: Option<&HashMap<String, String>>,
+    version: &str,
+    force: bool,
+    cache_only: bool,
+) -> Value {
+    let env = env.for_catalog(settings, backend);
+    let key_material = serde_json::to_vec(&(
+        backend,
+        command,
+        env.home(),
+        env.get("CODEX_HOME"),
+        settings.map(|vars| vars.iter().collect::<BTreeMap<_, _>>()),
+    ))
+    .unwrap_or_default();
+    let key = ring::digest::digest(&ring::digest::SHA256, &key_material);
+    let saved = CATALOG
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|row| row.key == key.as_ref())
+        .map(|row| (row.value.clone(), row.at));
+    if let Some((value, _)) = saved
+        .as_ref()
+        .filter(|(_, at)| cache_only || !force && at.elapsed() < Duration::from_secs(300))
+    {
+        return value.clone();
+    }
+    let fallback = |warning| json!({"ok":true,"currentModelId":null,"models":[],"warning":warning});
+    if cache_only {
+        return json!({"ok":true,"currentModelId":null,"models":[]});
+    }
+    let fetched = if backend == "codex" {
+        let (binary, script) = match launch(&env, command) {
+            Ok(launch) => launch,
+            Err(error) => return saved.map_or_else(|| fallback(error), |(value, _)| value),
+        };
+        timeout(
+            Duration::from_secs(30),
+            query_catalog(&binary, script.as_deref(), &env, version),
+        )
+        .await
+        .map_err(|_| "Codex App Server model catalog timed out".to_owned())
+        .and_then(|result| result)
+    } else {
+        acp_catalog(&env, backend, command, version).await
+    };
+    match fetched {
+        Ok(value)
+            if value["models"]
+                .as_array()
+                .is_some_and(|models| !models.is_empty()) =>
+        {
+            let mut cache = CATALOG.lock().unwrap();
+            cache.retain(|row| row.key != key.as_ref());
+            cache.push_back(CachedModel {
+                key: key.as_ref().to_vec(),
+                at: Instant::now(),
+                value: value.clone(),
+            });
+            while cache.len() > 16 {
+                cache.pop_front();
+            }
+            value
+        }
+        Ok(value) => saved.map_or(value, |(value, _)| value),
+        Err(error) => saved.map_or_else(|| fallback(error), |(value, _)| value),
+    }
+}
+
+async fn query_catalog(
+    binary: &Path,
+    script: Option<&Path>,
+    env: &Environment,
+    version: &str,
+) -> Result<Value, String> {
+    let mut server = Connection::start(binary, script, env, version).await?;
+    let mut seen = HashSet::new();
+    let mut models = Vec::new();
+    let mut cursor = Value::Null;
+    loop {
+        let page = server
+            .request("model/list", json!({"cursor":cursor,"limit":100}))
+            .await?;
+        let data = page["data"]
+            .as_array()
+            .ok_or("Codex model list response is invalid")?;
+        models.extend(data.iter().filter_map(normalize_model));
+        if models.len() > 2048 {
+            return Err("Codex returned too many models".into());
+        }
+        let Some(next) = page["nextCursor"].as_str().filter(|next| !next.is_empty()) else {
+            break;
+        };
+        if seen.len() >= 32 || !seen.insert(next.to_owned()) {
+            return Err("Codex model list pagination is invalid".into());
+        }
+        cursor = json!(next);
+    }
+    let current = models
+        .iter()
+        .find(|model| model["isDefault"] == true)
+        .and_then(|model| {
+            let id = model["id"].as_str()?;
+            let effort = model["defaultThinkingLevel"].as_str();
+            Some(match effort {
+                Some(level)
+                    if model["thinkingLevels"]
+                        .as_array()
+                        .is_some_and(|levels| levels.iter().any(|item| item == level)) =>
+                {
+                    format!("{id}/{level}")
+                }
+                _ => id.to_owned(),
+            })
+        });
+    Ok(json!({"ok":true,"currentModelId":current,"models":models}))
+}
+
+impl Connection {
+    async fn start(
+        binary: &Path,
+        script: Option<&Path>,
+        env: &Environment,
+        version: &str,
+    ) -> Result<Self, String> {
+        let mut server = Self::spawn(binary, script, &["app-server", "--stdio"], env, false)?;
+        server.request("initialize", json!({
+            "clientInfo": {"name": "netcatty", "title": "Netcatty", "version": version},
+            "capabilities": {"experimentalApi": true, "requestAttestation": false, "mcpServerOpenaiFormElicitation": false},
+        })).await?;
+        server
+            .write(json!({"method":"initialized","params":{}}))
+            .await?;
+        Ok(server)
+    }
+
+    fn spawn(
+        binary: &Path,
+        script: Option<&Path>,
+        args: &[&str],
+        env: &Environment,
+        jsonrpc: bool,
+    ) -> Result<Self, String> {
+        let mut command = Command::new(binary);
+        command
+            .args(script)
+            .args(args)
+            .env_clear()
+            .envs(env.values())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .creation_flags(0x0800_0000);
+        let mut child = command.spawn().map_err(error)?;
+        let handle = child
+            .raw_handle()
+            .ok_or("The Codex App Server process exited during launch")?;
+        let job = netcatty_windows_webview::processes::ProcessJob::attach(handle as isize)
+            .map_err(error)?;
+        let input = child
+            .stdin
+            .take()
+            .ok_or("Codex App Server input is unavailable")?;
+        let output = child
+            .stdout
+            .take()
+            .ok_or("Codex App Server output is unavailable")?;
+        Ok(Connection {
+            _job: job,
+            _child: child,
+            input,
+            output: BufReader::new(output),
+            next_id: 0,
+            line: Vec::new(),
+            queued: VecDeque::new(),
+            jsonrpc,
+        })
+    }
+}
+
+fn normalize_model(model: &Value) -> Option<Value> {
+    let id = model["id"].as_str().filter(|id| !id.is_empty())?;
+    if model["hidden"] == true {
+        return None;
+    }
+    let levels: Vec<_> = model["supportedReasoningEfforts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            entry["reasoningEffort"]
+                .as_str()
+                .filter(|effort| !effort.is_empty())
+        })
+        .collect();
+    let mut row = json!({"id":id,"name": model["displayName"].as_str().filter(|name| !name.is_empty()).unwrap_or(id),
+        "thinkingLevels":levels,"isDefault":model["isDefault"] == true});
+    for (field, key) in [
+        ("description", "description"),
+        ("defaultReasoningEffort", "defaultThinkingLevel"),
+    ] {
+        if let Some(text) = model[field].as_str().filter(|text| !text.is_empty()) {
+            row[key] = json!(text);
+        }
+    }
+    Some(row)
+}
+
+struct Connection {
+    _job: netcatty_windows_webview::processes::ProcessJob,
+    _child: tokio::process::Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    next_id: u32,
+    line: Vec<u8>,
+    queued: VecDeque<Value>,
+    jsonrpc: bool,
+}
+
+impl Connection {
+    async fn write(&mut self, mut value: Value) -> Result<(), String> {
+        if self.jsonrpc {
+            value["jsonrpc"] = json!("2.0");
+        }
+        let mut line = serde_json::to_vec(&value).map_err(error)?;
+        line.push(b'\n');
+        self.input.write_all(&line).await.map_err(error)
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.write(json!({"id":id,"method":method,"params":params}))
+            .await?;
+        loop {
+            let response = self.next_message().await?;
+            if response.get("method").is_some() {
+                if let Some(id) = response.get("id") {
+                    if response["method"] == "item/tool/requestUserInput" && self.queued.len() < 64
+                    {
+                        self.queued.push_back(response);
+                    } else {
+                        self.decline(&response, id).await?;
+                    }
+                } else if self.queued.len() < 64 && response.to_string().len() <= 65_536 {
+                    self.queued.push_back(response);
+                }
+                continue;
+            }
+            if response["id"].as_u64() != Some(u64::from(id)) {
+                continue;
+            }
+            if let Some(result) = response.get("result") {
+                return Ok(result.clone());
+            }
+            return Err(response["error"]["message"]
+                .as_str()
+                .unwrap_or("Codex App Server returned an error")
+                .chars()
+                .take(512)
+                .collect());
+        }
+    }
+
+    async fn decline(&mut self, request: &Value, id: &Value) -> Result<(), String> {
+        let reply = match request["method"].as_str() {
+            Some("item/tool/requestUserInput") => json!({"answers":{}}),
+            Some("item/permissions/requestApproval") => json!({"permissions":{},"scope":"turn"}),
+            Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval") => json!({"decision":"decline"}),
+            _ => return self.write(json!({"id":id,"error":{"code":-32601,"message":"This server request is unavailable in this session"}})).await,
+        };
+        self.write(json!({"id":id,"result":reply})).await
+    }
+
+    async fn next_message(&mut self) -> Result<Value, String> {
+        const LIMIT: usize = 8 * 1024 * 1024;
+        loop {
+            let remaining = LIMIT + 1 - self.line.len();
+            let bytes = (&mut self.output)
+                .take(remaining as u64)
+                .read_until(b'\n', &mut self.line)
+                .await
+                .map_err(error)?;
+            if bytes == 0 || self.line.len() > LIMIT {
+                return Err("Codex App Server output closed or exceeded its message limit".into());
+            }
+            let parsed = serde_json::from_slice(&self.line);
+            self.line.clear();
+            if let Ok(value) = parsed {
+                return Ok(value);
+            }
+        }
+    }
+
+    async fn notification(&mut self) -> Result<Value, String> {
+        loop {
+            if let Some(event) = self.queued.pop_front() {
+                return Ok(event);
+            }
+            let response = self.next_message().await?;
+            if response.get("method").is_some() {
+                return Ok(response);
+            }
+        }
+    }
+}
+
+async fn acp_catalog(
+    env: &Environment,
+    backend: &str,
+    configured: Option<&str>,
+    version: &str,
+) -> Result<Value, String> {
+    let binary = resolve_selected(env, backend, configured).ok_or("Agent CLI was not found")?;
+    let args: &[&str] = if backend == "grok" {
+        &["--no-auto-update", "agent", "stdio"]
+    } else {
+        &["acp", "--stdio"]
+    };
+    let result = timeout(Duration::from_secs(10), async {
+        let mut rpc = Connection::spawn(&binary, None, args, env, true)?;
+        let initialized = rpc.request("initialize", json!({"protocolVersion":1,"clientInfo":{"name":"netcatty","version":version},
+            "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}})).await?;
+        let catalog = if backend == "grok" {
+            [&initialized["_meta"]["modelState"],&initialized["modelState"],&initialized["agentCapabilities"]["_meta"]["modelState"]]
+                .into_iter().find(|state| state.is_object()).cloned().unwrap_or_default()
+        } else {
+            let cwd = env.home().ok_or("Could not determine the Agent CLI working directory")?;
+            rpc.request("session/new", json!({"cwd":cwd,"mcpServers":[]})).await?["models"].clone()
+        };
+        Ok::<_, String>(normalize_acp_catalog(catalog))
+    }).await;
+    if let Ok(Ok(catalog)) = result
+        && catalog["models"]
+            .as_array()
+            .is_some_and(|models| !models.is_empty())
+    {
+        return Ok(catalog);
+    }
+    let args: &[&str] = if backend == "grok" {
+        &["--no-auto-update", "models"]
+    } else {
+        &["models"]
+    };
+    let output = run(&binary, args, env, Duration::from_secs(10)).await?;
+    if output.exit_code != Some(0) {
+        return Err("Agent CLI could not list models".into());
+    }
+    if backend == "grok" {
+        return Ok(grok_cli_catalog(&output.stdout));
+    }
+    let mut seen = HashSet::new();
+    let models: Vec<_> = output
+        .stdout
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let (id, name) = line.split_once('\t').unwrap_or((line, line));
+            let id = id.trim();
+            if id.is_empty() || id.chars().any(char::is_whitespace) || !seen.insert(id) {
+                return None;
+            }
+            Some(json!({"id":id,"name":name.trim()}))
+        })
+        .take(2048)
+        .collect();
+    let current = models.first().and_then(|row| row["id"].as_str());
+    Ok(json!({"ok":true,"currentModelId":current,"models":models}))
+}
+
+fn grok_cli_catalog(stdout: &str) -> Value {
+    static BULLET: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^[*•‣-]+\s*([a-zA-Z0-9][a-zA-Z0-9._-]*)\s*(.*)$").unwrap()
+    });
+    static DEFAULT: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)\s*\(\s*default\s*\)\s*").unwrap());
+    static HEADER: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)^Default model:\s*(\S+)").unwrap());
+    let mut models = Vec::new();
+    let mut seen = HashSet::new();
+    let mut current = None;
+    let mut header = None;
+    for line in stdout.lines().map(str::trim) {
+        if let Some(row) = HEADER.captures(line) {
+            header = row.get(1).map(|part| part.as_str());
+            continue;
+        }
+        let Some(row) = BULLET.captures(line) else {
+            continue;
+        };
+        let id = row.get(1).unwrap().as_str();
+        if !seen.insert(id) {
+            continue;
+        }
+        let tail = row.get(2).unwrap().as_str();
+        if DEFAULT.is_match(tail) {
+            current = Some(id);
+        }
+        let text = DEFAULT.replace_all(tail, " ");
+        let name = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        models.push(json!({"id":id,"name":if name.is_empty() { id } else { &name }}));
+        if models.len() >= 2048 {
+            break;
+        }
+    }
+    if current.is_none()
+        && let Some(id) = header
+    {
+        current = Some(id);
+        if !seen.contains(id) {
+            models.insert(0, json!({"id":id,"name":id}));
+        }
+    }
+    json!({"ok":true,"currentModelId":current,"models":models})
+}
+
+fn normalize_acp_catalog(catalog: Value) -> Value {
+    let current = catalog["currentModelId"]
+        .as_str()
+        .or_else(|| catalog["current_model_id"].as_str());
+    let mut seen = HashSet::new();
+    let models: Vec<_> = catalog["availableModels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let id = entry["modelId"]
+                .as_str()
+                .or_else(|| entry["id"].as_str())?
+                .trim();
+            if id.is_empty() || !seen.insert(id) {
+                return None;
+            }
+            let name = entry["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(id);
+            let mut row = json!({"id":id,"name":name});
+            if let Some(description) = entry["description"].as_str() {
+                row["description"] = json!(description);
+            }
+            let meta = entry.get("_meta").unwrap_or(&entry["meta"]);
+            if meta["supportsReasoningEffort"] == true || meta["supports_reasoning_effort"] == true
+            {
+                let mut levels = Vec::new();
+                let mut default = None;
+                for choice in meta["reasoningEfforts"]
+                    .as_array()
+                    .or_else(|| meta["reasoning_efforts"].as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(level) = choice["value"]
+                        .as_str()
+                        .or_else(|| choice["id"].as_str())
+                        .filter(|level| matches!(*level, "low" | "medium" | "high" | "xhigh"))
+                    {
+                        if choice["default"] == true {
+                            default = Some(level);
+                        }
+                        if !levels.contains(&level) {
+                            levels.push(level);
+                        }
+                    }
+                }
+                if levels.is_empty() {
+                    levels.extend(["low", "medium", "high", "xhigh"]);
+                }
+                let default = meta["reasoningEffort"]
+                    .as_str()
+                    .or_else(|| meta["reasoning_effort"].as_str())
+                    .filter(|level| levels.contains(level))
+                    .or(default)
+                    .or_else(|| levels.contains(&"high").then_some("high"))
+                    .unwrap_or(levels[0]);
+                row["thinkingLevels"] = json!(levels);
+                row["defaultThinkingLevel"] = json!(default);
+            }
+            Some(row)
+        })
+        .take(2048)
+        .collect();
+    let expanded = current.map(|id| {
+        models
+            .iter()
+            .find(|row| row["id"] == id)
+            .and_then(|row| row["defaultThinkingLevel"].as_str())
+            .map_or_else(|| id.to_owned(), |effort| format!("{id}/{effort}"))
+    });
+    json!({"ok":true,"currentModelId":expanded,"models":models})
+}
+
+fn error(value: impl std::fmt::Display) -> String {
+    value.to_string()
+}

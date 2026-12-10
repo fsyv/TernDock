@@ -53,6 +53,30 @@
 | 其他桌面功能 | 原版前端和源码供核对。原界面的打开文件、选择目录和保存对话框已接入 Tauri | 原生对话框操作验收，同步、插件运行时和 AI Agent |
 | 发布 | 已构建 Windows x64 调试 NSIS 和 Ubuntu 24.04 x64 调试 DEB。NSIS 内提取的程序通过 Windows WebView2 测试。DEB 在 Ubuntu 容器内完成真实安装、通过原版界面启动 Bash 并输入命令、关闭应用及 Bash、卸载。加入运行中终端的窗口迁移后，Windows 和 Ubuntu 调试版的 24 项 Rust 单元测试通过 | 三个平台的正式安装包，Windows 安装与卸载、三平台的升级及完整功能验收 |
 
+## Windows 安装验收记录
+
+Windows 是当前交付目标。验收基准为原版 `f06188b7`，使用独立应用标识和测试配置。
+
+- x64 调试 NSIS 实际安装后启动原版界面。回归通过 PowerShell、SSH 主机密钥确认与连接、SFTP、分离 Monaco 编辑器、归档、会话日志、串口和 Telnet。SSH、SFTP、Telnet 和串口使用受控测试服务或命名管道。
+- 独立签名测试源完成 `0.0.1` 到 `0.0.2` 的 NSIS 实际升级。应用拒绝篡改的安装包，安装签名版本前保存会话日志，随后重启并保留 WebView 数据及更新设置。Windows 卸载注册项显示升级后的版本。正式升级渠道需要单独配置生产地址和公钥。[Tauri 更新签名](https://v2.tauri.app/plugin/updater/)
+- Windows WebView2 使用 DPAPI 实际保存 Vault 备份，并读取三种存储格式。测试和原版比对了内容摘要及预览，还覆盖了并发去重、保留策略和清理。GUI 的 Vault 恢复流程仍待验收。
+- Windows 生成的 RSA、Ed25519 和三个 ECDSA 曲线密钥均由原版 SSH 库解析并核对。FIDO2 通过替代 OpenSSH 设备程序验证原版 PIN、触摸提示和错误 PIN 后的恢复。回环 SSH 服务实际校验安全密钥签名，也覆盖取消和经确认回退到密码。系统对 Windows Hello 探测返回 `DeviceNotPresent`，同一配置的密码解锁通过。物理安全密钥和 Windows Hello 认证仍待实机确认。
+- 原版脚本录制输出通过 `rust-anything gate` 的 220 个录制用例和 79 个补充用例。WebView2 的脚本能驱动 PowerShell，核对真实输出与日志，并覆盖观察模式的写入限制、暂停、继续和停止。
+- 远端 SFTP 外部编辑测试执行了原子保存，核对了上传后的实际文件内容及临时文件清理。WebView2 文件暂存通过了多块文件逐字节核对和中途取消。
+- 原版界面在 Windows 冷启动时从 SSH 链接打开主机编辑器。运行中从 Telnet、JumpServer 链接建立回环连接，接收 PuTTY、SecureCRT 参数，以及从目录启动 PowerShell 并核对中文路径。App Lock 解锁后投递等待的链接。`rust-anything gate` 通过 394 个录制用例和 100 个补充用例。注册表测试在隔离分支核对了原绑定保留和所有权检查。
+- 原版插件 CLI 生成的 Hello、Starter、Forest Theme 和浏览器夹具的清单、文件哈希、归档哈希和内容哈希均与 Rust 一致。通过了安装、重新打开存储、启用和卸载。包路径通过 `rust-anything gate` 的 244 个录制用例和 64 个补充用例。实际安装的 Windows WebView2 版运行了 Hello 的命令和设置，并验证了原版浏览器夹具的隔离及独立持久化。市场快照测试核对原版发布夹具的校验链、图片解码和 GitHub 预览令牌所有权。
+- 实际安装的 Windows WebView2 版通过 Cookie 绑定下载、原生另存为、同名保护、显式取消和关闭面板中止。内联 PDF 保留了原版文件名，下载文件与服务端字节一致。[Chromium Fetch 响应头处理](https://chromedevtools.github.io/devtools-protocol/tot/Fetch/#method-continueResponse)
+- Windows 对话工具输出通过 Electron 与 Rust 双向读取，用 DPAPI 保护签名密钥。隔离测试拒绝篡改字节、伪造清单和硬链接，清理到期记录以及按聊天或终端清理时保留其他文件。UTF-16 的读取和搜索通过 `rust-anything gate` 的 2100 个录制用例和 100 个补充用例。
+
+## Windows 后续源码改动
+
+以下能力已接入当前源码，仍需用最终 Windows 安装包集中验收。
+
+- 终端与文件操作新增 SSH 公钥导出、连接复用回退提示、SFTP 认证进度、SSH 诊断日志、远端工作目录和 Shell 历史、同主机文件夹复制、SFTP sudo 模式及 X11 转发。Windows 原版 ConPTY 资源已接入打包配置。隔离 Rust 程序核对实际加载了随包 DLL，并验证启动、清屏、调整大小、输入输出和进程退出。
+- Windows 桌面桥接新增图片和文件剪贴板、屏幕二维码读取、跨窗口设置通知、未完成任务关闭确认、对话历史备份和诊断日志管理。隐私规则及 AI Skills 的扫描沿用原版 JavaScript，运行在 Rust 进程内的 QuickJS。
+- 插件新增原版权限和交互界面的文件句柄、设置、凭据租约、认证、扩展提供者、终端数据流、导入和加密同步，以及 Vault 主机选择、连接和草稿确认、片段、工作区、AI 侧栏和选中内容分享。
+- Codex CLI 新增原生授权进程、App Server 探测与模型目录，以及只读 App Server 会话、追问、取消、附件和原生提问。Grok 和 Antigravity 接入模型目录。完整的多供应商 SDK、插件代理执行、外部 MCP 及正式更新源仍未达到交付条件。这些新增功能通过了源码构建检查，最终安装版尚未验收。
+
 ## 验证方式
 
 主机浏览器的 `--host-browser-ssh` 测试使用独立 SSH 服务器、跳板和 HTTP 服务验证路由，关闭面板后核对 SSH 连接和临时浏览目录均已释放。Windows 测试使用单独的 Tauri 应用标识符构建程序，避免 WebView2 共享同一数据目录造成代理参数冲突。Windows 的原版端口转发界面及本地、远端和动态转发也通过回归。macOS 的 SSH 浏览使用系统 WebKit 的代理接口，当前只有 macOS 14 及以上可以启用，原生验收仍待完成。[Microsoft WebView2 数据目录与代理配置](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/webview2-idl?view=webview2-1.0.4258.31) [Apple Network 代理回退](https://developer.apple.com/documentation/network/nw_proxy_config_set_failover_allowed%28_%3A_%3A%29?language=objc)

@@ -3,6 +3,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(windows)]
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::ipc::Channel;
@@ -14,7 +16,10 @@ use url::Url;
 use uuid::Uuid;
 
 use super::downloads::{self, Downloads};
+#[cfg(windows)]
+use super::native;
 use super::navigation::{self, History};
+use super::site_icons::SiteIcons;
 use crate::ssh::browser::{BrowserTunnel, State as RouteState};
 use crate::terminal::TerminalEvent;
 
@@ -112,6 +117,15 @@ pub(crate) enum Command {
     Stop {
         tab_id: Option<String>,
     },
+    SetIcon {
+        tab_id: Option<String>,
+        data_url: Option<String>,
+        glyph: Option<String>,
+        color: Option<String>,
+    },
+    ResetIcon {
+        tab_id: Option<String>,
+    },
     Retry,
 }
 
@@ -136,12 +150,15 @@ impl Tab {
         }
     }
 
-    fn snapshot(&self) -> Value {
+    fn snapshot(&self, host: &str, icons: &SiteIcons) -> Value {
+        let icon = self.url.as_ref().and_then(|url| icons.get(host, url));
         json!({
             "id": self.id, "url": self.url.as_ref().map_or("", Url::as_str), "title": self.title,
             "loading": self.loading, "canGoBack": self.history.can_go_back(),
-            "canGoForward": self.history.can_go_forward(), "iconDataUrl": null,
-            "iconGlyph": null, "iconColor": null,
+            "canGoForward": self.history.can_go_forward(),
+            "iconDataUrl": icon.as_ref().and_then(|icon| icon.data_url.as_deref()),
+            "iconGlyph": icon.as_ref().and_then(|icon| icon.glyph()),
+            "iconColor": icon.as_ref().map(|icon| icon.color.as_str()),
         })
     }
 }
@@ -231,11 +248,11 @@ impl Browser {
         self.tabs.iter_mut().find(|tab| tab.id == id)
     }
 
-    fn snapshot(&self) -> Value {
+    fn snapshot(&self, icons: &SiteIcons) -> Value {
         let route = self.route();
         json!({
             "hostId": self.host_id, "label": self.label, "route": route.phase(), "error": route.error(),
-            "activeTabId": self.active, "tabs": self.tabs.iter().map(Tab::snapshot).collect::<Vec<_>>(),
+            "activeTabId": self.active, "tabs": self.tabs.iter().map(|tab| tab.snapshot(&self.host_id, icons)).collect::<Vec<_>>(),
         })
     }
 }
@@ -246,6 +263,64 @@ struct Inner {
     layout: Option<Layout>,
     pending_urls: VecDeque<Url>,
     closed: bool,
+    #[cfg(windows)]
+    layout_revision: u64,
+    #[cfg(windows)]
+    preview: Option<Arc<Preview>>,
+}
+
+#[cfg(windows)]
+struct Preview {
+    tab_id: String,
+    page: Url,
+    view: Webview,
+    bounds: Bounds,
+    image: tokio::sync::OnceCell<Option<String>>,
+}
+
+#[cfg(windows)]
+impl Inner {
+    fn prepare_preview(&mut self) -> Option<Arc<Preview>> {
+        let browser = self
+            .browser
+            .as_ref()
+            .filter(|browser| browser.route().is_connected())?;
+        let tab = browser.tabs.iter().find(|tab| tab.id == browser.active)?;
+        let page = tab.url.as_ref()?;
+        if let Some(previous) = self
+            .preview
+            .as_ref()
+            .filter(|previous| previous.tab_id == tab.id && &previous.page == page)
+        {
+            return Some(previous.clone());
+        }
+        let bounds = self
+            .layout
+            .as_ref()
+            .filter(|layout| layout.visible && !layout.occluded)
+            .and_then(|layout| layout.bounds)
+            .filter(|bounds| bounds.width > 0.0 && bounds.height > 0.0)?;
+        let next = Arc::new(Preview {
+            tab_id: tab.id.clone(),
+            page: page.clone(),
+            view: tab.view.clone()?,
+            bounds,
+            image: tokio::sync::OnceCell::new(),
+        });
+        self.preview = Some(next.clone());
+        Some(next)
+    }
+
+    fn matches_preview(&self, preview: &Preview) -> bool {
+        self.browser.as_ref().is_some_and(|browser| {
+            browser.route().is_connected()
+                && browser.active == preview.tab_id
+                && browser
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.id == preview.tab_id && tab.url.as_ref() == Some(&preview.page))
+        })
+    }
 }
 
 struct Panel {
@@ -267,12 +342,13 @@ impl Panel {
     }
 
     fn snapshot(&self) -> Result<Value, String> {
+        let icons = self.owner.state::<SiteIcons>();
         self.inner
             .lock()
             .unwrap()
             .browser
             .as_ref()
-            .map(Browser::snapshot)
+            .map(|browser| browser.snapshot(&icons))
             .ok_or_else(|| "The browser panel is unavailable".into())
     }
 
@@ -291,6 +367,118 @@ impl Panel {
                 json!({ "browserId": self.id, "type": "state", "state": state }),
             );
         }
+    }
+
+    #[cfg(windows)]
+    fn shortcut(&self, id: &str, shortcut: native::Shortcut) {
+        if unlocked(&self.owner).is_err() {
+            return;
+        }
+        let active = self
+            .inner
+            .lock()
+            .unwrap()
+            .browser
+            .as_ref()
+            .is_some_and(|browser| browser.route().is_connected() && browser.active == id);
+        if !active {
+            return;
+        }
+        let kind = match shortcut {
+            native::Shortcut::NewTab => "new-tab",
+            native::Shortcut::CloseTab => "close-tab",
+            native::Shortcut::Reload => "reload",
+            native::Shortcut::FocusAddress => "focus-address",
+        };
+        if matches!(
+            shortcut,
+            native::Shortcut::FocusAddress | native::Shortcut::NewTab
+        ) {
+            let _ = self.owner.as_ref().set_focus();
+        }
+        self.emit(
+            PANEL_EVENT,
+            json!({
+                "browserId": self.id, "type": "shortcut", "shortcut": { "type": kind, "tabId": id },
+            }),
+        );
+    }
+
+    #[cfg(windows)]
+    fn favicon(&self, id: &str, source: &str, bytes: &[u8]) {
+        let Ok(url) = Url::parse(source) else {
+            return;
+        };
+        if !navigation::allowed(&url) || unlocked(&self.owner).is_err() {
+            return;
+        }
+        let host = {
+            let inner = self.inner.lock().unwrap();
+            let Some(browser) = inner
+                .browser
+                .as_ref()
+                .filter(|browser| browser.route().is_connected())
+            else {
+                return;
+            };
+            if !browser.tabs.iter().any(|tab| {
+                tab.id == id
+                    && tab
+                        .url
+                        .as_ref()
+                        .is_some_and(|page| page.origin() == url.origin())
+            }) {
+                return;
+            }
+            browser.host_id.clone()
+        };
+        let data = format!("data:image/png;base64,{}", STANDARD.encode(bytes));
+        if self
+            .owner
+            .state::<SiteIcons>()
+            .auto(&host, &url, data)
+            .is_ok_and(|changed| changed)
+        {
+            self.owner.state::<Panels>().site_icons_changed(&host);
+        }
+    }
+
+    #[cfg(windows)]
+    fn refresh_favicon(self: &Arc<Self>, id: String, view: &Webview) {
+        let panel = Arc::downgrade(self);
+        native::refresh_favicon(view, move |page, bytes| {
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Some(panel) = panel.upgrade() {
+                    panel.favicon(&id, &page, &bytes);
+                }
+            });
+        });
+    }
+
+    fn icon_target(
+        &self,
+        id: Option<&str>,
+    ) -> Result<(String, String, Url, Option<Webview>), String> {
+        let inner = self.inner.lock().unwrap();
+        let Some(browser) = &inner.browser else {
+            return Err("The browser panel is unavailable".into());
+        };
+        let id = id.unwrap_or(&browser.active);
+        let tab = browser
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .ok_or("Open a page before changing its icon")?;
+        let url = tab
+            .url
+            .clone()
+            .ok_or("Open a page before changing its icon")?;
+        Ok((
+            browser.host_id.clone(),
+            tab.id.clone(),
+            url,
+            tab.view.clone(),
+        ))
     }
 
     fn connected(&self) -> bool {
@@ -378,10 +566,95 @@ impl Panel {
         Ok(())
     }
 
+    fn hide_locked(&self) {
+        let views = {
+            let mut inner = self.inner.lock().unwrap();
+            #[cfg(windows)]
+            {
+                inner.layout_revision = inner.layout_revision.wrapping_add(1);
+                inner.preview = None;
+            }
+            inner.browser.as_mut().map_or_else(Vec::new, |browser| {
+                browser
+                    .tabs
+                    .iter()
+                    .filter_map(|tab| tab.view.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        // Called by the App Lock publisher, which can hold its own mutex.
+        // Hiding children does not need to acquire the App Lock again.
+        for view in views {
+            let _ = view.hide();
+        }
+    }
+
+    #[cfg(windows)]
+    async fn set_layout(&self, options: Layout) -> Result<Value, String> {
+        let (revision, preview) = {
+            let _update = self.updates.lock().await;
+            let mut inner = self.inner.lock().unwrap();
+            inner.layout_revision = inner.layout_revision.wrapping_add(1);
+            if !options.visible || !options.occluded {
+                inner.preview = None;
+                inner.layout = Some(options);
+                drop(inner);
+                self.display(false)?;
+                return Ok(json!(true));
+            }
+            (inner.layout_revision, inner.prepare_preview())
+        };
+        if let Some(preview) = &preview {
+            preview
+                .image
+                .get_or_init(|| async {
+                    native::capture(&preview.view)
+                        .await
+                        .map(|bytes| format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+                })
+                .await;
+        }
+        let _update = self.updates.lock().await;
+        if unlocked(&self.owner).is_err() {
+            return Ok(json!(false));
+        }
+        let layer = {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.closed || inner.layout_revision != revision {
+                return Ok(json!(false));
+            }
+            let valid = preview
+                .as_ref()
+                .filter(|preview| inner.matches_preview(preview));
+            let layer = valid.and_then(|preview| {
+                let image = preview.image.get()?.as_ref()?;
+                Some(json!({
+                    "image": image,
+                    "bounds": { "x": 0, "y": 0, "width": preview.bounds.width, "height": preview.bounds.height },
+                }))
+            });
+            if valid.is_none() {
+                inner.preview = None;
+            }
+            inner.layout = Some(options);
+            layer
+        };
+        self.display(false)?;
+        if layer.is_some() {
+            let _ = self.owner.as_ref().set_focus();
+        }
+        Ok(json!({ "layers": layer.into_iter().collect::<Vec<_>>() }))
+    }
+
     async fn close(&self) {
         let browser = {
             let mut inner = self.inner.lock().unwrap();
             inner.closed = true;
+            #[cfg(windows)]
+            {
+                inner.layout_revision = inner.layout_revision.wrapping_add(1);
+                inner.preview = None;
+            }
             inner.browser.take()
         };
         let downloads = self.owner.state::<Downloads>().cancel_panel(&self.id);
@@ -497,6 +770,8 @@ impl Panel {
             if let Some(panel) = page_panel.upgrade() {
                 panel.update_page(&page_id, page.url().clone(), page.event());
                 if page.event() == PageLoadEvent::Finished && navigation::allowed(page.url()) {
+                    #[cfg(windows)]
+                    panel.refresh_favicon(page_id.clone(), &view);
                     let panel = page_panel.clone();
                     let id = page_id.clone();
                     let url = page.url().clone();
@@ -577,6 +852,37 @@ impl Panel {
         if let Err(error) = downloads::windows::attach(&view, source) {
             let _ = view.close();
             return Err(error);
+        }
+        #[cfg(windows)]
+        {
+            let shortcut_panel = Arc::downgrade(self);
+            let favicon_panel = shortcut_panel.clone();
+            let shortcut_id = id.to_owned();
+            let favicon_id = shortcut_id.clone();
+            if let Err(error) = native::attach(
+                &view,
+                move |shortcut| {
+                    let panel = shortcut_panel.clone();
+                    let id = shortcut_id.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(panel) = panel.upgrade() {
+                            panel.shortcut(&id, shortcut);
+                        }
+                    });
+                },
+                move |page, bytes| {
+                    let panel = favicon_panel.clone();
+                    let id = favicon_id.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if let Some(panel) = panel.upgrade() {
+                            panel.favicon(&id, &page, &bytes);
+                        }
+                    });
+                },
+            ) {
+                let _ = view.close();
+                return Err(error);
+            }
         }
         view.hide().map_err(|error| error.to_string())?;
         Ok(view)
@@ -817,6 +1123,33 @@ impl Panel {
                 self.page_action(tab_id.as_deref(), PageAction::Reload)?
             }
             Command::Stop { tab_id } => self.page_action(tab_id.as_deref(), PageAction::Stop)?,
+            Command::SetIcon {
+                tab_id,
+                data_url,
+                glyph,
+                color,
+            } => {
+                let (host, _, url, _) = self.icon_target(tab_id.as_deref())?;
+                if self.owner.state::<SiteIcons>().custom(
+                    &host,
+                    &url,
+                    data_url,
+                    glyph.as_deref().unwrap_or_default(),
+                    color.as_deref(),
+                )? {
+                    self.owner.state::<Panels>().site_icons_changed(&host);
+                }
+            }
+            Command::ResetIcon { tab_id } => {
+                let (host, _id, url, _view) = self.icon_target(tab_id.as_deref())?;
+                if self.owner.state::<SiteIcons>().reset(&host, &url)? {
+                    self.owner.state::<Panels>().site_icons_changed(&host);
+                }
+                #[cfg(windows)]
+                if let Some(view) = _view {
+                    self.refresh_favicon(_id, &view);
+                }
+            }
             Command::Retry => {
                 if let Some(tunnel) = self
                     .inner
@@ -896,7 +1229,20 @@ impl Panels {
     pub(crate) fn hide_locked(&self) {
         let panels: Vec<_> = self.0.lock().unwrap().values().cloned().collect();
         for panel in panels {
-            let _ = panel.display(false);
+            panel.hide_locked();
+        }
+    }
+
+    fn site_icons_changed(&self, host: &str) {
+        let panels: Vec<_> = self.0.lock().unwrap().values().cloned().collect();
+        for panel in panels {
+            if panel.host_id().is_ok_and(|candidate| candidate == host) {
+                panel.notify();
+                panel.emit(
+                    PANEL_EVENT,
+                    json!({ "browserId": panel.id, "type": "bookmarks" }),
+                );
+            }
         }
     }
 
@@ -1010,7 +1356,7 @@ pub(crate) async fn open_host_browser(
 pub(crate) async fn set_host_browser_panel_layout(
     window: WebviewWindow,
     options: Layout,
-) -> Result<bool, String> {
+) -> Result<Value, String> {
     if options.visible {
         unlocked(&window)?;
         if !options.bounds.as_ref().is_some_and(Bounds::valid) {
@@ -1020,10 +1366,17 @@ pub(crate) async fn set_host_browser_panel_layout(
     let panel = window
         .state::<Panels>()
         .get(&window, &options.browser_id, true)?;
-    let _update = panel.updates.lock().await;
-    panel.inner.lock().unwrap().layout = Some(options);
-    panel.display(false)?;
-    Ok(true)
+    #[cfg(windows)]
+    {
+        panel.set_layout(options).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _update = panel.updates.lock().await;
+        panel.inner.lock().unwrap().layout = Some(options);
+        panel.display(false)?;
+        Ok(json!(true))
+    }
 }
 
 #[tauri::command]
@@ -1085,6 +1438,29 @@ pub(crate) async fn get_host_browser_panel_state(
         .state::<Panels>()
         .get(&window, &browser_id, false)?
         .snapshot()
+}
+
+#[tauri::command]
+pub(crate) async fn focus_host_browser(
+    window: WebviewWindow,
+    host_id: String,
+) -> Result<bool, String> {
+    unlocked(&window)?;
+    let state = window.state::<Panels>();
+    let panels: Vec<_> = state.0.lock().unwrap().values().cloned().collect();
+    for panel in panels {
+        if panel.owner.label() != window.label() {
+            continue;
+        }
+        let _update = panel.updates.lock().await;
+        if !panel.host_id().is_ok_and(|id| id == host_id) {
+            continue;
+        }
+        window.show().and_then(|()| window.set_focus()).map_err(|error| error.to_string())?;
+        panel.display(true)?;
+        return Ok(panel.connected());
+    }
+    Ok(false)
 }
 
 #[tauri::command]

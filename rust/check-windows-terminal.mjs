@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -27,6 +27,10 @@ import { checkNativeClipboardSaves, checkRdpSystemClient, checkRemoteDesktop, ch
 import { checkRedirectedDrives } from "./check-rdpdr.mjs";
 import { checkRecordingBridge } from "./check-recordings.mjs";
 import { checkEditorWindow } from "./check-editor-window.mjs";
+import { checkToolOutputs } from "./check-tool-outputs.mjs";
+import { checkWindowsFileDrag } from "./check-windows-file-drag.mjs";
+import { checkSignedUpdate, startSignedUpdateFixture } from "./check-windows-update.mjs";
+import { checkWindowsPlugins } from "./check-windows-plugins.mjs";
 import { checkOAuthCallback } from "./check-oauth-callback.mjs";
 import { checkWebDav } from "./check-webdav.mjs";
 import { checkS3 } from "./check-s3-sync.mjs";
@@ -42,6 +46,8 @@ import { checkWindowsHiddenStart, checkWindowsShortcut, checkWindowsTray } from 
 import { prepareLocalKube } from "./check-container-system.mjs";
 import { checkTmux } from "./check-tmux.mjs";
 import { checkLiveHandoff, closeHomeWithMovedTerminal } from "./check-handoff.mjs";
+import { checkGeneratedKeys, checkVaultBackups } from "./check-vault-backups.mjs";
+import { checkScripts } from "./check-scripts.mjs";
 
 const runFile = promisify(execFile);
 const fixtureTotp = "otpauth://totp/Fixture?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
@@ -290,7 +296,8 @@ await new Promise((resolve) => probe.close(resolve));
 const kubeFixture = process.argv.includes("--container-system") ? await prepareLocalKube(profile) : null;
 const browserSsh = process.argv.includes("--host-browser-ssh");
 const browserDownloads = process.argv.includes("--host-browser-downloads");
-if (browserSsh || browserDownloads) {
+const plugins = process.argv.includes("--plugins");
+if (browserSsh || browserDownloads || plugins) {
   assert(process.env.NETCATTY_TEST_EXECUTABLE, "Use a browser fixture build with its own Tauri app identifier");
 }
 if (browserDownloads) {
@@ -306,12 +313,15 @@ const appLaunch = {
   },
   stdio: "inherit",
 };
-if (browserSsh) {
+if (browserSsh || plugins) {
   delete appLaunch.env.WEBVIEW2_USER_DATA_FOLDER;
   appLaunch.env.TMP = profile;
   appLaunch.env.TEMP = profile;
 }
 const hiddenStart = process.argv.includes("--hidden-start");
+const updateFixture = process.argv.includes("--signed-update")
+  ? await startSignedUpdateFixture(process.env.NETCATTY_TEST_UPDATE_DIR)
+  : null;
 const app = spawn(binary, hiddenStart ? ["--hidden"] : [], appLaunch);
 
 async function closeAuthorizationPopup() {
@@ -639,7 +649,7 @@ async function connectWebView(route = "", matchesTarget = (url) => /^https?:\/\/
     const timer = setTimeout(() => {
       replies.delete(id);
       reject(new Error("Timed out waiting for CDP " + method));
-    }, 12000);
+    }, plugins && method === "Runtime.evaluate" ? 60000 : 12000);
     replies.set(id, (result, error) => {
       clearTimeout(timer);
       replies.delete(id);
@@ -694,9 +704,46 @@ windowsChecks: try {
     "original React interface",
   ), true);
   const info = await evaluate("window.netcatty.getAppInfo()");
-  assert.equal(info.name, "Netcatty");
+  assert.equal(info.name, process.env.NETCATTY_TEST_PRODUCT_NAME || "Netcatty");
   assert.match(info.version, /^\d+\.\d+\.\d+/);
   assert.equal(info.platform, "win32");
+  if (process.argv.includes("--tool-outputs")) await checkToolOutputs(evaluate, profile);
+  if (updateFixture) {
+    await checkSignedUpdate({ evaluate, ended, connectWebView, eventually, fixture: updateFixture, profile });
+    break windowsChecks;
+  }
+  if (process.argv.includes("--vault-backups")) {
+    await checkVaultBackups(evaluate, process.env.NETCATTY_TEST_VAULT_DIR, eventually);
+  }
+  if (process.argv.includes("--generate-keys")) await checkGeneratedKeys(evaluate);
+  if (process.argv.includes("--scripts")) await checkScripts(evaluate, eventually, profile);
+  if (process.argv.includes("--staged-uploads")) {
+    const bytes = Buffer.alloc(1_318_391);
+    for (let offset = 0; offset < bytes.length; offset++) bytes[offset] = offset % 239;
+    const uploaded = await evaluate(`(async () => {
+      const data = new Uint8Array(${bytes.length});
+      for (let i = 0; i < data.length; i++) data[i] = i % 239;
+      return netcatty.stageUploadFile(new File([data], "中文附件.bin"), "drop-fixture");
+    })()`);
+    assert.equal(path.basename(uploaded), "中文附件.bin");
+    assert.deepEqual(await readFile(uploaded), bytes);
+    assert.deepEqual(await evaluate(`netcatty.deleteTempFile(${JSON.stringify(uploaded)})`), { success: true });
+    await assert.rejects(stat(uploaded), { code: "ENOENT" });
+    const cancelled = await evaluate(`(async () => {
+      let entered;
+      const streaming = new Promise(resolve => { entered = resolve; });
+      const file = {
+        name: "stalled.bin", size: 5,
+        stream: () => new ReadableStream({ pull() { entered(); } }),
+      };
+      const pending = netcatty.stageUploadFile(file, "cancel-fixture").then(() => "completed", error => error.message);
+      await streaming;
+      return { cancel: await netcatty.cancelStagedUploadFile("cancel-fixture"), result: await pending };
+    })()`);
+    assert.deepEqual(cancelled, { cancel: { success: true }, result: "Upload staging cancelled" });
+    console.log("WebView2 streamed a multi-chunk File into an owned staging file, verified its bytes, and cancelled an incomplete upload.");
+  }
+  if (plugins) await checkWindowsPlugins(evaluate, eventually, request);
   if (process.argv.includes("--mosh")) await checkMosh(evaluate);
   if (process.argv.includes("--et")) await checkEt(evaluate);
   if (process.argv.includes("--zmodem")) {
@@ -1991,6 +2038,12 @@ windowsChecks: try {
   await runFile("tar.exe", ["-czf", path.join(profile, "panel-fixture.tgz"), "-C", archiveFixture, "."], {
     windowsHide: true,
   });
+  if (process.argv.includes("--native-file-drag")) {
+    await checkWindowsFileDrag({ evaluate }, app.pid, profile);
+    void evaluate("netcatty.setCloseToTray(false).then(() => netcatty.windowClose())").catch(() => {});
+    assert.deepEqual(await Promise.race([ended, delay(6000).then(() => null)]), { code: 0, signal: null });
+    break windowsChecks;
+  }
   assert.equal(await evaluate(`(() => {
     const tab = document.querySelector('[data-tab-id="sftp"]');
     tab?.click();
@@ -2100,6 +2153,57 @@ windowsChecks: try {
 
   console.log("Loopback SFTP passed direct key authentication, directory listing, Unicode paths, editing, rename and delete.");
   console.log("SFTP streamed upload and download matched every byte.");
+
+  if (process.argv.includes("--external-editor")) {
+    const call = (method, ...args) => evaluate(`window.netcatty[${JSON.stringify(method)}](...${JSON.stringify(args)})`);
+    const key = randomUUID();
+    const name = `外部编辑-${key}.txt`;
+    const remotePath = `/${name}`;
+    const original = Buffer.from("远端原文\r\n");
+    const updated = Buffer.from("外部编辑器原子保存\r\n");
+    const customRoot = path.join(profile, "external-edits");
+    const custom = await call("setCustomTempDir", customRoot);
+    assert.deepEqual(custom, { ok: true, path: path.join(customRoot, "Netcatty") });
+    assert.equal((await call("getTempDirInfo")).isCustom, true);
+    const session = await call("openSftp", {
+      ...sshOptions, authMethod: "key", password: undefined, privateKey: fixtureIdentity.private,
+      knownHosts: [{ hostname: sshOptions.hostname, port: sshOptions.port, keyType: "ssh-ed25519", fingerprint: rejectUntrusted.prompt.fingerprint }],
+    });
+    await evaluate(`(() => {
+      const events = [];
+      const release = [window.netcatty.onFileWatchSynced(event => events.push(event)), window.netcatty.onFileWatchError(event => events.push(event))];
+      window.externalEditFixture = { events, release };
+      return true;
+    })()`);
+    try {
+      sftpStorage.files.set(remotePath, original);
+      const download = await call("downloadSftpToTempWithProgress", session, remotePath, name, "auto", `external-${key}`);
+      assert.equal(download.cancelled, false);
+      assert.deepEqual(await readFile(download.localPath), original);
+      assert(download.localPath.startsWith(custom.path + path.sep));
+      assert.equal((await call("registerTempFile", session, download.localPath)).success, true);
+      const started = await call("startFileWatch", download.localPath, remotePath, session, "auto");
+      assert.deepEqual(await call("startFileWatch", download.localPath, remotePath, session, "auto"), { watchId: started.watchId, reused: true });
+      assert.equal((await call("listFileWatches")).length, 1);
+      const pending = download.localPath + ".pending";
+      await writeFile(pending, updated, { flag: "wx" });
+      await rename(pending, download.localPath);
+      const reports = await eventually(() => evaluate("window.externalEditFixture.events"), (events) => events.length > 0, "external editor save notification");
+      assert.equal(reports[0].watchId, started.watchId);
+      assert.equal(reports[0].bytesWritten, updated.length, reports[0].error);
+      assert.deepEqual(sftpStorage.files.get(remotePath), updated);
+      assert.deepEqual(await call("clearTempDir"), { deletedCount: 0, failedCount: 0 });
+      assert.deepEqual(await call("stopFileWatch", started.watchId, true), { success: true });
+      assert.deepEqual(await call("listFileWatches"), []);
+      await eventually(() => stat(download.localPath).then(() => false, (error) => error.code === "ENOENT"), Boolean, "editor temp file retired");
+      console.log("A Windows editor's atomic save uploaded the exact bytes into the real SFTP session, while Temp Directory cleanup preserved the open copy.");
+    } finally {
+      await call("closeSftp", session).catch(() => {});
+      await call("resetCustomTempDir").catch(() => {});
+      await evaluate("window.externalEditFixture.release.forEach(off => off())").catch(() => {});
+      sftpStorage.files.delete(remotePath);
+    }
+  }
 
   const resumeContents = Buffer.alloc(2_560_033).map((_, index) => (index * 7) % 251);
   const resumeSource = path.join(profile, "resume-source.bin");
@@ -2847,6 +2951,7 @@ windowsChecks: try {
     console.log("A fresh desktop process resumed the upload at the previous durable offset.");
   }
 } finally {
+  updateFixture?.close();
   kubeFixture?.close();
   serialPeer?.destroy();
   serialFixture?.close();

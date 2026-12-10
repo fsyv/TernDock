@@ -1,8 +1,10 @@
 import type { CodebuddyAdvancedOptions } from '../../infrastructure/ai/types';
+import type { AIPrivacySettings } from '../../application/state/useExternalMcpToggleState';
 
 declare global {
   interface NetcattyBridge {
     // AI / external agents
+    aiPrivacySetConfig?(config: AIPrivacySettings | null): Promise<{ ok: boolean; error?: string }>;
     aiPrivacyStatus?(): Promise<{ ok: boolean; enabled?: boolean; error?: string }>;
     aiPrivacyTransform?(request: { chatSessionId: string; operation: 'redact' | 'restore' | 'restoreStrict'; value: unknown }): Promise<{ ok: boolean; value?: unknown; error?: string }>;
     aiPrivacyClearSession?(chatSessionId: string): Promise<{ ok: boolean; error?: string }>;

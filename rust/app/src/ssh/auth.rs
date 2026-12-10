@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod fido;
 pub(crate) mod keyboard;
 pub(crate) mod keys;
 pub(in crate::ssh) mod prompts;
@@ -47,7 +49,24 @@ async fn public_key(
     connection: &mut client::Handle<HostVerifier>,
     ui: &AuthUi<'_>,
     credential: keys::Credential,
+    methods: MethodSet,
 ) -> Result<AuthResult, String> {
+    #[cfg(windows)]
+    if matches!(
+        credential.private.algorithm(),
+        russh::keys::Algorithm::SkEd25519 | russh::keys::Algorithm::SkEcdsaSha2NistP256
+    ) {
+        return match fido::authenticate(connection, ui, credential).await {
+            Ok(result) => Ok(result),
+            Err(fido::Error::UsePassword) => Ok(AuthResult::Failure {
+                remaining_methods: without_key(methods),
+                partial_success: false,
+            }),
+            Err(error) => Err(error.to_string()),
+        };
+    }
+    #[cfg(not(windows))]
+    let _ = methods;
     let hash = with_timeout(ui.network_timeout, connection.best_supported_rsa_hash())
         .await?
         .flatten();
@@ -123,6 +142,7 @@ pub(super) async fn negotiate(
                     && !can_offer_password
                     && !can_offer_default_key)
         {
+            ui.progress.emit("auth-attempt", Some("keyboard-interactive"));
             keyboard_attempts += 1;
             let filled = keyboard.filled_password;
             let result = keyboard.attempt(connection, ui, completed_factor).await?;
@@ -130,6 +150,7 @@ pub(super) async fn negotiate(
             keyboard_available = !filled && keyboard.filled_password;
             result
         } else if can_offer_agent {
+            ui.progress.emit("auth-attempt", Some("SSH agent"));
             let Some(reply_from_agent) =
                 agent.next(connection, options, ui.network_timeout).await?
             else {
@@ -141,6 +162,7 @@ pub(super) async fn negotiate(
             };
             reply_from_agent
         } else if can_offer_key {
+            ui.progress.emit("auth-attempt", Some("public key"));
             let Some(key) = keys.next_explicit(ui).await? else {
                 reply = AuthResult::Failure {
                     remaining_methods: methods,
@@ -148,8 +170,9 @@ pub(super) async fn negotiate(
                 };
                 continue;
             };
-            public_key(connection, ui, key).await?
+            public_key(connection, ui, key, methods).await?
         } else if can_offer_password {
+            ui.progress.emit("auth-attempt", Some("password"));
             let password = password.take().unwrap();
             let result = with_timeout(
                 ui.network_timeout,
@@ -169,6 +192,7 @@ pub(super) async fn negotiate(
             }
             result
         } else if can_offer_default_key {
+            ui.progress.emit("auth-attempt", Some("default public key"));
             let Some(key) = keys.next_default(ui).await? else {
                 reply = AuthResult::Failure {
                     remaining_methods: without_key(methods),
@@ -176,7 +200,7 @@ pub(super) async fn negotiate(
                 };
                 continue;
             };
-            public_key(connection, ui, key).await?
+            public_key(connection, ui, key, methods).await?
         } else {
             return Err(agent
                 .failure()

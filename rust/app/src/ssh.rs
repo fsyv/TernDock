@@ -22,16 +22,22 @@ mod algorithms;
 pub(crate) mod auth;
 pub(crate) mod browser;
 pub(crate) mod desktop;
+pub(crate) mod diagnostics;
 pub(crate) mod et;
 mod exec;
+pub(crate) mod keygen;
 pub(crate) mod metrics;
 pub(crate) mod monitor;
 pub(crate) mod mosh;
+pub(crate) mod one_off;
 pub(crate) mod port_forward;
 pub(crate) mod proxy;
 mod route;
 pub mod sftp;
+pub(crate) mod session_pwd;
+pub(crate) mod remote_history;
 pub(crate) mod system;
+mod x11;
 pub(crate) mod zmodem;
 
 use route::authenticate;
@@ -62,12 +68,15 @@ impl PendingHostKey {
 }
 struct RemoteSession {
     owner: String,
+    start_command: &'static str,
     epoch: Option<u64>,
     input: mpsc::Sender<RemoteInput>,
     stop: watch::Sender<bool>,
     stopped: watch::Sender<bool>,
     output: Arc<OutputFlow>,
     transport: OnceLock<Arc<Transport>>,
+    shell_pid: std::sync::atomic::AtomicU32,
+    cwd_probe: tokio::sync::Mutex<()>,
     system_commands: tokio::sync::Mutex<()>,
     tmux: system::tmux::TmuxCache,
     sudo_password: Option<String>,
@@ -91,6 +100,7 @@ struct Transport {
     metrics: metrics::State,
     remote_software: String,
     ping_allowed: bool,
+    x11: Option<Arc<x11::Display>>,
 }
 
 impl Transport {
@@ -111,6 +121,11 @@ enum RemoteInput {
 }
 
 impl SshSessions {
+    #[cfg(windows)]
+    pub(crate) fn contains(&self, owner: &str, id: &str) -> bool {
+        self.get(owner, id).is_some()
+    }
+
     fn get(&self, window: &str, id: &str) -> Option<Arc<RemoteSession>> {
         self.sessions
             .lock()
@@ -323,10 +338,14 @@ impl SshOptions {
         {
             return Err("SSH requires a session ID, host and username".into());
         }
-        if self.extra.get("x11Forwarding").and_then(Value::as_bool) == Some(true) {
+        if !cfg!(windows) && self.x11_requested() {
             return Err("This SSH option has not been migrated: x11Forwarding".into());
         }
         Ok(())
+    }
+
+    fn x11_requested(&self) -> bool {
+        self.extra.get("x11Forwarding").and_then(Value::as_bool) == Some(true)
     }
 }
 
@@ -345,11 +364,26 @@ struct HostVerifier {
     forwarding: Arc<agent::forwarding::Forwarder>,
     handshake: watch::Receiver<()>,
     remote_forwards: Arc<port_forward::RemoteRoutes>,
+    x11: Option<Arc<x11::Display>>,
     _lifetime: watch::Sender<()>,
 }
 
 impl client::Handler for HostVerifier {
     type Error = russh::Error;
+
+    async fn server_channel_open_x11(
+        &mut self,
+        channel: Channel<client::Msg>,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        if let Some(display) = &self.x11 {
+            Arc::clone(display).incoming(channel, reply).await;
+        }
+        Ok(())
+    }
 
     async fn server_channel_open_forwarded_tcpip(
         &mut self,
@@ -630,6 +664,9 @@ async fn shell_channel(
         )
         .await
         .map_err(message)?;
+    if let Some(display) = &transport.x11 {
+        display.request(&mut channel).await?;
+    }
     channel.request_shell(true).await.map_err(message)?;
     Ok((channel, forwarding))
 }
@@ -658,7 +695,7 @@ async fn open_shell(
             .reuse_owner(window.label(), id)
     });
     let owner = popup_owner.as_deref().unwrap_or_else(|| window.label());
-    if reuse
+    if reuse && !options.x11_requested()
         && let Some(source_id) = source_id
         && let Some(source) = window.state::<SshSessions>().get(owner, source_id)
         && !*source.stop.borrow()
@@ -666,6 +703,7 @@ async fn open_shell(
         && transport.matches(&options)
         && !transport.connection.is_closed()
         && !transport.single_channel
+        && transport.x11.is_none()
         && let Ok(Ok((channel, forwarding))) = timeout(
             Duration::from_millis(options.ssh_auth_ready_timeout_ms.unwrap_or(30_000)),
             shell_channel(transport, options.env.clone(), options.cols, options.rows),
@@ -674,16 +712,28 @@ async fn open_shell(
     {
         return Ok((Arc::clone(transport), channel, forwarding));
     }
+    if reuse && !options.x11_requested()
+        && options.extra.get("singleChannelSsh").and_then(Value::as_bool) != Some(true)
+        && let Some(source_id) = source_id
+    {
+        let _ = output.send(TerminalEvent::ConnectionReuseFallback {
+            session_id: options.session_id.clone(), source_session_id: source_id.into(),
+        });
+    }
     let mut options = options;
     let env = std::mem::take(&mut options.env);
     let (cols, rows) = (options.cols, options.rows);
     let transport = authenticate(window, options, output, "terminal").await?;
+    let x11_guard = transport.x11.as_ref().map(|display| display.guard());
     let (channel, forwarding) = timeout(
         Duration::from_secs(20),
         shell_channel(&transport, env, cols, rows),
     )
     .await
     .map_err(|_| "SSH terminal channel timed out")??;
+    if let Some(guard) = x11_guard {
+        guard.disarm();
+    }
     Ok((transport, channel, forwarding))
 }
 
@@ -725,12 +775,15 @@ fn register_terminal(
     let (stopped, _) = watch::channel(false);
     let session = Arc::new(RemoteSession {
         owner: window.label().into(),
+        start_command: command,
         epoch: options.boot_epoch,
         input,
         stop,
         stopped,
         output: OutputFlow::new(window.label(), output, command),
         transport: OnceLock::new(),
+        shell_pid: std::sync::atomic::AtomicU32::new(0),
+        cwd_probe: tokio::sync::Mutex::new(()),
         system_commands: tokio::sync::Mutex::default(),
         tmux: system::tmux::TmuxCache::default(),
         sudo_password: options
@@ -785,6 +838,7 @@ pub async fn start_ssh(
         result = open_shell(window, options, output.clone()) => result?,
         _ = closing.wait_for(|stop| *stop) => return Err("SSH connection cancelled".into()),
     };
+    let x11_guard = transport.x11.as_ref().map(|display| display.guard());
     let _ = session.transport.set(transport);
     let session_id = id.clone();
     tauri::async_runtime::spawn(async move {
@@ -848,6 +902,7 @@ pub async fn start_ssh(
         session.stop.send_replace(true);
         session.output.close();
         drop(forwarding);
+        drop(x11_guard);
         let _ = timeout(Duration::from_secs(2), writer.close()).await;
         let _ = session.output.event(TerminalEvent::Exit {
             session_id,

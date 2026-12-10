@@ -9,13 +9,16 @@ use ring::pbkdf2::{PBKDF2_HMAC_SHA256, derive, verify};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+
+#[cfg(windows)]
+mod system_unlock;
 
 const SETTINGS_EVENT: &str = "netcatty:appLock:settingsChanged";
 const RUNTIME_EVENT: &str = "netcatty:appLock:runtimeStateChanged";
 const ALGORITHM: &str = "PBKDF2-SHA256";
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Verifier {
     version: u8,
@@ -76,6 +79,8 @@ struct Settings {
     enabled: bool,
     timeout_minutes: u8,
     password_verifier: Option<Verifier>,
+    system_unlock_enabled: bool,
+    system_unlock_auto_prompt_enabled: bool,
 }
 
 impl Default for Settings {
@@ -84,6 +89,8 @@ impl Default for Settings {
             enabled: false,
             timeout_minutes: 15,
             password_verifier: None,
+            system_unlock_enabled: false,
+            system_unlock_auto_prompt_enabled: false,
         }
     }
 }
@@ -121,6 +128,10 @@ struct State {
 pub struct AppLock {
     path: PathBuf,
     state: Mutex<State>,
+    #[cfg(windows)]
+    system_prompt: Mutex<()>,
+    #[cfg(windows)]
+    system_unlock: system_unlock::Requests,
 }
 
 fn now() -> u64 {
@@ -134,7 +145,7 @@ fn now() -> u64 {
 
 impl AppLock {
     pub fn load(path: PathBuf) -> Result<Self, Box<dyn std::error::Error>> {
-        let settings: Settings = match std::fs::read(&path) {
+        let mut settings: Settings = match std::fs::read(&path) {
             Ok(data) => serde_json::from_slice(&data)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Settings::default(),
             Err(error) => return Err(error.into()),
@@ -144,6 +155,8 @@ impl AppLock {
         if locked && settings.password_verifier.is_none() {
             return Err("Invalid enabled App Lock settings".into());
         }
+        settings.system_unlock_enabled &= settings.enabled;
+        settings.system_unlock_auto_prompt_enabled &= settings.system_unlock_enabled;
         Ok(Self {
             state: Mutex::new(State {
                 settings,
@@ -160,6 +173,10 @@ impl AppLock {
                 next_attempt: 0,
             }),
             path,
+            #[cfg(windows)]
+            system_prompt: Mutex::new(()),
+            #[cfg(windows)]
+            system_unlock: system_unlock::Requests::default(),
         })
     }
 
@@ -188,6 +205,24 @@ impl AppLock {
 
 fn publish(app: &AppHandle, runtime: &Runtime) {
     if runtime.locked {
+        #[cfg(windows)]
+        crate::plugin_guest::Plugins::lock(app);
+        #[cfg(windows)]
+        if let Some(logins) = app.try_state::<crate::ai_cli_discovery::codex_login::Logins>() {
+            logins.cancel_all();
+        }
+        #[cfg(windows)]
+        if let Some(turns) = app.try_state::<crate::ai_cli_discovery::turns::Turns>() {
+            turns.cancel(None, None);
+        }
+        #[cfg(windows)]
+        if let Some(drags) = app.try_state::<crate::local_file_drag::LocalFileDrags>() {
+            drags.cancel_all();
+        }
+        #[cfg(windows)]
+        if let Some(prompts) = app.try_state::<crate::ssh::keygen::fido::Prompts>() {
+            prompts.cancel_all();
+        }
         app.state::<crate::ssh::monitor::Monitors>().stop_all();
         app.state::<crate::host_browser::panel::Panels>()
             .hide_locked();
@@ -197,13 +232,17 @@ fn publish(app: &AppHandle, runtime: &Runtime) {
     }
     let _ = app.emit(RUNTIME_EVENT, runtime);
     crate::desktop_tray::lock_changed(app, runtime.locked);
+    #[cfg(windows)]
+    if !runtime.locked {
+        crate::deep_links::resume_after_unlock(app);
+    }
 }
 
 pub fn lock_for_background(app: &AppHandle) {
     let lock = app.state::<AppLock>();
     let runtime = {
         let mut state = lock.state.lock().unwrap();
-        if !state.settings.enabled || state.runtime.locked {
+        if !state.settings.enabled || state.runtime.locked || state.settings.timeout_minutes == 0 {
             return;
         }
         set_locked(&mut state.runtime, Some("background"));
@@ -256,18 +295,41 @@ pub struct LockInput {
     next_password: String,
     timeout_minutes: Option<u8>,
     reason: Option<String>,
+    #[cfg(windows)]
+    enabled: bool,
+    #[cfg(windows)]
+    auto_prompt_enabled: bool,
 }
 
 #[tauri::command]
 pub async fn app_lock(
-    app: AppHandle,
+    window: WebviewWindow,
     action: String,
     input: Option<LockInput>,
 ) -> Result<Value, String> {
+    #[cfg(windows)]
+    if action == "system-unlock" {
+        return system_unlock::share_unlock(window).await;
+    }
     tauri::async_runtime::spawn_blocking(move || {
+        let app = window.app_handle();
         let lock = app.state::<AppLock>();
-        let mut state = lock.state.lock().map_err(|error| error.to_string())?;
         let input = input.unwrap_or_default();
+        if matches!(
+            action.as_str(),
+            "system-status" | "system-settings" | "system-unlock"
+        ) {
+            #[cfg(windows)]
+            return system_unlock::handle(&window, &lock, &action, input);
+            #[cfg(not(windows))]
+            return Ok(if action == "system-status" {
+                json!({ "supported": false, "available": false, "enabled": false,
+                    "platform": "unsupported", "label": null, "reason": null })
+            } else {
+                json!({ "ok": false, "error": "unsupported" })
+            });
+        }
+        let mut state = lock.state.lock().map_err(|error| error.to_string())?;
         match action.as_str() {
             "runtime" => return Ok(json!(state.runtime)),
             "settings" => return Ok(json!(state.settings.public())),
@@ -285,8 +347,10 @@ pub async fn app_lock(
                         Some("background") => "background",
                         _ => "manual",
                     };
-                    set_locked(&mut state.runtime, Some(reason));
-                    publish(&app, &state.runtime);
+                    if reason != "background" || state.settings.timeout_minutes > 0 {
+                        set_locked(&mut state.runtime, Some(reason));
+                        publish(app, &state.runtime);
+                    }
                 }
                 return Ok(json!(state.runtime));
             }
@@ -310,7 +374,7 @@ pub async fn app_lock(
                 state.unlock_failures = 0;
                 state.next_attempt = 0;
                 set_locked(&mut state.runtime, None);
-                publish(&app, &state.runtime);
+                publish(app, &state.runtime);
                 return Ok(json!({ "ok": true }));
             }
             _ => {}
@@ -332,6 +396,8 @@ pub async fn app_lock(
             "disable" | "reset" => {
                 settings.enabled = false;
                 settings.password_verifier = None;
+                settings.system_unlock_enabled = false;
+                settings.system_unlock_auto_prompt_enabled = false;
             }
             "password" if input.next_password.is_empty() => {
                 return Ok(json!({ "ok": false, "error": "empty-next" }));
@@ -355,7 +421,7 @@ pub async fn app_lock(
         state.settings = settings;
         if !state.settings.enabled && state.runtime.locked {
             set_locked(&mut state.runtime, None);
-            publish(&app, &state.runtime);
+            publish(app, &state.runtime);
         }
         let public = state.settings.public();
         let _ = app.emit(SETTINGS_EVENT, &public);

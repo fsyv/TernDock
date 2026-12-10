@@ -44,7 +44,21 @@ pub(in crate::host_browser) fn attach(view: &Webview, source: Source) -> Result<
                 }
             },
         );
-        let _ = result.send(registered.map_err(|error| error.to_string()));
+        if let Err(error) = registered {
+            let _ = result.send(Err(error.to_string()));
+            return;
+        }
+        let completed = result.clone();
+        if native::pdf::register(&view.controller(), move |status| {
+            if let Err(error) = status {
+                eprintln!("WebView2 PDF response interception is unavailable: {error}");
+            }
+            let _ = completed.send(Ok(()));
+        })
+        .is_err()
+        {
+            let _ = result.send(Ok(()));
+        }
     })
     .map_err(|error| error.to_string())?;
     finish

@@ -18,6 +18,7 @@ pub mod compressed;
 pub mod control;
 pub mod packed;
 mod scp_transfer;
+pub mod same_host;
 pub mod staging;
 use control::{Control, Phase};
 use staging::{Stage, TransferReader, Writer, prefix_fingerprint, verify_fingerprint};
@@ -180,14 +181,15 @@ impl Transfers {
     }
 }
 
-#[derive(Clone, Deserialize, PartialEq)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Endpoint {
+    #[default]
     Local,
     Sftp,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Transfer {
     transfer_id: String,
@@ -222,6 +224,44 @@ pub struct Transfer {
 }
 
 impl Transfer {
+    pub(super) fn download_for_editor(
+        transfer_id: String,
+        sftp_id: String,
+        remote_path: String,
+        local_path: String,
+        encoding: Option<String>,
+    ) -> Self {
+        Self {
+            transfer_id,
+            source_type: Endpoint::Sftp,
+            source_sftp_id: Some(sftp_id),
+            source_path: remote_path,
+            source_encoding: encoding,
+            target_path: local_path,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn upload_from_editor(
+        transfer_id: String,
+        sftp_id: String,
+        local_path: String,
+        remote_path: String,
+        encoding: Option<String>,
+        bytes: u64,
+    ) -> Self {
+        Self {
+            transfer_id,
+            source_path: local_path,
+            target_type: Endpoint::Sftp,
+            target_sftp_id: Some(sftp_id),
+            target_path: remote_path,
+            target_encoding: encoding,
+            total_bytes: Some(bytes),
+            ..Self::default()
+        }
+    }
+
     fn checkpoint(&self) -> u64 {
         self.checkpoint_bytes
             .unwrap_or_default()

@@ -142,6 +142,34 @@ pub struct Remap {
 }
 
 impl EditorWindows {
+    #[cfg(windows)]
+    pub(crate) async fn can_apply_update(&self, app: &AppHandle, labels: &[String]) -> bool {
+        let deadline = (SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            + DIRTY_TIMEOUT)
+            .as_millis();
+        let checks = labels
+            .iter()
+            .filter(|label| !label.starts_with("terminal-popup-"))
+            .map(|label| async move {
+                self.call(
+                    app,
+                    label,
+                    "netcatty:query-dirty-editors",
+                    ReplyKind::Dirty,
+                    json!({ "deadline": deadline }),
+                    DIRTY_TIMEOUT,
+                )
+                .await
+                .is_ok_and(|reply| reply["hasDirty"].as_bool() == Some(false))
+            });
+        futures_util::future::join_all(checks)
+            .await
+            .into_iter()
+            .all(|clean| clean)
+    }
+
     async fn call(
         &self,
         app: &AppHandle,

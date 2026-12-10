@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::icons::valid_image_data_url;
 use super::panel::{self, Panels};
+use super::site_icons::SiteIcons;
 
 const MAX_BOOKMARKS: usize = 1000;
 const CHANGE_EVENT: &str = "netcatty:host-browser:bookmarks-changed";
@@ -30,6 +31,16 @@ pub(crate) struct Bookmark {
     order: i64,
     created_at: i64,
     updated_at: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PanelBookmark {
+    #[serde(flatten)]
+    bookmark: Bookmark,
+    site_icon_data_url: Option<String>,
+    site_icon_glyph: Option<String>,
+    site_icon_color: Option<String>,
 }
 
 fn truncate(value: &str, limit: usize) -> &str {
@@ -265,13 +276,28 @@ pub(crate) async fn apply_host_browser_bookmarks(
 pub(crate) async fn list_host_browser_panel_bookmarks(
     window: WebviewWindow,
     browser_id: String,
-) -> Result<Vec<Bookmark>, String> {
+) -> Result<Vec<PanelBookmark>, String> {
     let host_id = panel::owned_host(&window, &browser_id)?;
+    let icons = window.state::<SiteIcons>();
     Ok(window
         .state::<Bookmarks>()
         .list()?
         .into_iter()
         .filter(|bookmark| visible_to(bookmark, &host_id))
+        .map(|bookmark| {
+            let icon = Url::parse(&bookmark.url)
+                .ok()
+                .and_then(|url| icons.get(&host_id, &url));
+            PanelBookmark {
+                bookmark,
+                site_icon_data_url: icon.as_ref().and_then(|icon| icon.data_url.clone()),
+                site_icon_glyph: icon
+                    .as_ref()
+                    .and_then(|icon| icon.glyph())
+                    .map(str::to_owned),
+                site_icon_color: icon.map(|icon| icon.color),
+            }
+        })
         .collect())
 }
 

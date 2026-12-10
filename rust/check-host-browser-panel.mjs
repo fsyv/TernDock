@@ -6,6 +6,41 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
+const favicon = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABQUlEQVR4nBXMoW5YIQAAwH5O5SQSiXwSiUQtiApSRSYWxASpQjWIqqqqqqqq/dV2T5y9h8efv/79IBBJXGQKlUZnMFlsDg+PTwICkcRFplBpdAaTxeY83cGzgEAkcZEpVBqdwWSxOc93MAQEIomLTKHS6Awmi80Zd/BbQCCSuMgUKo3OYLLYnN938EdAIJK4yBQqjc5gsticP3fwIiAQSVxkCpVGZzBZbM7LHWwBgUjiIlOoNDqDyWJz9h28CghEEheZQqXRGUwWm/N6B28CApHERaZQaXQGk8XmvN3Bu4BAJHGRKVQancFksTnvd/AhIBBJXGQKlUZnMFlszscdfAoIRBIXmUKl0RlMFpvzeQdfAgKRxEWmUGl0BpPF5nzdwbeAQCRxkSlUGp3BZLE533fwV0AgkrjIFCqNzmCy2Bz+A2qggB+bDTjsAAAAAElFTkSuQmCC", "base64");
+
+function windowsKey(key) {
+  const command = String.raw`
+    $ErrorActionPreference = 'Stop'
+    Add-Type -TypeDefinition @'
+    using System;
+    using System.Runtime.InteropServices;
+    public static class NetcattyBrowserShortcut {
+      [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+      [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+      [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    }
+'@
+    $current = [uint32]0
+    $foreground = [NetcattyBrowserShortcut]::GetForegroundWindow()
+    [void][NetcattyBrowserShortcut]::GetWindowThreadProcessId($foreground, [ref]$current)
+    if ((Get-Process -Id $current).Path -ne $env:NETCATTY_TEST_EXECUTABLE) { throw 'The browser fixture is not the active native window' }
+    $key = [byte]$env:NETCATTY_TEST_BROWSER_KEY
+    [NetcattyBrowserShortcut]::keybd_event(17, 0, 0, [UIntPtr]::Zero)
+    try {
+      Start-Sleep -Milliseconds 65
+      [NetcattyBrowserShortcut]::keybd_event($key, 0, 0, [UIntPtr]::Zero)
+      Start-Sleep -Milliseconds 60
+    } finally {
+      [NetcattyBrowserShortcut]::keybd_event($key, 0, 2, [UIntPtr]::Zero)
+      [NetcattyBrowserShortcut]::keybd_event(17, 0, 2, [UIntPtr]::Zero)
+    }
+  `;
+  execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
+    env: { ...process.env, NETCATTY_TEST_BROWSER_KEY: String(key.charCodeAt(0)) },
+    timeout: 8500, windowsHide: true,
+  });
+}
+
 export async function seedHostBrowserDownloads(profile) {
   const stateDirectory = join(profile, "app.netcatty.rust");
   const present = join(profile, "retained.txt");
@@ -30,6 +65,10 @@ export async function checkHostBrowserPanel(evaluate, { isolatedStorage = true }
       response.writeHead(302, { Location: "/second" }).end();
       return;
     }
+    if (request.url === "/icon.png" || request.url === "/favicon.ico") {
+      response.writeHead(200, { "Content-Type": "image/png" }).end(favicon);
+      return;
+    }
     visits.push({ path: request.url, cookie: request.headers.cookie });
     if (request.url?.startsWith("/probe")) {
       response.writeHead(204).end();
@@ -38,6 +77,7 @@ export async function checkHostBrowserPanel(evaluate, { isolatedStorage = true }
     if (request.url === "/first") response.setHeader("Set-Cookie", "isolated=present; Path=/; SameSite=Strict");
     response.setHeader("Content-Type", "text/html; charset=utf-8");
     response.end('<title>' + (request.url === "/first" ? "First local page" : "Second local page") + '</title>' +
+      '<link rel="icon" type="image/png" href="/icon.png"><style>body {background: #287c65}</style>' +
       (request.url === "/first" ? '<a style="position:fixed;inset:0;display:block" href="/popup" target="_blank">Open another tab</a>' : '') +
       '<script>(async () => {let denied = false; try { await window.__TAURI_INTERNALS__.invoke("window_state", {kind:"maximized"}); } catch { denied = true; }' +
       'await fetch("/probe?bridge=" + typeof window.netcatty + "&denied=" + denied); })()</script>');
@@ -82,6 +122,62 @@ export async function checkHostBrowserPanel(evaluate, { isolatedStorage = true }
     assert.equal(first.canGoBack, false);
     assert.deepEqual(await open(id, "browser-host-a"), { reused: true });
     await wait(() => visits.some(({ path }) => path === "/probe?bridge=undefined&denied=true"), "Remote page was not isolated from desktop commands");
+    if (process.platform === "win32") {
+      const auto = await wait(async () => (await state()).tabs[0].iconDataUrl, "WebView2 did not supply its favicon");
+      assert.equal(Buffer.from(auto.split(",")[1], "base64").subarray(1, 4).toString(), "PNG");
+      const customized = await command({ type: "set-icon", glyph: "网站", color: "#b1274e" });
+      assert.equal(customized.tabs[0].iconGlyph, "网站");
+      assert.equal(customized.tabs[0].iconColor, "#b1274e");
+      const bookmark = await call("saveHostBrowserPanelBookmark", id, {
+        url: origin + "/first", title: "Native favicon fixture", scope: "host",
+      });
+      try {
+        const saved = (await call("listHostBrowserPanelBookmarks", id)).find(item => item.id === bookmark.id);
+        assert.equal(saved.siteIconGlyph, "网站");
+        assert.equal(saved.siteIconColor, "#b1274e");
+      } finally {
+        assert.equal(await call("removeHostBrowserPanelBookmark", id, bookmark.id), true);
+      }
+      assert.equal((await command({ type: "reset-icon" })).tabs[0].iconGlyph, null);
+      await wait(async () => (await state()).tabs[0].iconDataUrl, "The site icon did not return after resetting the custom icon");
+
+      if (process.env.NETCATTY_TEST_HOST_BROWSER_KEYS) {
+        await evaluate(`(() => {
+          window.browserShortcutEvents = [];
+          window.disposeBrowserShortcutProbe = netcatty.onHostBrowserPanelEvent(event => {
+            if (event.type === "shortcut") browserShortcutEvents.push(event.shortcut);
+          });
+        })()`);
+        try {
+          await call("windowFocus");
+          for (const [input, type] of [["T", "new-tab"], ["W", "close-tab"], ["R", "reload"], ["L", "focus-address"]]) {
+            await command({ type: "activate", tabId: first.id });
+            windowsKey(input);
+            await wait(() => evaluate("browserShortcutEvents.some(event => event.type === " + JSON.stringify(type) + ")"),
+              "Native WebView2 did not forward Ctrl+" + input);
+          }
+          assert.deepEqual(await evaluate("window.browserShortcutEvents"), [
+            { type: "new-tab", tabId: first.id }, { type: "close-tab", tabId: first.id },
+            { type: "reload", tabId: first.id }, { type: "focus-address", tabId: first.id },
+          ]);
+          console.log("The Windows native browser forwarded Ctrl+T, Ctrl+W, Ctrl+R and Ctrl+L once to its owner.");
+        } finally {
+          await evaluate("window.disposeBrowserShortcutProbe()");
+        }
+        const password = "host-browser-fixture-lock";
+        assert.equal((await call("getAppLockSettings")).enabled, false);
+        await call("requestAppLockPasswordChange", { nextPassword: password });
+        try {
+          assert.equal((await call("setAppLockRuntimeLocked", "manual")).locked, true);
+          await assert.rejects(state(), /locked/i);
+          assert.deepEqual(await call("requestAppLockUnlock", password), { ok: true });
+          assert.equal(await layout(id, true), true);
+          assert.equal((await loaded("/first", "First local page")).id, first.id);
+        } finally {
+          await call("requestAppLockDisable", password);
+        }
+      }
+    }
 
     await command({ type: "navigate", url: origin + "/redirect" });
     const second = await loaded("/second", "Second local page");
@@ -118,7 +214,21 @@ export async function checkHostBrowserPanel(evaluate, { isolatedStorage = true }
       assert.notEqual(popup.id, first.id);
       assert.equal((await command({ type: "close-tab", tabId: popup.id })).tabs.length, 1);
     }
-    assert.equal(await layout(id, true, true), true);
+    const occluded = await layout(id, true, true);
+    if (process.platform === "win32") {
+      assert.equal(occluded.layers.length, 1);
+      assert.deepEqual(occluded.layers[0].bounds, { x: 0, y: 0, width: 280, height: 180 });
+      const pixels = Buffer.from(occluded.layers[0].image.split(",")[1], "base64");
+      assert.equal(pixels.subarray(1, 4).toString(), "PNG");
+      assert(pixels.readUInt32BE(16) >= 280);
+      assert(pixels.readUInt32BE(20) >= 180);
+      assert.equal(await layout(id, true), true);
+      assert.equal((await loaded("/second", "Second local page")).id, first.id);
+      assert.equal(await layout(id, true, true).then(result => result.layers.length), 1);
+      console.log("Windows WebView2 matched host-scoped favicon overrides, bookmarks, and actual PNG snapshots while preserving the live browser tab.");
+    } else {
+      assert.equal(occluded, true);
+    }
     assert.equal(await layout(id, false), true);
 
     await open(different, "browser-host-b");
@@ -132,7 +242,9 @@ export async function checkHostBrowserPanel(evaluate, { isolatedStorage = true }
         url: origin + "/first", title: "Local bookmark", scope: "host", hostId: "spoofed",
       });
       assert.equal(bookmark.hostId, "browser-host-a");
-      assert.deepEqual(await call("listHostBrowserPanelBookmarks", id), [...allHosts, bookmark]);
+      assert.deepEqual(await call("listHostBrowserPanelBookmarks", id), [
+        ...allHosts, { ...bookmark, siteIconDataUrl: null, siteIconGlyph: null, siteIconColor: null },
+      ]);
       assert.deepEqual(await call("listHostBrowserPanelBookmarks", different), allHosts);
       assert.equal(await call("removeHostBrowserPanelBookmark", different, bookmark.id), false);
       assert.equal(await call("removeHostBrowserPanelBookmark", id, bookmark.id), true);
@@ -146,7 +258,9 @@ export async function checkHostBrowserPanel(evaluate, { isolatedStorage = true }
     assert.equal(await call("closeHostBrowserPanel", id), true);
     await assert.rejects(state(), /unavailable/);
     console.log("Native browser tabs loaded local pages, navigated redirects and history, and isolated profiles and desktop commands.");
-    if (process.platform === "linux") await checkOriginalBrowserControls(evaluate, origin);
+    if (process.platform === "linux" || process.env.NETCATTY_TEST_HOST_BROWSER_KEYS) {
+      await checkOriginalBrowserControls(evaluate, origin);
+    }
   } finally {
     for (const browserId of ids) await call("closeHostBrowserPanel", browserId).catch(() => {});
     server.closeAllConnections();
@@ -194,6 +308,27 @@ async function checkOriginalBrowserControls(evaluate, origin) {
   })()`);
   await evaluate(`document.querySelector(${JSON.stringify(address)}).form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))`);
   await wait(`[...document.querySelectorAll(${JSON.stringify(controls + ' [role="tab"]')})].some(tab => tab.textContent.includes("First local page"))`, "The address field did not load the page in the original panel");
+  if (process.platform === "win32") {
+    const siteIcon = controls + ' [role="tab"] img[src^="data:image/png"]';
+    const visibleSnapshot = root + ' [data-section="host-browser-panel"] img[src^="data:image/png"]';
+    await wait("Boolean(document.querySelector(" + JSON.stringify(siteIcon) + "))", "the original browser tab did not render its favicon");
+    await evaluate(`(() => {
+      const overlay = document.createElement('div');
+      overlay.id = 'browser-native-preview-fixture';
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-modal', 'true');
+      overlay.style.cssText = 'position:fixed;inset:10px auto auto 10px;width:150px;height:40px';
+      document.body.append(overlay);
+    })()`);
+    try {
+      await wait("Boolean(document.querySelector(" + JSON.stringify(visibleSnapshot) + "))",
+        "the original browser panel did not render a native snapshot beneath the modal");
+    } finally {
+      await evaluate("document.getElementById('browser-native-preview-fixture')?.remove()");
+    }
+    await wait("!document.querySelector(" + JSON.stringify(visibleSnapshot) + ")",
+      "closing the modal did not restore the live browser");
+  }
   await click(findButton(["New tab", "新标签页"], controls));
   await wait(`document.querySelectorAll(${JSON.stringify(controls + ' [role="tab"]')}).length === 2`, "The original new tab button did not add a tab");
   console.log("The original local terminal toolbar opened the browser panel, and its address field and new-tab button updated the native tabs.");

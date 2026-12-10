@@ -1017,7 +1017,11 @@ impl InnerWebView {
 
           let js = {
             let mut js = PWSTR::null();
-            args.TryGetWebMessageAsString(&mut js)?;
+            // The Wry IPC bridge accepts strings. Leave structured WebView2
+            // messages available to other native handlers on the same view.
+            if args.TryGetWebMessageAsString(&mut js).is_err() {
+              return Ok(());
+            }
             take_pwstr(js)
           };
 

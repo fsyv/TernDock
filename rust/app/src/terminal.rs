@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod directory;
 pub(crate) mod flow;
 #[cfg(unix)]
 mod posix_output;
@@ -21,6 +23,11 @@ use crate::ssh::system::tmux::TmuxCache;
 pub struct Terminals(Mutex<HashMap<String, Arc<Session>>>);
 
 impl Terminals {
+    #[cfg(windows)]
+    pub(crate) fn contains(&self, owner: &str, id: &str) -> bool {
+        self.session(owner, id).is_some()
+    }
+
     pub(crate) fn tmux_cache(&self, owner: &str, id: &str) -> Option<Arc<TmuxCache>> {
         self.session(owner, id)
             .map(|session| Arc::clone(&session.tmux))
@@ -62,6 +69,10 @@ pub(crate) struct Session {
     changed: Condvar,
     output: Arc<flow::OutputFlow>,
     tmux: Arc<TmuxCache>,
+    #[cfg(windows)]
+    process: Option<netcatty_windows_webview::processes::Process>,
+    #[cfg(windows)]
+    directory: Mutex<Option<Arc<directory::Directory>>>,
 }
 
 #[derive(Default)]
@@ -80,6 +91,10 @@ impl Session {
             lifecycle.closing = true;
             self.output.close();
         }
+        #[cfg(windows)]
+        if let Some(directory) = self.directory() {
+            directory.invalidate();
+        }
         if let Ok(mut killer) = self.killer.lock() {
             // A successful ConPTY TerminateProcess can return an error from portable-pty.
             // The waiter determines when the process actually exits.
@@ -96,17 +111,30 @@ impl Session {
     pub(crate) async fn write(self: &Arc<Self>, bytes: Vec<u8>) -> Result<(), String> {
         let session = Arc::clone(self);
         tauri::async_runtime::spawn_blocking(move || {
-            session
-                .writer
-                .lock()
-                .map_err(|error| error.to_string())?
-                .as_mut()
-                .ok_or("Local terminal is closed")?
-                .write_all(&bytes)
-                .map_err(|error| error.to_string())
+            let mut writer = session.writer.lock().map_err(|error| error.to_string())?;
+            let writer = writer.as_mut().ok_or("Local terminal is closed")?;
+            #[cfg(windows)]
+            if let Some(directory) = session.directory() {
+                directory.observe_input(&bytes);
+            }
+            writer.write_all(&bytes).map_err(|error| error.to_string())
         })
         .await
         .map_err(|error| error.to_string())?
+    }
+
+    #[cfg(windows)]
+    fn directory(&self) -> Option<Arc<directory::Directory>> {
+        self.directory.lock().ok()?.clone()
+    }
+
+    #[cfg(windows)]
+    fn can_read_directory(&self, owner: &str) -> bool {
+        self.output.owned_by(owner)
+            && self
+                .lifecycle
+                .lock()
+                .is_ok_and(|lifecycle| !lifecycle.closing && !lifecycle.draining)
     }
 
     pub(crate) async fn resize(self: &Arc<Self>, dimensions: PtySize) -> Result<(), String> {
@@ -188,6 +216,13 @@ pub enum TerminalEvent {
     ChainProgress {
         request: serde_json::Value,
     },
+    SftpProgress {
+        request: serde_json::Value,
+    },
+    ConnectionReuseFallback {
+        session_id: String,
+        source_session_id: String,
+    },
     KeyboardInteractive {
         request: serde_json::Value,
     },
@@ -204,6 +239,9 @@ pub enum TerminalEvent {
         request: serde_json::Value,
     },
     PassphraseAuthFailed {
+        request: serde_json::Value,
+    },
+    AuthFailed {
         request: serde_json::Value,
     },
     Telnet {
@@ -291,6 +329,10 @@ impl StartedPty {
             changed: Condvar::new(),
             output,
             tmux: Arc::new(TmuxCache::default()),
+            #[cfg(windows)]
+            process: child.process_id().and_then(netcatty_windows_webview::processes::Process::open),
+            #[cfg(windows)]
+            directory: Mutex::default(),
         });
         Ok(Self {
             session,
@@ -327,6 +369,19 @@ impl StartedPty {
         #[cfg(not(unix))]
         let reader = thread::spawn(move || {
             let mut reader = reader;
+            #[cfg(windows)]
+            let directory = consumer.directory();
+            let send = |text: String| {
+                #[cfg(windows)]
+                let text = if let Some(directory) = &directory {
+                    directory.consume(&text)
+                } else {
+                    text
+                };
+                if !text.is_empty() {
+                    consumer.send_output(text);
+                }
+            };
             if let Some(sequence) = start_sequence {
                 consumer.send_output(sequence.into());
             }
@@ -339,13 +394,10 @@ impl StartedPty {
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 }
-                let text = decode(&mut pending, false);
-                if !text.is_empty() {
-                    consumer.send_output(text);
-                }
+                send(decode(&mut pending, false));
             }
             if !pending.is_empty() {
-                consumer.send_output(decode(&mut pending, true));
+                send(decode(&mut pending, true));
             }
         });
         thread::spawn(move || {
@@ -366,6 +418,10 @@ impl StartedPty {
             reader.join();
             #[cfg(not(unix))]
             let _ = reader.join();
+            #[cfg(windows)]
+            if let Ok(mut directory) = session.directory.lock() {
+                directory.take();
+            }
             if let Some(sequence) = exit_sequence.filter(|_| !closing) {
                 session.send_output(sequence.into());
             }
@@ -395,7 +451,27 @@ pub async fn start_local(
             .state::<crate::app_lock::AppLock>()
             .require_unlocked()?;
         let (shell, args) = shell::resolve(options.shell, options.shell_args);
+        #[cfg(windows)]
+        let args = shell::windows::launch_args(
+            &shell,
+            args,
+            options
+                .cwd
+                .as_ref()
+                .is_some_and(|path| !path.trim().is_empty()),
+        );
+        #[cfg(windows)]
+        let integration = directory::prepare(
+            &shell,
+            &args,
+            &options.env,
+            &window.state::<crate::temp_dirs::TempDirs>(),
+        );
         let mut command = CommandBuilder::new(shell);
+        #[cfg(windows)]
+        let args = integration
+            .as_ref()
+            .map_or(args.as_slice(), |integration| integration.args.as_slice());
         command.args(args);
         let cwd = options
             .cwd
@@ -409,6 +485,12 @@ pub async fn start_local(
         }
         for (name, value) in options.env {
             command.env(name, value);
+        }
+        #[cfg(windows)]
+        if let Some(integration) = &integration {
+            for (name, value) in &integration.env {
+                command.env(name, value);
+            }
         }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
@@ -434,6 +516,12 @@ pub async fn start_local(
             options.boot_epoch,
             flow::OutputFlow::new(window.label(), output, "start_local"),
         )?;
+        #[cfg(windows)]
+        if let Some(directory) =
+            integration.and_then(|integration| integration.bind(pty.child.process_id()))
+        {
+            *pty.session.directory.lock().unwrap() = Some(Arc::new(directory));
+        }
         let session = Arc::clone(&pty.session);
         let replaced = sessions.insert(id.clone(), Arc::clone(&session));
         drop(sessions);
@@ -458,6 +546,106 @@ pub async fn start_local(
     .map_err(|error| error.to_string())?
 }
 
+#[cfg(windows)]
+fn session_directory_reply_valid(
+    window: &WebviewWindow,
+    session_id: &str,
+    session: &Arc<Session>,
+) -> bool {
+    window
+        .state::<crate::app_lock::AppLock>()
+        .require_unlocked()
+        .is_ok()
+        && session.can_read_directory(window.label())
+        && window
+            .state::<Terminals>()
+            .session(window.label(), session_id)
+            .is_some_and(|current| Arc::ptr_eq(&current, session))
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn pty_get_child_processes(window: WebviewWindow, session_id: String) -> Result<Vec<serde_json::Value>, String> {
+    window.state::<crate::app_lock::AppLock>().require_unlocked()?;
+    let session = window.state::<Terminals>().session(window.label(), &session_id);
+    let Some(process) = session.as_ref().and_then(|session| session.process) else {
+        return Ok(Vec::new());
+    };
+    let entries = tauri::async_runtime::spawn_blocking(move || process.children())
+        .await.map_err(|error| error.to_string())?;
+    if window.state::<crate::app_lock::AppLock>().require_unlocked().is_err()
+        || !window.state::<Terminals>().session(window.label(), &session_id)
+            .zip(session).is_some_and(|(current, original)| Arc::ptr_eq(&current, &original)) {
+        return Ok(Vec::new());
+    }
+    Ok(entries.into_iter().map(|(pid, command)| serde_json::json!({"pid": pid, "command": command})).collect())
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn local_session_pwd(
+    window: WebviewWindow,
+    session_id: String,
+) -> Result<serde_json::Value, String> {
+    window
+        .state::<crate::app_lock::AppLock>()
+        .require_unlocked()?;
+    let missing = || directory::unavailable("Could not determine cwd");
+    let Some(session) = window
+        .state::<Terminals>()
+        .session(window.label(), &session_id)
+    else {
+        return Ok(missing());
+    };
+    if !session.can_read_directory(window.label()) {
+        return Ok(missing());
+    }
+    let Some(directory) = session.directory() else {
+        return Ok(missing());
+    };
+    let result = directory.read().await;
+    Ok(
+        if session_directory_reply_valid(&window, &session_id, &session) {
+            result
+        } else {
+            missing()
+        },
+    )
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn read_local_session_directory(
+    window: WebviewWindow,
+    session_id: String,
+    operation: String,
+    path: String,
+) -> Result<serde_json::Value, String> {
+    window
+        .state::<crate::app_lock::AppLock>()
+        .require_unlocked()?;
+    let Some(session) = window
+        .state::<Terminals>()
+        .session(window.label(), &session_id)
+    else {
+        return Ok(directory::path_unavailable());
+    };
+    if !session.can_read_directory(window.label()) {
+        return Ok(directory::path_unavailable());
+    }
+    let Some(directory) = session.directory() else {
+        return Ok(directory::path_unavailable());
+    };
+    let result = directory.read_path(&operation, &path).await;
+    Ok(
+        if session_directory_reply_valid(&window, &session_id, &session) {
+            result
+        } else {
+            directory::path_unavailable()
+        },
+    )
+}
+
 #[tauri::command]
 pub async fn write_local(
     window: WebviewWindow,
@@ -480,6 +668,22 @@ pub async fn write_local(
         return Ok(());
     }
     session.write(bytes).await
+}
+
+#[tauri::command]
+#[cfg(windows)]
+pub async fn clear_pty_screen(window: WebviewWindow, session_id: String) -> Result<(), String> {
+    window.state::<crate::app_lock::AppLock>().require_unlocked()?;
+    let Some(session) = window.state::<Terminals>().session(window.label(), &session_id) else {
+        return Ok(());
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let master = session.master.lock().map_err(|error| error.to_string())?;
+        if let Some(master) = master.as_ref() {
+            master.clear_screen().map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

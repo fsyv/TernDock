@@ -92,13 +92,18 @@ fn create_icon(app: &AppHandle) -> tauri::Result<()> {
     if let Some(tray) = app.tray_by_id(TRAY) {
         return tray.set_visible(true);
     }
+    #[cfg(windows)]
+    let icon = crate::appearance::tray_icon(app)?;
+    #[cfg(not(windows))]
     let png: &[u8] = if cfg!(target_os = "macos") {
         include_bytes!("../../../public/tray-iconTemplate.png")
     } else {
         include_bytes!("../../../public/tray-icon@2x.png")
     };
+    #[cfg(not(windows))]
+    let icon = tauri::image::Image::from_bytes(png)?;
     let builder = TrayIconBuilder::with_id(TRAY)
-        .icon_templated(tauri::image::Image::from_bytes(png)?)
+        .icon_templated(icon)
         .tooltip("Netcatty")
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
@@ -247,6 +252,8 @@ fn hide_main(main: &WebviewWindow) -> tauri::Result<()> {
 fn hide_now(main: &WebviewWindow) -> tauri::Result<()> {
     let _ = main.emit_to("main", WINDOW_WILL_HIDE, ());
     main.hide()?;
+    #[cfg(windows)]
+    crate::plugin_guest::Plugins::hide_main(main.app_handle());
     crate::app_lock::lock_for_background(main.app_handle());
     Ok(())
 }

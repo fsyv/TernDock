@@ -131,7 +131,7 @@ pub enum Routing {
 }
 
 impl Routing {
-    fn configure(&self, builder: ClientBuilder) -> ClientBuilder {
+    pub(crate) fn configure(&self, builder: ClientBuilder) -> ClientBuilder {
         match self {
             Self::System => builder,
             Self::Direct => builder.no_proxy(),

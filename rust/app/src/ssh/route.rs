@@ -13,9 +13,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     HostVerifier, KnownHost, SshConnection, SshOptions, TerminalEvent, Transport, agent, auth,
-    message, metrics,
+    diagnostics, message, metrics,
     port_forward::{self, RemoteRoutes},
-    proxy, sftp,
+    proxy, sftp, x11,
 };
 
 pub(super) fn fingerprint(proxy: Option<&proxy::Proxy>, jumps: &[Value]) -> Digest {
@@ -69,10 +69,22 @@ pub(super) struct HopProgress<'a> {
     label: String,
     address: String,
     enabled: bool,
+    sftp: bool,
 }
 
 impl HopProgress<'_> {
     pub(super) fn emit(&self, status: &str, error: Option<&str>) {
+        if self.sftp {
+            let status = match status {
+                "tcp-connected" | "forwarding" => return,
+                "authenticated" => "connected",
+                status => status,
+            };
+            let _ = self.output.send(TerminalEvent::SftpProgress { request: json!({
+                "sessionId": self.session_id, "label": self.label, "status": status, "detail": error,
+            })});
+            return;
+        }
         if self.enabled {
             let _ = self.output.send(TerminalEvent::ChainProgress {
                 request: json!({
@@ -136,11 +148,13 @@ pub(super) async fn authenticate(
     };
     let forwarding = Arc::new(agent::forwarding::Forwarder::new(routes));
     let no_forwarding = Arc::new(agent::forwarding::Forwarder::new(Vec::new()));
+    let display = if scope == "terminal" { x11::Display::from_options(&options).await? } else { None };
     let ui = RouteUi {
         window: &window,
         output: &output,
         scope,
         known_hosts,
+        display: display.as_ref(),
     };
     for (index, hop) in hops.iter().chain(std::iter::once(&options)).enumerate() {
         let target = index + 1 == total;
@@ -166,15 +180,21 @@ pub(super) async fn authenticate(
             label,
             address,
             enabled: total > 1 || scope == "test",
+            sftp: scope == "sftp",
         };
         progress.emit("connecting", None);
+        diagnostics::connection_event(&window, &options, "connecting");
         let previous = upstream.last();
         let forwarder = if target { &forwarding } else { &no_forwarding };
         let result = ui
             .connect(hop, &progress, previous, first_proxy, forwarder)
             .await;
-        let connected = result.inspect_err(|error| progress.emit("error", Some(error)))?;
+        let connected = result.inspect_err(|error| {
+            progress.emit("error", Some(error));
+            diagnostics::connection_event(&window, &options, "connection error");
+        })?;
         progress.emit(if target { "authenticated" } else { "connected" }, None);
+        diagnostics::connection_event(&window, &options, "authenticated");
         if target {
             let remote_software = connected.software;
             let single_channel = hop
@@ -203,6 +223,7 @@ pub(super) async fn authenticate(
                 remote_software,
                 ping_allowed: hop.keepalive_interval.is_some_and(|seconds| seconds > 0),
                 forwarding,
+                x11: display,
             }));
         }
         progress.emit("forwarding", None);
@@ -216,6 +237,7 @@ struct RouteUi<'a> {
     output: &'a RendererChannel<TerminalEvent>,
     scope: &'static str,
     known_hosts: Arc<[KnownHost]>,
+    display: Option<&'a Arc<x11::Display>>,
 }
 
 struct Connected {
@@ -279,6 +301,7 @@ impl RouteUi<'_> {
                 forwarding: Arc::clone(forwarding),
                 handshake: cancel,
                 remote_forwards: Arc::clone(&remote_forwards),
+                x11: self.display.filter(|_| progress.index == progress.total).cloned(),
                 _lifetime: lifetime,
             };
             let mut connection = timeout(
@@ -298,7 +321,7 @@ impl RouteUi<'_> {
                 window: self.window,
                 output: self.output,
                 options,
-                scope: if self.scope == "test" {
+                scope: if matches!(self.scope, "test" | "sftp") {
                     "external"
                 } else {
                     self.scope
@@ -310,6 +333,15 @@ impl RouteUi<'_> {
                     && progress.index == progress.total,
             };
             let result = auth::negotiate(&mut connection, &ui, keyboard_first).await;
+            if self.scope == "terminal"
+                && let Err(error) = &result
+                && error == "SSH authentication failed"
+            {
+                let _ = self.output.send(TerminalEvent::AuthFailed {
+                    request: json!({"sessionId": options.session_id, "hostname": host, "error": error}),
+                });
+                diagnostics::connection_event(self.window, options, "authentication failed");
+            }
             if matches!(result, Ok(auth::Outcome::Authenticated)) {
                 cancel_failed_attempt.disarm();
                 return Ok(Connected {

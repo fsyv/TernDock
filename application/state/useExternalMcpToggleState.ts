@@ -270,12 +270,17 @@ function configResponseError(
   return unverifiedMessage;
 }
 
+async function configureMcpPrivacy(bridge: ExternalMcpBridge | undefined, config: ExternalMcpConfig) {
+  if (bridge?.externalMcpSetConfig) return bridge.externalMcpSetConfig(config);
+  return bridge?.aiPrivacySetConfig?.(config.redaction ?? null);
+}
+
 /** Validate in the main process before committing any privacy preference. */
 export async function applyAIPrivacySettings(
   settings: AIPrivacySettings,
   bridge: ExternalMcpBridge | undefined = netcattyBridge.get(),
 ): Promise<void> {
-  const result = await bridge?.externalMcpSetConfig?.({ redaction: settings });
+  const result = await configureMcpPrivacy(bridge, { redaction: settings });
   const error = configResponseError(result, 'AI privacy settings could not be verified. Try applying them again.');
   if (error) throw new Error(error);
   if (!localStorageAdapter.write(STORAGE_KEY_AI_PRIVACY, settings)) {
@@ -368,6 +373,7 @@ type ExternalMcpConfig = {
 };
 
 type ExternalMcpBridge = {
+  aiPrivacySetConfig?: (config: AIPrivacySettings | null) => Promise<unknown>;
   aiMcpSetPermissionMode?: (mode: AIPermissionMode) => Promise<unknown> | unknown;
   externalMcpSetConfig?: (config: ExternalMcpConfig) => Promise<unknown> | unknown;
   externalMcpSetEnabled?: (enabled: boolean) => Promise<unknown> | unknown;
@@ -683,13 +689,13 @@ export async function syncExternalMcpConfig(
     // A corrupt saved policy must block all managed agents, not only External MCP.
     // Keep the original recovery error even if notifying the main process fails.
     try {
-      await bridge?.externalMcpSetConfig?.({ redaction: null });
+      await configureMcpPrivacy(bridge, { redaction: null });
     } catch {
       // The saved policy still needs user repair regardless of bridge availability.
     }
     throw new Error(plan.configError);
   }
-  const result = await bridge?.externalMcpSetConfig?.(plan.config);
+  const result = await configureMcpPrivacy(bridge, plan.config);
   const error = configResponseError(result);
   if (error) throw new Error(error);
   if (JSON.stringify(readAIPrivacySettings()) !== JSON.stringify(plan.config.redaction)) {
@@ -721,9 +727,9 @@ export async function syncExternalMcpStartupState(
     if (configError) {
       // Explicit invalidation is distinct from a rejected draft Apply, which keeps
       // the previous working policy. Never replace corrupt saved data with defaults.
-      await Promise.resolve(bridge?.externalMcpSetConfig?.({ redaction: null }));
+      await configureMcpPrivacy(bridge, { redaction: null });
     } else {
-      const result = await Promise.resolve(bridge?.externalMcpSetConfig?.(initialPlan.config));
+      const result = await configureMcpPrivacy(bridge, initialPlan.config);
       configError = configResponseError(result) ?? undefined;
     }
   } catch (error) {

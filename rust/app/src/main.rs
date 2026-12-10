@@ -1,11 +1,25 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod ai_cli_discovery;
 mod ai_provider;
+mod ai_privacy;
+mod ai_skills;
+mod chat_files;
+mod clipboard;
+mod crash_logs;
+mod desktop_settings;
 mod app_lock;
+#[cfg(windows)]
+mod appearance;
 mod archive;
 mod auto_launch;
+#[cfg(windows)]
+mod auto_update;
 mod cloud_sync;
 mod credentials;
+#[cfg(windows)]
+mod deep_links;
 mod desktop_tray;
 mod dialogs;
 mod editor_window;
@@ -13,23 +27,66 @@ mod external_links;
 mod global_shortcut;
 mod host_browser;
 mod http_network_proxy;
+#[cfg(windows)]
+mod local_file_drag;
 mod local_files;
 mod log_shutdown;
 mod oauth_callback;
 mod open_file;
+#[cfg(windows)]
+mod plugin_catalog;
+#[cfg(windows)]
+mod plugin_context;
+#[cfg(windows)]
+mod plugin_guest;
+#[cfg(windows)]
+mod plugin_providers;
+#[cfg(windows)]
+mod plugin_themes;
+#[cfg(windows)]
+mod plugin_view_badges;
+#[cfg(windows)]
+mod plugins;
 mod remote_desktop;
+mod scripts;
 mod session_logs;
 mod session_window;
 mod shell;
 mod ssh;
 mod stream_terminal;
+mod temp_dirs;
 mod terminal;
 mod terminal_popup;
+mod tool_outputs;
+mod upload_stages;
+mod vault_backups;
 
 use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
+#[cfg(windows)]
+#[tauri::command]
+async fn ai_cli_request(
+    window: WebviewWindow,
+    request: ai_cli_discovery::Request,
+) -> Result<serde_json::Value, String> {
+    if !matches!(window.label(), "main" | "settings")
+        && !window.label().starts_with("session-window-")
+    {
+        return Err("This window cannot query AI agent integrations".into());
+    }
+    window.state::<app_lock::AppLock>().require_unlocked()?;
+    ai_cli_discovery::request(request, &window.app_handle().package_info().version.to_string()).await
+}
+
 #[tauri::command]
 fn window_action(window: WebviewWindow, action: &str, title: Option<String>) -> Result<(), String> {
+    #[cfg(windows)]
+    if action == "renderer-ready" {
+        deep_links::renderer_ready(&window);
+        if window.label() == "main" {
+            plugin_guest::Plugins::renderer_ready(window.app_handle());
+        }
+    }
     let result = match action {
         "renderer-ready" if !desktop_tray::show_when_renderer_ready(&window) => Ok(()),
         "renderer-ready" => window.show(),
@@ -101,6 +158,14 @@ fn desktop_window<'a>(
         .state::<remote_desktop::recordings::Recordings>()
         .origin();
     let links = app.clone();
+    #[cfg(windows)]
+    let plugin_host_available = app.try_state::<plugin_guest::Plugins>().is_some();
+    #[cfg(not(windows))]
+    let plugin_host_available = false;
+    #[cfg(windows)]
+    let windows_build = serde_json::json!(netcatty_windows_webview::desktop::build_number());
+    #[cfg(not(windows))]
+    let windows_build = serde_json::Value::Null;
     WebviewWindowBuilder::new(app, label, WebviewUrl::App(route.into()))
         .decorations(cfg!(target_os = "macos"))
         .disable_drag_drop_handler()
@@ -125,7 +190,10 @@ fn desktop_window<'a>(
                 *response.body_mut() = html.into();
             }
         })
-        .initialization_script(include_str!("bridge.js"))
+        .initialization_script(format!(
+            "const netcattyPluginHostAvailable = {plugin_host_available};\nconst netcattyWindowsBuild = {windows_build};\n{}",
+            include_str!("bridge.js")
+        ))
 }
 
 #[tauri::command]
@@ -151,6 +219,10 @@ async fn settings_window(app: tauri::AppHandle, open: bool) -> Result<(), String
 }
 
 fn release_window_services(app: &tauri::AppHandle, label: &str) {
+    #[cfg(windows)]
+    if let Some(turns) = app.try_state::<ai_cli_discovery::turns::Turns>() {
+        turns.cancel(Some(label), None);
+    }
     app.state::<remote_desktop::RemoteDesktops>()
         .close_window(label);
     app.state::<ssh::monitor::Monitors>().remove_window(label);
@@ -173,11 +245,25 @@ fn release_window_services(app: &tauri::AppHandle, label: &str) {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(code) = ssh::keygen::fido::bootstrap_helper() {
+        std::process::exit(code);
+    }
     if let Some(code) = ssh::et::bootstrap_helper() {
         std::process::exit(code);
     }
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(appearance::Appearance::default())
+        .manage(local_file_drag::LocalFileDrags::default())
+        .manage(ssh::keygen::fido::Prompts::default())
+        .manage(auto_update::AutoUpdate::default());
+    builder
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            #[cfg(windows)]
+            deep_links::receive_secondary(app, &args, &_cwd);
             if !args
                 .iter()
                 .skip(1)
@@ -188,8 +274,53 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .on_menu_event(desktop_tray::menu_event)
+        .on_page_load(|_webview, _page| {
+            #[cfg(windows)]
+            match _page.event() {
+                tauri::webview::PageLoadEvent::Finished => appearance::window_loaded(_webview),
+                tauri::webview::PageLoadEvent::Started => {
+                    plugin_guest::Plugins::close_owner(_webview.app_handle(), _webview.label());
+                    if _webview.label() == "main" {
+                        deep_links::renderer_destroyed(_webview.app_handle());
+                    }
+                    if let Some(catalog) = _webview.try_state::<plugin_catalog::PluginCatalog>() {
+                        catalog.close_owner(_webview.label());
+                    }
+                }
+            }
+        })
         .on_window_event(|window, event| {
+            #[cfg(windows)]
+            if let WindowEvent::ThemeChanged(theme) = event {
+                appearance::theme_changed(window, *theme);
+            }
             if matches!(event, WindowEvent::Destroyed) {
+                #[cfg(windows)]
+                plugin_guest::Plugins::close_owner(window.app_handle(), window.label());
+                #[cfg(windows)]
+                window
+                    .state::<local_file_drag::LocalFileDrags>()
+                    .cancel_window(window.label());
+                #[cfg(windows)]
+                if let Some(catalog) = window.try_state::<plugin_catalog::PluginCatalog>() {
+                    catalog.close_owner(window.label());
+                }
+                window
+                    .state::<upload_stages::UploadStages>()
+                    .close_window(window.label());
+                #[cfg(windows)]
+                window
+                    .state::<ssh::keygen::fido::Prompts>()
+                    .cancel_window(window.label());
+                window
+                    .state::<ssh::sftp::external_edits::ExternalEdits>()
+                    .release(window.label(), None);
+                window
+                    .state::<scripts::ScriptRecordings>()
+                    .close_window(window.label());
+                window
+                    .state::<scripts::runs::ScriptRuns>()
+                    .close_window(window.label());
                 window
                     .state::<host_browser::panel::Panels>()
                     .close_window(window.label());
@@ -225,13 +356,18 @@ fn main() {
         .manage(oauth_callback::OAuthCallback::default())
         .manage(http_network_proxy::NetworkProxy::default())
         .manage(ai_provider::AiProviderTransport::default())
+        .manage(chat_files::ChatBackups::default())
         .manage(cloud_sync::github::Requests::default())
         .manage(cloud_sync::password::SessionPassword::default())
+        .manage(vault_backups::VaultBackups::default())
+        .manage(scripts::ScriptRecordings::default())
+        .manage(scripts::runs::ScriptRuns::default())
         .manage(remote_desktop::system_client::SystemClients::default())
         .manage(ssh::port_forward::PortForwards::default())
         .manage(ssh::monitor::Monitors::default())
         .manage(stream_terminal::StreamSessions::default())
         .manage(ssh::sftp::SftpSessions::default())
+        .manage(ssh::sftp::external_edits::ExternalEdits::default())
         .manage(ssh::sftp::transfers::Transfers::default())
         .manage(ssh::sftp::transfers::compressed::CompressedUploads::default())
         .manage(ssh::sftp::transfers::packed::PackedDownloads::default())
@@ -240,6 +376,8 @@ fn main() {
         .manage(session_logs::live::LiveLogs::default())
         .manage(log_shutdown::PendingLogShutdown::default())
         .manage(terminal_popup::TerminalPopups::default())
+        .manage(upload_stages::UploadStages::default())
+        .manage(tool_outputs::ToolOutputs::default())
         .invoke_handler(external_links::deny_browser_invokes(
             tauri::generate_handler![
                 desktop_tray::tray_preferences,
@@ -260,6 +398,21 @@ fn main() {
                 ai_provider::ai_fetch,
                 ai_provider::ai_chat_stream,
                 ai_provider::ai_chat_cancel,
+                ai_privacy::ai_privacy,
+                ai_skills::ai_skills,
+                chat_files::ai_sessions_backup,
+                chat_files::ai_chat_save_text_file,
+                clipboard::clipboard_data,
+                clipboard::clipboard_image_png,
+                ssh::auth::totp::preview_totp,
+                #[cfg(windows)]
+                ssh::auth::totp::scan_totp_screen,
+                crash_logs::crash_log,
+                desktop_settings::settings_changed,
+                #[cfg(windows)]
+                desktop_settings::get_system_info,
+                #[cfg(windows)]
+                desktop_settings::confirm_close_busy,
                 oauth_callback::oauth_prepare,
                 oauth_callback::oauth_await,
                 oauth_callback::oauth_cancel,
@@ -273,6 +426,7 @@ fn main() {
                 host_browser::panel::open_host_browser,
                 host_browser::panel::open_host_browser_url,
                 host_browser::panel::get_host_browser_panel_state,
+                host_browser::panel::focus_host_browser,
                 host_browser::panel::set_host_browser_panel_layout,
                 host_browser::panel::command_host_browser_panel,
                 host_browser::panel::close_host_browser_panel,
@@ -322,7 +476,57 @@ fn main() {
                 app_lock::app_lock,
                 archive::extract_local_archive,
                 credentials::credentials_available,
+                #[cfg(windows)]
+                auto_update::auto_update,
+                #[cfg(windows)]
+                deep_links::launch_preferences,
+                #[cfg(windows)]
+                appearance::set_appearance,
+                #[cfg(windows)]
+                appearance::show_notification,
+                #[cfg(windows)]
+                ai_cli_request,
+                #[cfg(windows)]
+                ai_cli_discovery::turns::sdk_agent_start,
+                #[cfg(windows)]
+                ai_cli_discovery::turns::sdk_agent_control,
+                #[cfg(windows)]
+                ai_cli_discovery::codex_login::codex_login,
+                #[cfg(windows)]
+                local_file_drag::start_local_file_drag,
+                #[cfg(windows)]
+                local_file_drag::cancel_local_file_drag,
+                #[cfg(windows)]
+                terminal::local_session_pwd,
+                #[cfg(windows)]
+                terminal::pty_get_child_processes,
+                ssh::session_pwd::session_pwd,
+                ssh::remote_history::read_remote_history,
+                #[cfg(windows)]
+                terminal::read_local_session_directory,
+                #[cfg(windows)]
+                plugin_guest::plugins_request,
+                #[cfg(windows)]
+                plugin_guest::plugin_catalog_request,
+                #[cfg(windows)]
+                plugin_guest::connections::start_plugin_connection,
+                #[cfg(windows)]
+                plugin_guest::connections::write_plugin_connection,
+                #[cfg(windows)]
+                plugin_guest::connections::control_plugin_connection,
+                #[cfg(windows)]
+                ssh::keygen::fido::respond_fido_prompt,
                 credentials::credentials_field,
+                vault_backups::vault_backup,
+                scripts::script_recording,
+                scripts::runs::script_run,
+                scripts::runs::script_control,
+                ssh::keygen::generate_key_pair,
+                temp_dirs::temp_directory,
+                upload_stages::upload_stage,
+                tool_outputs::tool_output,
+                ssh::sftp::external_edits::download_sftp_edit,
+                ssh::sftp::external_edits::sftp_editor_watch,
                 dialogs::select_path,
                 open_file::select_application,
                 open_file::open_file,
@@ -345,6 +549,9 @@ fn main() {
                 shell::discover_shells,
                 shell::validate_path,
                 ssh::start_ssh,
+                ssh::diagnostics::ssh_debug_log_info,
+                ssh::diagnostics::open_ssh_debug_log_dir,
+                ssh::one_off::export_ssh_key,
                 terminal::zmodem::start_zmodem_upload,
                 terminal::zmodem::cancel_zmodem,
                 terminal::zmodem::respond_zmodem_overwrite,
@@ -381,6 +588,7 @@ fn main() {
                 ssh::sftp::archive::create_sftp_archive,
                 ssh::sftp::archive::extract_sftp_archive,
                 ssh::sftp::transfers::start_transfer,
+                ssh::sftp::transfers::same_host::same_host_copy_directory,
                 ssh::sftp::transfers::compressed::check_compressed_upload_support,
                 ssh::sftp::transfers::compressed::start_compressed_upload,
                 ssh::sftp::transfers::compressed::pause_compressed_upload,
@@ -401,6 +609,8 @@ fn main() {
                 terminal::start_local,
                 terminal::write_local,
                 terminal::resize_local,
+                #[cfg(windows)]
+                terminal::clear_pty_screen,
                 terminal::flow::flow_local,
                 terminal::flow::ack_local,
                 terminal::flow::pause_terminal_and_wait,
@@ -421,15 +631,27 @@ fn main() {
             ],
         ))
         .setup(|app| {
+            app.manage(ai_privacy::AiPrivacy::start(app.handle()));
+            app.manage(crash_logs::CrashLogs::start(app.path().app_data_dir()?, app.package_info().version.to_string()));
             global_shortcut::initialize(app.handle());
             let lock_path = app.path().app_data_dir()?.join("app-lock-settings.json");
             let lock = app_lock::AppLock::load(lock_path)?;
             let locked = lock.require_unlocked().is_err();
             app.manage(lock);
+            app.manage(temp_dirs::TempDirs::load(
+                app.path().app_cache_dir()?.join("Netcatty"),
+                app.path().app_data_dir()?.join("temp-dir-pref.json"),
+            ));
+            tool_outputs::cleanup_later(app.handle().clone());
             app.manage(host_browser::bookmarks::Bookmarks::load(
                 app.path()
                     .app_data_dir()?
                     .join("host-browser-bookmarks.json"),
+            ));
+            app.manage(host_browser::site_icons::SiteIcons::load(
+                app.path()
+                    .app_data_dir()?
+                    .join("host-browser-site-icons.json"),
             ));
             app.manage(host_browser::downloads::Downloads::load(
                 app.path()
@@ -444,6 +666,25 @@ fn main() {
             app_lock::synchronize(app.handle().clone());
             let start_hidden =
                 auto_launch::launched_hidden() && desktop_tray::pin_for_hidden_start(app.handle());
+            #[cfg(windows)]
+            {
+                app.manage(ai_cli_discovery::codex_login::Logins::default());
+                app.manage(ai_cli_discovery::turns::Turns::default());
+                app.manage(deep_links::LaunchIntents::load(app.handle())?);
+                match plugin_guest::Plugins::load(app.handle()) {
+                    Ok(host) => {
+                        app.manage(host);
+                    }
+                    Err(error) => eprintln!("Plugin host could not load: {error}"),
+                }
+                let directory = app.path().app_data_dir()?.join("plugins");
+                match plugin_catalog::PluginCatalog::open(directory) {
+                    Ok(catalog) => {
+                        app.manage(catalog);
+                    }
+                    Err(error) => eprintln!("Plugin catalog could not load: {error}"),
+                }
+            }
             let window = desktop_window(app.handle(), "main", "index.html")
                 .center()
                 .title("Netcatty")
@@ -453,6 +694,8 @@ fn main() {
                 .content_protected(locked)
                 .build()?;
             let app_handle = app.handle().clone();
+            #[cfg(windows)]
+            auto_update::schedule(app_handle.clone(), std::time::Duration::from_secs(5));
             window.on_window_event(move |event| match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
@@ -462,6 +705,11 @@ fn main() {
                     log_shutdown::close_after_log_shutdown(app_handle.clone(), "main".into());
                 }
                 WindowEvent::Destroyed => {
+                    #[cfg(windows)]
+                    {
+                        deep_links::renderer_destroyed(&app_handle);
+                        plugin_guest::Plugins::close_windows(&app_handle);
+                    }
                     global_shortcut::remove_after_main_close(&app_handle);
                     desktop_tray::main_destroyed(&app_handle);
                     release_window_services(&app_handle, "main");
@@ -481,6 +729,10 @@ fn main() {
                 let _ = desktop_tray::reveal_main(app);
             }
             if matches!(event, tauri::RunEvent::Exit) {
+                #[cfg(windows)]
+                app.state::<ai_cli_discovery::codex_login::Logins>().cancel_all();
+                #[cfg(windows)]
+                app.state::<ai_cli_discovery::turns::Turns>().cancel(None, None);
                 app.state::<oauth_callback::OAuthCallback>().shutdown();
                 app.state::<remote_desktop::recordings::Recordings>()
                     .shutdown();

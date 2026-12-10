@@ -1,5 +1,14 @@
 #![cfg(windows)]
 
+pub mod appearance;
+pub mod file_drag;
+pub mod host_browser;
+pub mod pdf;
+pub mod processes;
+pub mod sandbox;
+pub mod screen_capture;
+pub mod desktop;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;

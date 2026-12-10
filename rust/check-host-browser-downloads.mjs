@@ -179,11 +179,12 @@ export async function checkHostBrowserDownloads(evaluate, directory, saveDialog)
     assert.equal(await operation("remove", cancel.id), true);
     assert.equal(await operation("remove", cancel.id), false);
 
-    if (process.platform === "linux") {
+    if (process.platform === "linux" || process.platform === "win32") {
       await navigate("/document");
       const document = await wait(download("/document", (row) => row.status === "completed"), "The inline PDF was not sent to the download manager");
       assert.equal(document.filename, pdfName);
       assert.deepEqual(await readFile(join(directory, pdfName)), pdf);
+      console.log("An inline PDF used the native download manager with the original filename and exact response bytes.");
     }
     cancelledSocketClosed = false;
     await navigate("/cancel");

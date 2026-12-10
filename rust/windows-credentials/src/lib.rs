@@ -1,5 +1,7 @@
 #![cfg(windows)]
 
+pub mod hello;
+
 use std::{io, ptr, ptr::NonNull, sync::Mutex};
 
 use windows_sys::Win32::{

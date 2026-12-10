@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "../../node_modules/node-pty/third_party/conpty/1.23.251008001/win10-x64/": "conpty/"
+    }
+  }
+}

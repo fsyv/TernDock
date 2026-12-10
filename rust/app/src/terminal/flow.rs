@@ -1,10 +1,10 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tauri::{Manager, WebviewWindow, ipc::Channel};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, broadcast, oneshot};
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -107,6 +107,7 @@ pub(crate) struct OutputFlow {
     blocking: Condvar,
     wake: Notify,
     protocol: &'static str,
+    subscribers: OnceLock<broadcast::Sender<Arc<str>>>,
     pub(crate) zmodem: super::zmodem::Control,
 }
 
@@ -136,6 +137,7 @@ impl OutputFlow {
             blocking: Condvar::new(),
             wake: Notify::new(),
             protocol,
+            subscribers: OnceLock::new(),
             zmodem: super::zmodem::Control::default(),
         })
     }
@@ -282,14 +284,26 @@ impl OutputFlow {
         !state.closed && !state.blocked()
     }
 
-    #[cfg(unix)]
     pub(crate) fn closed(&self) -> bool {
         self.state.lock().unwrap().closed
+    }
+
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<Arc<str>> {
+        self.subscribers
+            .get_or_init(|| broadcast::channel(128).0)
+            .subscribe()
     }
 
     fn send(&self, state: &mut State, data: String) -> Result<(), String> {
         if state.closed {
             return Err("The terminal has closed".into());
+        }
+        if let Some(output) = self
+            .subscribers
+            .get()
+            .filter(|output| output.receiver_count() > 0)
+        {
+            let _ = output.send(Arc::from(data.as_str()));
         }
         let units = data.encode_utf16().count();
         state.unacked = state.unacked.saturating_add(units);
@@ -477,6 +491,10 @@ pub(crate) fn for_session(
     owner: &str,
     id: &str,
 ) -> Option<Arc<OutputFlow>> {
+    #[cfg(windows)]
+    if let Some(flow) = crate::plugin_guest::connections::output_flow(app, owner, id) {
+        return Some(flow);
+    }
     app.state::<Terminals>()
         .session(owner, id)
         .map(|session| Arc::clone(&session.output))

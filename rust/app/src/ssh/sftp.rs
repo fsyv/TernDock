@@ -10,14 +10,16 @@ use russh_sftp::protocol::{FileAttributes, SftpString, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tauri::ipc::Channel;
-use tauri::{Manager, State, WebviewWindow};
+use tauri::{Emitter, Manager, State, WebviewWindow};
 use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
 
 use super::{SshOptions, SshSessions, TerminalEvent, Transport, authenticate, message};
 
 pub mod archive;
+pub(crate) mod external_edits;
 mod scp;
+mod sudo;
 pub mod transfers;
 
 const READ_LIMIT: u64 = 10 * 1024 * 1024;
@@ -71,6 +73,7 @@ struct SftpConnection {
     owner: String,
     ssh: Arc<Transport>,
     sftp: Option<SftpSession>,
+    sudo: bool,
     gb18030: AtomicBool,
 }
 
@@ -111,12 +114,18 @@ pub async fn open_sftp(
         .state::<crate::app_lock::AppLock>()
         .require_unlocked()?;
     options.validate()?;
-    if options.extra.get("sudo").and_then(Value::as_bool) == Some(true) {
-        return Err("This remote file transport has not been migrated".into());
-    }
-    let ssh = authenticate(window.clone(), options, output, "external").await?;
+    let sudo = (options.extra.get("sudo").and_then(Value::as_bool) == Some(true))
+        .then(|| options.password.clone().unwrap_or_default());
+    check_sudo_protocol(sudo.is_some(), FileProtocol::parse(options.extra.get("fileProtocol").and_then(Value::as_str)))?;
+    let session_id = options.session_id.clone();
+    let hostname = options.hostname.clone();
+    let ssh = authenticate(window.clone(), options, output.clone(), "sftp").await?;
     let protocol = ssh.file_protocol;
-    register(window, ssh, protocol).await
+    register(window, ssh, protocol, sudo.as_deref()).await.inspect_err(|error| {
+        let _ = output.send(TerminalEvent::SftpProgress { request: json!({
+            "sessionId": session_id, "label": hostname, "status": "error", "detail": error,
+        })});
+    })
 }
 
 #[derive(Default, Deserialize)]
@@ -140,6 +149,7 @@ pub async fn open_sftp_for_session(
     expected_endpoint: Option<SftpEndpoint>,
     file_protocol: Option<String>,
     sudo: Option<bool>,
+    password: Option<String>,
 ) -> Result<String, String> {
     window
         .state::<crate::app_lock::AppLock>()
@@ -148,9 +158,6 @@ pub async fn open_sftp_for_session(
         .state::<SshSessions>()
         .get(window.label(), &session_id)
         .ok_or("The requested terminal connection is no longer available")?;
-    if sudo == Some(true) {
-        return Err("This remote file transport has not been migrated".into());
-    }
     let transport = terminal
         .transport
         .get()
@@ -179,16 +186,28 @@ pub async fn open_sftp_for_session(
         .as_deref()
         .map(|name| FileProtocol::parse(Some(name)))
         .unwrap_or(transport.file_protocol);
-    register(window, transport, protocol).await
+    let elevated = (sudo == Some(true)).then(|| password.as_deref().or(terminal.sudo_password.as_deref()).unwrap_or_default());
+    register(window, transport, protocol, elevated).await
+}
+
+fn check_sudo_protocol(elevated: bool, protocol: FileProtocol) -> Result<(), String> {
+    if elevated && protocol == FileProtocol::Scp {
+        return Err("Sudo Mode is not supported with File Protocol set to SCP. Disable Sudo Mode or use Auto/SFTP.".into());
+    }
+    Ok(())
 }
 
 async fn register(
     window: WebviewWindow,
     ssh: Arc<Transport>,
     protocol: FileProtocol,
+    sudo_password: Option<&str>,
 ) -> Result<String, String> {
+    check_sudo_protocol(sudo_password.is_some(), protocol)?;
     let owner = window.label().to_owned();
-    let sftp = if protocol == FileProtocol::Scp {
+    let sftp = if let Some(password) = sudo_password {
+        Some(sudo::open(&ssh, password).await?)
+    } else if protocol == FileProtocol::Scp {
         scp::probe(&ssh).await?;
         None
     } else {
@@ -208,6 +227,7 @@ async fn register(
         owner,
         ssh,
         sftp,
+        sudo: sudo_password.is_some(),
         gb18030: AtomicBool::new(false),
     };
     window
@@ -257,6 +277,12 @@ async fn open_subsystem(ssh: &Transport) -> Result<SftpSession, String> {
 
 #[tauri::command]
 pub async fn close_sftp(window: WebviewWindow, sftp_id: String) -> Result<Value, String> {
+    for event in window
+        .state::<external_edits::ExternalEdits>()
+        .release(window.label(), Some(&sftp_id))
+    {
+        let _ = window.emit("netcatty:filewatch:stopped", event);
+    }
     let connection = {
         let sessions: State<'_, SftpSessions> = window.state();
         let mut connections = sessions.0.lock().map_err(message)?;
