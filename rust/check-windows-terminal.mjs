@@ -27,6 +27,7 @@ import { checkNativeClipboardSaves, checkRdpSystemClient, checkRemoteDesktop, ch
 import { checkRedirectedDrives } from "./check-rdpdr.mjs";
 import { checkRecordingBridge } from "./check-recordings.mjs";
 import { checkEditorWindow } from "./check-editor-window.mjs";
+import { checkRemoteEditor, checkRemoteEditorSettings, checkRemoteEditorSftp, prepareRemoteEditor } from "./check-remote-editor.mjs";
 import { checkToolOutputs } from "./check-tool-outputs.mjs";
 import { checkWindowsFileDrag } from "./check-windows-file-drag.mjs";
 import { checkSignedUpdate, startSignedUpdateFixture } from "./check-windows-update.mjs";
@@ -316,6 +317,7 @@ if (["--hidden-start", "--tray-lifecycle", "--global-hotkey", "--native-file-dra
   assert.equal(stdout.trim(), "0", "Native desktop acceptance needs an active Windows session (WTS state 0, disconnected is 4)");
 }
 const profile = await mkdtemp(path.join(tmpdir(), "netcatty-rust-check-"));
+const remoteEditor = process.argv.includes("--remote-editor") ? await prepareRemoteEditor(profile) : null;
 const probe = createServer();
 await new Promise((resolve, reject) => {
   probe.once("error", reject);
@@ -339,13 +341,14 @@ const rdpRecording = process.argv.includes("--rdp-recording-fixture");
 const vncRecording = process.argv.includes("--vnc-recording-fixture");
 const networkPac = process.argv.includes("--network-pac") ? await startPacFixture() : null;
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
-const nativeData = (recordingBridge || networkPac) && !process.env.NETCATTY_TEST_EXECUTABLE
+const nativeData = (recordingBridge || networkPac || remoteEditor) && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(profile, "native-data")
   : null;
 const appLaunch = {
   env: {
     ...process.env,
     ...kubeFixture?.env,
+    ...remoteEditor?.env,
     WEBVIEW2_USER_DATA_FOLDER: profile,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=" + port,
   },
@@ -749,6 +752,7 @@ windowsChecks: try {
   assert.equal(info.name, process.env.NETCATTY_TEST_PRODUCT_NAME || "Netcatty");
   assert.match(info.version, /^\d+\.\d+\.\d+/);
   assert.equal(info.platform, "win32");
+  if (remoteEditor) await checkRemoteEditor(evaluate, eventually, remoteEditor);
   if (process.argv.includes("--tool-outputs")) await checkToolOutputs(evaluate, profile);
   if (updateFixture) {
     await checkSignedUpdate({ evaluate, ended, connectWebView, eventually, fixture: updateFixture, profile });
@@ -1268,6 +1272,14 @@ windowsChecks: try {
     return (await response.json()).some((target) =>
       target.type === "page" && target.url?.endsWith("#/settings"));
   }, Boolean, "original settings window");
+  if (remoteEditor) {
+    const settings = await connectWebView("#/settings");
+    try {
+      await checkRemoteEditorSettings(settings.evaluate, eventually, remoteEditor);
+    } finally {
+      settings.socket.close();
+    }
+  }
   await evaluate("window.netcatty.closeSettingsWindow()");
   console.log("The original settings route opened in a separate WebView2 window.");
 
@@ -2247,6 +2259,16 @@ windowsChecks: try {
   console.log("The original file pane extracted a real archive using its context menu.");
   if (process.argv.includes("--editor-window")) {
     await checkEditorWindow({ evaluate, request }, connectWebView, editorFixturePath);
+  }
+  if (remoteEditor) {
+    const remotePath = "/远程 #编辑.txt";
+    sftpStorage.files.set(remotePath, Buffer.from("Remote editor fixture\n"));
+    const key = ssh2.utils.parseKey(fixtureKey).getPublicSSH();
+    await checkRemoteEditorSftp(evaluate, eventually, remoteEditor, sshOptions, {
+      id: "remote-editor-fixture-key", hostname: sshOptions.hostname, port: sshOptions.port,
+      keyType: "ssh-ed25519", fingerprint: rejectUntrusted.prompt.fingerprint,
+      publicKey: `ssh-ed25519 ${key.toString("base64")}`, addedAt: Date.now(),
+    }, remotePath);
   }
 
   console.log("Loopback SFTP passed direct key authentication, directory listing, Unicode paths, editing, rename and delete.");

@@ -26,6 +26,8 @@ mod desktop_zoom;
 mod dialogs;
 mod editor_window;
 mod external_links;
+#[cfg(windows)]
+mod remote_editor;
 mod global_shortcut;
 mod host_browser;
 mod http_network_proxy;
@@ -421,6 +423,10 @@ fn main() {
                 desktop_zoom::desktop_zoom,
                 window_state,
                 app_info,
+                #[cfg(windows)]
+                remote_editor::detect_remote_editors,
+                #[cfg(windows)]
+                remote_editor::open_remote_editor,
                 external_links::open_external_link,
                 http_network_proxy::get_http_network_proxy,
                 http_network_proxy::set_http_network_proxy,

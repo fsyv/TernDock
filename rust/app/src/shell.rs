@@ -15,7 +15,7 @@ pub fn expand_home(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
-fn executable(name: &str) -> Option<PathBuf> {
+pub(crate) fn executable(name: &str) -> Option<PathBuf> {
     let path = Path::new(name);
     let bases = if path.components().count() > 1 {
         return is_executable(path).then(|| path.to_owned());

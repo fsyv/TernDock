@@ -1749,6 +1749,10 @@
       getWindowsPtyInfo: () => netcattyWindowsBuild === null
         ? { backend: "conpty" }
         : { backend: "conpty", buildNumber: netcattyWindowsBuild },
+      externalEditor: {
+        detect: () => invoke("detect_remote_editors"),
+        openRemote: (payload) => invoke("open_remote_editor", { payload }),
+      },
       getSystemInfo: () => invoke("get_system_info"),
       confirmCloseBusy: (payload) => invoke("confirm_close_busy", { payload: payload ?? null }),
       readLocalSessionGitHead: async () => ({ kind: "unavailable" }),
