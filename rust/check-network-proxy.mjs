@@ -68,6 +68,8 @@ export async function startPacFixture() {
     fetches += 1;
     response.writeHead(200, { 'Content-Type': 'application/x-ns-proxy-autoconfig' });
     response.end(`function FindProxyForURL(url, host) {
+      if (host === "${hostname}" && (url.indexOf("/backup-two") !== -1 || url.indexOf("?lane=2") !== -1))
+        return "PROXY 127.0.0.1:${proxy.secondPort}";
       if (host === "${hostname}") return "PROXY 127.0.0.1:${proxy.httpPort}; DIRECT";
       if (host === "${socksHost}") return "SOCKS 127.0.0.1:${proxy.socksPort}";
       return "DIRECT";
@@ -128,6 +130,9 @@ export async function checkNetworkProxy(evaluate, profile, applyViaSettings, pac
       }
       forwarded.push(request.method);
       request.resume();
+      if (pac && request.url === `http://${pac.hostname}:${plainPort}/models/start`) {
+        return response.writeHead(302, { Location: '/models/result?lane=2' }).end();
+      }
       response.writeHead(404).end();
     });
     forward.on('connect', (request, socket, pending) => {
@@ -180,6 +185,16 @@ export async function checkNetworkProxy(evaluate, profile, applyViaSettings, pac
     assert.equal(direct.length, 14);
     console.log('The HTTP proxy settings matched the original. Native WebDAV and S3 switched live among direct, HTTP proxy, bypass rules and SOCKS5.');
     if (pac) {
+      const secondRequests = [];
+      const secondPort = await track(httpServer((request, response) => {
+        const base = `http://${pac.hostname}:${plainPort}`;
+        if (!request.url.startsWith(base + '/')) return response.writeHead(403).end();
+        const resource = request.url.slice(base.length);
+        secondRequests.push({ method: request.method, resource });
+        request.resume();
+        if (resource === '/models/result?lane=2') return response.writeHead(200).end('second proxy');
+        response.writeHead(404).end();
+      }));
       const socks4Requests = [];
       const socks4Port = await track(tcpServer(socket => {
         let buffer = Buffer.alloc(0);
@@ -196,7 +211,7 @@ export async function checkNetworkProxy(evaluate, profile, applyViaSettings, pac
         };
         socket.on('data', receive);
       }));
-      pac.pointAt({ httpPort: forwardPort, socksPort: socks4Port });
+      pac.pointAt({ httpPort: forwardPort, secondPort, socksPort: socks4Port });
       await apply({ mode: 'system' });
       await verify('http://' + pac.hostname + ':' + plainPort);
       await verify('https://' + pac.hostname + ':' + tlsPort, true);
@@ -211,6 +226,18 @@ export async function checkNetworkProxy(evaluate, profile, applyViaSettings, pac
       assert.equal(forwarded.length + tunneled.length, proxyRequests);
       assert.deepEqual(direct.slice(-2), ['PROPFIND', 'HEAD']);
       console.log('The Windows system proxy evaluated a local PAC script for WebDAV and S3 HTTP, HTTPS CONNECT and SOCKS4 requests, and bypassed loopback.');
+      const endpoint = 'http://' + pac.hostname + ':' + plainPort;
+      await verify(endpoint + '/backup-one');
+      await verify(endpoint + '/backup-two');
+      assert.deepEqual(secondRequests, [
+        { method: 'PROPFIND', resource: '/backup-two/netcatty-vault.json' },
+        { method: 'HEAD', resource: '/backup-two/fixture-bucket/netcatty-vault.json' },
+      ]);
+      assert.deepEqual(await evaluate(`window.netcatty.aiAllowlistAddHost(${JSON.stringify(endpoint)})`), { ok: true });
+      assert.deepEqual(await evaluate(`window.netcatty.aiFetch(${JSON.stringify(endpoint + '/models/start')},
+        'GET', {}, null, null, false, true)`), { ok: true, status: 200, data: 'second proxy' });
+      assert.deepEqual(secondRequests.at(-1), { method: 'GET', resource: '/models/result?lane=2' });
+      console.log('The same HTTP host used different PAC routes for the WebDAV and S3 endpoint paths and for an AI request redirect.');
     }
   } finally {
     await apply(originalSettings);

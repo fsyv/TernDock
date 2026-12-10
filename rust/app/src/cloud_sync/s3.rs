@@ -129,14 +129,14 @@ impl Config {
         }
     }
 
-    fn client(&self, routing: Routing) -> Result<Client, String> {
-        let endpoint = endpoint(&self.endpoint)?;
+    async fn client(&self, routing: Routing) -> Result<Client, String> {
+        let mut endpoint = endpoint(&self.endpoint)?;
         let timeout = TimeoutConfig::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
             .build();
         let transport = transport::client(
-            routing,
+            routing.for_url(&endpoint).await,
             endpoint.scheme() == "https" && self.allow_insecure.unwrap_or(false),
         );
         let credentials = Credentials::new(
@@ -149,6 +149,12 @@ impl Config {
         // Optional checksum extensions can fail on S3-compatible services. SigV4 still
         // authenticates the entire request, including the SHA-256 hash of a PUT body.
         let force_path_style = self.force_path_style.unwrap_or(true);
+        if force_path_style && !endpoint.path().ends_with('/') {
+            endpoint
+                .path_segments_mut()
+                .expect("validated HTTP endpoint")
+                .push("");
+        }
         let mut config = aws_sdk_s3::Config::builder()
             .behavior_version_latest()
             .region(Region::new(self.region.clone()))
@@ -197,9 +203,10 @@ async fn run(
     synced_file: Option<Value>,
 ) -> Result<Value, String> {
     let key = config.object_key();
-    let client = proxy
-        .routing()
-        .and_then(|routing| config.client(routing))
+    let routing = proxy.routing().map_err(|error| operation.error(error))?;
+    let client = config
+        .client(routing)
+        .await
         .map_err(|error| operation.error(error))?;
     let bucket = config.bucket;
     match operation {

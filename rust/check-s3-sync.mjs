@@ -229,6 +229,11 @@ export async function checkS3(evaluate, profile) {
       assert.deepEqual(await call('upload', { ...config, forcePathStyle: false }, vault), { resourceId: plainKey });
       assert.equal(fixture.requests.filter(request => request.method === 'PUT').length, 2);
     });
+    await compare({}, async call => {
+      const cfg = { ...config, endpoint: endpoint.slice(0, -1) };
+      assert.deepEqual(await call('upload', cfg, vault), { resourceId: plainKey });
+      assert.deepEqual(await call('download', cfg), { syncedFile: vault });
+    });
     await compare({ denied: true }, async call => {
       await assert.rejects(call('initialize', config), { message: 'S3 access denied' });
       await assert.rejects(call('download', config), { message: 'S3 download failed: fixture does not allow this operation' });

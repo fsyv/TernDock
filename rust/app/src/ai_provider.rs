@@ -179,6 +179,7 @@ fn decrypt(app: &AppHandle, stored: &str) -> Result<String, String> {
 
 struct Prepared {
     client: Client,
+    allow_insecure: bool,
     url: Url,
     headers: header::HeaderMap,
     body: Option<String>,
@@ -281,11 +282,14 @@ async fn prepare(window: &WebviewWindow, request: &mut Request) -> Result<Prepar
     .await
     .map_err(|_| "Could not prepare the AI provider request")??;
     window.state::<AppLock>().require_unlocked()?;
-    let client = window.state::<NetworkProxy>().client(ClientProfile::Ai {
-        allow_insecure: skip_tls,
-    })?;
+    let client = window
+        .state::<NetworkProxy>()
+        .client_for(ClientProfile::Ai { allow_insecure: skip_tls }, &patched_url)
+        .await?;
+    window.state::<AppLock>().require_unlocked()?;
     Ok(Prepared {
         client,
+        allow_insecure: skip_tls,
         url: patched_url,
         headers,
         body: request.body.take(),
@@ -381,10 +385,17 @@ async fn fetch(window: &WebviewWindow, mut input: Request) -> Result<Value, Stri
                     return Err("Redirect target is not allowed".into());
                 }
                 request.headers.clear();
-                request.client = window.state::<NetworkProxy>().client(ClientProfile::Ai {
-                    allow_insecure: false,
-                })?;
+                request.allow_insecure = false;
             }
+            request.client = window
+                .state::<NetworkProxy>()
+                .client_for(
+                    ClientProfile::Ai {
+                        allow_insecure: request.allow_insecure,
+                    },
+                    &target,
+                )
+                .await?;
             request.url = target;
             redirects -= 1;
             continue;

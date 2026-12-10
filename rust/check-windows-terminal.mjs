@@ -339,7 +339,7 @@ const rdpRecording = process.argv.includes("--rdp-recording-fixture");
 const vncRecording = process.argv.includes("--vnc-recording-fixture");
 const networkPac = process.argv.includes("--network-pac") ? await startPacFixture() : null;
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
-const nativeRecordingData = recordingBridge && !process.env.NETCATTY_TEST_EXECUTABLE
+const nativeData = (recordingBridge || networkPac) && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(profile, "native-data")
   : null;
 const appLaunch = {
@@ -351,7 +351,7 @@ const appLaunch = {
   },
   stdio: "inherit",
 };
-if (nativeRecordingData) appLaunch.env.NETCATTY_TEST_APP_DATA_DIR = nativeRecordingData;
+if (nativeData) appLaunch.env.NETCATTY_TEST_APP_DATA_DIR = nativeData;
 if (networkPac) appLaunch.env.NETCATTY_TEST_PAC_URL = networkPac.url;
 if (browserSsh || plugins || pluginByteStreams) {
   delete appLaunch.env.WEBVIEW2_USER_DATA_FOLDER;
@@ -873,7 +873,7 @@ windowsChecks: try {
   const rdpDrive = process.argv.includes("--rdp-drive-fixture");
   const rdpCopyWindow = process.argv.includes("--rdp-copy-window");
   if (rdpDrive || process.argv.includes("--rdpdr")) await checkRedirectedDrives({ evaluate }, profile);
-  if (recordingBridge) await checkRecordingBridge({ evaluate }, nativeRecordingData);
+  if (recordingBridge) await checkRecordingBridge({ evaluate }, nativeData);
   const rdpClipboard = process.argv.includes("--rdp-clipboard-fixture");
   const clipboardFixture = { acceptSaveDialog: acceptWindowsSaveDialog, profile, transferFiles: rdpClipboard };
   const clipboardSave = rdpClipboard || process.argv.includes("--rdp-clipboard-save");

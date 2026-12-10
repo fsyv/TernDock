@@ -414,9 +414,14 @@ async fn run(
     let endpoint = endpoint(&config.endpoint)?;
     let url = vault_url(&endpoint, DEFAULT_FILE);
     let mut dav = Dav {
-        client: proxy.client(ClientProfile::Web {
-            allow_insecure: config.allow_insecure,
-        })?,
+        client: proxy
+            .client_for(
+                ClientProfile::Web {
+                    allow_insecure: config.allow_insecure,
+                },
+                &endpoint,
+            )
+            .await?,
         config: &config,
         digest: None,
     };

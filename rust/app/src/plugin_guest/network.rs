@@ -117,11 +117,12 @@ impl Plugins {
             header.set_sensitive(true);
             headers.insert(header::AUTHORIZATION, header);
         }
-        let client = app.state::<NetworkProxy>().client(ClientProfile::Ai {
-            allow_insecure: false,
-        })?;
         let result = async {
             for redirects in 0..=REDIRECTS {
+                let client = app
+                    .state::<NetworkProxy>()
+                    .client_for(ClientProfile::Ai { allow_insecure: false }, &url)
+                    .await?;
                 self.assert_extension(app, plugin, &revision)?;
                 if app.get_webview_window(runtime).is_none() {
                     return Err("Plugin network runtime is closed".into());

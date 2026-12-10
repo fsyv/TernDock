@@ -68,6 +68,11 @@ impl Route {
                 })
             }
             Routing::Direct => None,
+            #[cfg(windows)]
+            Routing::ResolvedProxy(url) => Some(Hop {
+                uri: url.as_str().parse().ok()?,
+                credentials: None,
+            }),
             Routing::Custom { url, bypass } => {
                 let target = Url::parse(uri).ok()?;
                 if bypass.matches(&target) {

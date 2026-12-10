@@ -128,9 +128,25 @@ pub enum Routing {
     System,
     Direct,
     Custom { url: Url, bypass: Bypass },
+    #[cfg(windows)]
+    ResolvedProxy(Url),
 }
 
 impl Routing {
+    pub(crate) async fn for_url(self, url: &Url) -> Self {
+        #[cfg(windows)]
+        if matches!(self, Self::System) && url.scheme() == "http" && !Bypass(Vec::new()).matches(url) {
+            let url = url.clone();
+            if let Ok(Some(route)) = tokio::task::spawn_blocking(move || system_pac_route(&url)).await
+            {
+                return route.map_or(Self::Direct, Self::ResolvedProxy);
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = url;
+        self
+    }
+
     pub(crate) fn configure(&self, builder: ClientBuilder) -> ClientBuilder {
         match self {
             #[cfg(windows)]
@@ -143,6 +159,11 @@ impl Routing {
             #[cfg(not(windows))]
             Self::System => builder,
             Self::Direct => builder.no_proxy(),
+            #[cfg(windows)]
+            Self::ResolvedProxy(url) => {
+                let url = url.clone();
+                builder.proxy(Proxy::custom(move |_| Some(url.clone())))
+            }
             Self::Custom { url, bypass } => {
                 let url = url.clone();
                 let bypass = bypass.clone();
@@ -370,6 +391,28 @@ impl NetworkProxy {
         if let Some(client) = state.clients.get(&profile) {
             return Ok(client.clone());
         }
+        let client = Self::build_client(profile, &state.settings.routing()?)?;
+        state.clients.insert(profile, client.clone());
+        Ok(client)
+    }
+
+    pub async fn client_for(&self, profile: ClientProfile, url: &Url) -> Result<Client, String> {
+        #[cfg(windows)]
+        {
+            let routing = self.routing()?;
+            if matches!(routing, Routing::System) {
+                let routing = routing.for_url(url).await;
+                if !matches!(routing, Routing::System) {
+                    return Self::build_client(profile, &routing);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = url;
+        self.client(profile)
+    }
+
+    fn build_client(profile: ClientProfile, routing: &Routing) -> Result<Client, String> {
         let mut builder = Client::builder().connect_timeout(Duration::from_secs(30));
         builder = match profile {
             ClientProfile::Provider => builder
@@ -382,14 +425,10 @@ impl NetworkProxy {
                 .tls_danger_accept_invalid_certs(allow_insecure)
                 .redirect(reqwest::redirect::Policy::none()),
         };
-        let client = state
-            .settings
-            .routing()?
+        routing
             .configure(builder)
             .build()
-            .map_err(|error| error.without_url().to_string())?;
-        state.clients.insert(profile, client.clone());
-        Ok(client)
+            .map_err(|error| error.without_url().to_string())
     }
 
     pub fn routing(&self) -> Result<Routing, String> {

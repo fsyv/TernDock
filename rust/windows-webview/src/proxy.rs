@@ -104,6 +104,9 @@ fn resolve(target: &str, script: PCWSTR, discover: bool) -> Option<Route> {
     if options.dwFlags == 0 {
         return None;
     }
+    if target.starts_with("http://") {
+        options.dwFlags |= WINHTTP_AUTOPROXY_NO_CACHE_CLIENT | WINHTTP_AUTOPROXY_NO_CACHE_SVC;
+    }
     let session = SESSION
         .get_or_init(|| {
             // SAFETY: The name is a terminated literal and both proxy strings may be null.
