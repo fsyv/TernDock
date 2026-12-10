@@ -10,7 +10,7 @@ use super::{
     resolve_selected,
 };
 
-const CATALOG_ARGS: &[&str] = &[
+pub(super) const RESTRICTED_ARGS: &[&str] = &[
     "--print",
     "--verbose",
     "--input-format",
@@ -24,8 +24,9 @@ const CATALOG_ARGS: &[&str] = &[
     "",
     "--permission-mode",
     "dontAsk",
-    "--no-session-persistence",
     "--disable-slash-commands",
+    "--settings",
+    r#"{"disableAllHooks":true,"permissions":{"deny":["*"]}}"#,
 ];
 
 pub(super) async fn list(
@@ -38,44 +39,51 @@ pub(super) async fn list(
         .tempdir()
         .map_err(|_| "Claude Code model catalog could not prepare a working directory")?;
     let child_env = env.claude_catalog_child();
+    let mut args = RESTRICTED_ARGS.to_vec();
+    args.push("--no-session-persistence");
     let mut child = Connection::spawn_in(
         binary,
         script,
-        CATALOG_ARGS,
+        &args,
         &child_env,
         false,
         Some(workspace.path()),
     )
     .map_err(|_| "Claude Code model catalog could not launch")?;
-    let id = uuid::Uuid::new_v4().to_string();
     // Initialization returns supportedModels() without sending an SDK user message.
+    let response = initialize(&mut child).await?;
+    let models = response["models"]
+        .as_array()
+        .filter(|models| models.len() <= 2048)
+        .ok_or("Claude Code model catalog response is invalid")?;
+    Ok(json!({"ok":true, "currentModelId":null, "models":map_models(models)}))
+}
+
+pub(super) async fn initialize(child: &mut Connection) -> Result<Value, String> {
+    let id = uuid::Uuid::new_v4().to_string();
     child
         .write(json!({
             "type":"control_request", "request_id":id, "request":{"subtype":"initialize"}
         }))
         .await
-        .map_err(|_| "Claude Code model catalog could not initialize")?;
+        .map_err(|_| "Claude Code could not initialize")?;
 
     loop {
         let frame = child
             .next_message()
             .await
-            .map_err(|_| "Claude Code model catalog closed during initialization")?;
+            .map_err(|_| "Claude Code closed during initialization")?;
         if frame["type"] == "control_request" {
-            return Err("Claude Code requested an interaction during model discovery".into());
+            return Err("Claude Code requested an interaction during initialization".into());
         }
         if frame["type"] != "control_response" || frame["response"]["request_id"] != id {
             continue;
         }
         let response = &frame["response"];
         if response["subtype"] != "success" {
-            return Err("Claude Code could not list its models".into());
+            return Err("Claude Code could not initialize its session".into());
         }
-        let models = response["response"]["models"]
-            .as_array()
-            .filter(|models| models.len() <= 2048)
-            .ok_or("Claude Code model catalog response is invalid")?;
-        return Ok(json!({"ok":true, "currentModelId":null, "models":map_models(models)}));
+        return Ok(response["response"].clone());
     }
 }
 

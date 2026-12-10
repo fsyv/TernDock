@@ -332,7 +332,7 @@ impl Connection {
         Ok(Connection {
             _job: job,
             _child: child,
-            input,
+            input: Some(input),
             output: BufReader::new(output),
             next_id: 0,
             line: Vec::new(),
@@ -373,7 +373,7 @@ fn normalize_model(model: &Value) -> Option<Value> {
 pub(super) struct Connection {
     _job: netcatty_windows_webview::processes::ProcessJob,
     _child: tokio::process::Child,
-    input: ChildStdin,
+    input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
     next_id: u32,
     line: Vec<u8>,
@@ -388,7 +388,15 @@ impl Connection {
         }
         let mut line = serde_json::to_vec(&value).map_err(error)?;
         line.push(b'\n');
-        self.input.write_all(&line).await.map_err(error)
+        self.input.as_mut().ok_or("SDK process input is closed")?.write_all(&line).await.map_err(error)
+    }
+
+    fn close_input(&mut self) {
+        self.input.take();
+    }
+
+    async fn finish(&mut self) {
+        let _ = timeout(Duration::from_secs(2), self._child.wait()).await;
     }
 
     async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {

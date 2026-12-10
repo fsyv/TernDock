@@ -14,6 +14,8 @@ use tokio_util::sync::CancellationToken;
 use super::{Connection, Environment, launch};
 use crate::app_lock::AppLock;
 
+mod claude;
+
 #[derive(Default)]
 pub(crate) struct Turns(
     Mutex<HashMap<String, Arc<Active>>>,
@@ -43,8 +45,22 @@ impl Drop for QuestionGuard<'_> {
 
 struct PrivateThread {
     thread: String,
-    binary: PathBuf,
-    credential_home: Option<PathBuf>,
+    authority: Authority,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Authority {
+    Codex {
+        binary: PathBuf,
+        credential_home: Option<PathBuf>,
+    },
+    Claude {
+        binary: PathBuf,
+        script: Option<PathBuf>,
+        working_directory: PathBuf,
+        profile: Vec<u8>,
+        protected: bool,
+    },
 }
 
 struct Active {
@@ -52,6 +68,7 @@ struct Active {
     chat: String,
     cancel: CancellationToken,
     steer: mpsc::Sender<Steer>,
+    backend: String,
 }
 
 struct Steer {
@@ -106,14 +123,18 @@ pub(crate) async fn sdk_agent_start(
     output: Channel<Value>,
 ) -> Result<Value, String> {
     verify(&window)?;
-    if request.sdk_backend != "codex" || request.codex_runtime.as_deref() != Some("app-server") {
+    let claude = request.sdk_backend == "claude";
+    if !claude
+        && (request.sdk_backend != "codex"
+            || request.codex_runtime.as_deref() != Some("app-server"))
+    {
         return Ok(
-            json!({"ok":false,"error":"Select Codex App Server for this Windows integration"}),
+            json!({"ok":false,"error":"Select Claude Code or Codex App Server for this Windows integration"}),
         );
     }
     if request.permission_mode.as_deref() == Some("auto") {
         return Ok(
-            json!({"ok":false,"error":"This Codex App Server integration requires Observer or Confirm mode"}),
+            json!({"ok":false,"error":"This Windows integration requires Observer or Confirm mode"}),
         );
     }
     if !valid_id(&request.request_id)
@@ -121,7 +142,7 @@ pub(crate) async fn sdk_agent_start(
         || request.prompt.trim().is_empty()
         || request.prompt.len() > 524_288
     {
-        return Err("Invalid Codex turn request".into());
+        return Err("Invalid SDK turn request".into());
     }
     let (steer, receiver) = mpsc::channel(1);
     let turn = Arc::new(Active {
@@ -129,6 +150,7 @@ pub(crate) async fn sdk_agent_start(
         chat: request.chat_session_id.clone(),
         cancel: CancellationToken::new(),
         steer,
+        backend: request.sdk_backend.clone(),
     });
     {
         let registry = window.state::<Turns>();
@@ -139,16 +161,23 @@ pub(crate) async fn sdk_agent_start(
                 .values()
                 .any(|active| active.chat == request.chat_session_id)
         {
-            return Err("A Codex request already exists or the process limit was reached".into());
+            return Err("An SDK request already exists or the process limit was reached".into());
         }
         turns.insert(request.request_id.clone(), turn.clone());
     }
     tauri::async_runtime::spawn(async move {
+        let stream = async {
+            if claude {
+                claude::run(&window, &request, &output).await
+            } else {
+                run_codex(&window, &request, &output, receiver).await
+            }
+        };
         let result = tokio::select! {
             biased;
             _ = turn.cancel.cancelled() => Ok(()),
-            result = tokio::time::timeout(Duration::from_secs(900), run(&window, &request, &output, receiver)) => {
-                result.unwrap_or_else(|_| Err("Codex App Server turn timed out".into()))
+            result = tokio::time::timeout(Duration::from_secs(900), stream) => {
+                result.unwrap_or_else(|_| Err("SDK turn timed out".into()))
             }
         };
         window
@@ -212,7 +241,7 @@ pub(crate) async fn sdk_agent_control(
     }
     let id = request["requestId"]
         .as_str()
-        .ok_or("Codex request ID is required")?;
+        .ok_or("SDK request ID is required")?;
     let turn = state
         .0
         .lock()
@@ -231,6 +260,9 @@ pub(crate) async fn sdk_agent_control(
             let Some(turn) = turn else {
                 return Ok(json!({"status":"inactive"}));
             };
+            if turn.backend != "codex" {
+                return Ok(json!({"status":"unsupported"}));
+            }
             let prompt = request["prompt"]
                 .as_str()
                 .filter(|prompt| !prompt.trim().is_empty() && prompt.len() <= 524_288)
@@ -255,7 +287,7 @@ pub(crate) async fn sdk_agent_control(
     }
 }
 
-async fn run(
+async fn run_codex(
     window: &WebviewWindow,
     request: &Request,
     output: &Channel<Value>,
@@ -275,7 +307,10 @@ async fn run(
     };
     let version = window.app_handle().package_info().version.to_string();
     let protected = private_session(window, &request.chat_session_id).await?;
-    let credential_home = child_env.config_directory("CODEX_HOME", ".codex");
+    let authority = Authority::Codex {
+        credential_home: child_env.config_directory("CODEX_HOME", ".codex"),
+        binary: binary.clone(),
+    };
     if protected
         && let Some(existing) = request.existing_session_id.as_deref()
         && !window
@@ -284,33 +319,13 @@ async fn run(
             .lock()
             .unwrap()
             .get(&request.chat_session_id)
-            .is_some_and(|thread| {
-                thread.thread == existing
-                    && thread.binary == binary
-                    && thread.credential_home == credential_home
-            })
+            .is_some_and(|thread| thread.thread == existing && thread.authority == authority)
     {
         return Err(
             "AI privacy cannot safely resume this agent session. Start a new conversation.".into(),
         );
     }
-    let mut combined = request
-        .user_skills_context
-        .as_deref()
-        .filter(|text| !text.trim().is_empty())
-        .map_or_else(
-            || request.prompt.clone(),
-            |context| format!("{context}\n\n{}", request.prompt),
-        );
-    if request.existing_session_id.is_none()
-        && let Some(history) = request
-            .history_messages
-            .as_ref()
-            .map(|rows| history_replay(rows))
-            .filter(|text| !text.is_empty())
-    {
-        combined = format!("{history}\n\n{combined}");
-    }
+    let combined = combined_prompt(request, request.existing_session_id.is_none());
     let mut stages = Vec::new();
     let prompt = prepare_input(
         window,
@@ -347,8 +362,7 @@ async fn run(
             request.chat_session_id.clone(),
             PrivateThread {
                 thread: thread_id.into(),
-                binary,
-                credential_home,
+                authority,
             },
         );
     }
@@ -589,6 +603,27 @@ async fn private_session(window: &WebviewWindow, session: &str) -> Result<bool, 
     Err("AI privacy settings are unavailable for this conversation".into())
 }
 
+fn combined_prompt(request: &Request, replay_history: bool) -> String {
+    let mut combined = request
+        .user_skills_context
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+        .map_or_else(
+            || request.prompt.clone(),
+            |context| format!("{context}\n\n{}", request.prompt),
+        );
+    if replay_history
+        && let Some(history) = request
+            .history_messages
+            .as_ref()
+            .map(|rows| history_replay(rows))
+            .filter(|text| !text.is_empty())
+    {
+        combined = format!("{history}\n\n{combined}");
+    }
+    combined
+}
+
 fn history_replay(rows: &[Value]) -> String {
     let mut history = String::new();
     for message in rows {
@@ -726,7 +761,7 @@ async fn privacy(
     {
         return Ok(value.to_owned());
     }
-    Err("AI privacy could not safely process the Codex request".into())
+    Err("AI privacy could not safely process the SDK request".into())
 }
 
 fn event(output: &Channel<Value>, event: Value) -> Result<(), String> {
