@@ -58,7 +58,33 @@ function socksFixture(httpPort, httpsPort, routes) {
   });
 }
 
-export async function checkNetworkProxy(evaluate, profile, applyViaSettings) {
+export async function startPacFixture() {
+  const hostname = 'pac-storage.example.test';
+  const socksHost = '192.0.2.12';
+  let proxy;
+  let fetches = 0;
+  const server = httpServer((request, response) => {
+    if (request.url !== '/proxy.pac' || !proxy) return response.writeHead(404).end();
+    fetches += 1;
+    response.writeHead(200, { 'Content-Type': 'application/x-ns-proxy-autoconfig' });
+    response.end(`function FindProxyForURL(url, host) {
+      if (host === "${hostname}") return "PROXY 127.0.0.1:${proxy.httpPort}; DIRECT";
+      if (host === "${socksHost}") return "SOCKS 127.0.0.1:${proxy.socksPort}";
+      return "DIRECT";
+    }`);
+  });
+  const port = await listen(server);
+  return {
+    hostname,
+    socksHost,
+    url: `http://127.0.0.1:${port}/proxy.pac`,
+    pointAt(ports) { proxy = ports; },
+    get fetches() { return fetches; },
+    close() { server.close(); server.closeAllConnections(); },
+  };
+}
+
+export async function checkNetworkProxy(evaluate, profile, applyViaSettings, pac) {
   const direct = [];
   const forwarded = [];
   const tunneled = [];
@@ -97,13 +123,15 @@ export async function checkNetworkProxy(evaluate, profile, applyViaSettings) {
     const plainPort = await track(httpServer(origin));
     const tlsPort = await track(httpsServer(await selfSignedLoopbackCertificate(profile, 'network-proxy'), origin));
     const forward = httpServer((request, response) => {
-      if (!request.url.startsWith('http://127.0.0.1:' + plainPort + '/')) return response.writeHead(403).end();
+      if (!['127.0.0.1', pac?.hostname].some(host => request.url.startsWith(`http://${host}:${plainPort}/`))) {
+        return response.writeHead(403).end();
+      }
       forwarded.push(request.method);
       request.resume();
       response.writeHead(404).end();
     });
     forward.on('connect', (request, socket, pending) => {
-      if (request.url !== '127.0.0.1:' + tlsPort) return socket.destroy();
+      if (!['127.0.0.1', pac?.hostname].some(host => request.url === host + ':' + tlsPort)) return socket.destroy();
       tunneled.push(request.url);
       relay(socket, tlsPort, pending, () => socket.write('HTTP/1.1 200 Connection Established\r\n\r\n'));
     });
@@ -151,6 +179,39 @@ export async function checkNetworkProxy(evaluate, profile, applyViaSettings) {
     assert.equal(socksRoutes.length, 4);
     assert.equal(direct.length, 14);
     console.log('The HTTP proxy settings matched the original. Native WebDAV and S3 switched live among direct, HTTP proxy, bypass rules and SOCKS5.');
+    if (pac) {
+      const socks4Requests = [];
+      const socks4Port = await track(tcpServer(socket => {
+        let buffer = Buffer.alloc(0);
+        const receive = data => {
+          buffer = Buffer.concat([buffer, data]);
+          if (buffer.length < 9) return;
+          const port = buffer.readUInt16BE(2);
+          const host = buffer.subarray(4, 8).join('.');
+          if (buffer[0] !== 4 || buffer[1] !== 1 || buffer[8] !== 0 ||
+            host !== pac.socksHost || ![plainPort, tlsPort].includes(port)) return socket.destroy();
+          socks4Requests.push(port);
+          socket.removeListener('data', receive);
+          relay(socket, port, buffer.subarray(9), () => socket.write(Buffer.from([0, 90, 0, 0, 0, 0, 0, 0])));
+        };
+        socket.on('data', receive);
+      }));
+      pac.pointAt({ httpPort: forwardPort, socksPort: socks4Port });
+      await apply({ mode: 'system' });
+      await verify('http://' + pac.hostname + ':' + plainPort);
+      await verify('https://' + pac.hostname + ':' + tlsPort, true);
+      assert(pac.fetches > 0, 'WinHTTP fetched the local PAC script');
+      assert.deepEqual(forwarded.slice(2), ['PROPFIND', 'HEAD']);
+      assert.deepEqual(tunneled.slice(2), Array(2).fill(pac.hostname + ':' + tlsPort));
+      await verify('http://' + pac.socksHost + ':' + plainPort);
+      await verify('https://' + pac.socksHost + ':' + tlsPort, true);
+      assert.deepEqual(socks4Requests, [plainPort, plainPort, tlsPort, tlsPort]);
+      const proxyRequests = forwarded.length + tunneled.length;
+      await verify(http);
+      assert.equal(forwarded.length + tunneled.length, proxyRequests);
+      assert.deepEqual(direct.slice(-2), ['PROPFIND', 'HEAD']);
+      console.log('The Windows system proxy evaluated a local PAC script for WebDAV and S3 HTTP, HTTPS CONNECT and SOCKS4 requests, and bypassed loopback.');
+    }
   } finally {
     await apply(originalSettings);
     await original.applyHttpNetworkProxy(originalSettings, { env: {} });

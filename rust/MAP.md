@@ -20,7 +20,7 @@
 | GitHub Gist 同步 | Rust 接管设备授权码申请、令牌轮询和取消，以及私有 Gist 的原始内容下载。Linux WebKitGTK 在隔离 HTTPS 服务上对照原版表单、等待授权和令牌响应、私有文件和错误。通过桌面桥接取消正在等待响应的请求，然后重用轮询 ID。Windows WebView2 验证了缺少设备码和拒绝无关域名。前端测试核对了 Gist 文件和历史版本截断后的原始内容读取、桌面桥接和取消。Linux 经代理验证了用户资料、Gist 列表及创建、更新、下载、读取指定版本和删除 | 真实账号从设置页授权和完整同步及三平台安装版验收 |
 | WebDAV 同步 | Rust 接管初始化、上传、下载和删除。Windows WebView2 和 Linux WebKitGTK 经真实回环 HTTP 和 HTTPS 对照原版请求及文件字节，覆盖 Basic 的 Unicode 凭据、Digest、Bearer、证书选项、ETag 条件读取、删除幂等、残留字节恢复和读失败时保留旧保险库。验证了 MOVE 和不截断旧文件时的补齐重试，以及同一地址的并发上传。Linux 原版设置页保存 WebDAV 配置并上传加密保险库，重启后用系统凭据存储解开密码 | 三平台安装版验收 |
 | S3 兼容存储同步 | Rust 使用 AWS SDK 实现初始化、上传、下载和删除。Windows WebView2 与 Linux WebKitGTK 通过回环服务对照原版请求与对象字节，独立校验了 SigV4、临时令牌、Unicode 和含点的对象路径。覆盖证书验证开关、默认校验和策略、503 重试、拒绝访问、对象缺失、空文件和 JSON 损坏。Linux 还经 HTTP 代理核对虚拟主机寻址及末尾带斜杠的服务路径，从原版设置页连接并上传加密保险库，重启后解开存储凭据 | 三平台安装版验收 |
-| 应用网络代理 | 原版设置页的系统代理、直连、自定义代理和绕过列表接入 Rust。Windows WebView2 和 Linux WebKitGTK 对照原版设置结果，通过回环服务核对了 WebDAV 和 S3 的实时切换、HTTP 转发、HTTPS CONNECT、SOCKS5、绕过 CIDR 和本地地址规则。Linux 经原版设置页切换并核对实际请求，经代理验证 Google Drive、OneDrive、GitHub 和 AI 服务商请求。S3 保留了跳过目标证书验证时的代理连接。终端进程沿用启动时的环境值 | 系统 PAC 动态解析、内嵌网页、自动更新及三平台安装版验收 |
+| 应用网络代理 | 原版设置页的系统代理、直连、自定义代理和绕过列表接入 Rust。Windows WebView2 和 Linux WebKitGTK 对照原版设置结果，通过回环服务核对了 WebDAV 和 S3 的实时切换、HTTP 转发、HTTPS CONNECT、SOCKS5、绕过 CIDR 和本地地址规则。Windows 系统模式由 WinHTTP 解析 PAC，WebDAV 和 S3 经回环脚本验证了 HTTP 转发、HTTPS CONNECT、SOCKS4 和回环绕过。Linux 经原版设置页切换并核对实际请求，经代理验证 Google Drive、OneDrive、GitHub 和 AI 服务商请求。S3 保留了跳过目标证书验证时的代理连接。终端进程沿用启动时的环境值 | 企业网络的 WPAD 自动发现、基于 HTTP 路径的 PAC 路由、内嵌网页、自动更新及三平台安装版验收 |
 | AI 服务商连接 | 原版服务商设置和模型选择器接入 Rust。Windows WebView2 与 Linux WebKitGTK 使用回环服务核对模型列表、受保护的凭据、搜索密钥、跨源重定向、分段 Unicode SSE、错误信息、取消及空闲超时。两平台均确认模型请求经过配置的 HTTP 代理。Linux 经原版设置表单测试连接并发现模型。61 项原版前端服务商用例通过 | 在线账户和各平台安装版验收、Agent 与插件授权、普通网页获取、AI 数据授权与隐私完整流程 |
 | 系统凭据与云同步主密码 | Windows 保留 DPAPI。Linux 通过 Secret Service 保管凭据加密密钥，实际 GNOME Keyring 与 WebKitGTK 验证了字段加解密、重复保护、重启后读取、主密码跨窗口共享及清除，App Lock 锁定时拒绝读取。没有系统凭据服务时沿用原版字段处理，主密码仅保存在进程内。macOS 后端接入 Keychain，其原生 API 调用已针对 ARM64 macOS 目标完成类型检查。新格式由原版界面识别为设备绑定密文 | macOS 实机验证与安装版回归，读取原 Electron macOS 或 Linux 生成的密文 |
 | 终端弹窗 | 原版弹窗按源窗口和系统侧栏位置布局，五组几何输入与原版一致。Windows 经同一条 SSH 连接从原版 tmux 侧栏打开已命名套接字的会话，弹窗内执行命令并关闭，主终端继续连接。Linux WebKitGTK 从原版侧栏打开本地 tmux 会话，验证输入、关闭和源终端及 tmux 会话保留 | AI 观察入口、远程桌面弹窗、macOS 验收 |
@@ -151,7 +151,7 @@ Windows 和 Linux 测试脚本的 `--webdav` 用真实回环服务比对原版 W
 
 Windows 和 Linux 测试脚本的 `--s3` 用真实回环服务对照对象操作，请求在到达服务后独立校验 SigV4。Linux 的 `--s3-proxy` 核对虚拟主机模式及代理请求，`--s3-ui` 在独立 GNOME Keyring 会话中验证原版设置页连接、加密上传和重启。测试使用临时端点及凭据。
 
-Windows 和 Linux 测试脚本的 `--network-proxy` 对照原版代理设置与 Rust 客户端发出的 HTTP、HTTPS 和 SOCKS5 请求。Linux 的 `--network-proxy-ui` 还经设置页实际选中自定义代理及填写地址和绕过列表。Linux 的 `--provider-custom-proxy` 配合 `--google-drive`、`--onedrive` 或 `--github` 运行，在各自隔离的 HTTPS 服务前配置 HTTP 代理。
+Windows 和 Linux 测试脚本的 `--network-proxy` 对照原版代理设置与 Rust 客户端发出的 HTTP、HTTPS 和 SOCKS5 请求。Windows 的 `--network-pac` 另用回环 PAC 脚本按目标地址选择代理，验证 WinHTTP 的结果被 WebDAV 和 S3 实际使用。Linux 的 `--network-proxy-ui` 还经设置页实际选中自定义代理及填写地址和绕过列表。Linux 的 `--provider-custom-proxy` 配合 `--google-drive`、`--onedrive` 或 `--github` 运行，在各自隔离的 HTTPS 服务前配置 HTTP 代理。[WinHTTP PAC 解析接口](https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpgetproxyforurlex)
 
 Windows 和 Linux 测试脚本的 `--ai-provider` 使用隔离的本地模型服务和 HTTP 代理。Linux 的 `--ai-provider-ui` 还在独立 GNOME Keyring 会话中验证原版设置页的连接测试和模型选择。两平台分别通过 35 和 36 项 Rust 单元测试及严格 Clippy。
 

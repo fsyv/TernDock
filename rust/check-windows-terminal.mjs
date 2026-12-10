@@ -34,7 +34,7 @@ import { checkWindowsPlugins } from "./check-windows-plugins.mjs";
 import { checkOAuthCallback } from "./check-oauth-callback.mjs";
 import { checkWebDav } from "./check-webdav.mjs";
 import { checkS3 } from "./check-s3-sync.mjs";
-import { checkNetworkProxy } from "./check-network-proxy.mjs";
+import { checkNetworkProxy, startPacFixture } from "./check-network-proxy.mjs";
 import { checkAiProvider } from "./check-ai-provider.mjs";
 import { checkMosh } from "./check-mosh.mjs";
 import { checkEt } from "./check-et.mjs";
@@ -337,6 +337,7 @@ if (browserDownloads) {
 
 const rdpRecording = process.argv.includes("--rdp-recording-fixture");
 const vncRecording = process.argv.includes("--vnc-recording-fixture");
+const networkPac = process.argv.includes("--network-pac") ? await startPacFixture() : null;
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
 const nativeRecordingData = recordingBridge && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(profile, "native-data")
@@ -351,6 +352,7 @@ const appLaunch = {
   stdio: "inherit",
 };
 if (nativeRecordingData) appLaunch.env.NETCATTY_TEST_APP_DATA_DIR = nativeRecordingData;
+if (networkPac) appLaunch.env.NETCATTY_TEST_PAC_URL = networkPac.url;
 if (browserSsh || plugins || pluginByteStreams) {
   delete appLaunch.env.WEBVIEW2_USER_DATA_FOLDER;
   appLaunch.env.TMP = profile;
@@ -836,7 +838,9 @@ windowsChecks: try {
   assert.deepEqual(githubValidation, ["Missing deviceCode", "GitHub Gist raw URL must use gist.githubusercontent.com"]);
   if (process.argv.includes("--webdav")) await checkWebDav(evaluate, profile);
   if (process.argv.includes("--s3")) await checkS3(evaluate, profile);
-  if (process.argv.includes("--network-proxy")) await checkNetworkProxy(evaluate, profile);
+  if (networkPac || process.argv.includes("--network-proxy")) {
+    await checkNetworkProxy(evaluate, profile, undefined, networkPac);
+  }
   if (process.argv.includes("--ai-provider")) await checkAiProvider(evaluate);
   if (process.argv.includes("--sftp-sudo")) await checkSftpSudo(evaluate, process.env.NETCATTY_SFTP_FIXTURE);
   if (process.argv.includes("--oauth-callback")) {
@@ -3040,6 +3044,7 @@ windowsChecks: try {
   }
 } finally {
   updateFixture?.close();
+  networkPac?.close();
   kubeFixture?.close();
   serialPeer?.destroy();
   serialFixture?.close();

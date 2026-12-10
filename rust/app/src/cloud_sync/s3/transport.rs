@@ -40,6 +40,17 @@ impl Route {
     fn hop(&self, uri: &str) -> Option<Hop> {
         match &self.routing {
             Routing::System => {
+                #[cfg(windows)]
+                if let Some(route) =
+                    crate::http_network_proxy::system_pac_route(&Url::parse(uri).ok()?)
+                {
+                    return route.and_then(|url| {
+                        Some(Hop {
+                            uri: url.as_str().parse().ok()?,
+                            credentials: None,
+                        })
+                    });
+                }
                 let uri = uri.parse().ok()?;
                 let hop = self.system.as_ref()?.intercept(&uri)?;
                 let credentials = hop
@@ -215,7 +226,7 @@ async fn connect(target: hyper_legacy::Uri, hop: Option<Hop>) -> Result<TunnelSt
     let scheme = hop.uri.scheme_str().unwrap_or("http");
     let proxy_port = hop.uri.port_u16().unwrap_or(match scheme {
         "https" => 443,
-        "socks5" | "socks5h" => 1080,
+        "socks4" | "socks5" | "socks5h" => 1080,
         _ => 80,
     });
     let socket = proxy::direct(proxy_host, proxy_port).await?;
@@ -234,6 +245,7 @@ async fn connect(target: hyper_legacy::Uri, hop: Option<Hop>) -> Result<TunnelSt
         .as_ref()
         .map(|(user, password)| (user.as_str(), password.as_str()));
     match scheme {
+        "socks4" => proxy::socks4(&mut stream, host, port).await?,
         "socks5" | "socks5h" => proxy::socks5(&mut stream, host, port, credentials).await?,
         "http" | "https" => proxy::http(&mut stream, host, port, credentials).await?,
         _ => return Err("Unsupported HTTP network proxy protocol".into()),

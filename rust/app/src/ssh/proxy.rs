@@ -142,6 +142,31 @@ pub(crate) async fn http(
     Err("Incomplete or oversized HTTP proxy response".into())
 }
 
+pub(crate) async fn socks4(
+    stream: &mut BufReader<impl Stream>,
+    host: &str,
+    port: u16,
+) -> Result<(), String> {
+    let address = tokio::net::lookup_host((unbracket(host), port))
+        .await
+        .map_err(message)?
+        .find_map(|address| match address.ip() {
+            IpAddr::V4(ip) => Some(ip),
+            IpAddr::V6(_) => None,
+        })
+        .ok_or("SOCKS4 destination requires an IPv4 address")?;
+    let mut request = [4, 1, 0, 0, 0, 0, 0, 0, 0];
+    request[2..4].copy_from_slice(&port.to_be_bytes());
+    request[4..8].copy_from_slice(&address.octets());
+    stream.write_all(&request).await.map_err(message)?;
+    let mut reply = [0; 8];
+    stream.read_exact(&mut reply).await.map_err(message)?;
+    if reply[..2] != [0, 90] {
+        return Err("SOCKS4 connection refused".into());
+    }
+    Ok(())
+}
+
 pub(crate) async fn socks5(
     stream: &mut BufReader<impl Stream>,
     host: &str,

@@ -133,6 +133,14 @@ pub enum Routing {
 impl Routing {
     pub(crate) fn configure(&self, builder: ClientBuilder) -> ClientBuilder {
         match self {
+            #[cfg(windows)]
+            Self::System => {
+                let fallback = hyper_util::client::proxy::matcher::Matcher::from_system();
+                builder.proxy(Proxy::custom(move |target| {
+                    system_pac_route(target).unwrap_or_else(|| system_proxy_url(&fallback, target))
+                }))
+            }
+            #[cfg(not(windows))]
             Self::System => builder,
             Self::Direct => builder.no_proxy(),
             Self::Custom { url, bypass } => {
@@ -144,6 +152,70 @@ impl Routing {
             }
         }
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn system_pac_route(target: &Url) -> Option<Option<Url>> {
+    use netcatty_windows_webview::proxy::{Route, resolve_system};
+
+    if Bypass(Vec::new()).matches(target) {
+        return Some(None);
+    }
+    let mut url = target.clone();
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_fragment(None);
+    if url.scheme() == "https" {
+        url.set_path("/");
+        url.set_query(None);
+    }
+    let resolve = || {
+        #[cfg(debug_assertions)]
+        if let Ok(script) = std::env::var("NETCATTY_TEST_PAC_URL") {
+            return netcatty_windows_webview::proxy::resolve_script(url.as_str(), &script);
+        }
+        resolve_system(url.as_str())
+    };
+    let route = if tokio::runtime::Handle::try_current().is_ok_and(|handle| {
+        handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+    }) {
+        tokio::task::block_in_place(resolve)
+    } else {
+        resolve()
+    };
+    match route? {
+        Route::Direct => Some(None),
+        Route::Proxy { scheme, host, port } => {
+            let host = url::Host::parse(&host)
+                .or_else(|_| url::Host::parse(&format!("[{host}]")))
+                .ok()?;
+            let mut proxy = Url::parse(&format!("{scheme}://{host}")).ok()?;
+            proxy.set_port((port != 0).then_some(port)).ok()?;
+            Some(Some(proxy))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn system_proxy_url(
+    matcher: &hyper_util::client::proxy::matcher::Matcher,
+    target: &Url,
+) -> Option<Url> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let hop = matcher.intercept(&target.as_str().parse().ok()?)?;
+    let mut url = Url::parse(&hop.uri().to_string()).ok()?;
+    if let Some((user, pass)) = hop.raw_auth() {
+        url.set_username(user).ok()?;
+        url.set_password(Some(pass)).ok()?;
+    } else if let Some(value) = hop.basic_auth() {
+        let credentials = value.to_str().ok()?.strip_prefix("Basic ")?;
+        let decoded = String::from_utf8(STANDARD.decode(credentials).ok()?).ok()?;
+        let (user, pass) = decoded.split_once(':')?;
+        url.set_username(user).ok()?;
+        url.set_password(Some(pass)).ok()?;
+    }
+    Some(url)
 }
 
 #[derive(Clone, Debug)]

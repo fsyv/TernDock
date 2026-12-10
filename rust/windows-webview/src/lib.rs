@@ -5,6 +5,7 @@ pub mod file_drag;
 pub mod host_browser;
 pub mod pdf;
 pub mod processes;
+pub mod proxy;
 pub mod sandbox;
 pub mod screen_capture;
 pub mod serial;
