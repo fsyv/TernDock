@@ -27,7 +27,7 @@ import { checkNativeClipboardSaves, checkRdpSystemClient, checkRemoteDesktop, ch
 import { checkRedirectedDrives } from "./check-rdpdr.mjs";
 import { checkRecordingBridge } from "./check-recordings.mjs";
 import { checkEditorWindow } from "./check-editor-window.mjs";
-import { checkRemoteEditor, checkRemoteEditorBridge, checkRemoteEditorSettings, checkRemoteEditorSftp, prepareRemoteEditor, serveEditorForwards } from "./check-remote-editor.mjs";
+import { checkRemoteEditor, checkRemoteEditorBridge, checkRemoteEditorOsc, checkRemoteEditorSettings, checkRemoteEditorSftp, prepareRemoteEditor, serveEditorForwards } from "./check-remote-editor.mjs";
 import { checkToolOutputs } from "./check-tool-outputs.mjs";
 import { checkWindowsFileDrag } from "./check-windows-file-drag.mjs";
 import { checkSignedUpdate, startSignedUpdateFixture } from "./check-windows-update.mjs";
@@ -1828,6 +1828,7 @@ windowsChecks: try {
       });
       session.on("shell", (accept) => {
         const stream = accept();
+        if (remoteEditor) remoteEditor.terminal = stream;
         stream.write("RUST_SSH_你好\r\n");
         stream.on("data", (data) => {
           if (data.toString("utf8").includes("fixture-exit")) {
@@ -2284,6 +2285,7 @@ windowsChecks: try {
     const bridgeFile = { path: "/remote-editor-bridge.bin", contents: Buffer.from([0, 13, 10, 255, 19, 1]) };
     sftpStorage.files.set(bridgeFile.path, bridgeFile.contents);
     await checkRemoteEditorBridge(evaluate, eventually, remoteEditor, sshOptions, knownHost, bridgeFile);
+    await checkRemoteEditorOsc(evaluate, eventually, remoteEditor, sshOptions);
   }
 
   console.log("Loopback SFTP passed direct key authentication, directory listing, Unicode paths, editing, rename and delete.");

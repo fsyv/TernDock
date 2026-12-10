@@ -201,6 +201,52 @@ export async function checkRemoteEditorSftp(evaluate, eventually, fixture, sshOp
   console.log("The original SFTP context menu opened a Unicode file from a loopback SSH host in the external editor.");
 }
 
+export async function checkRemoteEditorOsc(evaluate, eventually, fixture, sshOptions) {
+  const previous = fixture.terminal;
+  await evaluate(`([...document.querySelectorAll('button')].find(button =>
+    /^(Hosts|主机|主機)$/i.test(button.getAttribute('aria-label') || button.title || button.textContent.trim())
+  )).click()`);
+  await eventually(() => evaluate(`(() => {
+    const host = document.querySelector('[data-host-id="remote-editor-fixture"]');
+    host?.click();
+    return Boolean(host);
+  })()`), Boolean, "original remote editor host card");
+  const stream = await eventually(() => fixture.terminal, value => value && value !== previous,
+    "terminal shell for OSC external editor");
+  const tab = await eventually(() => evaluate(`([...document.querySelectorAll('[data-tab-id]')]
+    .find(tab => tab.textContent.includes('Remote Editor Fixture')))?.getAttribute('data-tab-id')`),
+    Boolean, "original SSH terminal tab");
+  const remotePath = "/用户项目/代码 #1.rs";
+  const emitRequest = () => stream.write(`\x1b]7337;open-editor;v=1;editor=zed;kind=file;path_b64=${Buffer.from(remotePath).toString("base64url")}\x07`);
+  const button = label => `([...document.querySelectorAll('button')].find(button =>
+    ${label}.test(button.textContent.trim()) && button.getClientRects().length > 0))`;
+  const choose = async label => eventually(() => evaluate(`(() => {
+    const target = ${button(label)};
+    target?.click();
+    return Boolean(target);
+  })()`), Boolean, "external editor confirmation");
+  const deny = /^(Deny|拒绝|拒絕|Denegar|Запретить)$/i;
+  const once = /^(Allow Once|仅允许本次|僅允許本次|Permitir una vez|Разрешить один раз)$/i;
+  try {
+    emitRequest();
+    await eventually(() => evaluate(`Boolean(${button(once)}) && document.body.innerText.includes(${JSON.stringify(remotePath)})`),
+      Boolean, "terminal asked before opening the remote path");
+    await assert.rejects(readFile(fixture.output), { code: "ENOENT" });
+    await choose(deny);
+    await eventually(() => evaluate(`!${button(once)}`), Boolean, "dismissed external editor confirmation");
+    await assert.rejects(readFile(fixture.output), { code: "ENOENT" });
+
+    emitRequest();
+    await choose(once);
+    const expected = original.buildLaunchSpec({ editorId: "zed", executablePath: fixture.executable,
+      sshTarget: `${sshOptions.username}@${sshOptions.hostname}:${sshOptions.port}`, remotePath, kind: "file" });
+    assert.deepEqual(await capturedArguments(eventually, fixture, "approved OSC editor launch"), expected.args);
+  } finally {
+    await evaluate(`document.querySelector(${JSON.stringify(`[data-tab-id="${tab}"] button[aria-label]`)})?.click()`);
+  }
+  console.log("The original SSH terminal denied an OSC external editor request, then opened the approved Unicode path.");
+}
+
 export async function checkRemoteEditorBridge(evaluate, eventually, fixture, sshOptions, knownHost, file) {
   const status = () => evaluate("netcatty.externalEditor.getBridgeConfigStatus()");
   assert.equal((await status()).sshConfigPath, fixture.sshConfig, "use the isolated debug OpenSSH config");
