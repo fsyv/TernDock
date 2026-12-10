@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    io::Read,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{LazyLock, Mutex},
@@ -412,9 +413,66 @@ pub(super) fn cursor_binary(env: &Environment, configured: Option<&str>) -> Opti
     })
 }
 
+fn cursor_shim_launch(binary: &Path) -> Option<(PathBuf, PathBuf)> {
+    static SHIM: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)"([^"\r\n]*node\.exe)"\s+"([^"\r\n]*index\.js)""#).unwrap()
+    });
+    static DIR: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new("(?i)%~dp0").unwrap());
+    let suffix = binary.extension()?.to_str()?.to_ascii_lowercase();
+    if !matches!(suffix.as_str(), "cmd" | "bat") {
+        return None;
+    }
+    let install = binary.parent()?;
+    let pair = |node: PathBuf, script: PathBuf| {
+        (node.is_file() && script.is_file()).then_some((node, script))
+    };
+    let mut text = String::new();
+    if std::fs::File::open(binary)
+        .and_then(|file| file.take(64 * 1024).read_to_string(&mut text))
+        .is_ok()
+        && let Some(line) = SHIM.captures(&text)
+    {
+        let absolute_dir = format!("{}{}", install.display(), std::path::MAIN_SEPARATOR);
+        let expand = |segment: &str| {
+            let name = DIR.replace_all(segment, |_: &regex::Captures<'_>| absolute_dir.as_str());
+            install.join(name.as_ref())
+        };
+        if let Some(found) = pair(expand(&line[1]), expand(&line[2])) {
+            return Some(found);
+        }
+    }
+    std::fs::read_dir(install.join("versions"))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let directory = entry.path();
+            let pair = pair(directory.join("node.exe"), directory.join("index.js"))?;
+            let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
+            Some(((modified, entry.file_name()), pair))
+        })
+        .max_by(|left, right| left.0.cmp(&right.0))
+        .map(|(_, pair)| pair)
+}
+
+async fn run_cursor(
+    binary: &Path,
+    args: &[&str],
+    env: &Environment,
+    timeout: Duration,
+) -> Result<super::Output, String> {
+    if let Some((node, script)) = cursor_shim_launch(binary) {
+        let script = script.to_str().ok_or("Cursor Agent CLI entry path is invalid")?;
+        let arguments: Vec<_> = std::iter::once(script).chain(args.iter().copied()).collect();
+        return run(&node, &arguments, env, timeout).await;
+    }
+    run(binary, args, env, timeout).await
+}
+
 pub(super) async fn cursor_login_status(env: &Environment, binary: &Path) -> (bool, Option<String>) {
     let env = env.for_catalog(None, "cursor");
-    let Ok(output) = run(binary, &["status", "--format", "json"], &env, Duration::from_secs(8)).await
+    let Ok(output) =
+        run_cursor(binary, &["status", "--format", "json"], &env, Duration::from_secs(8)).await
     else {
         return (false, None);
     };
@@ -433,7 +491,7 @@ pub(super) async fn cursor_login_status(env: &Environment, binary: &Path) -> (bo
 
 async fn cursor_catalog(env: &Environment, configured: Option<&str>) -> Result<Value, String> {
     let binary = cursor_binary(env, configured).ok_or("Cursor Agent CLI was not found")?;
-    let output = run(&binary, &["models"], env, Duration::from_secs(15)).await?;
+    let output = run_cursor(&binary, &["models"], env, Duration::from_secs(15)).await?;
     if output.exit_code != Some(0) {
         return Err("Cursor Agent CLI could not list models".into());
     }
@@ -664,4 +722,29 @@ fn normalize_acp_catalog(catalog: Value) -> Value {
 
 fn error(value: impl std::fmt::Display) -> String {
     value.to_string()
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_the_windows_cursor_installer_shim() {
+        let install = tempfile::tempdir().unwrap();
+        let version = install.path().join("versions").join("安装 1");
+        std::fs::create_dir_all(&version).unwrap();
+        let node = version.join("node.exe");
+        let entry = version.join("index.js");
+        std::fs::write(&node, []).unwrap();
+        std::fs::write(&entry, []).unwrap();
+        let shim = install.path().join("cursor-agent.cmd");
+        std::fs::write(
+            &shim,
+            "\"%~dp0versions\\安装 1\\node.exe\" \"%~dp0versions\\安装 1\\index.js\" %*",
+        )
+        .unwrap();
+        assert_eq!(cursor_shim_launch(&shim), Some((node.clone(), entry.clone())));
+        std::fs::write(&shim, "@echo off").unwrap();
+        assert_eq!(cursor_shim_launch(&shim), Some((node, entry)));
+    }
 }

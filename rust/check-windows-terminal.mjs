@@ -48,6 +48,7 @@ import { checkTmux } from "./check-tmux.mjs";
 import { checkLiveHandoff, closeHomeWithMovedTerminal } from "./check-handoff.mjs";
 import { checkGeneratedKeys, checkVaultBackups } from "./check-vault-backups.mjs";
 import { checkScripts } from "./check-scripts.mjs";
+import { checkSftpSudo } from "./check-sftp-sudo.mjs";
 
 const runFile = promisify(execFile);
 const fixtureTotp = "otpauth://totp/Fixture?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
@@ -823,6 +824,7 @@ windowsChecks: try {
   if (process.argv.includes("--s3")) await checkS3(evaluate, profile);
   if (process.argv.includes("--network-proxy")) await checkNetworkProxy(evaluate, profile);
   if (process.argv.includes("--ai-provider")) await checkAiProvider(evaluate);
+  if (process.argv.includes("--sftp-sudo")) await checkSftpSudo(evaluate, process.env.NETCATTY_SFTP_FIXTURE);
   if (process.argv.includes("--oauth-callback")) {
     await checkOAuthCallback(evaluate);
     const auth = await evaluate("window.netcatty.prepareOAuthCallback()");

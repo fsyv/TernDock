@@ -381,6 +381,10 @@ async fn run(
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = command.spawn().map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    let _job = child.raw_handle().and_then(|handle| {
+        netcatty_windows_webview::processes::ProcessJob::attach(handle as isize).ok()
+    });
     let stdout = child
         .stdout
         .take()
