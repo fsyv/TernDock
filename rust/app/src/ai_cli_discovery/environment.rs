@@ -20,6 +20,12 @@ pub(super) const CLAUDE_CATALOG_ENV: &[&str] = &[
     "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
 ];
+const CODEBUDDY_CATALOG_ENV: &[&str] = &[
+    "CODEBUDDY_CODE_PATH",
+    "CODEBUDDY_API_KEY",
+    "CODEBUDDY_AUTH_TOKEN",
+    "CODEBUDDY_INTERNET_ENVIRONMENT",
+];
 #[cfg(windows)]
 const WINDOWS_SUFFIXES: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
 
@@ -96,12 +102,7 @@ impl Environment {
         if backend == "cursor" {
             child.vars.remove(&env_key("CURSOR_API_KEY"));
         }
-        let allowed: &[&str] = match backend {
-            "claude" => CLAUDE_CATALOG_ENV,
-            "codex" => &["OPENAI_API_KEY", "OPENAI_BASE_URL"],
-            "grok" => &["GROK_CONFIG_DIR", "XAI_API_KEY"],
-            _ => &[],
-        };
+        let allowed = catalog_env_keys(backend);
         for (key, value) in options.into_iter().flatten() {
             let key = key.to_ascii_uppercase();
             if allowed.contains(&key.as_str()) && !value.contains('\0') {
@@ -115,6 +116,20 @@ impl Environment {
         let mut child = self.clone();
         child.vars.remove(&env_key("CLAUDE_CODE_EXECUTABLE"));
         child.vars.insert(env_key("CLAUDE_CODE_ENTRYPOINT"), "sdk-ts".into());
+        child
+    }
+
+    #[cfg(windows)]
+    pub(super) fn codebuddy_catalog_child(&self) -> Self {
+        let mut child = self.clone();
+        child.vars.remove(&env_key("CODEBUDDY_CODE_PATH"));
+        for (name, value) in [
+            ("CODEBUDDY_CODE_ENTRYPOINT", "sdk-ts"),
+            ("DISABLE_AUTOUPDATER", "1"),
+            ("CODEBUDDY_DISABLE_AUTO_MEMORY", "1"),
+        ] {
+            child.vars.insert(env_key(name), value.into());
+        }
         child
     }
 
@@ -165,6 +180,16 @@ impl Environment {
             }
         }
         None
+    }
+}
+
+pub(super) fn catalog_env_keys(backend: &str) -> &'static [&'static str] {
+    match backend {
+        "claude" => CLAUDE_CATALOG_ENV,
+        "codebuddy" => CODEBUDDY_CATALOG_ENV,
+        "codex" => &["OPENAI_API_KEY", "OPENAI_BASE_URL"],
+        "grok" => &["GROK_CONFIG_DIR", "XAI_API_KEY"],
+        _ => &[],
     }
 }
 

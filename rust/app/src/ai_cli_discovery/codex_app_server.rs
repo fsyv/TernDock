@@ -14,7 +14,13 @@ use tokio::{
     time::timeout,
 };
 
-use super::{catalog_store, claude_catalog, environment::Environment, resolve_selected, run};
+#[cfg(windows)]
+use super::codebuddy_catalog;
+use super::{
+    catalog_store, claude_catalog,
+    environment::{Environment, catalog_env_keys},
+    resolve_selected, run,
+};
 
 pub(crate) mod turns;
 
@@ -103,16 +109,13 @@ pub(super) async fn catalog(
         env.get("PATH"),
         persisted,
         settings.map(|vars| vars.iter().collect::<BTreeMap<_, _>>()),
-        match backend {
-            "claude" => super::environment::CLAUDE_CATALOG_ENV,
-            "codex" => &["OPENAI_API_KEY", "OPENAI_BASE_URL"],
-            "grok" => &["GROK_CONFIG_DIR", "XAI_API_KEY"],
-            _ => &[],
-        }.iter().map(|name| env.get(name)).collect::<Vec<_>>(),
+        catalog_env_keys(backend).iter().map(|name| env.get(name)).collect::<Vec<_>>(),
     ));
     let process = match backend {
         "codex" => launch(&env, command),
         "claude" => claude_catalog::launch(&env, command),
+        #[cfg(windows)]
+        "codebuddy" => codebuddy_catalog::launch(&env, command),
         "cursor" => cursor_binary(&env, cursor_configured).map(|path| (path, None))
             .ok_or_else(|| "Cursor Agent CLI was not found".into()),
         _ => resolve_selected(&env, backend, command).map(|path| (path, None))
@@ -154,23 +157,25 @@ pub(super) async fn catalog(
         Ok(process) => process,
         Err(error) => return last_known().unwrap_or_else(|| fallback(error)),
     };
-    let fetched = if backend == "codex" {
-        timeout(
+    let fetched = match backend {
+        "codex" => timeout(
             Duration::from_secs(30),
             query_catalog(&binary, script.as_deref(), &env, version),
         )
         .await
         .map_err(|_| "Codex App Server model catalog timed out".to_owned())
-        .and_then(|result| result)
-    } else if backend == "claude" {
-        timeout(Duration::from_secs(28), claude_catalog::list(&env, &binary, script.as_deref()))
+        .and_then(|result| result),
+        "claude" => timeout(Duration::from_secs(28), claude_catalog::list(&env, &binary, script.as_deref()))
             .await
             .map_err(|_| "Claude Code model catalog timed out".into())
-            .and_then(|result| result)
-    } else if backend == "cursor" {
-        cursor_catalog(&env, &binary).await
-    } else {
-        acp_catalog(&env, backend, &binary, version).await
+            .and_then(|result| result),
+        #[cfg(windows)]
+        "codebuddy" => timeout(Duration::from_secs(28), codebuddy_catalog::list(&env, &binary, script.as_deref()))
+            .await
+            .map_err(|_| "CodeBuddy model catalog timed out".into())
+            .and_then(|result| result),
+        "cursor" => cursor_catalog(&env, &binary).await,
+        _ => acp_catalog(&env, backend, &binary, version).await,
     };
     match fetched {
         Ok(mut value)

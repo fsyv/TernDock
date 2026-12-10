@@ -105,6 +105,8 @@ Windows 的 Claude Code 模型选择器已接入 Rust 的 SDK 初始化查询，
 
 Claude Code 在 Observer 和 Confirm 模式下的对话已接入原版聊天桥接，支持增量文本、推理、用量、图片和纯文本附件，沿用原版会话标识与隐私处理。用 `node rust/check-windows-claude-chat.mjs` 运行真实 Windows Claude Code 和回环服务，验证了两轮增量回复、同一会话恢复和中途取消后关闭请求。回环服务核对了两轮上下文、取消前发送的第三轮消息以及工具列表为空。Rust 的 67 项常规测试和该独立原生用例通过。正式账户、安装版聊天界面和原版工具调用仍待验收。
 
+Windows CodeBuddy 模型选择器沿用原版的 SDK 查询顺序、推理档位及默认值，并使用按连接配置区分的模型缓存。用原版锁定的 `@tencent-ai/agent-sdk` 0.3.258 附带的 CodeBuddy 2.150.0，在隔离配置下通过 Rust 读取了 17 个模型。测试覆盖精简目录、旧版回退、Windows npm 启动入口和缓存隔离。69 项 Rust 常规测试、独立的 CodeBuddy 用例、187 项原版 Node 测试和应用目标的严格 Clippy 通过。当前覆盖模型查询，CodeBuddy 对话与安装版界面仍需验收。
+
 ## 验证方式
 
 主机浏览器的 `--host-browser-ssh` 测试使用独立 SSH 服务器、跳板和 HTTP 服务验证路由，关闭面板后核对 SSH 连接和临时浏览目录均已释放。Windows 测试使用单独的 Tauri 应用标识符构建程序，避免 WebView2 共享同一数据目录造成代理参数冲突。Windows 的原版端口转发界面及本地、远端和动态转发也通过回归。macOS 的 SSH 浏览使用系统 WebKit 的代理接口，当前只有 macOS 14 及以上可以启用，原生验收仍待完成。[Microsoft WebView2 数据目录与代理配置](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/webview2-idl?view=webview2-1.0.4258.31) [Apple Network 代理回退](https://developer.apple.com/documentation/network/nw_proxy_config_set_failover_allowed%28_%3A_%3A%29?language=objc)
