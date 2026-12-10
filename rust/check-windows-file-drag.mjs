@@ -74,6 +74,8 @@ export async function checkWindowsFileDrag({ evaluate }, appPid, profile) {
   try {
     const bounds = await Promise.race([ready, exited.then(() => null), delay(20000, null, { ref: false })]);
     assert(bounds, stderr || "Native Explorer did not position its drop window");
+    await evaluate("netcatty.openMainWindow()");
+    await waitFor(() => evaluate("document.hasFocus()"), "the source WebView to receive native input");
     const coordinates = await evaluate(`(() => {
       const row = document.querySelector('[data-sftp-pane-side="left"] [data-entry-name="panel-fixture.tgz"]');
       if (!row) return null;
@@ -87,8 +89,10 @@ export async function checkWindowsFileDrag({ evaluate }, appPid, profile) {
       }
       row.scrollIntoView({block:'center'});
       const rect = row.getBoundingClientRect();
-      return { x: rect.left + Math.min(rect.width * .4, 120), y: rect.top + rect.height / 2,
-        innerWidth, innerHeight };
+      const x = rect.left + Math.min(rect.width * .4, 120);
+      const y = rect.top + rect.height / 2;
+      if (document.elementFromPoint(x, y)?.closest('[data-entry-name]') !== row) return null;
+      return { x, y, innerWidth, innerHeight };
     })()`);
     assert(coordinates, "The original SFTP pane displayed the fixture file");
     child.stdin.end(JSON.stringify({

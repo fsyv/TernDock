@@ -83,6 +83,12 @@ Windows 是当前交付目标。以下已记录的安装验收以原版 `f06188b
 
 Windows 系统 RDP 客户端采用域密码凭据，同一目标的并发启动在凭据一致时共用租约，结束后清理本程序创建的记录。远程桌面键盘捕获接入 WebView2 加速键设置。VNC 端在连续更新期间跳过增量请求，保留手动全量刷新。Rust 的 AI 请求白名单同步原版的 ZhenAPI 条目。
 
+Windows x64 安装验收使用原版 `e9d1ac164`、Rust 宿主提交 `3c45a81fe` 和隔离的 NSIS 发布构建 `1.2.2`。安装包 SHA-256 为 `A8A12994BF20DF77AC00160D5269BB5527CA7144DD0B763AE3626ADC8857E16C`。实际安装后核对了随包 ConPTY DLL、OpenConsole、Mosh 和 Eternal Terminal 资源。前端构建通过，原版改动涉及的 100 项 Node 测试和 Rust 的 54 项测试通过，严格 Clippy 通过。
+
+已安装程序通过 PowerShell、SSH、SFTP、Telnet、串口和 YMODEM、远程文件编辑、文件上传断点恢复、分离窗口、脚本录制及运行和正常退出回归。RDP 和 VNC 分别连接实际 xrdp 和 TigerVNC。Windows 系统 RDP 在确认回环连接的系统提示后，通过独立 SSH 路由到达 xrdp，退出时删除临时域密码凭据并释放转发。还核对了 Vault 备份、原版插件安装与权限、终端补全、主题、内嵌浏览器和下载，以及 WebDAV、S3、代理、AI 服务商流式请求和 OAuth 回调的隔离用例。深链接验收覆盖冷启动 SSH、实时 Telnet 和 JumpServer，以及 Explorer 路径传递。
+
+实际后台启动和再次普通启动恢复已观察到。系统托盘点击恢复和 Explorer 文件拖放在当前 Windows 的原生输入测试中尚未通过。多供应商 SDK、外部 MCP、插件代理执行和正式更新源仍未达到 Windows 完整交付条件。
+
 ## 验证方式
 
 主机浏览器的 `--host-browser-ssh` 测试使用独立 SSH 服务器、跳板和 HTTP 服务验证路由，关闭面板后核对 SSH 连接和临时浏览目录均已释放。Windows 测试使用单独的 Tauri 应用标识符构建程序，避免 WebView2 共享同一数据目录造成代理参数冲突。Windows 的原版端口转发界面及本地、远端和动态转发也通过回归。macOS 的 SSH 浏览使用系统 WebKit 的代理接口，当前只有 macOS 14 及以上可以启用，原生验收仍待完成。[Microsoft WebView2 数据目录与代理配置](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/webview2-idl?view=webview2-1.0.4258.31) [Apple Network 代理回退](https://developer.apple.com/documentation/network/nw_proxy_config_set_failover_allowed%28_%3A_%3A%29?language=objc)

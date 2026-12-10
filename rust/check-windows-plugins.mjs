@@ -8,6 +8,7 @@ export async function checkWindowsPlugins(evaluate, eventually, cdp) {
   const fixture = process.env.NETCATTY_TEST_PLUGIN_PACKAGES;
   const fixtureData = process.env.NETCATTY_TEST_PLUGIN_DATA;
   assert(fixture && fixtureData, "Use isolated Windows plugin fixture paths");
+  assert.match(path.basename(fixtureData), /^app\.netcatty\.rust\.acceptance\.[a-z0-9-]+$/i);
   assert.equal((await evaluate("netcatty.getPluginRuntimeStatus()")).available, true);
   async function install(filename, enable) {
     return evaluate(`netcatty.installPluginPackage(${JSON.stringify(path.join(fixture, filename))}, ${JSON.stringify({ enable })})`);
@@ -15,6 +16,10 @@ export async function checkWindowsPlugins(evaluate, eventually, cdp) {
   async function invoke(method, ...args) {
     return evaluate(`netcatty.${method}(...${JSON.stringify(args)})`);
   }
+  for (const plugin of await invoke("listPlugins")) {
+    if (plugin.id === hello || plugin.id === smoke) await invoke("uninstallPlugin", plugin.id);
+  }
+  await invoke("configurePluginLogs", { saveToDisk: false, verbose: false });
   const installed = await install("hello.ncpkg", false);
   assert.equal(installed.id, hello);
   assert.equal(installed.enabled, false);
@@ -54,7 +59,7 @@ export async function checkWindowsPlugins(evaluate, eventually, cdp) {
   const completions = await invoke("providePluginTerminal", {
     requestId: "netcatty-acceptance-completion", kind: "terminal.completion", operation: "provideCompletions",
     session: { sessionId: "netcatty-acceptance-terminal", protocol: "local", status: "connecting" },
-    payload: { input: "netcatty-he", cursor: 11 },
+    payload: { input: "netcatty-he", cursor: 11, hostOs: "windows", maximum: 10 },
   });
   assert.equal(completions.find(result => result.pluginId === hello)?.result?.items?.[0]?.text, "netcatty-hello");
   const logged = await eventually(async () => (await readFile(path.join(fixtureData, "plugins", "logs", "host-v1", "runtime.jsonl"), "utf8").catch(() => "")),
