@@ -16,6 +16,7 @@ use crate::app_lock::AppLock;
 
 mod claude;
 mod codebuddy;
+mod copilot;
 
 #[derive(Default)]
 pub(crate) struct Turns(
@@ -64,6 +65,11 @@ enum Authority {
         protected: bool,
     },
     CodeBuddy(codebuddy::Profile),
+    Copilot {
+        cli: PathBuf,
+        profile: Vec<u8>,
+        protected: bool,
+    },
 }
 
 struct Active {
@@ -91,7 +97,8 @@ impl Turns {
             }
         }
         self.3.lock().unwrap().retain(|id, session| {
-            !(owner.is_none_or(|owner| owner == session.owner()) && chat.is_none_or(|chat| chat == id))
+            !(owner.is_none_or(|owner| owner == session.owner())
+                && chat.is_none_or(|chat| chat == id))
         });
     }
 }
@@ -131,12 +138,14 @@ pub(crate) async fn sdk_agent_start(
     output: Channel<Value>,
 ) -> Result<Value, String> {
     verify(&window)?;
-    if !matches!(request.sdk_backend.as_str(), "claude" | "codebuddy")
-        && (request.sdk_backend != "codex"
-            || request.codex_runtime.as_deref() != Some("app-server"))
+    if !matches!(
+        request.sdk_backend.as_str(),
+        "claude" | "codebuddy" | "copilot"
+    ) && (request.sdk_backend != "codex"
+        || request.codex_runtime.as_deref() != Some("app-server"))
     {
         return Ok(
-            json!({"ok":false,"error":"Select Claude Code, CodeBuddy, or Codex App Server for this Windows integration"}),
+            json!({"ok":false,"error":"Select Claude Code, CodeBuddy, GitHub Copilot, or Codex App Server for this Windows integration"}),
         );
     }
     if request.permission_mode.as_deref() == Some("auto") {
@@ -178,6 +187,7 @@ pub(crate) async fn sdk_agent_start(
             match request.sdk_backend.as_str() {
                 "claude" => claude::run(&window, &request, &output).await,
                 "codebuddy" => codebuddy::run(&window, &request, &output, &turn).await,
+                "copilot" => copilot::run(&window, &request, &output, &turn).await,
                 _ => run_codex(&window, &request, &output, receiver).await,
             }
         };
@@ -260,7 +270,7 @@ pub(crate) async fn sdk_agent_control(
     match operation.as_str() {
         "cancel" => {
             if let Some(turn) = turn {
-                if turn.backend == "codebuddy" {
+                if matches!(turn.backend.as_str(), "codebuddy" | "copilot") {
                     turn.interrupt.cancel();
                 } else {
                     turn.cancel.cancel();

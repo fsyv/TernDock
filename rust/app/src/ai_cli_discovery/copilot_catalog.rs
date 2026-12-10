@@ -7,7 +7,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{ChildStdin, ChildStdout, Command},
+    process::{Child, ChildStdin, ChildStdout, Command},
     time::timeout,
 };
 
@@ -130,52 +130,11 @@ async fn query(
     script: Option<&Path>,
     stage: &mut &'static str,
 ) -> Result<Value, String> {
-    let mut command = Command::new(binary);
-    if let Some(script) = script {
-        command.arg(script);
-    }
-    command
-        .args(["--headless", "--no-auto-update", "--stdio"])
-        .env_clear()
-        .envs(env.values())
-        .env_remove("NODE_DEBUG")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(0x0800_0000)
-        .kill_on_drop(true);
-    let mut child = command
-        .spawn()
-        .map_err(|_| "Could not launch the GitHub Copilot CLI")?;
-    let handle = child
-        .raw_handle()
-        .ok_or("GitHub Copilot CLI closed during launch")?;
-    let _job = netcatty_windows_webview::processes::ProcessJob::attach(handle as isize)
-        .map_err(|_| "Could not manage the GitHub Copilot CLI process")?;
-    let mut rpc = Rpc {
-        input: child
-            .stdin
-            .take()
-            .ok_or("GitHub Copilot CLI input is unavailable")?,
-        output: BufReader::new(
-            child
-                .stdout
-                .take()
-                .ok_or("GitHub Copilot CLI output is unavailable")?,
-        ),
-    };
+    let mut rpc = Rpc::launch(env, binary, script)?;
     *stage = "connecting to the CLI";
-    let mut handshake = rpc.request(1, "connect").await?;
-    if handshake["error"]["code"] == -32601
-        || handshake["error"]["message"] == "Unhandled method connect"
-    {
-        handshake = rpc.request(2, "ping").await?;
-    }
-    if handshake["result"]["protocolVersion"].as_u64() != Some(PROTOCOL) {
-        return Err("GitHub Copilot CLI reported an unsupported SDK protocol version".into());
-    }
+    rpc.connect().await?;
     *stage = "waiting for the model list";
-    let response = rpc.request(3, "models.list").await?;
+    let response = rpc.request(3, "models.list", json!({})).await?;
     if response.get("error").is_some() {
         return Err("GitHub Copilot CLI could not list its models".into());
     }
@@ -184,44 +143,113 @@ async fn query(
     )
 }
 
-struct Rpc {
+pub(super) struct Rpc {
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+    _child: Child,
+    _job: netcatty_windows_webview::processes::ProcessJob,
 }
 
 impl Rpc {
-    async fn request(&mut self, id: u64, method: &str) -> Result<Value, String> {
+    pub(super) fn launch(
+        env: &Environment,
+        binary: &Path,
+        script: Option<&Path>,
+    ) -> Result<Self, String> {
+        let mut command = Command::new(binary);
+        if let Some(script) = script {
+            command.arg(script);
+        }
+        command
+            .args(["--headless", "--no-auto-update", "--stdio"])
+            .env_clear()
+            .envs(env.values())
+            .env_remove("NODE_DEBUG")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .kill_on_drop(true);
+        let mut child = command
+            .spawn()
+            .map_err(|_| "Could not launch the GitHub Copilot CLI")?;
+        let handle = child
+            .raw_handle()
+            .ok_or("GitHub Copilot CLI closed during launch")?;
+        let job = netcatty_windows_webview::processes::ProcessJob::attach(handle as isize)
+            .map_err(|_| "Could not manage the GitHub Copilot CLI process")?;
+        Ok(Self {
+            input: child
+                .stdin
+                .take()
+                .ok_or("GitHub Copilot CLI input is unavailable")?,
+            output: BufReader::new(
+                child
+                    .stdout
+                    .take()
+                    .ok_or("GitHub Copilot CLI output is unavailable")?,
+            ),
+            _child: child,
+            _job: job,
+        })
+    }
+
+    pub(super) async fn connect(&mut self) -> Result<(), String> {
+        let mut handshake = self.request(1, "connect", json!({})).await?;
+        if handshake["error"]["code"] == -32601
+            || handshake["error"]["message"] == "Unhandled method connect"
+        {
+            handshake = self.request(2, "ping", json!({})).await?;
+        }
+        if handshake["result"]["protocolVersion"].as_u64() != Some(PROTOCOL) {
+            return Err("GitHub Copilot CLI reported an unsupported SDK protocol version".into());
+        }
+        Ok(())
+    }
+
+    pub(super) async fn send(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+    ) -> Result<(), String> {
         let request =
-            serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":{}}))
-                .map_err(|_| "Could not encode the GitHub Copilot catalog request")?;
+            serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+                .map_err(|_| "Could not encode the GitHub Copilot SDK request")?;
         let header = format!("Content-Length: {}\r\n\r\n", request.len());
         self.input
             .write_all(header.as_bytes())
             .await
-            .map_err(|_| "Could not write the GitHub Copilot catalog request")?;
+            .map_err(|_| "Could not write the GitHub Copilot SDK request")?;
         self.input
             .write_all(&request)
             .await
-            .map_err(|_| "Could not write the GitHub Copilot catalog request")?;
+            .map_err(|_| "Could not write the GitHub Copilot SDK request")?;
         self.input
             .flush()
             .await
-            .map_err(|_| "Could not write the GitHub Copilot catalog request")?;
+            .map_err(|_| "Could not write the GitHub Copilot SDK request".into())
+    }
+
+    pub(super) async fn request(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        self.send(id, method, params).await?;
         loop {
             let response = self.read_frame().await?;
             if response.get("method").is_none() && response["id"].as_u64() == Some(id) {
                 return Ok(response);
             }
             if response.get("method").is_some() && response.get("id").is_some() {
-                return Err(
-                    "GitHub Copilot asked for a client action while reading the model catalog"
-                        .into(),
-                );
+                return Err("GitHub Copilot asked for an unexpected client action".into());
             }
         }
     }
 
-    async fn read_frame(&mut self) -> Result<Value, String> {
+    pub(super) async fn read_frame(&mut self) -> Result<Value, String> {
         let mut remaining = HEADER_LIMIT;
         let mut length = None;
         let mut header = String::new();

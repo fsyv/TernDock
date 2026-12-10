@@ -114,6 +114,8 @@ Windows OpenCode 模型目录按 CLI 主版本选择原版接口。用原生 Win
 
 `--copilot-models` 使用原版固定的 Windows x64 Copilot CLI 1.0.59。原版 SDK 1.0.0 与 Rust WebView2 在各自的隔离配置中返回相同的 6 个模型。Rust 沿用 stdio 版本协商和模型条目转换，测试覆盖旧版握手、npm 启动脚本解析和按登录配置隔离缓存。调试版资源中的 CLI 和许可文件与原版依赖的 SHA-256 一致。Copilot、OpenCode 和 MiMo 的共享目录转换通过 `rust-anything gate` 的 314 个录制用例和 36 个补充用例。Copilot 登录账户和最终安装版的模型选择器仍需验收。
 
+Windows Rust 宿主通过原版聊天桥接接入 Copilot Observer 和 Confirm 对话。`--copilot-chat` 使用本地 stdio 测试进程，校验增量文本、推理结束标记、附件、最终文本回退、同一会话续聊以及停止后退出进程。测试请求同时验证了工具禁用配置和权限请求拒绝。原版 Copilot 驱动的 37 项 Node 测试通过。隔离的原生 Copilot CLI 另通过了会话初始化和工具元数据查询。正式账户对话、工具集成和安装版验收仍待完成。
+
 `--vault-restore` 从原版「同步与云」设置验证主密钥限制、取消和确认恢复。两个窗口读到恢复后的主机，自动创建的加密保护快照也能取回恢复前的主机。
 
 Windows 已通过原版聊天桥接接入 CodeBuddy 的 Observer 和 Confirm 对话，承接文本流、推理、用量、图片、停止及会话标识。`node rust/check-windows-codebuddy-chat.mjs <CodeBuddy CLI 路径>` 使用实际 CodeBuddy 2.150.0 和回环服务，验证了两轮增量回复、停止后关闭正在请求的连接、同一内存会话继续、重启 CLI 后恢复已保存会话，以及关闭会话持久化时无相应的会话文件。71 项 Rust 常规测试和原版 CodeBuddy 的 68 项 Node 用例通过。对话使用禁用工具的模式，正式账号、原版工具集成和最终安装版仍需验收。
