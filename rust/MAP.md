@@ -1,0 +1,154 @@
+# Netcatty Rust 迁移记录
+
+**状态：完整迁移未完成。** 基准为 f06188b7，采用 [迁移决定](DECISIONS.md) 中的 Tauri + WebView 方案。
+
+| 能力 | 实现和证据 | 仍待完成 |
+| --- | --- | --- |
+| 桌面窗口 | Tauri 加载原版前端，Windows 上启动主窗口、打开独立设置窗口并退出。原版“复制标签页到新窗口”打开独立会话窗口。Windows 通过该菜单复制真实 RDP 连接，新窗口自行确认远端证书并登录，接受键盘输入后独立关闭，原标签仍在主窗口中。Linux 在原版菜单中复制本地 Bash 并独立关闭副本 | 原版窗口行为全量核对、工作区分离窗口、文件拖放、更新与系统集成 |
+| 系统托盘 | 关闭到托盘和图标可见性接入 Rust，保留原版托盘面板以及 Linux 原生菜单。Windows 测试向应用自己的托盘窗口发送原生通知，打开原版面板、点击会话条目并核对主窗口收到的动作，再验证主窗口恢复。Windows 和 Linux 均验证关闭主窗口后应用继续运行，图标隐藏时再次启动会恢复同一主窗口。面板位置覆盖顶部、底部及高 DPI 副屏。App Lock 锁定时托盘数据会清空 | Windows 从系统托盘实际点击、Linux 系统菜单交互、macOS Dock 菜单和全屏恢复 |
+| 登录时启动 | 原版设置读取 Windows 的当前用户启动项及系统批准状态。隔离注册表用例覆盖含中文和空格的路径、系统禁用、重新启用以及其他启动项的保留。Windows 从调试 NSIS 提取的程序和 Linux WebKitGTK 均验证了后台启动、第二次后台启动不弹窗及恢复窗口。Windows 确认原版渲染器完成加载仍保持后台，临时托盘图标在首次恢复后按设置消失。macOS 使用 Service Management 的主应用登录项及系统发出的登录事件，ARM64 和 Intel 绑定均通过类型检查。Linux 的系统登录选项沿用原版的不可用状态 | Windows 安装版实际登录及卸载钩子执行，macOS 已签名安装版在系统设置中注册、授权和登录验收 |
+| 全局窗口快捷键 | 原版快捷键设置接入 Rust 的原生注册，保留默认组合键和录制的按键符号，窗口切换继续发出原版输入焦点恢复事件。Windows 和 Linux X11 的键盘事件验证了隐藏、恢复、最小化后重新聚焦和取消注册。Windows 另验证了焦点在设置窗口时切回主窗口、无效组合键替换和另一进程占用快捷键。macOS 全屏时延后执行隐藏，并允许在恢复窗口时取消该请求 | 三平台安装版、macOS 全屏 Space、Linux Wayland 验收 |
+| 独立编辑器 | Windows WebView2 和 Linux WebKitGTK 通过原版双栏文件面板打开本地文件并分离 Monaco。测试验证了原版编辑器按钮保存中文、源窗口与编辑器窗口取消关闭、带未保存内容停靠、再次分离，以及通过关闭弹窗保存并关闭。三次保存均核对了实际文件字节。原版窗口与前端回归共通过 29 项 | 真实远程 SFTP 的保存与重连、多源窗口并发、渲染器崩溃恢复及 macOS 验收 |
+| 本地文件和目录打开 | 原版传输目标定位和系统默认程序入口接入 Rust 后端。Linux WebKitGTK 在隔离配置中使用测试用系统启动器，核对带中文与空格的文件和目录路径，以及空路径与不存在路径的错误结果 | 原版菜单到真实文件管理器和默认程序的三平台验收 |
+| 网页链接 | 原版外部链接优先交给系统浏览器，启动失败时打开使用独立浏览数据的 Tauri 窗口。Linux 从应用页面点击新窗口链接，并使用回环网站和测试用系统启动器验证了跳转、子窗口 Cookie、网页无法调用应用命令、手动关闭及初始页面加载失败时清理。Windows WebView2 验证了应用元数据及拒绝文件 URL | Windows 与 macOS 的系统浏览器及回退窗口验收、macOS 14 以下的浏览会话持久化 |
+| 内嵌主机浏览器 | 原版面板调用 Rust 创建原生子 WebView。Windows WebView2 和 Linux WebKitGTK 连接回环网页，验证等待打开的链接、标题、重定向、前进后退、标签页切换与排序和关闭。网页无法调用桌面命令，不同主机不共享 Cookie。Linux 从原版终端工具栏打开面板，通过地址栏加载网页，通过新标签按钮添加标签，还用实际鼠标点击子视图内的链接打开新标签。两平台的 SSH 浏览测试覆盖主机密钥拒绝与接受、连接断开和重试、独立面板的会话隔离、跳板及远端域名解析。代理断开期间，本地对照端口未收到网页请求。地址处理经 `rust-anything` 匹配 67 个录制样本和两轮补充样本，原版面板逻辑的 20 项测试通过 | SSH 主机菜单完整流程、HTTPS 证书提示、覆盖层快照、键盘快捷键、站点图标、macOS SSH 浏览以及三平台安装版验收 |
+| 主机浏览器下载 | Windows WebView2 和 Linux WebKitGTK 利用网页的 HttpOnly Cookie 下载文件，核对实际进度和字节。历史按主机保存，保留原版另存为、打开位置、移除及清理操作。测试验证同名文件及传输途中出现的文件均被保留、原生另存为、显式取消和关闭面板时停止传输。Linux 还验证内联 PDF 进入下载面板。原版文件名提取逻辑经 `rust-anything` 匹配 64 个录制样本和 83 个补充样本 | Windows 和 macOS 的内联 PDF、macOS 的原生取消、打开文件和定位文件的系统界面、三平台安装版验收 |
+| 主机浏览器书签 | Rust 读取原版书签文件和云同步载荷，保留每主机和全局作用域、顺序和自定义图标。Linux WebKitGTK 从原版生成的书签文件启动，再通过原版同步桥接写入更新。测试比对两版结果，并核对无效输入未改变内存状态、文件或通知。面板桥接验证了按主机显示和增删书签，并保留全局书签。图标校验经 `rust-anything` 匹配 64 个录制样本和 82 个补充样本，原版云同步的 92 项前端测试通过 | 网站图标和面板书签编辑菜单、云同步界面和三平台安装版验收 |
+| 云同步的浏览器授权回调 | Rust 在回环地址接收授权结果，沿用首选端口、超时、取消和替换规则及原版结果页面。Windows WebView2 和 Linux WebKitGTK 与原版桥接对比了端口占用回退、授权前访问、Unicode 授权码、状态不匹配、身份提供方错误、缺少授权码及取消重试。两平台均从应用打开独立授权窗口，将回环结果交回原应用，并用系统窗口操作关闭。Rust 测试验证了并发准备和释放监听端口 | 真实账号在线授权、第三方授权页脚本自行关闭窗口和 macOS 验收 |
+| Google Drive 同步 | 原版前端通过 Rust 交换和刷新令牌、读取用户资料，并在 `appDataFolder` 查找、创建、更新、下载和删除同步文件。Linux WebKitGTK 经隔离 HTTPS 测试服务逐项对照原版请求、表单及上传字节，覆盖中文文件名和文件 ID、过期令牌、配额错误及缺失文件。从原版设置页启用加密保险库，完成浏览器授权、保存令牌并上传加密文件。重启后仍可从系统凭据存储解开令牌。Windows WebView2 验证了原版入口的参数校验及现有桌面流程 | 真实 Google 账号授权和同步及三平台安装版验收 |
+| OneDrive 同步 | 原版前端通过 Rust 交换和刷新令牌、查询资料及头像，并在应用目录查找、上传、下载和删除同步文件。Linux WebKitGTK 经隔离 HTTPS 服务对照原版桥接的七项操作，覆盖默认和自选授权范围、刷新令牌轮转和保留、失效令牌提示重新连接、中文文件名和上传字节、无头像和文件缺失。核对了预授权下载请求未转发 Graph 令牌。原版设置页完成 PKCE 授权并上传加密保险库，重启后解开存储的令牌。Windows WebView2 验证了原版入口的参数校验，Windows 和 Linux 分别通过 35 和 36 项 Rust 测试与严格 Clippy | 真实 Microsoft 账号授权和同步及三平台安装版验收 |
+| GitHub Gist 同步 | Rust 接管设备授权码申请、令牌轮询和取消，以及私有 Gist 的原始内容下载。Linux WebKitGTK 在隔离 HTTPS 服务上对照原版表单、等待授权和令牌响应、私有文件和错误。通过桌面桥接取消正在等待响应的请求，然后重用轮询 ID。Windows WebView2 验证了缺少设备码和拒绝无关域名。前端测试核对了 Gist 文件和历史版本截断后的原始内容读取、桌面桥接和取消。Linux 经代理验证了用户资料、Gist 列表及创建、更新、下载、读取指定版本和删除 | 真实账号从设置页授权和完整同步及三平台安装版验收 |
+| WebDAV 同步 | Rust 接管初始化、上传、下载和删除。Windows WebView2 和 Linux WebKitGTK 经真实回环 HTTP 和 HTTPS 对照原版请求及文件字节，覆盖 Basic 的 Unicode 凭据、Digest、Bearer、证书选项、ETag 条件读取、删除幂等、残留字节恢复和读失败时保留旧保险库。验证了 MOVE 和不截断旧文件时的补齐重试，以及同一地址的并发上传。Linux 原版设置页保存 WebDAV 配置并上传加密保险库，重启后用系统凭据存储解开密码 | 三平台安装版验收 |
+| S3 兼容存储同步 | Rust 使用 AWS SDK 实现初始化、上传、下载和删除。Windows WebView2 与 Linux WebKitGTK 通过回环服务对照原版请求与对象字节，独立校验了 SigV4、临时令牌、Unicode 和含点的对象路径。覆盖证书验证开关、默认校验和策略、503 重试、拒绝访问、对象缺失、空文件和 JSON 损坏。Linux 还经 HTTP 代理核对虚拟主机寻址及末尾带斜杠的服务路径，从原版设置页连接并上传加密保险库，重启后解开存储凭据 | 三平台安装版验收 |
+| 应用网络代理 | 原版设置页的系统代理、直连、自定义代理和绕过列表接入 Rust。Windows WebView2 和 Linux WebKitGTK 对照原版设置结果，通过回环服务核对了 WebDAV 和 S3 的实时切换、HTTP 转发、HTTPS CONNECT、SOCKS5、绕过 CIDR 和本地地址规则。Linux 经原版设置页切换并核对实际请求，经代理验证 Google Drive、OneDrive、GitHub 和 AI 服务商请求。S3 保留了跳过目标证书验证时的代理连接。终端进程沿用启动时的环境值 | 系统 PAC 动态解析、内嵌网页、自动更新及三平台安装版验收 |
+| AI 服务商连接 | 原版服务商设置和模型选择器接入 Rust。Windows WebView2 与 Linux WebKitGTK 使用回环服务核对模型列表、受保护的凭据、搜索密钥、跨源重定向、分段 Unicode SSE、错误信息、取消及空闲超时。两平台均确认模型请求经过配置的 HTTP 代理。Linux 经原版设置表单测试连接并发现模型。61 项原版前端服务商用例通过 | 在线账户和各平台安装版验收、Agent 与插件授权、普通网页获取、AI 数据授权与隐私完整流程 |
+| 系统凭据与云同步主密码 | Windows 保留 DPAPI。Linux 通过 Secret Service 保管凭据加密密钥，实际 GNOME Keyring 与 WebKitGTK 验证了字段加解密、重复保护、重启后读取、主密码跨窗口共享及清除，App Lock 锁定时拒绝读取。没有系统凭据服务时沿用原版字段处理，主密码仅保存在进程内。macOS 后端接入 Keychain，其原生 API 调用已针对 ARM64 macOS 目标完成类型检查。新格式由原版界面识别为设备绑定密文 | macOS 实机验证与安装版回归，读取原 Electron macOS 或 Linux 生成的密文 |
+| 终端弹窗 | 原版弹窗按源窗口和系统侧栏位置布局，五组几何输入与原版一致。Windows 经同一条 SSH 连接从原版 tmux 侧栏打开已命名套接字的会话，弹窗内执行命令并关闭，主终端继续连接。Linux WebKitGTK 从原版侧栏打开本地 tmux 会话，验证输入、关闭和源终端及 tmux 会话保留 | AI 观察入口、远程桌面弹窗、macOS 验收 |
+| 运行中终端的窗口迁移 | Windows 原版标签菜单将 PowerShell 移到新窗口并移回，逐项核对同一进程、变量和包含中文的滚动记录。源窗口关闭后，已迁出的 PowerShell 继续执行输入。关闭最后一个弹窗后，应用与该进程退出。已保存的 SSH 主机通过原版入口来回迁移，回环服务确认沿用同一条 SSH 通道。Linux WebKitGTK 通过原版菜单迁移 Bash 并核对前后进程。单元测试覆盖还原时的输出补发、日志去重和各窗口的暂停租约 | Telnet 和串口迁移的界面验收、源窗口关闭后继续录制日志、渲染器崩溃回退的桌面验收、macOS 验收 |
+| 本地终端 | 原界面打开 PowerShell 并输入命令。桌面测试覆盖 Unicode 输出、调整尺寸、退出码、关闭进程，以及持续输出超过 104 万个 UTF-16 单元后的 Ctrl+C | 其余 shell 平台行为和终端工作区交互的完整回归 |
+| 终端输出流控 | 本地终端、SSH、Telnet 和串口共用 Rust 输出流控。Windows WebView 测试覆盖本地终端和 SSH 的暂停租约、已发输出的确认、转为持续暂停以及恢复输出 | 分离窗口间的暂停协调、低内存休眠和恢复的原界面端到端验收 |
+| SSH | Windows 回环服务验证了主机密钥确认、密码和 Ed25519 认证、收发、连接复用及退出。原版认证弹窗验证了 MFA 优先、多轮认证、密码纠正、取消，以及服务器撤回交互认证时的重新连接。TOTP 自动验证通过后，SFTP 复用该终端连接，关闭终端后文件连接继续可用 | 实机 MFA、FIDO、远程系统管理 |
+| Mosh | 原版终端入口经 Rust SSH 验证主机密钥和进行认证，再启动随包提供的 MoshCatty 客户端。Windows WebView2 与 Linux WebKitGTK 均连接真实的 Ubuntu `mosh-server`，验证拒绝主机密钥时未发送密码、使用正确密码建立 UDP 会话、命令输入输出、尺寸变更和正常退出。连接密钥只传给本地客户端，回环测试核对了原版桥接输出。远程服务程序路径的引用规则通过了 Rust Anything 的 12 个原版用例 | 原版主机菜单和系统 SSH 配置的完整回归、跳板和网络变化、三平台安装版验收 |
+| Eternal Terminal | 原版终端桥接入口通过 Rust SSH 建立连接，交给原版随包提供的 `et` 客户端。Windows WebView2 和 Linux WebKitGTK 使用真实 `etserver` 和 `etterminal`，验证主机密钥拒绝发生在密码提交前、加密会话、命令、调整大小和正常退出。主动中断 TCP 后保留远端 shell 状态并自动重连。单跳用例覆盖跳板和目标的独立密码与 ET 端口。Linux 会话通过真实 `rz` 完成 ZMODEM 批量上传并恢复 shell | 原版主机菜单、系统 SSH 配置及首次信任策略、Agent 转发、密钥和证书认证、三平台安装版验收 |
+| ZMODEM | SSH、Telnet、串口和原版支持的 POSIX PTY 在文本解码前处理协议字节，向原版进度和取消控件提供事件。Windows WebView2 用真实 `rz` 验证 SSH、Telnet 和串口的批量上传、空文件、取消及恢复输入。Linux WebKitGTK 验证 SSH、Telnet、本地终端和 Eternal Terminal 上传，并通过原生目录选择器接收真实 `sz` 下载，核对文件内容和重名文件保护。经真实 OpenSSH 和原生文件选择器验证手动上传的覆盖、跳过、取消，以及确认期间目标文件发生修改时保留该文件并清理上传残留。Mosh 实测原始开始帧被屏幕绘制改变，拖放继续沿用原版的 SFTP 回退 | 原版覆盖弹窗与批量确认、实际拖放界面、其他 SSH 服务端的冲突检测及三平台安装版验收 |
+| SSH 主机监控 | Windows 回环服务验证了 Linux 和 macOS 的指标解析、CPU 和磁盘及网络速率、APFS 容量、独立 GPU 采集、增量历史、SSH 终端复用和无终端采样，以及 RDP 和 VNC 心跳探测。通过原版界面打开已保存主机后，终端状态栏显示了远端内存读数 | Linux 和 macOS 实机采样与非直连桌面心跳验收 |
+| 系统管理 | Windows 的原版侧栏展示了回环 SSH 的进程、监听端口和 systemd 服务。进程、端口和服务解析结果与原版后端比对。验证了进程操作、系统与用户服务、通过标准输入提供 sudo 口令、OSC 7 安装命令的标准输出与退出码，以及真实的 Windows 进程和本地监听端口 | Unix 实机与 OSC 7 完整安装验收 |
+| 容器和 Kubernetes | Windows 原版侧栏显示 Docker 容器、详情和镜像，测试从原版切换控件选取了 Podman、nerdctl 和 Kubernetes，并显示上下文、命名空间和 Pod。回环 SSH 与原版解析器比对，核对镜像操作及 Pod 删除命令、套接字权限回退、无权限和不可达错误。Docker Desktop 的一次性容器完成启动、统计、检查、暂停、恢复、改名、重启、停止和删除。另验证了镜像详情、加标签及删除指定标签。Windows 的 kubectl 使用隔离配置连接回环 API，完成命名空间查询、Pod 查询和删除 | Podman、nerdctl、Kubernetes 实际集群，远程和各平台实机验收，容器和 Pod 的 Shell、日志及 Describe 界面流程 |
+| GPU 和 NPU 详情 | 原版 GPU 侧栏在 Windows WebView2 的回环 SSH 会话和 Linux WebKitGTK 的本地终端中显示 NVIDIA 和 Ascend 设备、显存和计算进程。Windows 本地读取真实 NVIDIA 显卡，并与驱动命令核对设备、显存容量和驱动版本。SSH 测试与原版解析器逐字段比对，覆盖分项查询、表格回退、多芯片聚合、进程去重和无设备。Linux 实际执行采集命令，测试程序模拟两种 NPU 编号查询 | Ascend 实机、macOS 及真实 Linux GPU 设备验收 |
+| 远程桌面 | Rust 接管原版 RDP 和 VNC 的会话、证书确认、网络统计及路由。Windows WebView2 与 Linux WebKitGTK 均通过已保存主机和原版证书弹窗打开真实 xrdp 与 TigerVNC 桌面，经原版画布向各自的远端终端发送键盘输入并创建测试文件。Windows 另验证了 RDP 证书拒绝和接受、信任指纹变更、复用终端的 SSH 传输、连接测试取消及一次性票据，以及 VNC 分辨率调整、只读屏蔽、持续更新和双向 Unicode 剪贴板。系统客户端入口生成 RDP 文件和 VNC 链接，支持独立的 SSH 转发及 Windows 会话凭据自动清理。RDP 剪贴板文件与单次截图保存使用 Rust 文件写入和原生保存对话框。Windows 通过原版 RDP 共享文件夹菜单连接真实 xrdp，共享文件双向读写均逐字节核对 | 系统客户端从系统确认到远端桌面的完整验收、远程桌面弹窗、共享文件夹原生选择与连接中增删的操作验收、双向剪贴板文件端到端验收、Windows RDP 服务端的 NLA 与旧 TLS、多级证书、各 VNC 认证方式与客户端扩展的完整实机回归和 macOS 验收 |
+| 远程桌面录屏 | 原版录屏工具栏和连接日志调用 Rust 后端。Windows 从真实 xrdp 桌面录制视频，在原版日志中播放、显示缩略图并经原生对话框下载 WebM。下载与源文件逐字节一致。Linux WebKitGTK 录制真实画布，验证了 MP4 输入转换及 WebM 播放。两平台通过原版 WebM 字节比对、HTTP Range、取消和删除测试。Rust 单元测试覆盖录像窗口隔离、退出清理和收藏保护 | VNC 录屏、录入远端真实音频、多段录屏和自动录屏的完整界面场景、Linux 实际远程桌面及 macOS 桌面验收 |
+| tmux | Windows WebView 经回环 SSH 执行 Ubuntu 24.04 容器里的 tmux 3.4。新版匹配了原版的会话、窗口、窗格和客户端解析结果，处理了过期套接字和带空格的自定义套接字。测试覆盖会话创建及启动命令、重命名、分屏、发送中文、切换窗口、断开客户端和关闭会话。原版系统侧栏的“新建”弹窗创建了真实会话 | 其他 tmux 版本和 macOS 桌面验收 |
+| SSH 算法配置 | Windows 回环服务限定旧式密钥交换和 AES-CBC、SHA-1 MAC，验证了旧设备选项和逐类覆盖。另验证了延迟 ZLIB、跳过目标 ECDSA 后仍允许跳板使用该主机密钥算法 | 库尚未实现的 MD5、RIPEMD160 和截断 MAC 变体，旧式算法的实机覆盖，主机证书的连接验收 |
+| SSH 代理与跳板 | Windows 回环服务验证了带认证的 HTTP CONNECT 和 SOCKS5、ProxyCommand 参数替换、两个跳板逐跳验证主机密钥、连接进度和取消。第一跳使用自己的代理，通过终端共用连接的 SFTP 可以在关闭终端后继续读取，配置不同路径时拒绝复用。独立 SFTP 也能经跳板连接 | macOS 本地网络许可提示、Unix ProxyCommand、其他平台的实际代理及跳板端到端验收 |
+| SSH 端口转发 | Windows 回环服务逐字节确认本地、远程和动态 SOCKS5 转发，覆盖自动分配端口、启动状态、重复规则复用、占用端口、主机密钥确认时取消、远端晚于取消返回的监听结果及连接断开后的清理。使用原版规则列表完成启动、确认主机密钥、传输、停止。三类转发复用了终端连接，停止转发后终端继续收发 | 其他平台实机验收、托盘入口、应用重启后的自动启动与重连场景 |
+| SSH 私钥和证书 | Windows 回环服务验证了加密 OpenSSH 私钥粘贴和文件引用、原版口令弹窗重试与取消、跳过后使用下一把密钥、选择记住口令后再次登录，以及关闭连接时回收口令请求。使用签发的用户证书验证了内嵌密钥和文件引用两种登录方式 | 各平台 Keychain 生成、导入、导出，其他加密私钥格式及实机证书服务器 |
+| SSH Agent | Windows 使用独立的命名管道和 Cygwin 套接字服务验证了代理状态、按主机配置选取身份、公钥文件引用，以及服务器校验代理签名。转发测试验证了远端可读取代理公钥，最后一个终端关闭后转发通道关闭，复用 SSH 的 SFTP 仍可使用 | 实际 Pageant 和 Unix 套接字、macOS Keychain 自动加载、FIDO 及其交互提示 |
+| Telnet | Windows 桌面回环测试验证分段协商、回显、窗口尺寸、GB18030 提示识别和自动登录、二进制输入、主动关闭 | 移动会话及实机复测 |
+| 串口 | 接入硬件端口枚举和 Windows 本地命名管道。桌面测试用命名管道验证 GB18030、自动登录、多字节退格和二进制输入，并和原版 YMODEM 实现双向传输、逐字节核对及取消 | 硬件回环与各平台端口配置实测，Mark/Space 校验和 1.5 停止位，日志和移动会话 |
+| SFTP | 回环服务验证直连、复用 SSH 会话、中文路径、文本编辑及流式上传下载。Windows 原版双栏文件面板通过右键复制目录。上传测试覆盖暂停、断线重连和桌面程序重启后的续传，检查服务端从已确认的偏移继续写入，并逐字节比对结果。损坏的临时文件被拒绝 | 下载及跨主机续传的端到端验收、远端同机目录复制、Sudo 模式和异常完整回归 |
+| SCP | Windows WebView 测试经回环 SSH 调用 OpenSSH 的 SCP 收发端，验证了强制 SCP、强制 SFTP 拒绝回退、自动回退、复用终端连接、中文路径、编辑、权限、重命名、上传下载、混合 SCP/SFTP 复制、取消及压缩上传 | 各平台实机服务器、符号链接和非 UTF-8 文件名端到端验收，以及原界面的连接和文件操作全流程 |
+| 文件归档 | 原版文件面板通过右键解压真实归档。在 Windows 验证了 TAR、ZIP、四种压缩 TAR 和独立 GZIP，核对中文路径和空目录。回环 SSH 用原版命令作对照执行 TAR.GZ 与 ZIP 的远程压缩、解压及覆盖冲突处理。Windows WebView 桥接测试验证了打包下载的中文目录、空目录、传输事件、冲突回退和传输中取消，以及压缩上传的进度、暂停继续、取消、远端合并和失败回滚 | 各平台文件属性与链接、受限 SSH 服务器、原界面归档及压缩传输的完整验收 |
+| 会话日志 | Rust 管理日志文件和活动写入，WebView 复用原版终端格式和输出脱敏逻辑。Windows 已验证 PowerShell 持续 TXT 记录和时间戳、Telnet RAW 记录和分段回显改写、SSH HTML 记录、活动文件保护及退出前刷新。真实保存对话框通过手动录制启停验证，手动与自动记录可以并行。离线保存的三种格式逐字匹配原版 | 串口录制、全部重连和分离窗口场景、各平台文件管理器和指定应用，以及终端屏幕导出对话框的端到端验收 |
+| 本地数据 | 本地文件列表、二进制写入和尾读已通过 Windows 测试。Windows DPAPI 凭据完成合成数据往返测试。App Lock 单元测试覆盖密码持久化、重启锁定和密码校验值脱敏 | Vault 工作流和原版数据验收，系统认证，macOS 与 Linux 凭据存储 |
+| 其他桌面功能 | 原版前端和源码供核对。原界面的打开文件、选择目录和保存对话框已接入 Tauri | 原生对话框操作验收，同步、插件运行时和 AI Agent |
+| 发布 | 已构建 Windows x64 调试 NSIS 和 Ubuntu 24.04 x64 调试 DEB。NSIS 内提取的程序通过 Windows WebView2 测试。DEB 在 Ubuntu 容器内完成真实安装、通过原版界面启动 Bash 并输入命令、关闭应用及 Bash、卸载。加入运行中终端的窗口迁移后，Windows 和 Ubuntu 调试版的 24 项 Rust 单元测试通过 | 三个平台的正式安装包，Windows 安装与卸载、三平台的升级及完整功能验收 |
+
+## 验证方式
+
+主机浏览器的 `--host-browser-ssh` 测试使用独立 SSH 服务器、跳板和 HTTP 服务验证路由，关闭面板后核对 SSH 连接和临时浏览目录均已释放。Windows 测试使用单独的 Tauri 应用标识符构建程序，避免 WebView2 共享同一数据目录造成代理参数冲突。Windows 的原版端口转发界面及本地、远端和动态转发也通过回归。macOS 的 SSH 浏览使用系统 WebKit 的代理接口，当前只有 macOS 14 及以上可以启用，原生验收仍待完成。[Microsoft WebView2 数据目录与代理配置](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/webview2-idl?view=webview2-1.0.4258.31) [Apple Network 代理回退](https://developer.apple.com/documentation/network/nw_proxy_config_set_failover_allowed%28_%3A_%3A%29?language=objc)
+
+`--host-browser-downloads` 运行带会话 Cookie 的 HTTP 测试服务，经原生 WebView 验证进度、取消和另存为。Linux 使用临时的 XDG 下载目录。Windows 使用独立 Tauri 标识符构建的测试程序，通过 `NETCATTY_TEST_EXECUTABLE` 指定程序，通过 `NETCATTY_TEST_DOWNLOAD_DIR` 指定 Windows 的实际下载目录。测试使用唯一文件名并在清理前核对文件内容。[WebKitGTK 下载 API](https://webkitgtk.org/reference/webkit2gtk/stable/class.Download.html) [Microsoft WebView2 下载事件](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2downloadstartingeventargs?view=webview2-1.0.3405.78)
+
+从新目录运行以下命令。Windows 集成测试在独立的 WebView2 测试配置和本机回环 SSH/SFTP 服务中执行。
+
+```powershell
+npm ci --ignore-scripts --no-audit --no-fund
+npm run build:rust:frontend
+cargo build --locked --manifest-path rust/app/Cargo.toml
+cargo test --locked --manifest-path rust/app/Cargo.toml
+cargo clippy --locked --manifest-path rust/app/Cargo.toml --all-targets -- -D warnings
+node rust/check-windows-terminal.mjs
+node rust/check-windows-terminal.mjs --native-log-dialog --restart-resume --archive-exec --keyboard-auth --key-auth --agent-auth --ssh-route --flow-leases --port-forward --system-manager --live-handoff
+node rust/check-windows-terminal.mjs --container-system --system-manager
+node rust/check-windows-terminal.mjs --accelerators --system-manager
+node rust/check-windows-terminal.mjs --editor-window
+node rust/check-windows-terminal.mjs --oauth-callback
+rust-anything diff rust/command-path-rs
+rust-anything gate rust/command-path-rs
+```
+
+Linux 用 `node rust/check-linux-external-links.mjs` 在独立的 X11 显示器上核对网页链接和浏览器授权回调。该测试用 `tauri-driver` 驱动主界面，用 `xdotool` 操作原生浏览器窗口，可通过 `NETCATTY_TEST_EXECUTABLE` 指定程序。
+
+为上述 Linux 测试加 `--google-drive` 可核对八个 Google Drive 桌面操作。OpenSSL 生成的测试证书只由隔离的测试进程信任，原版桥接和 Rust 后端使用同一个模拟服务协议。`--google-drive-ui` 使用单独构建的界面，并通过 `VITE_SYNC_GOOGLE_CLIENT_ID=fixture-desktop-client` 和 `VITE_SYNC_GOOGLE_CLIENT_SECRET=fixture-desktop-secret` 注入测试配置。它在已解锁的独立 GNOME Keyring 会话中验证原版界面同步和重启。正式安装包沿用原版账号配置来源。
+
+`--onedrive` 使用相同的测试方式核对七个 OneDrive 桌面操作。`--onedrive-ui` 使用 `VITE_SYNC_ONEDRIVE_CLIENT_ID=fixture-onedrive-client` 单独构建的界面，验证原版设置页授权、加密上传、系统凭据存储及重启。两个云服务分别运行测试，使用各自的证书信任范围。
+
+`--github` 使用隔离 HTTPS 服务核对 GitHub 设备授权、私有 Gist 原始内容、资料和 Gist REST 操作，并从 WebView 取消延迟响应的轮询。
+
+Windows 和 Linux 测试脚本的 `--webdav` 用真实回环服务比对原版 WebDAV 请求和远端文件。Linux 的 `--webdav-ui` 还在独立 GNOME Keyring 会话中经原版设置页连接、同步并重启。测试证书和凭据由测试进程临时生成，界面使用正常构建。
+
+Windows 和 Linux 测试脚本的 `--s3` 用真实回环服务对照对象操作，请求在到达服务后独立校验 SigV4。Linux 的 `--s3-proxy` 核对虚拟主机模式及代理请求，`--s3-ui` 在独立 GNOME Keyring 会话中验证原版设置页连接、加密上传和重启。测试使用临时端点及凭据。
+
+Windows 和 Linux 测试脚本的 `--network-proxy` 对照原版代理设置与 Rust 客户端发出的 HTTP、HTTPS 和 SOCKS5 请求。Linux 的 `--network-proxy-ui` 还经设置页实际选中自定义代理及填写地址和绕过列表。Linux 的 `--provider-custom-proxy` 配合 `--google-drive`、`--onedrive` 或 `--github` 运行，在各自隔离的 HTTPS 服务前配置 HTTP 代理。
+
+Windows 和 Linux 测试脚本的 `--ai-provider` 使用隔离的本地模型服务和 HTTP 代理。Linux 的 `--ai-provider-ui` 还在独立 GNOME Keyring 会话中验证原版设置页的连接测试和模型选择。两平台分别通过 35 和 36 项 Rust 单元测试及严格 Clippy。
+
+托盘的 `--tray-lifecycle` 测试核对原生窗口的可见状态，并验证再次启动复用现有进程。Windows 关闭到托盘的测试还与编辑器关闭确认及日志写完后退出的回归一起运行。Linux 使用同一 X11 和 D-Bus 会话，DEB 声明了托盘的 Ayatana AppIndicator 运行时依赖。Windows 和 Linux 分别通过 36 和 37 项 Rust 单元测试及严格 Clippy。原版托盘位置和自启动的 45 项基准用例，以及设置和 App Lock 界面的 29 项回归用例在 Windows 上通过。[Tauri 系统托盘](https://v2.tauri.app/learn/system-tray/)，[Tauri 单实例启动](https://v2.tauri.app/plugin/single-instance/)
+
+`--hidden-start` 通过实际桌面进程参数验证后台启动。Windows 调试 NSIS 已生成，提取的程序通过该测试及托盘回归。卸载脚本在正常卸载时清理指向该安装目录的启动项和批准记录，更新模式下保留原设置。Windows 和 Linux 各通过 37 项 Rust 测试及严格 Clippy。[原版 Windows 启动项实现](https://raw.githubusercontent.com/electron/electron/v45.5.0/shell/browser/browser_win.cc)，[Apple Service Management](https://developer.apple.com/documentation/servicemanagement/smappservice?language=objc)，[Tauri NSIS 钩子](https://v2.tauri.app/reference/config/#installerhooks)
+
+`--global-hotkey` 通过操作系统的按键事件验证主窗口切换。Windows 和 Linux 各通过 38 项 Rust 单元测试及严格 Clippy，原版快捷键桥接、设置和焦点恢复共通过 75 项基准用例。[Tauri 全局快捷键](https://v2.tauri.app/plugin/global-shortcut/)
+
+Mosh 的 `--mosh` 测试通过本地 SSH 测试服务启动真实的 `mosh-server`。Windows 测试使用 `NETCATTY_TEST_MOSH_CONTAINER` 指定临时容器，并将容器 UDP 端口 60137 映射到本机回环地址。Linux 直接在同一隔离桌面中运行服务器。Windows 和 Linux 各通过 39 项 Rust 测试和严格 Clippy。随包客户端沿用原版资源下载流程，Windows x64、Linux x64 和 macOS 通用版本的发布归档通过 SHA-256 核对。Windows 调试 NSIS 已核对包含 `mosh/win32-x64/mosh-client.exe`。[MoshCatty 0.1.8](https://github.com/binaricat/MoshCatty/releases/tag/moshcatty-0.1.8)
+
+Eternal Terminal 的 `--et` 测试在 Windows 和 Linux 上使用发布版 `et` 6.2.10 连接 Ubuntu 的 `etserver` 7.1.1，核对凭据交换没有出现在终端输出中。Windows 测试用调试 NSIS 提取的程序，将临时容器的 ET 端口映射到回环地址。Linux 在隔离桌面中运行服务端，调试 DEB 已核对包含可执行客户端。单跳测试另启动独立的目标服务进程。Windows 和 Linux 各通过 40 项 Rust 单元测试和严格 Clippy。`rust-anything` 比对了有效 ET 端口范围内的 14 个原版参数用例和 3 个边界拒绝用例，通过 100 个补充用例。随包客户端的四种原版发布归档已通过 SHA-256 核对。[Netcatty ET 客户端发布](https://github.com/binaricat/Netcatty-et-bin/releases/tag/et-bin-6.2.10-1)
+
+ZMODEM 的 `--zmodem` 测试通过 `NETCATTY_TEST_LRZSZ` 提供真实 `rz` 和 `sz`。Windows 使用 `NETCATTY_TEST_LRZSZ_CONTAINER` 指定提供接收端的临时 Linux 环境。Linux 的 `--zmodem-dialog` 测试在隔离 X11 桌面中操作原生目录选择器。测试核对 SHA-256，检查中断恢复时协议字节没有进入正文。开始帧的分类以原版十六进制解析为基准，经 `rust-anything` 验证 10 个录制样本和 99 个补充样本。原版 ZMODEM 辅助模块的 94 项测试也已通过。[zmodem2](https://docs.rs/zmodem2/0.7.3/zmodem2/) [lrzsz](https://ohse.de/uwe/software/lrzsz.html)
+
+Linux WebKitGTK 的 `--pty-zmodem` 测试核对本地 Bash 和 Eternal Terminal 中通过 PTY 传输的 227321 字节文件和空文件。测试检查上传后的命令输出，以及本地进程退出前的最后一段输出与退出码。Mosh 测试用真实 `rz` 观察到终端输出缺少开始帧的控制字节，验证取消待定上传后恢复命令输入。保留的前端拖放代码通过 25 项测试，其中包括 Mosh 和 Eternal Terminal 的 SFTP 回退路径。Windows 和 Linux 各通过 43 项 Rust 单元测试和严格 Clippy。[Mosh 屏幕状态同步](https://mosh.org/#techinfo)
+
+打包下载沿用原版设置、SSH tar 协商和逐文件回退。Windows 版 Rust 宿主可以在支持硬链接的文件系统上完成打包下载，测试已验证目标冲突时保留原有文件，并拒绝不完整的归档。
+
+压缩上传由 Rust 生成 TAR.GZ，并通过现有 SFTP 或 SCP 连接上传。Windows 回环服务逐字匹配原版的 SSH 解压命令，验证了中文文件、新旧文件合并、空目录、系统元数据筛除、解压阶段延期暂停和损坏归档的回滚。SFTP 路径还验证了上传阶段的暂停和续传。
+
+SCP 沿用原版对传输控制的约定，取消后从头重试。上传先写入远端临时文件，确认大小和目的文件状态后再替换。中途取消的下载已验证能保留之前的本地文件。回环测试用原版命令核对目录、元数据和文件收发。
+
+SSH 交互式认证沿用原版弹窗。测试验证了后续认证提示不会收到保存的登录密码，回答数不匹配时弹窗可以继续使用，取消后旧请求无法提交。TOTP 通过标准时间向量和原版实现生成的验证码比对。
+
+`--key-auth` 使用 OpenSSH 的 `ssh-keygen` 生成测试密钥，验证用户证书及其密钥签名，并检查选错私钥时会拒绝登录。口令保存测试使用隔离的应用配置。
+
+`--system-manager` 同时运行监控验收。主机监控的 macOS 负载查询和 Linux BusyBox 磁盘回退还通过了 Git Bash 与 AWK 的命令测试，系统工具输出来自测试夹具。
+
+`--container-system` 使用 Docker Desktop 的 `desktop-linux` 上下文和已存在的 `catthehacker/ubuntu:act-latest` 镜像创建无网络的测试容器，并验证临时镜像标签。该选项还要求 `kubectl` 在 PATH 上。测试进程的 kubeconfig 和发现缓存位于独立临时目录，Kubernetes 请求发送至回环测试服务。
+
+`--accelerators` 使用安装在 Windows 上的 `nvidia-smi` 核对本地显卡，并经回环 SSH 向原版侧栏提供测试数据。关闭该测试的本地终端还覆盖没有渲染器应答时的 ConPTY 清理。
+
+`--rdp-fixture` 使用 `NETCATTY_RDP_FIXTURE` 指定名为 `netcatty-rust-linux-` 加八位十六进制字符的 Ubuntu 容器。在装有 xrdp、xorgxrdp、xterm、openbox、socat 和 OpenSSL 的一次性测试容器中运行 [xrdp 测试服务脚本](xrdp-test-server.sh)。Windows 测试经回环转发连接该服务，并在关闭标签前验证远端键盘输入。
+
+`--rdp-copy-window` 从原版 RDP 标签右键菜单复制会话，在第二个 WebView 完成真实 xrdp 登录和输入，确认两个窗口拥有不同会话标识。关闭复制窗口后原窗口保留，整个应用最终正常退出。Linux 用 WebKitWebDriver 从同一菜单复制 Bash 会话，并验证只关闭复制窗口。Windows 复测正在运行的终端迁移，源窗口关闭后 PowerShell 继续输入，最后一个窗口关闭时应用和 PowerShell 一同退出。
+
+`--vnc-fixture` 使用 `NETCATTY_VNC_FIXTURE` 指定同样命名的一次性 Ubuntu 容器。在装有 TigerVNC、xterm、openbox、socat、xclip 和 OpenSSL 的容器内运行 [VNC 测试服务脚本](vnc-test-server.sh)。Windows 测试经回环转发连接 TigerVNC，覆盖原版画布、鼠标聚焦、键盘、证书确认和关闭标签，再单独验证协议层的只读、分辨率和剪贴板。Linux 使用 Xvfb，通过 WebKitGTK 原版界面保存并打开测试主机，验收 TLS 连接、画面、键鼠输入及标签关闭。
+
+VNC 保留原版 Canvas 和 WebSocket 消息格式。Rust 使用固定版本的 DeskVNC RFB 解码及认证库，桌面宿主负责会话所有权、证书确认及 SSH 路由。库采用 MIT 或 Apache-2.0 双许可。[DeskVNC 源码及许可](https://github.com/psmux/DeskVNC/tree/74aba77c60f73ce9fc81465159896a1a2380b513)
+
+Windows 与 Ubuntu 均通过 25 项 Rust 单元测试，其中 TightPNG 用例核对像素和相邻矩形的边界。Ubuntu 的 Node.js 20.19.6 通过原版远程桌面和连接探测的 26 项基准用例。
+
+`--rdp-system-client` 使用同一 xrdp 测试容器。Windows 验证系统客户端打开指定 RDP 文件并显示原生确认，核对临时 Credential Manager 条目的创建、同名原有凭据的保护和进程退出后的清理。测试另外经同一 SSH 转发完成 xrdp 协商，并验证停止后监听端口关闭。系统确认涉及当前 Windows 账户的首次 RDP 文件安全设置，保留该确认供账户所有者选择。Ubuntu 在隔离的桌面配置中从原版主机右键菜单打开 RDP 文件和 VNC 链接，并核对关联程序收到的内容。[Microsoft 的 RDP 文件安全确认说明](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/remotepc/understanding-security-warnings)
+
+`--rdp-clipboard-save` 在 Windows WebView2 经真实原生保存对话框验证单次保存、分块保存、取消、截断拒绝和临时文件清理，并逐字节核对内容。与 `--rdp-fixture` 同时启用时，还从原版 RDP 截图菜单保存了真实 xrdp 桌面的 PNG，核对了画布尺寸。Windows 和 Ubuntu 的 Rust 用例也核对了取消时已有文件与传输期间新建文件的保护。双向 CLIPRDR 文件仍需端到端验收。Ubuntu xrdp 0.9.24 测试会话能读取 X11 中的文件链接，前端剪贴板菜单未收到对应的远端文件列表。在启用了 FUSE 且共享驱动器已成功挂载的容器中复测，剪贴板菜单仍未收到远端文件列表。
+
+`--rdpdr` 在 Windows WebView2 将共享驱动器操作与原版后端对照，核对中文文件名、按偏移读写、文件时间、目录枚举、卷信息、只读切换、截断、关闭时删除和会话重置。`--rdp-drive-fixture` 额外要求为 xrdp 测试容器启用 FUSE。Windows 的原版共享文件夹菜单显示了保存的目录，xrdp 挂载后读取了 176551 字节，并通过 RDPDR 创建新文件把相同数据写回本地。仅查询属性时使用 xrdp 0.9.24 能识别的文件不存在状态，使远端程序可以创建新文件。Windows 和 Ubuntu 各通过 32 项 Rust 单元测试，Ubuntu 的原版 RDPDR 基准通过 9 项测试。[xrdp 0.9.24 文件属性查询](https://github.com/neutrinolabs/xrdp/blob/v0.9.24/sesman/chansrv/chansrv_fuse.c#L1044)
+
+`--recording-bridge` 核对原版 WebM 时长修补后的完整字节、浏览器 Range 响应、回放授权、JPEG 缩略图和文件清理。`--rdp-recording-fixture` 另用 Windows 原版工具栏录制真实 xrdp 桌面，通过日志条目播放，使用原生对话框下载并比较文件。Ubuntu 通过 `node rust/check-linux-recordings.mjs` 驱动 WebKitGTK，验证画布采集及回放。该测试使用 `tauri-driver` 和 `WebKitWebDriver`，可通过 `NETCATTY_TEST_EXECUTABLE` 指定程序。
+
+录屏保留 WebM 下载格式。Ubuntu 24.04 的 WebKitGTK 使用 GStreamer 1.24.2 时会选择 MP4。Rust 先移除旧 `mp4mux` 重复发出的相邻容器头，再调用 FFmpeg 转为 WebM。调试版 DEB 已检查系统包依赖，实际安装后通过画布录制与播放测试，并完成卸载。录屏源码通过 `rust-anything record` 采集了 239 个原版时长处理用例。Windows 和 Ubuntu 各通过 33 项 Rust 单元测试。[WebKit 的 GStreamer 录制实现](https://chromium.googlesource.com/external/github.com/WebKit/webkit/+/d908463e14d12fda5a42a1d3fb9cbf61041fd261/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp)
+
+原版 OSC 7 脚本用例在 Windows 运行时依赖 `/bin/sh` 和符号链接权限。基准目录复现了相同的失败。Windows WebView 已比对 Rust 命令通道的输出和状态码，仍需在 Unix 上验证终端初始化脚本和当前目录跟踪。
+
+`--tmux-fixture` 使用环境变量 `NETCATTY_TMUX_FIXTURE` 指定装有 tmux 和 Python 3 的一次性 Ubuntu 容器。该容器以 `netcatty-rust-tmux-` 加八位十六进制字符命名。测试通过回环 SSH 调用容器中的命令，并与原版解析器比对。
+
+可用 `NETCATTY_TEST_EXECUTABLE` 指定从 Windows 安装包提取的程序，使用同一套 WebView2 回归用例。
+
+`pathLikeCommand.cjs` 的两项函数通过 `rust-anything` 的 32 个录制用例和单元门槛。通过 N-API 调用的基准平均约慢 5 倍。这份比对用于后续宿主代码移植，桌面程序无需加载该 N-API 测试绑定。
+
+整仓工具扫描把前端和开发脚本也计入验收项。最新检查仍报告 13,980 个未覆盖条目和 6 个待确认类别。未豁免任何条目。

@@ -1,0 +1,8 @@
+{"fn":"isPathLikeCommand","args":["C:pwsh"]}
+{"fn":"isPathLikeCommand","args":["/usr/local/bin/bash"]}
+{"fn":"isPathLikeCommand","args":["\ufeffC:\\Tools\\cmd.exe "]}
+{"fn":"isPathLikeCommand","args":["∞:tool"]}
+{"fn":"getCommandBasename","args":["C:\\Program Files\\PowerShell/7\\PWSH.EXE "]}
+{"fn":"getCommandBasename","args":["C:\\Tools\\"]}
+{"fn":"getCommandBasename","args":["/用户/脚本/ΟΣ"]}
+{"fn":"getCommandBasename","args":[{"toString":0}]}

@@ -1,0 +1,32 @@
+{"fn":"isPathLikeCommand","args":[[]],"ok":false,"post":true}
+{"fn":"isPathLikeCommand","args":[true],"ok":false,"post":true}
+{"fn":"isPathLikeCommand","args":[["a",1]],"ok":false,"post":true}
+{"fn":"isPathLikeCommand","args":["x"],"ok":false,"post":true}
+{"fn":"isPathLikeCommand","args":[{"a":"b"}],"ok":false,"post":true}
+{"fn":"isPathLikeCommand","args":[{"a":{"b":"c"}}],"ok":false,"post":true}
+{"fn":"isPathLikeCommand","args":[0],"ok":false,"post":true}
+{"fn":"isPathLikeCommand","args":[null],"ok":false,"post":true}
+{"fn":"isPathLikeCommand","args":[{}],"ok":false,"post":true}
+{"fn":"isPathLikeCommand","args":[{"2":4,"10":3,"zebra":1,"apple":2,"é":5,"Apple":6}],"ok":false,"post":true}
+{"fn":"isPathLikeCommand","args":[{"n":9007199254740992,"f":1e+21,"t":0.1,"neg":-7}],"ok":false,"post":true}
+{"fn":"isPathLikeCommand","args":[[3,1,2]],"ok":false,"post":true}
+{"fn":"getCommandBasename","args":[{"a":{"b":"c"}}],"ok":"[object object]","post":true}
+{"fn":"getCommandBasename","args":[null],"ok":"","post":true}
+{"fn":"getCommandBasename","args":[[]],"ok":"","post":true}
+{"fn":"getCommandBasename","args":[{"a":"b"}],"ok":"[object object]","post":true}
+{"fn":"getCommandBasename","args":[0],"ok":"","post":true}
+{"fn":"getCommandBasename","args":[{}],"ok":"[object object]","post":true}
+{"fn":"getCommandBasename","args":[["a",1]],"ok":"a,1","post":true}
+{"fn":"getCommandBasename","args":["x"],"ok":"x","post":true}
+{"fn":"getCommandBasename","args":[true],"ok":"true","post":true}
+{"fn":"getCommandBasename","args":[{"2":4,"10":3,"zebra":1,"apple":2,"é":5,"Apple":6}],"ok":"[object object]","post":true}
+{"fn":"getCommandBasename","args":[{"n":9007199254740992,"f":1e+21,"t":0.1,"neg":-7}],"ok":"[object object]","post":true}
+{"fn":"getCommandBasename","args":[[3,1,2]],"ok":"3,1,2","post":true}
+{"fn":"isPathLikeCommand","args":["C:pwsh"],"ok":true,"post":true}
+{"fn":"isPathLikeCommand","args":["/usr/local/bin/bash"],"ok":true,"post":true}
+{"fn":"isPathLikeCommand","args":["﻿C:\\Tools\\cmd.exe "],"ok":true,"post":true}
+{"fn":"isPathLikeCommand","args":["∞:tool"],"ok":false,"post":true}
+{"fn":"getCommandBasename","args":["C:\\Program Files\\PowerShell/7\\PWSH.EXE "],"ok":"pwsh.exe","post":true}
+{"fn":"getCommandBasename","args":["C:\\Tools\\"],"ok":"","post":true}
+{"fn":"getCommandBasename","args":["/用户/脚本/ΟΣ"],"ok":"ος","post":true}
+{"fn":"getCommandBasename","args":[{"toString":0}],"error":"Cannot convert object to primitive value","error_type":"TypeError","post":true}

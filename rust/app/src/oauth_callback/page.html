@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${safeTitle}</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --background: 220 28% 8%;
+      --foreground: 210 40% 95%;
+      --card: 220 22% 12%;
+      --muted: 220 10% 70%;
+      --border: 220 22% 18%;
+      --accent: ${accent};
+      --radius: 0.65rem;
+      --ring: 200 100% 61%;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        color-scheme: light;
+        --background: 216 33% 96%;
+        --foreground: 222 47% 12%;
+        --card: 0 0% 100%;
+        --muted: 220 10% 45%;
+        --border: 220 16% 82%;
+        --ring: 208 100% 50%;
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      font-family: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+      background:
+        radial-gradient(900px circle at 15% 0%, hsl(var(--accent) / 0.10), transparent 38%),
+        radial-gradient(1200px circle at 85% 10%, hsl(var(--ring) / 0.16), transparent 40%),
+        hsl(var(--background));
+      color: hsl(var(--foreground));
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 32px;
+    }
+    .shell {
+      width: min(560px, 92vw);
+      border-radius: calc(var(--radius) + 10px);
+      background: hsl(var(--card));
+      border: 1px solid hsl(var(--border));
+      box-shadow: 0 18px 40px hsl(var(--foreground) / 0.12);
+      padding: 28px;
+      animation: fadeUp 220ms ease-out;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .logo {
+      width: 36px;
+      height: 36px;
+    }
+    .brand {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: hsl(var(--foreground));
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 28px;
+      letter-spacing: -0.02em;
+    }
+    .title-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .title-icon {
+      width: 22px;
+      height: 22px;
+      color: hsl(var(--accent));
+    }
+    .subtitle {
+      margin: 0;
+      font-size: 15px;
+      line-height: 1.6;
+      color: hsl(var(--muted));
+    }
+    .detail {
+      margin-top: 16px;
+      padding: 12px 14px;
+      background: hsl(var(--background) / 0.6);
+      border-radius: calc(var(--radius) - 4px);
+      border: 1px dashed hsl(var(--border));
+      font-size: 13px;
+      line-height: 1.5;
+      word-break: break-word;
+    }
+    .footer {
+      margin-top: 22px;
+      font-size: 13px;
+      color: hsl(var(--muted));
+    }
+    .accent {
+      color: hsl(var(--accent));
+      font-weight: 600;
+    }
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="header">
+      <svg class="logo" viewBox="0 0 56 56" aria-hidden="true">
+        <rect x="0" y="0" width="56" height="56" rx="12" fill="#2F7BFF"/>
+        <rect x="10" y="13" width="36" height="24" rx="4" fill="#FFFFFF" stroke="#1D4FCF" stroke-opacity="0.12"/>
+        <rect x="10" y="13" width="36" height="5" rx="4" fill="#E6EEFF"/>
+        <circle cx="14" cy="15.5" r="1" fill="#1E4FD1"/>
+        <circle cx="18" cy="15.5" r="1" fill="#1E4FD1" opacity="0.7"/>
+        <circle cx="22" cy="15.5" r="1" fill="#1E4FD1" opacity="0.5"/>
+        <path d="M16 28 L20 26 L16 24" stroke="#1E4FD1" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M24 30 H30" stroke="#1E4FD1" stroke-width="1.6" stroke-linecap="round"/>
+        <path d="M36 33 C40 36,42 38,42 42 C42 45,40 47,37 47" stroke="white" fill="none" stroke-width="3.2" stroke-linecap="round"/>
+        <rect x="34" y="44" width="6" height="5" rx="1" fill="white" stroke="#1E4FD1"/>
+      </svg>
+      <div>
+        <div class="brand">Netcatty</div>
+      </div>
+    </div>
+    <h1 class="title-row"><span>${safeTitle}</span>${titleIcon}</h1>
+    <p class="subtitle">${safeMessage}</p>
+    ${detailBlock}
+    <div class="footer">You can close this window and return to <span class="accent">Netcatty</span>.</div>
+  </div>
+
+</body>
+</html>

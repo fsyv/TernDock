@@ -1,0 +1,932 @@
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use ring::digest::Context;
+use russh_sftp::protocol::{FileAttributes, SftpString};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tauri::{Emitter, Manager, WebviewWindow};
+use tokio::fs::File;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+use super::{SftpConnection, SftpSessions, filename_encoding, message, missing, path_bytes};
+pub mod compressed;
+pub mod control;
+pub mod packed;
+mod scp_transfer;
+pub mod staging;
+use control::{Control, Phase};
+use staging::{Stage, TransferReader, Writer, prefix_fingerprint, verify_fingerprint};
+
+const TRANSFER_EVENT: &str = "netcatty:transfer:global";
+const PENDING_CANCEL_TTL: Duration = Duration::from_secs(300);
+const MAX_PENDING_CANCELS: usize = 4096;
+type TransferKey = (String, String);
+
+#[derive(Default)]
+pub struct Transfers(Mutex<Registry>);
+
+struct Registry {
+    active: HashMap<TransferKey, ActiveTransfer>,
+    pending_cancels: VecDeque<(TransferKey, Instant)>,
+    queue: VecDeque<QueuedTransfer>,
+    resource_counts: HashMap<String, usize>,
+    limit: usize,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            active: HashMap::new(),
+            pending_cancels: VecDeque::new(),
+            queue: VecDeque::new(),
+            resource_counts: HashMap::new(),
+            limit: 2,
+        }
+    }
+}
+
+struct ActiveTransfer {
+    control: Arc<Control>,
+    resources: Vec<String>,
+    pausable: bool,
+}
+
+struct QueuedTransfer {
+    key: TransferKey,
+    resources: Vec<String>,
+    admit: oneshot::Sender<()>,
+}
+
+impl Registry {
+    fn prune_cancels(&mut self) {
+        while self
+            .pending_cancels
+            .front()
+            .is_some_and(|(_, at)| at.elapsed() >= PENDING_CANCEL_TTL)
+        {
+            self.pending_cancels.pop_front();
+        }
+    }
+
+    fn pump(&mut self) {
+        while let Some(index) = self.queue.iter().position(|job| {
+            self.active
+                .get(&job.key)
+                .is_some_and(|active| active.control.may_admit())
+                && job.resources.iter().all(|resource| {
+                    self.resource_counts
+                        .get(resource)
+                        .copied()
+                        .unwrap_or_default()
+                        < self.limit
+                })
+        }) {
+            let job = self.queue.remove(index).unwrap();
+            if job.admit.send(()).is_ok() {
+                for resource in &job.resources {
+                    *self.resource_counts.entry(resource.clone()).or_default() += 1;
+                }
+                let active = self.active.get_mut(&job.key).unwrap();
+                active.control.admit();
+                active.resources = job.resources;
+            }
+        }
+    }
+
+    fn finish(&mut self, key: &TransferKey) {
+        self.queue.retain(|job| &job.key != key);
+        if let Some(active) = self.active.remove(key) {
+            for resource in &active.resources {
+                if let Some(count) = self.resource_counts.get_mut(resource) {
+                    *count -= 1;
+                    if *count == 0 {
+                        self.resource_counts.remove(resource);
+                    }
+                }
+            }
+        }
+        self.pump();
+    }
+}
+
+impl Transfers {
+    fn start_auxiliary(&self, owner: &str, id: &str, epoch: u64) -> Result<Arc<Control>, String> {
+        let key = (owner.to_owned(), id.to_owned());
+        let mut registry = self.0.lock().map_err(message)?;
+        if registry.active.contains_key(&key) {
+            return Err("Transfer is already running".into());
+        }
+        let control = Arc::new(Control::new(false, false, epoch, 0));
+        registry.prune_cancels();
+        if let Some(index) = registry
+            .pending_cancels
+            .iter()
+            .position(|(pending, _)| pending == &key)
+        {
+            registry.pending_cancels.remove(index);
+            control.stop(false);
+        }
+        registry.active.insert(
+            key,
+            ActiveTransfer {
+                control: control.clone(),
+                pausable: false,
+                resources: Vec::new(),
+            },
+        );
+        Ok(control)
+    }
+
+    fn finish_auxiliary(&self, owner: &str, id: &str, control: &Control) {
+        control.finish();
+        self.0
+            .lock()
+            .unwrap()
+            .finish(&(owner.to_owned(), id.to_owned()));
+    }
+
+    fn stop_window(&self, owner: &str) -> Vec<Arc<Control>> {
+        let mut registry = self.0.lock().unwrap();
+        let mut controls = Vec::new();
+        for ((label, _), active) in &registry.active {
+            if label == owner {
+                active.control.stop(true);
+                controls.push(active.control.clone());
+            }
+        }
+        registry
+            .pending_cancels
+            .retain(|((label, _), _)| label != owner);
+        controls
+    }
+
+    pub fn cancel_window(&self, owner: &str) {
+        self.stop_window(owner);
+    }
+
+    pub async fn settle_window(&self, owner: &str) {
+        let controls = self.stop_window(owner);
+        let completed = async {
+            for control in controls {
+                control.wait_to_finish().await;
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(3), completed).await;
+    }
+}
+
+#[derive(Clone, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Endpoint {
+    Local,
+    Sftp,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Transfer {
+    transfer_id: String,
+    source_type: Endpoint,
+    target_type: Endpoint,
+    source_path: String,
+    target_path: String,
+    source_sftp_id: Option<String>,
+    target_sftp_id: Option<String>,
+    source_encoding: Option<String>,
+    target_encoding: Option<String>,
+    source_host_id: Option<String>,
+    target_host_id: Option<String>,
+    total_bytes: Option<u64>,
+    lifecycle_epoch: Option<u64>,
+    #[serde(default)]
+    is_directory: bool,
+    parent_task_id: Option<String>,
+    directory_entry_index: Option<u64>,
+    directory_entry_identity: Option<Value>,
+    checkpoint_bytes: Option<u64>,
+    #[serde(default)]
+    resumable: bool,
+    source_fingerprint: Option<String>,
+    download_checkpoint_bytes: Option<u64>,
+    upload_checkpoint_bytes: Option<u64>,
+    global_concurrency: Option<usize>,
+    #[serde(default)]
+    skip_admission: bool,
+    #[serde(skip)]
+    scp: bool,
+}
+
+impl Transfer {
+    fn checkpoint(&self) -> u64 {
+        self.checkpoint_bytes
+            .unwrap_or_default()
+            .max(self.download_checkpoint_bytes.unwrap_or_default())
+            .max(self.upload_checkpoint_bytes.unwrap_or_default())
+    }
+    fn resource_keys(&self) -> Vec<String> {
+        let mut keys = Vec::new();
+        for (host, session) in [
+            (&self.source_host_id, &self.source_sftp_id),
+            (&self.target_host_id, &self.target_sftp_id),
+        ] {
+            let resource = host
+                .as_ref()
+                .filter(|value| !value.is_empty())
+                .map(|id| format!("host:{id}"))
+                .or_else(|| {
+                    session
+                        .as_ref()
+                        .filter(|value| !value.is_empty())
+                        .map(|id| format!("session:{id}"))
+                });
+            if let Some(resource) = resource
+                && !keys.contains(&resource)
+            {
+                keys.push(resource);
+            }
+        }
+        if keys.is_empty() {
+            keys.push("local".into());
+        }
+        keys
+    }
+
+    fn event(&self, kind: &str) -> Value {
+        json!({
+            "type": kind,
+            "transferId": self.transfer_id,
+            "direction": match (&self.source_type, &self.target_type) {
+                (Endpoint::Local, Endpoint::Sftp) => "upload",
+                (Endpoint::Sftp, Endpoint::Local) => "download",
+                (Endpoint::Sftp, Endpoint::Sftp) => "remote-to-remote",
+                (Endpoint::Local, Endpoint::Local) => "local-copy",
+            },
+            "fileName": self.target_path.rsplit(['/', '\\']).next().unwrap_or(&self.transfer_id),
+            "sourcePath": self.source_path, "targetPath": self.target_path,
+            "sourceHostId": self.source_host_id, "targetHostId": self.target_host_id,
+            "totalBytes": self.total_bytes.unwrap_or_default(),
+            "isDirectory": self.is_directory,
+            "controlKind": "stream",
+            "resumable": self.resumable,
+            "pauseSupported": self.resumable,
+            "pauseUnavailableReason": self.scp.then_some("Pause is unavailable for SCP transfers; cancel and retry from the beginning instead"),
+            "lifecycleEpoch": self.lifecycle_epoch.unwrap_or_default(),
+            "lifecycleState": if kind == "queued" { "queued" } else { "transferring" },
+            "startedAt": clock_ms(),
+            "parentTaskId": self.parent_task_id,
+            "directoryEntryIndex": self.directory_entry_index,
+            "directoryEntryIdentity": self.directory_entry_identity,
+            "checkpointBytes": self.checkpoint(),
+            "resumeStage": "direct",
+        })
+    }
+}
+
+fn clock_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+
+#[tauri::command]
+pub fn cancel_transfer(window: WebviewWindow, transfer_id: &str) -> Value {
+    let packed_owner = window.state::<packed::PackedDownloads>().owner(transfer_id);
+    let owner = packed_owner.as_deref().unwrap_or(window.label());
+    let state = window.state::<Transfers>();
+    let success = state.0.lock().is_ok_and(|mut registry| {
+        if transfer_id.is_empty() {
+            return false;
+        }
+        let key = (owner.into(), transfer_id.into());
+        if let Some(transfer) = registry.active.get(&key) {
+            transfer.control.stop(false);
+        } else {
+            registry.prune_cancels();
+            registry.pending_cancels.retain(|(entry, _)| entry != &key);
+            registry.pending_cancels.push_back((key, Instant::now()));
+            if registry.pending_cancels.len() > MAX_PENDING_CANCELS {
+                registry.pending_cancels.pop_front();
+            }
+        }
+        true
+    });
+    json!({ "success": success })
+}
+
+#[tauri::command]
+pub fn clear_pending_transfer_cancel(window: WebviewWindow, transfer_id: &str) -> Value {
+    let state = window.state::<Transfers>();
+    let mut registry = state.0.lock().unwrap();
+    registry
+        .pending_cancels
+        .retain(|((owner, id), _)| owner != window.label() || id != transfer_id);
+    json!({ "success": true })
+}
+
+#[tauri::command]
+pub fn prioritize_transfer(window: WebviewWindow, transfer_id: &str) -> Value {
+    let state = window.state::<Transfers>();
+    let mut registry = state.0.lock().unwrap();
+    let index = registry
+        .queue
+        .iter()
+        .position(|job| job.key.0 == window.label() && job.key.1 == transfer_id);
+    if let Some(index) = index {
+        let job = registry.queue.remove(index).unwrap();
+        registry.queue.push_front(job);
+        registry.pump();
+    }
+    json!({ "success": index.is_some() })
+}
+
+#[tauri::command]
+pub fn set_global_transfer_concurrency(window: WebviewWindow, limit: usize) -> Value {
+    let state = window.state::<Transfers>();
+    let mut registry = state.0.lock().unwrap();
+    registry.limit = limit.clamp(1, 16);
+    registry.pump();
+    json!({ "success": true, "limit": registry.limit })
+}
+
+#[derive(Debug)]
+enum TransferError {
+    Cancelled,
+    Suspended,
+    Failed(String),
+}
+
+fn failed(error: impl std::fmt::Display) -> TransferError {
+    TransferError::Failed(message(error))
+}
+
+#[tauri::command]
+pub async fn start_transfer(
+    window: WebviewWindow,
+    mut transfer: Transfer,
+) -> Result<Value, String> {
+    window
+        .state::<crate::app_lock::AppLock>()
+        .require_unlocked()?;
+    let sessions = window.state::<SftpSessions>();
+    transfer.scp = [
+        (&transfer.source_type, transfer.source_sftp_id.as_deref()),
+        (&transfer.target_type, transfer.target_sftp_id.as_deref()),
+    ]
+    .into_iter()
+    .any(|(endpoint, id)| {
+        *endpoint == Endpoint::Sftp
+            && id.is_some_and(|id| {
+                sessions
+                    .get(window.label(), id)
+                    .is_ok_and(|connection| connection.is_scp())
+            })
+    });
+    if transfer.scp {
+        transfer.resumable = false;
+    }
+    let id = &transfer.transfer_id;
+    if id.is_empty() {
+        return Err("Missing transfer ID".into());
+    }
+    let key = (window.label().into(), id.clone());
+    let control = Arc::new(Control::new(
+        transfer.resumable,
+        !transfer.skip_admission,
+        transfer.lifecycle_epoch.unwrap_or_default(),
+        transfer.checkpoint(),
+    ));
+    let state = window.state::<Transfers>();
+    let waiting = {
+        let mut registry = state.0.lock().map_err(message)?;
+        if registry.active.contains_key(&key) {
+            return Err("Transfer is already running".into());
+        }
+        registry.prune_cancels();
+        if let Some(index) = registry
+            .pending_cancels
+            .iter()
+            .position(|(pending, _)| pending == &key)
+        {
+            registry.pending_cancels.remove(index);
+            control.stop(false);
+        }
+        registry.active.insert(
+            key.clone(),
+            ActiveTransfer {
+                control: control.clone(),
+                resources: Vec::new(),
+                pausable: !transfer.scp,
+            },
+        );
+        if transfer.skip_admission || control.snapshot().phase.stopped() {
+            None
+        } else {
+            if let Some(limit) = transfer
+                .global_concurrency
+                .filter(|limit| (1..=16).contains(limit))
+            {
+                registry.limit = limit;
+            }
+            let (admit, wait) = oneshot::channel();
+            registry.queue.push_back(QueuedTransfer {
+                key: key.clone(),
+                resources: transfer.resource_keys(),
+                admit,
+            });
+            registry.pump();
+            Some(wait)
+        }
+    };
+    let result = async {
+        if let Some(wait) = waiting {
+            let _ = window.emit(TRANSFER_EVENT, transfer.event("queued"));
+            tokio::select! {
+                biased;
+                result = control.stopped() => return Err(result),
+                result = wait => result.map_err(failed)?,
+            }
+        }
+        if control.snapshot().phase.stopped() {
+            return Err(control.stopped().await);
+        }
+        let _ = window.emit(TRANSFER_EVENT, transfer.event("started"));
+        run(&window, &transfer, &control).await
+    }
+    .await;
+    let final_state = control.finish();
+    let (event, reply) = match result {
+        Ok(count) => (
+            json!({ "type": "completed", "transferred": count, "totalBytes": count }),
+            json!({ "transferId": id, "totalBytes": count }),
+        ),
+        Err(TransferError::Cancelled) => (
+            json!({ "type": "cancelled" }),
+            json!({ "transferId": id, "cancelled": true, "error": "Transfer cancelled" }),
+        ),
+        Err(TransferError::Suspended) => (
+            json!({ "type": "paused", "lifecycleState": "paused", "checkpointBytes": final_state.checkpoint }),
+            json!({ "transferId": id, "paused": true, "checkpointBytes": final_state.checkpoint }),
+        ),
+        Err(TransferError::Failed(error)) => (
+            json!({ "type": "failed", "error": error, "checkpointBytes": final_state.checkpoint }),
+            json!({ "transferId": id, "error": error, "checkpointBytes": final_state.checkpoint }),
+        ),
+    };
+    let mut notification = event;
+    notification["transferId"] = json!(id);
+    notification["endedAt"] = json!(clock_ms());
+    notification["parentTaskId"] = json!(transfer.parent_task_id);
+    notification["lifecycleEpoch"] = json!(final_state.epoch);
+    notification["sourceFingerprint"] = json!(final_state.fingerprint);
+    notification["resumeStage"] = json!("direct");
+    notification["directoryEntryIndex"] = json!(transfer.directory_entry_index);
+    notification["directoryEntryIdentity"] = json!(transfer.directory_entry_identity);
+    {
+        let mut registry = state.0.lock().map_err(message)?;
+        let _ = window.emit(TRANSFER_EVENT, notification);
+        registry.finish(&key);
+    }
+    Ok(reply)
+}
+
+async fn run(
+    window: &WebviewWindow,
+    transfer: &Transfer,
+    control: &Control,
+) -> Result<u64, TransferError> {
+    if transfer.is_directory {
+        return Err(failed("Directory streaming has not been migrated"));
+    }
+    if !transfer.resumable && transfer.checkpoint() > 0 {
+        return Err(failed("This transfer cannot resume from a checkpoint"));
+    }
+    let sessions = window.state::<SftpSessions>();
+    let sources = transfer.source_sftp_id.as_deref();
+    let destinations = transfer.target_sftp_id.as_deref();
+    if transfer.source_type == transfer.target_type
+        && sources == destinations
+        && transfer.source_path == transfer.target_path
+    {
+        return Err(failed("Source and destination are the same file"));
+    }
+    let source = sources
+        .map(|id| sessions.get(window.label(), id))
+        .transpose()
+        .map_err(failed)?;
+    let target = destinations
+        .map(|id| sessions.get(window.label(), id))
+        .transpose()
+        .map_err(failed)?;
+    if transfer.scp {
+        return scp_transfer::run(window, transfer, control, source.as_ref(), target.as_ref())
+            .await;
+    }
+    run_sftp(window, transfer, control, source, target, false).await
+}
+
+async fn run_sftp(
+    window: &WebviewWindow,
+    transfer: &Transfer,
+    control: &Control,
+    source: Option<Arc<SftpConnection>>,
+    target: Option<Arc<SftpConnection>>,
+    relayed: bool,
+) -> Result<u64, TransferError> {
+    let (mut reader, source_guard): (Box<dyn TransferReader>, _) = match transfer.source_type {
+        Endpoint::Local => {
+            let metadata = tokio::fs::metadata(&transfer.source_path)
+                .await
+                .map_err(failed)?;
+            if !metadata.is_file() {
+                return Err(failed("The transfer source is not a file"));
+            }
+            let file = File::open(&transfer.source_path).await.map_err(failed)?;
+            let metadata = file.metadata().await.map_err(failed)?;
+            if !metadata.is_file() {
+                return Err(failed("The transfer source is not a file"));
+            }
+            (
+                Box::new(file),
+                SourceGuard::Local {
+                    path: &transfer.source_path,
+                    size: metadata.len(),
+                    modified: metadata.modified().ok(),
+                },
+            )
+        }
+        Endpoint::Sftp => {
+            let source = source
+                .as_ref()
+                .ok_or_else(|| failed("Missing source SFTP session"))?;
+            let encoding =
+                filename_encoding(transfer.source_encoding.as_deref()).map_err(failed)?;
+            let path = path_bytes(&transfer.source_path, encoding.use_gb18030(&source.gb18030));
+            let sftp = source.sftp().map_err(failed)?;
+            let metadata = sftp.metadata(path.clone()).await.map_err(failed)?;
+            if !metadata.is_regular() {
+                return Err(failed("The transfer source is not a regular remote file"));
+            }
+            (
+                Box::new(sftp.open(path.clone()).await.map_err(failed)?),
+                SourceGuard::Remote {
+                    connection: source,
+                    path,
+                    size: metadata.size,
+                    modified: metadata.mtime,
+                },
+            )
+        }
+    };
+
+    let total = source_guard.size();
+    let stage = match transfer.target_type {
+        Endpoint::Local => {
+            let target = Path::new(&transfer.target_path);
+            if transfer.source_type == Endpoint::Local
+                && let (Ok(source), Ok(destination)) = (
+                    tokio::fs::canonicalize(&transfer.source_path).await,
+                    tokio::fs::canonicalize(target).await,
+                )
+                && source == destination
+            {
+                return Err(failed("Source and destination are the same file"));
+            }
+            Stage::local(transfer)?
+        }
+        Endpoint::Sftp => {
+            let target = target.ok_or_else(|| failed("Missing destination SFTP session"))?;
+            Stage::remote(transfer, target).await?
+        }
+    };
+
+    if control.snapshot().phase.stopped() {
+        return Err(control.stopped().await);
+    }
+    let (mut writer, offset, digest) =
+        match stage.open(transfer, reader.as_mut(), total, control).await {
+            Ok(staging) => staging,
+            Err(error) => {
+                if matches!(error, TransferError::Cancelled) {
+                    stage.unlink().await;
+                }
+                return Err(error);
+            }
+        };
+    let context = TransferContext {
+        window,
+        transfer,
+        control,
+        total,
+        source_guard,
+        relayed,
+    };
+    let copied = copy(&context, reader.as_mut(), &mut writer, offset, digest).await;
+    let closed = writer.close().await;
+    let result = async {
+        let written = copied?;
+        closed?;
+        stage.install(written).await?;
+        Ok(written)
+    }
+    .await;
+    if result.is_err() && (!transfer.resumable || matches!(result, Err(TransferError::Cancelled))) {
+        stage.unlink().await;
+    }
+    result
+}
+
+fn sibling_stage(path: &str, suffix: &str) -> String {
+    let directory = path.rsplit_once('/').map_or("", |(directory, _)| directory);
+    let name = format!(".netcatty-{}.{suffix}", Uuid::new_v4());
+    if path.starts_with('/') || !directory.is_empty() {
+        format!("{directory}/{name}")
+    } else {
+        name
+    }
+}
+
+async fn install_remote(
+    target: &SftpConnection,
+    destination: &str,
+    gb18030: bool,
+    stage: SftpString,
+    final_path: SftpString,
+    existing: Option<FileAttributes>,
+) -> Result<(), TransferError> {
+    let sftp = target.sftp().map_err(failed)?;
+    if sftp
+        .posix_rename(stage.clone(), final_path.clone())
+        .await
+        .map_err(failed)?
+    {
+        return Ok(());
+    }
+    let first_error = match sftp.rename(stage.clone(), final_path.clone()).await {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    let Some(existing) = existing else {
+        return Err(failed(first_error));
+    };
+    let current = sftp
+        .symlink_metadata(final_path.clone())
+        .await
+        .map_err(failed)?;
+    if current.size != existing.size
+        || current.mtime != existing.mtime
+        || current.permissions != existing.permissions
+    {
+        return Err(failed("The remote destination changed during the transfer"));
+    }
+    let backup_name = sibling_stage(destination, "backup");
+    let backup = path_bytes(&backup_name, gb18030);
+    sftp.rename(final_path.clone(), backup.clone())
+        .await
+        .map_err(failed)?;
+    if let Err(error) = sftp.rename(stage, final_path.clone()).await {
+        return match sftp.rename(backup.clone(), final_path).await {
+            Ok(()) => Err(failed(error)),
+            Err(restore) => Err(failed(format!(
+                "Could not install the transfer or restore the previous file. The previous file is saved at {backup_name}: {error}; {restore}"
+            ))),
+        };
+    }
+    let _ = sftp.remove_file(backup).await;
+    Ok(())
+}
+
+struct TransferContext<'a> {
+    window: &'a WebviewWindow,
+    transfer: &'a Transfer,
+    control: &'a Control,
+    total: Option<u64>,
+    source_guard: SourceGuard<'a>,
+    relayed: bool,
+}
+
+impl TransferContext<'_> {
+    fn progress(&self, transferred: u64, speed: f64) {
+        let state = self.control.snapshot();
+        if state.phase != Phase::Running {
+            return;
+        }
+        let total = self.total.unwrap_or(transferred);
+        let transferred = if self.relayed {
+            total / 2 + transferred.div_ceil(2)
+        } else {
+            transferred
+        };
+        let _ = self.window.emit(
+            TRANSFER_EVENT,
+            json!({
+                "type": "progress",
+                "transferId": self.transfer.transfer_id,
+                "transferred": transferred,
+                "totalBytes": total,
+                "speed": speed,
+                "phase": "transferring",
+                "resumable": self.transfer.resumable,
+                "checkpointBytes": state.checkpoint,
+                "sourceFingerprint": state.fingerprint,
+                "resumeStage": "direct",
+                "parentTaskId": self.transfer.parent_task_id,
+                "directoryEntryIndex": self.transfer.directory_entry_index,
+                "directoryEntryIdentity": self.transfer.directory_entry_identity,
+                "lifecycleEpoch": state.epoch,
+                "lifecycleState": "transferring",
+            }),
+        );
+    }
+}
+
+enum SourceGuard<'a> {
+    Local {
+        path: &'a str,
+        size: u64,
+        modified: Option<SystemTime>,
+    },
+    Remote {
+        connection: &'a SftpConnection,
+        path: SftpString,
+        size: Option<u64>,
+        modified: Option<u32>,
+    },
+}
+
+impl SourceGuard<'_> {
+    fn size(&self) -> Option<u64> {
+        match self {
+            Self::Local { size, .. } => Some(*size),
+            Self::Remote { size, .. } => *size,
+        }
+    }
+
+    async fn verify(&self) -> Result<(), TransferError> {
+        let unchanged = match self {
+            Self::Local {
+                path,
+                size,
+                modified,
+            } => {
+                let current = tokio::fs::metadata(path).await.map_err(failed)?;
+                current.is_file() && current.len() == *size && current.modified().ok() == *modified
+            }
+            Self::Remote {
+                connection,
+                path,
+                size,
+                modified,
+            } => {
+                let current = connection
+                    .sftp()
+                    .map_err(failed)?
+                    .metadata(path.clone())
+                    .await
+                    .map_err(failed)?;
+                current.is_regular()
+                    && (current.size == *size && current.mtime == *modified
+                        || size
+                            .zip(current.size)
+                            .is_some_and(|(previous, now)| now > previous))
+            }
+        };
+        if unchanged {
+            Ok(())
+        } else {
+            Err(failed("The transfer source changed since the checkpoint"))
+        }
+    }
+}
+
+async fn stream_boundary(
+    context: &TransferContext<'_>,
+    reader: &mut dyn TransferReader,
+    writer: &mut Writer,
+    transferred: u64,
+    digest: &Context,
+) -> Result<(), TransferError> {
+    let control = context.control;
+    loop {
+        let state = control.snapshot();
+        match state.phase {
+            Phase::Running => return Ok(()),
+            Phase::Pausing => {
+                writer.sync().await?;
+                control.checkpoint(transferred, prefix_fingerprint(digest, transferred));
+                control.acknowledge_pause(state.epoch);
+            }
+            Phase::Paused => {
+                control.phase_after(state.epoch, Phase::Paused).await?;
+            }
+            Phase::Resuming => {
+                let verified = async {
+                    context.source_guard.verify().await?;
+                    if let Some(fingerprint) = &state.fingerprint {
+                        verify_fingerprint(reader, fingerprint).await?;
+                    }
+                    reader
+                        .seek(SeekFrom::Start(transferred))
+                        .await
+                        .map_err(failed)?;
+                    Ok(())
+                };
+                tokio::select! {
+                    biased;
+                    error = control.stopped() => return Err(error),
+                    changed = control.phase_after(state.epoch, Phase::Resuming) => {
+                        changed?;
+                        reader.seek(SeekFrom::Start(transferred)).await.map_err(failed)?;
+                    }
+                    result = verified => {
+                        control.acknowledge_resume(state.epoch, result.map_err(|error| match error {
+                            TransferError::Failed(reason) => reason,
+                            _ => "Could not verify the source before resuming".into(),
+                        }));
+                    }
+                }
+            }
+            Phase::Cancelled | Phase::Finished => return Err(TransferError::Cancelled),
+            Phase::Suspended => return Err(TransferError::Suspended),
+            Phase::Committing => return Err(failed("Transfer is already committing")),
+        }
+    }
+}
+
+async fn copy(
+    context: &TransferContext<'_>,
+    reader: &mut dyn TransferReader,
+    writer: &mut Writer,
+    offset: u64,
+    mut digest: Context,
+) -> Result<u64, TransferError> {
+    let control = context.control;
+    let started = Instant::now();
+    let mut last_report = started;
+    let mut transferred = offset;
+    control.checkpoint(offset, prefix_fingerprint(&digest, offset));
+    if context.transfer.checkpoint() > 0 {
+        context.progress(offset, 0.0);
+    }
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        stream_boundary(context, reader, writer, transferred, &digest).await?;
+        let chunk_size = if context.transfer.source_type == Endpoint::Sftp {
+            context.total.map_or(buffer.len(), |total| {
+                (total - transferred).min(buffer.len() as u64) as usize
+            })
+        } else {
+            buffer.len()
+        };
+        if chunk_size == 0 {
+            break;
+        }
+        let length = tokio::select! {
+            biased;
+            error = control.stopped() => return Err(error),
+            result = reader.read(&mut buffer[..chunk_size]) => result.map_err(failed)?,
+        };
+        if length == 0 {
+            break;
+        }
+        let next = transferred + length as u64;
+        if context.total.is_some_and(|total| next > total) {
+            return Err(failed("The transfer source grew during the transfer"));
+        }
+        tokio::select! {
+            biased;
+            error = control.stopped() => return Err(error),
+            result = writer.write(&buffer[..length]) => result?,
+        }
+        transferred = next;
+        digest.update(&buffer[..length]);
+        if last_report.elapsed() >= Duration::from_millis(150) {
+            if context.transfer.resumable {
+                writer.sync().await?;
+                control.checkpoint(transferred, prefix_fingerprint(&digest, transferred));
+            }
+            last_report = Instant::now();
+            let speed = (transferred - offset) as f64 / started.elapsed().as_secs_f64();
+            context.progress(transferred, speed);
+        }
+    }
+    if context.total.is_some_and(|total| total != transferred) {
+        return Err(failed("The transfer source shrank during the transfer"));
+    }
+    writer.sync().await?;
+    if context.transfer.resumable {
+        control.checkpoint(transferred, prefix_fingerprint(&digest, transferred));
+    }
+    loop {
+        stream_boundary(context, reader, writer, transferred, &digest).await?;
+        context.source_guard.verify().await?;
+        if control.try_commit() {
+            return Ok(transferred);
+        }
+    }
+}

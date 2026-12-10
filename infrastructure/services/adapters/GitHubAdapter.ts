@@ -273,6 +273,39 @@ export const pollForToken = async (
 // User Info
 // ============================================================================
 
+const fetchGitHubApi = async (url: string, init: RequestInit): Promise<Response> => {
+  const bridge = netcattyBridge.get();
+  if (!bridge?.githubApiRequest) {
+    return fetch(url, init);
+  }
+  const signal = init.signal ?? undefined;
+  throwIfAborted(signal);
+  const requestId = signal ? createGitHubPollId() : undefined;
+  const cancel = () => {
+    if (requestId) void bridge.githubCancelApiRequest?.(requestId).catch(() => {});
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    const reply = await bridge.githubApiRequest({
+      url,
+      method: init.method ?? 'GET',
+      accessToken: (new Headers(init.headers).get('authorization') ?? '').replace(/^Bearer /i, ''),
+      body: typeof init.body === 'string' ? init.body : undefined,
+      requestId,
+    });
+    throwIfAborted(signal);
+    return new Response([204, 205, 304].includes(reply.status) ? null : reply.body, {
+      status: reply.status,
+      statusText: reply.statusText,
+    });
+  } catch (error) {
+    throwIfAborted(signal);
+    throw error;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+  }
+};
+
 /**
  * Get authenticated user info
  */
@@ -280,7 +313,7 @@ export const getUserInfo = async (
   accessToken: string,
   signal?: AbortSignal
 ): Promise<ProviderAccount> => {
-  const response = await fetch(`${SYNC_CONSTANTS.GITHUB_API_BASE}/user`, {
+  const response = await fetchGitHubApi(`${SYNC_CONSTANTS.GITHUB_API_BASE}/user`, {
     signal,
     headers: {
       'Authorization': `Bearer ${accessToken}`,
@@ -307,7 +340,7 @@ export const getUserInfo = async (
  */
 export const validateToken = async (accessToken: string): Promise<boolean> => {
   try {
-    const response = await fetch(`${SYNC_CONSTANTS.GITHUB_API_BASE}/user`, {
+    const response = await fetchGitHubApi(`${SYNC_CONSTANTS.GITHUB_API_BASE}/user`, {
       headers: {
         'Authorization': `Bearer ${accessToken}`,
         'Accept': 'application/vnd.github.v3+json',
@@ -331,7 +364,7 @@ export const findSyncGist = async (
   signal?: AbortSignal
 ): Promise<string | null> => {
   // List user's gists and find ours
-  const response = await fetch(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists?per_page=100`, {
+  const response = await fetchGitHubApi(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists?per_page=100`, {
     signal,
     headers: {
       'Authorization': `Bearer ${accessToken}`,
@@ -360,7 +393,7 @@ export const createSyncGist = async (
   accessToken: string,
   syncedFile: SyncedFile
 ): Promise<string> => {
-  const response = await fetch(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists`, {
+  const response = await fetchGitHubApi(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists`, {
     method: 'POST',
     headers: {
       'Authorization': `Bearer ${accessToken}`,
@@ -394,7 +427,7 @@ export const updateSyncGist = async (
   gistId: string,
   syncedFile: SyncedFile
 ): Promise<void> => {
-  const response = await fetch(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists/${gistId}`, {
+  const response = await fetchGitHubApi(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists/${gistId}`, {
     method: 'PATCH',
     headers: {
       'Authorization': `Bearer ${accessToken}`,
@@ -497,7 +530,7 @@ export const downloadSyncGist = async (
   accessToken: string,
   gistId: string
 ): Promise<SyncedFile | null> => {
-  const response = await fetch(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists/${gistId}`, {
+  const response = await fetchGitHubApi(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists/${gistId}`, {
     headers: {
       'Authorization': `Bearer ${accessToken}`,
       'Accept': 'application/vnd.github.v3+json',
@@ -522,7 +555,7 @@ export const deleteSyncGist = async (
   accessToken: string,
   gistId: string
 ): Promise<void> => {
-  const response = await fetch(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists/${gistId}`, {
+  const response = await fetchGitHubApi(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists/${gistId}`, {
     method: 'DELETE',
     headers: {
       'Authorization': `Bearer ${accessToken}`,
@@ -542,7 +575,7 @@ export const getGistHistory = async (
   accessToken: string,
   gistId: string
 ): Promise<Array<{ version: string; date: Date }>> => {
-  const response = await fetch(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists/${gistId}`, {
+  const response = await fetchGitHubApi(`${SYNC_CONSTANTS.GITHUB_API_BASE}/gists/${gistId}`, {
     headers: {
       'Authorization': `Bearer ${accessToken}`,
       'Accept': 'application/vnd.github.v3+json',
@@ -572,7 +605,7 @@ export const downloadGistRevision = async (
   gistId: string,
   sha: string,
 ): Promise<SyncedFile | null> => {
-  const response = await fetch(
+  const response = await fetchGitHubApi(
     `${SYNC_CONSTANTS.GITHUB_API_BASE}/gists/${gistId}/${sha}`,
     {
       headers: {

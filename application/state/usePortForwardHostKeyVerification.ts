@@ -22,14 +22,19 @@ export const usePortForwardHostKeyVerification = (
   const pending = pendingQueue[0] ?? null;
 
   useEffect(() => {
-    const dispose = netcattyBridge.get()?.onHostKeyVerification?.((request: PortForwardHostKeyRequest) => {
+    const bridge = netcattyBridge.get();
+    const dispose = bridge?.onHostKeyVerification?.((request: PortForwardHostKeyRequest) => {
       const next = toPendingPortForwardHostKeyVerification(request);
       if (!next) return;
       setPendingQueue((queue) => enqueuePortForwardHostKeyVerification(queue, next));
     });
+    const disposeCancelled = bridge?.onHostKeyVerificationCancelled?.(({ requestId }) => {
+      setPendingQueue((queue) => removePortForwardHostKeyVerification(queue, requestId));
+    });
 
     return () => {
       dispose?.();
+      disposeCancelled?.();
     };
   }, []);
 

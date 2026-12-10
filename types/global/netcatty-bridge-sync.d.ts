@@ -347,6 +347,14 @@ declare global {
     }>;
     githubCancelDeviceFlowPoll?(pollId: string): Promise<void>;
     githubDownloadGistRawContent?(options: { accessToken: string; rawUrl: string }): Promise<string>;
+    githubApiRequest?(options: {
+      url: string;
+      method: string;
+      accessToken: string;
+      body?: string;
+      requestId?: string;
+    }): Promise<{ status: number; statusText: string; body: string }>;
+    githubCancelApiRequest?(requestId: string): Promise<void>;
 
     // Google OAuth (cloud sync) - proxied via main process to avoid CORS
     googleExchangeCodeForTokens?(options: {

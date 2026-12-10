@@ -1,0 +1,1 @@
+{"time":"2026-12-05T14:44:05Z","command":"gate","change":"gate","unit":"pathLikeCommand.cjs","crate":"pathlikecommand-rs","crate_dir":"../../rust/command-path-rs","cases":{"matched":32,"total":32},"gate":{"passed":true,"checks_passed":19,"checks":19},"version":"5.1.1","commit":"f06188b7057b8218e044ab2340a462ceca6591ad"}

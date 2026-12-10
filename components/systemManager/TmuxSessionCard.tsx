@@ -4,7 +4,6 @@ import {
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import type { useSystemManagerBackend } from '../../application/state/useSystemManagerBackend';
-import { buildTmuxAttachCommand } from '../../domain/systemManager/tmuxShell';
 import type {
   TmuxManageAction,
   TmuxSessionInfo,
@@ -154,15 +153,19 @@ export const TmuxSessionCard = memo(function TmuxSessionCard({
     && pending.windowIndex === windowIndex;
 
   const handleAttach = async (windowIndex?: number) => {
-    const result = await openInteractiveTerminal(
-      backend,
-      parentSession,
-      windowIndex !== undefined ? `tmux: ${session.name}:${windowIndex}` : `tmux: ${session.name}`,
-      buildTmuxAttachCommand(session.name, windowIndex),
-      { icon: TMUX_POPUP_ICON },
-    );
-    if (!result.success) {
-      const message = result.error || t('systemManager.errors.actionFailed');
+    try {
+      const attach = await backend.getTmuxAttachCommand(sessionId, session.name, windowIndex);
+      if (!attach.success || !attach.command) throw new Error(attach.error || t('systemManager.errors.actionFailed'));
+      const result = await openInteractiveTerminal(
+        backend,
+        parentSession,
+        windowIndex !== undefined ? `tmux: ${session.name}:${windowIndex}` : `tmux: ${session.name}`,
+        attach.command,
+        { icon: TMUX_POPUP_ICON },
+      );
+      if (!result.success) throw new Error(result.error || t('systemManager.errors.actionFailed'));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : t('systemManager.errors.actionFailed');
       setActionError(message);
       showSystemManagerError(message, t('common.error'));
     }

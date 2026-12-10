@@ -130,6 +130,7 @@ export function useZmodemTransfer(sessionId: string | null) {
 
     disposeRef.current = bridge.onZmodemEvent(sessionId, (event) => {
       setState((prev) => reduceZmodemTransferState(prev, event));
+      if (event.type === 'error' || event.type === 'complete') setOverwriteRequest(null);
     });
 
     const disposeOverwrite = bridge.onZmodemOverwriteRequest?.(sessionId, (payload) => {
@@ -140,6 +141,7 @@ export function useZmodemTransfer(sessionId: string | null) {
     // reset state so the progress indicator doesn't stay stuck.
     disposeExitRef.current = bridge.onSessionExit(sessionId, () => {
       setState(initialState);
+      setOverwriteRequest(null);
     });
 
     return () => {

@@ -1,0 +1,98 @@
+[package]
+name = "netcatty-desktop"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+arboard = { version = "3", default-features = false }
+aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio"] }
+aws-smithy-http-client = { version = "1", features = ["hyper-014", "rt-tokio", "rustls-ring"] }
+aws-smithy-runtime-api = { version = "1", features = ["client"] }
+base64 = "0.23"
+bzip2 = "0.6"
+cap-fs-ext = "4"
+cap-std = "4"
+chrono = "0.4"
+digest_auth = "0.4"
+dirs = "6"
+encoding_rs = "0.8"
+flate2 = "1"
+fs2 = "0.4"
+futures-util = { version = "0.3", features = ["sink"] }
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+hyper-legacy = { package = "hyper", version = "0.14", default-features = false, features = ["tcp"] }
+hyper-tls-legacy = { package = "hyper-tls", version = "0.5" }
+icu_collator = "2"
+icu_locale_core = "2"
+image = { version = "0.25", default-features = false, features = ["png"] }
+indexmap = "2"
+ipnet = "2"
+ironrdp-rdcleanpath = "0.3.1"
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"] }
+open = { version = "5.4", features = ["shellexecute-on-windows"] }
+percent-encoding = "2"
+portable-pty = "0.9"
+quick-xml = "0.42"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy", "http2", "socks"] }
+ring = "0.17"
+russh = { version = "0.66", default-features = false, features = [
+    "ring", "cipher-aes-ctr", "cipher-aes-gcm", "cipher-3des", "flate2",
+    "hash-sha1", "kex-dh", "kex-ecdh", "key-dsa", "key-ecdsa", "key-rsa", "key-encryption",
+] }
+russh-sftp = { version = "4", features = ["raw-string"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+subtle = "2"
+tar = "0.4"
+tauri = { version = "=2.13.0", features = ["custom-protocol", "image-png", "macos-proxy", "tray-icon", "unstable"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "sync", "time"] }
+tokio-native-tls = "0.3"
+tokio-serial = "5.5"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+tokio-util = { version = "0.7", features = ["io"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+vnc-core = { git = "https://github.com/psmux/DeskVNC.git", rev = "74aba77c60f73ce9fc81465159896a1a2380b513" }
+vnc-transport = { git = "https://github.com/psmux/DeskVNC.git", rev = "74aba77c60f73ce9fc81465159896a1a2380b513" }
+x509-parser = "0.18"
+zip = { version = "9", default-features = false, features = ["bzip2", "chrono", "deflate-flate2-zlib-rs", "deflate64", "lzma", "ppmd", "xz", "zstd"] }
+zeroize = "1"
+zmodem2 = "0.7.3"
+zstd = "0.14"
+
+[target.'cfg(windows)'.dependencies]
+netcatty-windows-credentials = { path = "../windows-credentials" }
+netcatty-windows-webview = { path = "../windows-webview" }
+windows-dpapi = "0.2"
+winreg = "0.56"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19.0"
+secret-service = { version = "5.2", features = ["rt-tokio-crypto-rust"] }
+tokio-serial = { version = "5.5", features = ["libudev"] }
+webkit2gtk = "3.1.0"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+netcatty-macos-login = { path = "../macos-login" }
+security-framework = "3.7"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[patch.crates-io]
+tauri = { path = "../vendor/tauri" }
+wry = { path = "../vendor/wry" }

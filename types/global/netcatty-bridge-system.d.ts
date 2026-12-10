@@ -67,6 +67,11 @@ declare global {
       error?: string;
       clients?: import("../../domain/systemManager/types").TmuxClientInfo[];
     }>;
+    getTmuxAttachCommand?(options: { sessionId: string; sessionName: string; windowIndex?: number }): Promise<{
+      success: boolean;
+      command?: string;
+      error?: string;
+    }>;
     tmuxAction?(options: {
       sessionId: string;
     } & import("../../domain/systemManager/types").TmuxManageAction): Promise<{ success: boolean; error?: string }>;
