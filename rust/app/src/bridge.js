@@ -180,6 +180,7 @@
       appendLog(manualLogs.get(id), event.data);
     } else if (event.kind === "output" || event.kind === "replay") {
       const { data } = event;
+      if (event.kind === "replay" && !data) return;
       if (event.kind === "output") {
         appendLog(automaticLogs.get(id), data);
         appendLog(manualLogs.get(id), data);
@@ -1571,6 +1572,9 @@
       return result;
     },
     restoreTerminalSessionOutput: (sessionId, _homeId, authorization) => handoff(sessionId, authorization, "restore"),
+    notifyTerminalSessionDisplayReady(sessionId) {
+      void handoff(sessionId, undefined, "displayReady").catch(report);
+    },
     requestTerminalSessionSnapshot: (sessionId, authorization) => handoff(sessionId, authorization, "snapshot"),
     applyTerminalSessionSnapshot: (sessionId, snapshot, context, authorization) =>
       handoff(sessionId, authorization, "apply", { snapshot, context }),
@@ -1579,7 +1583,15 @@
     markAttachPopupClosePrepared: (sessionId, authorization) => handoff(sessionId, authorization, "closePrepared"),
     getDetachedTerminalReplayData: (sessionId) => handoff(sessionId, undefined, "replay"),
     onTerminalPopupPrepareClose: (callback) => subscribe("netcatty:terminal-popup:prepare-close", callback),
-    onTerminalPopupAttachClosed: (callback) => subscribe("netcatty:terminal-popup:attach-closed", callback),
+    onTerminalPopupAttachClosed(callback) {
+      const stopClosed = subscribe("netcatty:terminal-popup:attach-closed", callback);
+      const stopRestore = subscribe("netcatty:terminal-popup:restore-output", ({ sessionId, authorization }) => {
+        const state = sessionFor(sessionId);
+        const output = new window.__TAURI__.core.Channel((event) => handleEvent(state, sessionId, event));
+        void handoff(sessionId, authorization, "restoreOutput", { output }).catch(report);
+      }, undefined, ownWindowEvent());
+      return () => { stopClosed(); stopRestore(); };
+    },
     onTerminalSessionSnapshotRequest: (callback) => subscribe("netcatty:terminal:snapshot-request", callback),
     respondTerminalSessionSnapshot(requestId, snapshot, kittyKeyboardModeState, kittyKeyboardProtocolEnabled,
       passwordPromptActive, cwd, title, perCharacterInput) {

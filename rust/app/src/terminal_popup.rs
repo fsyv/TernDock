@@ -13,11 +13,17 @@ use uuid::Uuid;
 
 use crate::terminal::flow::{self, OutputFlow};
 use crate::{app_lock::AppLock, desktop_window, log_shutdown, release_window_services};
-use handoff::{Attachment, Replies};
+use handoff::{Attachment, Replies, Restoration};
 use placement::{Rect, frame};
 
 #[derive(Default)]
-pub struct TerminalPopups(Mutex<HashMap<String, Popup>>, Replies);
+pub struct TerminalPopups(Mutex<Popups>, Replies);
+
+#[derive(Default)]
+struct Popups {
+    windows: HashMap<String, Popup>,
+    restoring: HashMap<String, Restoration>,
+}
 
 struct Popup {
     id: String,
@@ -53,13 +59,14 @@ pub struct PopupRequest {
 impl TerminalPopups {
     pub(crate) fn reuse_owner(&self, child: &str, session_id: &str) -> Option<String> {
         let popups = self.0.lock().ok()?;
-        let popup = popups.get(child)?;
+        let popup = popups.windows.get(child)?;
         (popup.reuse_session.as_deref() == Some(session_id)).then(|| popup.owner.clone())
     }
 
     fn attachment(&self, label: &str, id: &str) -> Option<Arc<Attachment>> {
         let popups = self.0.lock().ok()?;
         popups
+            .windows
             .get(label)?
             .attach
             .as_ref()
@@ -70,9 +77,17 @@ impl TerminalPopups {
     fn home_attachment(&self, owner: &str, id: &str) -> Option<Arc<Attachment>> {
         let popups = self.0.lock().ok()?;
         popups
+            .windows
             .values()
             .filter_map(|popup| popup.attach.as_ref())
             .find(|entry| entry.home == owner && entry.session == id)
+            .or_else(|| {
+                popups
+                    .restoring
+                    .get(id)
+                    .map(|restore| &restore.attachment)
+                    .filter(|entry| entry.home == owner)
+            })
             .cloned()
     }
 
@@ -130,7 +145,8 @@ async fn open(window: &WebviewWindow, mut payload: PopupRequest) -> Result<(Stri
     let app = window.app_handle();
     let registry = app.state::<TerminalPopups>();
     let (attach, existing) = {
-        let mut entries = registry.0.lock().map_err(|error| error.to_string())?;
+        let mut popups = registry.0.lock().map_err(|error| error.to_string())?;
+        let entries = &mut popups.windows;
         let existing = payload.attach_session_id.as_deref().and_then(|session| {
             entries.iter().find_map(|(label, popup)| {
                 let attach = popup.attach.as_ref()?;
@@ -218,8 +234,8 @@ async fn open(window: &WebviewWindow, mut payload: PopupRequest) -> Result<(Stri
     let popup = match builder.build() {
         Ok(popup) => popup,
         Err(error) => {
-            if let Ok(mut entries) = registry.0.lock() {
-                entries.remove(&label);
+            if let Ok(mut popups) = registry.0.lock() {
+                popups.windows.remove(&label);
             }
             return Err(error.to_string());
         }
@@ -235,7 +251,7 @@ async fn open(window: &WebviewWindow, mut payload: PopupRequest) -> Result<(Stri
                 .0
                 .lock()
                 .ok()
-                .and_then(|entries| entries.get(&event_label)?.attach.clone());
+                .and_then(|popups| popups.windows.get(&event_label)?.attach.clone());
             if let Some(attach) = attach {
                 attach.handle_close(&event_app, &event_label);
             } else {
@@ -243,15 +259,7 @@ async fn open(window: &WebviewWindow, mut payload: PopupRequest) -> Result<(Stri
             }
         }
         WindowEvent::Destroyed => {
-            let attach = event_app
-                .state::<TerminalPopups>()
-                .0
-                .lock()
-                .ok()
-                .and_then(|mut entries| entries.remove(&event_label)?.attach);
-            if let Some(attach) = attach {
-                attach.handle_destroyed(&event_app, &event_label);
-            }
+            handoff::popup_destroyed(&event_app, &event_label);
             release_window_services(&event_app, &event_label);
         }
         _ => {}
@@ -274,6 +282,7 @@ pub fn terminal_popup_config(window: WebviewWindow) -> Option<PopupRequest> {
         .0
         .lock()
         .ok()?
+        .windows
         .get_mut(window.label())?
         .pending
         .take()
@@ -282,8 +291,9 @@ pub fn terminal_popup_config(window: WebviewWindow) -> Option<PopupRequest> {
 #[tauri::command]
 pub async fn close_terminal_popup(window: WebviewWindow, popup_id: String) -> Value {
     let registry = window.state::<TerminalPopups>();
-    let label = registry.0.lock().ok().and_then(|entries| {
-        entries
+    let label = registry.0.lock().ok().and_then(|popups| {
+        popups
+            .windows
             .iter()
             .find(|(label, popup)| {
                 popup.id == popup_id
@@ -308,8 +318,12 @@ pub fn close_children(app: &AppHandle, owner: &str) {
     let children = registry
         .0
         .lock()
-        .map(|entries| {
-            entries
+        .map(|mut popups| {
+            popups
+                .restoring
+                .retain(|_, restore| restore.attachment.home != owner);
+            popups
+                .windows
                 .iter()
                 .filter(|(label, popup)| {
                     popup.owner == owner

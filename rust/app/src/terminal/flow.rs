@@ -18,6 +18,9 @@ const DETACHED_REPLAY_LIMIT: usize = 512 * 1024;
 struct State {
     home: Destination,
     popup: Option<PopupRoute>,
+    returning: bool,
+    home_channel_failed: bool,
+    pending_exit: Option<TerminalEvent>,
     replay: VecDeque<String>,
     replay_units: usize,
     direct_paused: bool,
@@ -53,7 +56,8 @@ impl State {
     }
 
     fn paused(&self) -> bool {
-        self.direct_paused
+        self.returning
+            || self.direct_paused
             || match &self.popup {
                 Some(popup) => self
                     .leases
@@ -124,6 +128,9 @@ impl OutputFlow {
                     channel: output,
                 },
                 popup: None,
+                returning: false,
+                home_channel_failed: false,
+                pending_exit: None,
                 replay: VecDeque::new(),
                 replay_units: 0,
                 direct_paused: false,
@@ -189,13 +196,14 @@ impl OutputFlow {
         owns_lifetime: bool,
     ) -> Result<(), String> {
         let mut state = self.state.lock().map_err(|error| error.to_string())?;
-        if state.closed || state.flushing || state.popup.is_some() {
+        if state.closed || state.flushing || state.popup.is_some() || state.pending_exit.is_some() {
             return Err("Terminal session is unavailable to attach".into());
         }
         if !state.leases.values().any(|owner| owner == label) {
             return Err("The popup has no terminal output pause lease".into());
         }
         let home_paused = state.direct_paused;
+        state.returning = false;
         state.popup = Some(PopupRoute {
             destination: Destination {
                 label: label.into(),
@@ -211,7 +219,12 @@ impl OutputFlow {
         Ok(())
     }
 
-    pub(crate) fn restore(&self, label: &str, release_leases: bool) {
+    pub(crate) fn restore(
+        &self,
+        label: &str,
+        release_leases: bool,
+        home_output: Option<Channel<TerminalEvent>>,
+    ) -> Result<(), String> {
         let mut state = self.state.lock().unwrap();
         if state
             .popup
@@ -220,18 +233,44 @@ impl OutputFlow {
         {
             let popup = state.popup.take().unwrap();
             state.direct_paused = popup.home_paused;
-            state.unacked = state.replay_units;
-            state.backed_up = state.unacked >= HIGH_WATER_MARK;
+            state.unacked = 0;
+            state.backed_up = false;
             state.drains.clear();
-            while let Some(data) = state.replay.pop_front() {
-                let _ = state.home.channel.send(TerminalEvent::Replay { data });
-            }
-            state.replay_units = 0;
+            state.returning = true;
         }
         if release_leases {
             state.leases.retain(|_, owner| owner != label);
         }
+        if state.returning {
+            if let Some(output) = home_output {
+                state.home.channel = output;
+                state.home_channel_failed = false;
+            }
+            // Tauri advances the previous channel's message index even when delivery fails.
+            if state.home_channel_failed {
+                return Err("The home terminal needs a new output channel".into());
+            }
+            if state.replay_units != 0 || state.pending_exit.is_none() {
+                let data = state.replay.iter().map(String::as_str).collect();
+                if let Err(error) = state.home.channel.send(TerminalEvent::Replay { data }) {
+                    state.home_channel_failed = true;
+                    return Err(error.to_string());
+                }
+                state.unacked = state.unacked.saturating_add(state.replay_units);
+                state.backed_up = state.unacked >= HIGH_WATER_MARK;
+                state.clear_replay();
+            }
+            if let Some(exit) = &state.pending_exit {
+                if let Err(error) = state.home.channel.send(exit.clone()) {
+                    state.home_channel_failed = true;
+                    return Err(error.to_string());
+                }
+                state.pending_exit = None;
+            }
+            state.returning = false;
+        }
         self.wake_reader();
+        Ok(())
     }
 
     pub(crate) fn replay(&self) -> String {
@@ -254,6 +293,10 @@ impl OutputFlow {
 
     pub(crate) fn event(&self, event: TerminalEvent) -> tauri::Result<()> {
         let mut state = self.state.lock().unwrap();
+        if state.returning && matches!(event, TerminalEvent::Exit { .. }) {
+            state.pending_exit = Some(event);
+            return Ok(());
+        }
         if state.popup.is_some() {
             if matches!(event, TerminalEvent::Exit { .. }) {
                 while let Some(data) = state.replay.pop_front() {
@@ -306,18 +349,25 @@ impl OutputFlow {
             let _ = output.send(Arc::from(data.as_str()));
         }
         let units = data.encode_utf16().count();
-        state.unacked = state.unacked.saturating_add(units);
-        state.backed_up |= state.unacked >= HIGH_WATER_MARK;
-        if state.popup.is_some() {
+        if !state.returning {
+            state.unacked = state.unacked.saturating_add(units);
+            state.backed_up |= state.unacked >= HIGH_WATER_MARK;
+        }
+        if state.popup.is_some() || state.returning {
             state.remember(&data, units);
-            let _ = state
-                .home
-                .channel
-                .send(TerminalEvent::LogOutput { data: data.clone() });
-            let _ = state
-                .destination()
-                .channel
-                .send(TerminalEvent::Output { data });
+            if !state.home_channel_failed {
+                state.home_channel_failed = state
+                    .home
+                    .channel
+                    .send(TerminalEvent::LogOutput { data: data.clone() })
+                    .is_err();
+            }
+            if let Some(popup) = &state.popup {
+                let _ = popup
+                    .destination
+                    .channel
+                    .send(TerminalEvent::Output { data });
+            }
             return Ok(());
         }
         state
@@ -636,7 +686,7 @@ mod tests {
         assert!(flow.readable(), "the home lease must not block the popup");
         flow.send_blocking("终端😀".into()).unwrap();
         assert_eq!(flow.replay(), "终端😀");
-        flow.restore("popup", true);
+        flow.restore("popup", true, None).unwrap();
         assert!(
             !flow.readable(),
             "the original home lease resumes with the home renderer"
@@ -655,5 +705,89 @@ mod tests {
                 json!({"kind":"replay", "data":"终端😀"}),
             ]
         );
+    }
+
+    #[test]
+    fn an_unavailable_home_replays_on_a_new_channel_before_delivering_exit() {
+        let home = Channel::new(|response| {
+            let InvokeResponseBody::Json(value) = response else {
+                panic!("Expected terminal JSON")
+            };
+            let event: Value = serde_json::from_str(&value).unwrap();
+            if event["kind"] == "replay" {
+                return Err(tauri::Error::WebviewNotFound);
+            }
+            Ok(())
+        });
+        let (popup, _) = recorder();
+        let flow = OutputFlow::new("home", home, "start_local");
+        let lease = flow.acquire("popup")["leaseId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        flow.rebind("popup", popup, true).unwrap();
+        assert_eq!(flow.release("popup", &lease, false)["success"], true);
+        flow.send_blocking("刚断开😀".into()).unwrap();
+
+        assert!(flow.restore("popup", true, None).is_err());
+        assert!(!flow.readable());
+        assert!(flow.owned_by("home"));
+        assert!(!flow.owned_by("popup"));
+        assert!(flow.restore("popup", true, None).is_err());
+        assert_eq!(flow.replay(), "刚断开😀");
+
+        flow.finish_local_output();
+        flow.send_blocking("结束".into()).unwrap();
+        flow.close();
+        flow.event(TerminalEvent::Exit {
+            session_id: "session".into(),
+            exit_code: Some(0),
+            reason: "exited",
+        })
+        .unwrap();
+        let (recovered, recovered_events) = recorder();
+        flow.restore("popup", true, Some(recovered)).unwrap();
+        assert!(flow.replay().is_empty());
+        assert_eq!(
+            *recovered_events.lock().unwrap(),
+            [
+                json!({"kind":"replay","data":"刚断开😀结束"}),
+                json!({"kind":"exit","sessionId":"session","exitCode":0,"reason":"exited"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn reattaching_before_recovery_keeps_output_from_the_earlier_popup() {
+        let home = Channel::new(|_| Err(tauri::Error::WebviewNotFound));
+        let (old, _) = recorder();
+        let flow = OutputFlow::new("home", home, "start_local");
+        let lease = flow.acquire("old")["leaseId"].as_str().unwrap().to_owned();
+        flow.rebind("old", old, true).unwrap();
+        assert_eq!(flow.release("old", &lease, false)["success"], true);
+        flow.send_blocking("earlier".into()).unwrap();
+        assert!(flow.restore("old", true, None).is_err());
+
+        let (new, new_events) = recorder();
+        let lease = flow.acquire("new")["leaseId"].as_str().unwrap().to_owned();
+        flow.rebind("new", new, true).unwrap();
+        let (stale_home, stale_events) = recorder();
+        flow.restore("old", true, Some(stale_home)).unwrap();
+        assert!(flow.attached_to("new"));
+        assert!(stale_events.lock().unwrap().is_empty());
+        assert_eq!(flow.release("new", &lease, false)["success"], true);
+        flow.send_blocking(" and current".into()).unwrap();
+        assert_eq!(
+            *new_events.lock().unwrap(),
+            [json!({"kind":"output","data":" and current"})]
+        );
+        assert!(flow.restore("new", true, None).is_err());
+        let (recovered, recovered_events) = recorder();
+        flow.restore("new", true, Some(recovered)).unwrap();
+        assert_eq!(
+            *recovered_events.lock().unwrap(),
+            [json!({"kind":"replay","data":"earlier and current"})]
+        );
+        assert!(flow.readable());
     }
 }

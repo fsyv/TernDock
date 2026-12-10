@@ -9,14 +9,17 @@ use std::{
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow, ipc::Channel};
+use tauri::{
+    AppHandle, Emitter, Manager, WebviewWindow,
+    ipc::{Channel, JavaScriptChannelId},
+};
 use tokio::{
     sync::{oneshot, watch},
     time::timeout,
 };
 use uuid::Uuid;
 
-use super::TerminalPopups;
+use super::{Popups, TerminalPopups};
 use crate::{
     app_lock::AppLock,
     log_shutdown,
@@ -27,6 +30,7 @@ const SNAPSHOT_EVENT: &str = "netcatty:terminal:snapshot-request";
 const APPLY_EVENT: &str = "netcatty:terminal:apply-snapshot";
 const PREPARE_CLOSE_EVENT: &str = "netcatty:terminal-popup:prepare-close";
 const ATTACH_CLOSED_EVENT: &str = "netcatty:terminal-popup:attach-closed";
+const RESTORE_OUTPUT_EVENT: &str = "netcatty:terminal-popup:restore-output";
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) struct Attachment {
@@ -101,19 +105,106 @@ impl Attachment {
             }
         });
     }
+}
 
-    pub(super) fn handle_destroyed(&self, app: &AppHandle, label: &str) {
-        self.settle(Err("Terminal popup closed before attaching".into()));
-        if let Some(home) = app.get_webview_window(&self.home) {
-            self.flow.restore(label, true);
-            let _ = home.emit_to(
-                self.home.as_str(),
-                ATTACH_CLOSED_EVENT,
-                json!({"sessionId": self.session}),
-            );
+pub(super) struct Restoration {
+    label: String,
+    pub(super) attachment: Arc<Attachment>,
+}
+
+impl Popups {
+    fn retry_restoration(
+        &mut self,
+        app: &AppHandle,
+        home: &str,
+        session: &str,
+        grant: Option<Uuid>,
+        output: Option<Channel<TerminalEvent>>,
+    ) -> bool {
+        let Some(restore) = self.restoring.get(session).filter(|restore| {
+            restore.attachment.home == home && grant.is_none_or(|id| restore.attachment.grant == id)
+        }) else {
+            return true;
+        };
+        if self.windows.values().any(|popup| {
+            popup
+                .attach
+                .as_ref()
+                .is_some_and(|attachment| attachment.session == session)
+        }) {
+            // A replacement popup may be acquiring the same terminal.
+            return false;
         }
-        // With the home gone, keep the route on the popup until its lifetime cleanup.
+        if let Some(home_window) = app.get_webview_window(home) {
+            let requesting_channel = output.is_none();
+            if restore
+                .attachment
+                .flow
+                .restore(&restore.label, true, output)
+                .is_err()
+            {
+                if requesting_channel {
+                    let _ = home_window.emit_to(
+                        home,
+                        RESTORE_OUTPUT_EVENT,
+                        json!({
+                            "sessionId":session,"authorization":restore.attachment.grant
+                        }),
+                    );
+                }
+                return false;
+            }
+            if home_window
+                .emit_to(home, ATTACH_CLOSED_EVENT, json!({"sessionId":session}))
+                .is_err()
+            {
+                return false;
+            }
+        }
+        self.restoring.remove(session);
+        true
     }
+}
+
+pub(super) fn popup_destroyed(app: &AppHandle, label: &str) {
+    let registry = app.state::<TerminalPopups>();
+    let Ok(mut popups) = registry.0.lock() else {
+        return;
+    };
+    let Some(attachment) = popups.windows.remove(label).and_then(|popup| popup.attach) else {
+        return;
+    };
+    attachment.settle(Err("Terminal popup closed before attaching".into()));
+    if app.get_webview_window(&attachment.home).is_none() {
+        // With the home gone, keep the route on the popup until its lifetime cleanup.
+        return;
+    }
+    let session = attachment.session.clone();
+    let home = attachment.home.clone();
+    let grant = attachment.grant;
+    popups.restoring.insert(
+        session.clone(),
+        Restoration {
+            label: label.into(),
+            attachment,
+        },
+    );
+    if popups.retry_restoration(app, &home, &session, Some(grant), None) {
+        return;
+    }
+    drop(popups);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for delay in [150, 300, 600, 1200] {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            let registry = app.state::<TerminalPopups>();
+            if registry.0.lock().map_or(true, |mut popups| {
+                popups.retry_restoration(&app, &home, &session, Some(grant), None)
+            }) {
+                break;
+            }
+        }
+    });
 }
 
 #[derive(Default)]
@@ -188,6 +279,10 @@ pub enum Request {
     },
     Restore,
     ClosePrepared,
+    DisplayReady,
+    RestoreOutput {
+        output: JavaScriptChannelId,
+    },
     Ready,
     Failed {
         error: Option<String>,
@@ -222,6 +317,21 @@ async fn run(
             .map(|attach| attach.flow.replay())
             .unwrap_or_default();
         return Ok(json!({ "success": true, "data": data }));
+    }
+    if matches!(request, Request::DisplayReady) {
+        let success = registry
+            .0
+            .lock()
+            .is_ok_and(|mut popups| popups.retry_restoration(app, label, session, None, None));
+        return Ok(json!({"success":success}));
+    }
+    if let Request::RestoreOutput { output } = request {
+        let grant = authorization.ok_or("Missing terminal restoration authorization")?;
+        let output = output.channel_on(window.as_ref().clone());
+        let restored = registry.0.lock().is_ok_and(|mut popups| {
+            popups.retry_restoration(app, label, session, Some(grant), Some(output))
+        });
+        return Ok(json!({"success":restored}));
     }
     let attach = registry
         .attachment(label, session)
@@ -275,7 +385,7 @@ async fn run(
         }
         Request::Restore => {
             if app.get_webview_window(&attach.home).is_some() {
-                attach.flow.restore(label, false);
+                attach.flow.restore(label, false, None)?;
             }
             Ok(json!({ "success": true }))
         }
@@ -296,7 +406,7 @@ async fn run(
             ));
             Ok(json!({ "success": true }))
         }
-        Request::Replay => unreachable!(),
+        Request::Replay | Request::DisplayReady | Request::RestoreOutput { .. } => unreachable!(),
     }
 }
 
@@ -309,9 +419,13 @@ pub fn terminal_rebind(
 ) -> Value {
     let result = (|| {
         window.state::<AppLock>().require_unlocked()?;
-        let attach = window
-            .state::<TerminalPopups>()
-            .attachment(window.label(), session_id)
+        let registry = window.state::<TerminalPopups>();
+        let mut popups = registry.0.lock().map_err(|error| error.to_string())?;
+        let attach = popups
+            .windows
+            .get(window.label())
+            .and_then(|popup| popup.attach.clone())
+            .filter(|attach| attach.session == session_id)
             .filter(|attach| attach.grant == authorization)
             .ok_or("Unauthorized terminal handoff request")?;
         if !attach.snapshot_taken.load(Ordering::Acquire)
@@ -323,6 +437,7 @@ pub fn terminal_rebind(
             return Err("The source terminal snapshot is unavailable".into());
         }
         attach.flow.rebind(window.label(), output, attach.moved)?;
+        popups.restoring.remove(session_id);
         Ok(json!({ "success": true, "command": attach.flow.protocol() }))
     })();
     result.unwrap_or_else(|error: String| json!({ "success": false, "error": error }))
