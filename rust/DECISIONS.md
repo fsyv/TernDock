@@ -2,7 +2,7 @@
 
 ## 保留产品界面
 
-以 Netcatty 提交 f06188b7057b8218e044ab2340a462ceca6591ad 为行为基准。新工程位于独立目录。桌面宿主采用 Tauri 和系统 WebView，复用 React、xterm.js、样式和静态资源。
+新工程位于独立目录。桌面宿主采用 Tauri 和系统 WebView，复用 React、xterm.js、样式和静态资源。已合入的原版版本和 Windows 安装验收版本记在 [迁移记录](MAP.md)。
 
 ## 替换桌面宿主
 
@@ -14,4 +14,10 @@
 
 ## 最终验收
 
-以原版功能、界面和操作方式为范围，交付 Windows、macOS、Linux 安装包。可独立调用的移植单元通过 `rust-anything` 比对。桌面入口、平台行为和发布包通过运行验证。完整验收完成后一次性交付。
+先交付完整验收的 Windows x64 安装包。源代码按原版功能、界面和操作方式移植。可独立调用且行为有变化的移植单元使用 `rust-anything` 比对。Windows 桌面入口和系统集成在同一份发布安装包上集中验收。macOS 和 Linux 在 Windows 交付后继续。
+
+## 同步原版
+
+`Netcatty-Rust` 的 `origin` 指向同目录下的 `Netcatty`。在 `Netcatty` 执行 `git pull` 后，在 Rust 迁移分支获取 `origin/main`，对照上次合入的原版提交检查差异，再合入新的提交。原版共用模块直接合入。涉及 Electron 桌面行为的变更同时更新对应的 Rust 实现和验收记录。
+
+生成候选安装包前确认这次使用的原版提交和 Rust 提交。安装验收通过后记录包的哈希及对应提交。原版目录继续独立跟踪上游。

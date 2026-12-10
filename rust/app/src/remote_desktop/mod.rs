@@ -1,4 +1,6 @@
 pub(super) mod clipboard_files;
+#[cfg(windows)]
+pub(super) mod keyboard;
 pub(super) mod probe;
 mod rdp;
 pub(super) mod rdpdr;

@@ -6,6 +6,14 @@ use tauri::{Manager, WebviewWindow, ipc::Channel};
 use tempfile::TempDir;
 use uuid::Uuid;
 
+#[cfg(windows)]
+use {
+    netcatty_windows_credentials::{RdpCredential, SessionCredential},
+    ring::{hmac, rand::SystemRandom},
+    std::sync::{Arc, OnceLock},
+    subtle::ConstantTimeEq,
+};
+
 use super::{Config, display};
 use crate::{
     app_lock::AppLock,
@@ -35,7 +43,89 @@ struct Resources {
     files: Vec<TempDir>,
     tunnels: HashMap<String, String>,
     #[cfg(windows)]
-    credentials: HashMap<Uuid, netcatty_windows_credentials::SessionCredential>,
+    credentials: CredentialLeases,
+}
+
+#[cfg(windows)]
+#[derive(Debug, PartialEq, Eq)]
+enum CredentialMode {
+    Prompt,
+    Saved,
+    Temporary,
+}
+
+#[cfg(windows)]
+struct ActiveCredential {
+    target: String,
+    fingerprint: hmac::Tag,
+    record: SessionCredential,
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct CredentialLeases(HashMap<Uuid, Arc<ActiveCredential>>);
+
+#[cfg(windows)]
+impl CredentialLeases {
+    fn acquire(
+        &mut self,
+        id: Uuid,
+        target: &str,
+        username: &str,
+        password: &str,
+    ) -> CredentialMode {
+        static KEY: OnceLock<Option<hmac::Key>> = OnceLock::new();
+        let Some(key) = KEY
+            .get_or_init(|| hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new()).ok())
+            .as_ref()
+        else {
+            return CredentialMode::Prompt;
+        };
+        let mut digest = hmac::Context::with_key(key);
+        digest.update(username.as_bytes());
+        digest.update(&[0]);
+        digest.update(password.as_bytes());
+        let fingerprint = digest.sign();
+        let target_key = target.to_lowercase();
+        if let Some(active) = self.0.values().find(|active| active.target == target_key) {
+            if !bool::from(active.fingerprint.as_ref().ct_eq(fingerprint.as_ref())) {
+                return CredentialMode::Prompt;
+            }
+            return match active.record.ensure_current(username, password) {
+                Ok(true) => {
+                    self.0.insert(id, Arc::clone(active));
+                    CredentialMode::Temporary
+                }
+                Ok(false) => CredentialMode::Saved,
+                Err(_) => CredentialMode::Prompt,
+            };
+        }
+        match SessionCredential::acquire(target, username, password, &id.to_string()) {
+            Ok(RdpCredential::Saved) => CredentialMode::Saved,
+            Ok(RdpCredential::Temporary(record)) => {
+                self.0.insert(
+                    id,
+                    Arc::new(ActiveCredential {
+                        target: target_key,
+                        fingerprint,
+                        record,
+                    }),
+                );
+                CredentialMode::Temporary
+            }
+            Err(_) => CredentialMode::Prompt,
+        }
+    }
+
+    fn release(&mut self, id: Uuid) {
+        let cleaned = self
+            .0
+            .get(&id)
+            .is_some_and(|lease| Arc::strong_count(lease) > 1 || lease.record.remove().is_ok());
+        if cleaned {
+            self.0.remove(&id);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -47,7 +137,7 @@ impl SystemClients {
         resources.closed = true;
         resources.tunnels.clear();
         #[cfg(windows)]
-        resources.credentials.clear();
+        resources.credentials.0.clear();
         resources.files.clear();
     }
 
@@ -76,14 +166,14 @@ impl SystemClients {
         address: &Address,
         options: &Options,
         content: &str,
-    ) -> bool {
+    ) -> CredentialMode {
         let Some(password) = options
             .connection
             .password
             .as_deref()
             .filter(|password| !password.is_empty())
         else {
-            return false;
+            return CredentialMode::Prompt;
         };
         let target = if address.port == 3389 {
             format!("TERMSRV/{}", address.host)
@@ -96,31 +186,16 @@ impl SystemClients {
         );
         let mut resources = self.0.lock().unwrap();
         if resources.closed {
-            return false;
+            return CredentialMode::Prompt;
         }
-        let credential = netcatty_windows_credentials::SessionCredential::try_create(
-            &target,
-            &username,
-            password,
-            &id.to_string(),
-        );
-        if let Ok(Some(credential)) = credential {
-            resources.credentials.insert(id, credential);
-            return true;
-        }
-        false
+        resources
+            .credentials
+            .acquire(id, &target, &username, password)
     }
 
     #[cfg(windows)]
     fn release_credential(&self, id: Uuid) {
-        let mut resources = self.0.lock().unwrap();
-        if resources
-            .credentials
-            .get(&id)
-            .is_some_and(|credential| credential.remove().is_ok())
-        {
-            resources.credentials.remove(&id);
-        }
+        self.0.lock().unwrap().credentials.release(id);
     }
 }
 
@@ -369,7 +444,8 @@ async fn launch_rdp(
     #[cfg(windows)]
     {
         let id = Uuid::new_v4();
-        if state.create_credential(id, address, options, &content) {
+        let mode = state.create_credential(id, address, options, &content);
+        if mode != CredentialMode::Prompt {
             let auto_login =
                 replace_rdp_property(&content, "prompt for credentials:i:", "0", false);
             if let Err(error) = tokio::fs::write(&path, auto_login).await {
@@ -377,11 +453,17 @@ async fn launch_rdp(
                 return Err(display(error));
             }
             if let Ok(mut child) = launch_mstsc(&path) {
-                let window = window.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = child.wait().await;
-                    window.state::<SystemClients>().release_credential(id);
-                });
+                if mode == CredentialMode::Temporary {
+                    let window = window.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = child.wait().await;
+                        window.state::<SystemClients>().release_credential(id);
+                    });
+                }
+                return Ok(path);
+            }
+            if mode == CredentialMode::Saved {
+                launch_default(path.clone()).await?;
                 return Ok(path);
             }
             state.release_credential(id);
@@ -553,35 +635,40 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn system_client_keeps_an_existing_credential_and_removes_its_own_lease() {
-        use netcatty_windows_credentials::SessionCredential;
-
+    fn system_client_shares_equal_domain_credentials_and_preserves_existing_records() {
         let id = Uuid::new_v4();
         let target = format!("TERMSRV/netcatty-{id}.invalid");
-        let original =
-            SessionCredential::try_create(&target, "Fixture\\user", "original", "initial")
-                .unwrap()
-                .unwrap();
-        assert!(
-            SessionCredential::try_create(&target, "Fixture\\user", "replacement", "second")
-                .unwrap()
-                .is_none()
+        let username = "Fixture\\user";
+        let original = SessionCredential::acquire(&target, username, "saved", "initial").unwrap();
+        let id2 = Uuid::new_v4();
+        let mut leases = CredentialLeases::default();
+        assert!(matches!(original, RdpCredential::Temporary(_)));
+        assert_eq!(
+            leases.acquire(id, &target, username, "app"),
+            CredentialMode::Saved
         );
         drop(original);
-        let replacement =
-            SessionCredential::try_create(&target, "Fixture\\user", "replacement", "third")
-                .unwrap()
-                .unwrap();
-        replacement.remove().unwrap();
-        let next = SessionCredential::try_create(&target, "Fixture\\user", "next", "fourth")
-            .unwrap()
-            .unwrap();
-        drop(replacement);
-        assert!(
-            SessionCredential::try_create(&target, "Fixture\\user", "another", "fifth")
-                .unwrap()
-                .is_none()
+        assert_eq!(
+            leases.acquire(id, &target, username, "app"),
+            CredentialMode::Temporary
         );
-        drop(next);
+        assert_eq!(
+            leases.acquire(id2, &target.to_uppercase(), username, "app"),
+            CredentialMode::Temporary
+        );
+        leases.release(id);
+        assert_eq!(
+            leases.acquire(id, &target, username, "different"),
+            CredentialMode::Prompt
+        );
+        assert!(matches!(
+            SessionCredential::acquire(&target, username, "other", "probe").unwrap(),
+            RdpCredential::Saved
+        ));
+        leases.release(id2);
+        assert!(matches!(
+            SessionCredential::acquire(&target, username, "other", "probe").unwrap(),
+            RdpCredential::Temporary(_)
+        ));
     }
 }

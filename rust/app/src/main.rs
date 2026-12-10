@@ -279,6 +279,9 @@ fn main() {
             match _page.event() {
                 tauri::webview::PageLoadEvent::Finished => appearance::window_loaded(_webview),
                 tauri::webview::PageLoadEvent::Started => {
+                    if let Some(window) = _webview.app_handle().get_webview_window(_webview.label()) {
+                        remote_desktop::keyboard::release(&window);
+                    }
                     plugin_guest::Plugins::close_owner(_webview.app_handle(), _webview.label());
                     if _webview.label() == "main" {
                         deep_links::renderer_destroyed(_webview.app_handle());
@@ -293,6 +296,12 @@ fn main() {
             #[cfg(windows)]
             if let WindowEvent::ThemeChanged(theme) = event {
                 appearance::theme_changed(window, *theme);
+            }
+            #[cfg(windows)]
+            if matches!(event, WindowEvent::Focused(false))
+                && let Some(window) = window.get_webview_window(window.label())
+            {
+                remote_desktop::keyboard::release(&window);
             }
             if matches!(event, WindowEvent::Destroyed) {
                 #[cfg(windows)]
@@ -447,6 +456,8 @@ fn main() {
                 remote_desktop::stop_remote_desktop,
                 remote_desktop::remote_desktop_certificate,
                 remote_desktop::remote_desktop_displays,
+                #[cfg(windows)]
+                remote_desktop::keyboard::set_remote_desktop_keyboard_grab,
                 remote_desktop::clipboard_files::save_remote_clipboard_file,
                 remote_desktop::rdpdr::rdpdr_pick_folder,
                 remote_desktop::rdpdr::rdpdr_register_drives,

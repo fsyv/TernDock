@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -18,10 +18,25 @@ use super::{
 };
 use crate::terminal::{self, TerminalEvent, flow::OutputFlow};
 
-type Sessions = HashMap<(String, String), Arc<Connection>>;
+type Key = (String, String);
+type Sessions = HashMap<Key, Arc<Connection>>;
 
 #[derive(Default)]
-pub(super) struct Connections(Mutex<Sessions>);
+pub(super) struct Connections {
+    sessions: Mutex<Sessions>,
+    starting: Mutex<HashSet<Key>>,
+}
+
+struct Startup<'a> {
+    starting: &'a Mutex<HashSet<Key>>,
+    key: Key,
+}
+
+impl Drop for Startup<'_> {
+    fn drop(&mut self) {
+        self.starting.lock().unwrap().remove(&self.key);
+    }
+}
 
 struct Connection {
     provider: String,
@@ -36,8 +51,20 @@ struct Connection {
 }
 
 impl Connections {
+    fn reserve(&self, owner: &str, id: &str) -> Result<Startup<'_>, String> {
+        let key = (owner.into(), id.into());
+        let mut starting = self.starting.lock().unwrap();
+        if self.sessions.lock().unwrap().contains_key(&key) || !starting.insert(key.clone()) {
+            return Err("Plugin terminal session already exists".into());
+        }
+        Ok(Startup {
+            starting: &self.starting,
+            key,
+        })
+    }
+
     pub(super) fn close(&self, window: Option<&str>, plugin: Option<&str>) {
-        let mut sessions = self.0.lock().unwrap();
+        let mut sessions = self.sessions.lock().unwrap();
         sessions.retain(|(owner, _), session| {
             if window.is_some_and(|window| owner != window)
                 || plugin.is_some_and(|id| id != session.plugin.id)
@@ -50,7 +77,7 @@ impl Connections {
     }
 
     fn get(&self, owner: &str, id: &str) -> Option<Arc<Connection>> {
-        self.0
+        self.sessions
             .lock()
             .unwrap()
             .get(&(owner.into(), id.into()))
@@ -98,6 +125,7 @@ async fn start(
     if id.len() > 128 || id.contains('\0') {
         return Err("Plugin connection session ID is invalid".into());
     }
+    let startup = host.connections.reserve(window.label(), id)?;
     let dimensions = |name: &str| {
         options[name]
             .as_u64()
@@ -197,14 +225,12 @@ async fn start(
         closing,
         epoch: options["bootEpoch"].as_u64(),
     });
-    let key = (window.label().to_owned(), id.to_owned());
-    {
-        let mut sessions = host.connections.0.lock().unwrap();
-        if sessions.contains_key(&key) {
-            return Err("Plugin terminal session already exists".into());
-        }
-        sessions.insert(key.clone(), session.clone());
-    }
+    let key = startup.key.clone();
+    host.connections
+        .sessions
+        .lock()
+        .unwrap()
+        .insert(key.clone(), session.clone());
     let app = app.clone();
     let task = pump.task.take().expect("plugin terminal output task");
     tauri::async_runtime::spawn(async move {
@@ -216,7 +242,7 @@ async fn start(
         session.closing.cancel();
         session.flow.finish_local_output();
         let host = app.state::<Plugins>();
-        let mut sessions = host.connections.0.lock().unwrap();
+        let mut sessions = host.connections.sessions.lock().unwrap();
         if sessions
             .get(&key)
             .is_some_and(|current| Arc::ptr_eq(current, &session))

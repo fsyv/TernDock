@@ -3,6 +3,7 @@ use std::num::NonZeroUsize;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
     COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT, ICoreWebView2_13, ICoreWebView2Controller,
+    ICoreWebView2Settings3,
 };
 use windows::{
     Data::Xml::Dom::XmlDocument,
@@ -11,8 +12,8 @@ use windows::{
     Win32::{
         Foundation::{COLORREF, ERROR_SUCCESS, GetLastError, HWND, SetLastError},
         UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, GetSystemMetrics, GetWindowLongPtrW, LWA_ALPHA, SM_CXSMICON,
-            SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
+            GWL_EXSTYLE, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, LWA_ALPHA,
+            SM_CXSMICON, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
         },
     },
     core::{Error, HSTRING, Interface, Result},
@@ -29,6 +30,21 @@ fn set_style(window: HWND, style: isize) -> Result<()> {
         Ok(())
     } else {
         Err(Error::from_thread())
+    }
+}
+
+/// Route browser accelerators to the remote-desktop page while its host is focused.
+pub fn set_keyboard_grab(
+    controller: &ICoreWebView2Controller,
+    host: isize,
+    requested: bool,
+) -> Result<bool> {
+    // The controller and host are obtained from the same WebView on its UI thread.
+    unsafe {
+        let active = requested && GetForegroundWindow() == HWND(host as *mut _);
+        let settings: ICoreWebView2Settings3 = controller.CoreWebView2()?.Settings()?.cast()?;
+        settings.SetAreBrowserAcceleratorKeysEnabled(!active)?;
+        Ok(active)
     }
 }
 

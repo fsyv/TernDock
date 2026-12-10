@@ -76,6 +76,7 @@ impl Config {
             && matches!(
                 host,
                 "api.hualong.online"
+                    | "api.zhenapi.ai"
                     | "api.openai.com"
                     | "api.anthropic.com"
                     | "generativelanguage.googleapis.com"

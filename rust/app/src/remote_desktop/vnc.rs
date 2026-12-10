@@ -322,6 +322,9 @@ impl Client {
                         Some(Event::Pseudo(value)) => self.pseudo(value, ws, &mut writer).await?,
                         Some(Event::Frame) => {
                             ws.send(frame(0x0b, &[], &[])).await.map_err(display)?;
+                            if self.capabilities.continuous_updates && !self.continuous && !self.paused {
+                                self.enable_continuous(&mut writer).await?;
+                            }
                             if !self.paused && !self.continuous {
                                 send(&mut writer, &rfb::framebuffer_update_request(true, self.area)).await?;
                             }
@@ -338,9 +341,14 @@ impl Client {
                             }
                         }
                         Some(Event::EndContinuous) => {
-                            if !self.capabilities.continuous_updates {
-                                self.capabilities.continuous_updates = true;
-                                self.set_continuous(&mut writer).await?;
+                            self.capabilities.continuous_updates = true;
+                            let was_continuous = std::mem::take(&mut self.continuous);
+                            if !self.paused {
+                                if was_continuous {
+                                    send(&mut writer, &rfb::framebuffer_update_request(true, self.area)).await?;
+                                } else {
+                                    self.enable_continuous(&mut writer).await?;
+                                }
                             }
                         }
                         Some(Event::Power { version, code: 1 }) => {
@@ -365,18 +373,12 @@ impl Client {
         }
     }
 
-    async fn set_continuous(
+    async fn enable_continuous(
         &mut self,
         writer: &mut (impl AsyncWrite + Unpin),
     ) -> Result<(), String> {
-        if self.capabilities.continuous_updates {
-            self.continuous = !self.paused;
-            send(
-                writer,
-                &rfb::enable_continuous_updates(self.continuous, self.area),
-            )
-            .await?;
-        }
+        send(writer, &rfb::enable_continuous_updates(true, self.area)).await?;
+        self.continuous = true;
         Ok(())
     }
 
@@ -392,7 +394,9 @@ impl Client {
             ws.send(frame(0x06, &[width, height], &[]))
                 .await
                 .map_err(display)?;
-            self.set_continuous(writer).await?;
+            if self.continuous {
+                self.enable_continuous(writer).await?;
+            }
         }
         Ok(())
     }
@@ -445,7 +449,6 @@ impl Client {
             PseudoRect::QemuExtKeyCapable => self.capabilities.qemu_extended_key_event = true,
             PseudoRect::ContinuousUpdatesCapable if !self.capabilities.continuous_updates => {
                 self.capabilities.continuous_updates = true;
-                self.set_continuous(writer).await?;
             }
             _ => {}
         }
@@ -459,7 +462,7 @@ impl Client {
         config: &Config,
     ) -> Result<(), String> {
         match input {
-            Input::Refresh { incremental } => {
+            Input::Refresh { incremental } if !incremental || !self.continuous => {
                 send(
                     writer,
                     &rfb::framebuffer_update_request(incremental, self.area),
@@ -468,8 +471,7 @@ impl Client {
             }
             Input::Pause { paused } if paused != self.paused => {
                 self.paused = paused;
-                self.set_continuous(writer).await?;
-                if !paused {
+                if !paused && !self.continuous {
                     send(writer, &rfb::framebuffer_update_request(true, self.area)).await?;
                 }
             }
@@ -686,5 +688,41 @@ impl Telemetry {
                 "totalRxBytes": rx, "totalTxBytes": tx, "ts": chrono::Utc::now().timestamp_millis(),
             }),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn continuous_updates_skip_incremental_refresh_but_allow_a_full_refresh() {
+        let config =
+            serde_json::from_value(json!({"protocol": "vnc", "hostname": "localhost"})).unwrap();
+        let mut client = Client::new(640, 480, false);
+        let mut wire = Vec::new();
+        client.enable_continuous(&mut wire).await.unwrap();
+        assert_eq!(wire, rfb::enable_continuous_updates(true, client.area));
+        wire.clear();
+        for input in [
+            Input::Refresh { incremental: true },
+            Input::Pause { paused: true },
+            Input::Pause { paused: false },
+        ] {
+            client.input(input, &mut wire, &config).await.unwrap();
+        }
+        assert!(wire.is_empty());
+        client
+            .input(Input::Refresh { incremental: false }, &mut wire, &config)
+            .await
+            .unwrap();
+        assert_eq!(wire, rfb::framebuffer_update_request(false, client.area));
+        wire.clear();
+        client.continuous = false;
+        client
+            .input(Input::Refresh { incremental: true }, &mut wire, &config)
+            .await
+            .unwrap();
+        assert_eq!(wire, rfb::framebuffer_update_request(true, client.area));
     }
 }

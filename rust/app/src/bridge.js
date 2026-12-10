@@ -495,14 +495,22 @@
 
   const keyboardGrabListeners = new Set();
   let remoteKeyboardGrab = false;
+  let keyboardGrabRequest = 0;
   const releaseRemoteKeyboardGrab = () => {
+    keyboardGrabRequest++;
     if (!remoteKeyboardGrab) return;
     remoteKeyboardGrab = false;
     for (const callback of keyboardGrabListeners) deliver(callback, { active: false });
   };
-  window.addEventListener("blur", releaseRemoteKeyboardGrab);
+  const resetRemoteKeyboardGrab = () => {
+    if (remoteKeyboardGrab && isWindows) {
+      send("set_remote_desktop_keyboard_grab", { active: false });
+    }
+    releaseRemoteKeyboardGrab();
+  };
+  window.addEventListener("blur", resetRemoteKeyboardGrab);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) releaseRemoteKeyboardGrab();
+    if (document.hidden) resetRemoteKeyboardGrab();
   });
   const desktopInvoke = (command, config) =>
     invoke(command, { config, output: new window.__TAURI__.core.Channel(authenticationEvent) });
@@ -566,12 +574,31 @@
       return invoke("remote_desktop_certificate", { requestId, accepted });
     },
     async setKeyboardGrab(active) {
-      remoteKeyboardGrab = active === true;
-      return { success: true, active: remoteKeyboardGrab };
+      const request = ++keyboardGrabRequest;
+      const enabled = active === true;
+      if (!isWindows) {
+        remoteKeyboardGrab = enabled;
+        return { success: true, active: enabled };
+      }
+      remoteKeyboardGrab = enabled;
+      try {
+        const result = await invoke("set_remote_desktop_keyboard_grab", { active: enabled });
+        if (request === keyboardGrabRequest && !result.active) releaseRemoteKeyboardGrab();
+        return result;
+      } catch (error) {
+        if (request === keyboardGrabRequest) releaseRemoteKeyboardGrab();
+        throw error;
+      }
     },
     onKeyboardGrabChanged(callback) {
       keyboardGrabListeners.add(callback);
-      return () => keyboardGrabListeners.delete(callback);
+      const unlisten = isWindows && subscribe(
+        "netcatty:remote-desktop:keyboard-grab-changed", releaseRemoteKeyboardGrab, undefined, ownWindowEvent(),
+      );
+      return () => {
+        if (unlisten) unlisten();
+        keyboardGrabListeners.delete(callback);
+      };
     },
     getLocalDisplays: () => invoke("remote_desktop_displays"),
     onCertVerify: (callback) => subscribe("netcatty:remote-desktop:cert-verify", callback),

@@ -11,6 +11,7 @@ import WebSocket from "ws";
 import ssh2 from "ssh2";
 import cleanPath from "../electron/bridges/rdpCleanPathProxy.cjs";
 import originalProbe from "../electron/bridges/remoteDesktopProbe.cjs";
+import originalCredentials from "../electron/bridges/windowsCredentialManager.cjs";
 import { checkLiveRecording, checkRecordingLogView } from "./check-recordings.mjs";
 
 const run = promisify(execFile);
@@ -732,13 +733,15 @@ export async function checkRdpSystemClient(view, container) {
     assert.match(content, /^desktopwidth:i:1024\r?$/m);
     const address = /^full address:s:(127\.0\.0\.1):(\d+)\r?$/im.exec(content);
     assert(address);
-    const listCredential = async () => {
-      const { stdout } = await run("cmdkey.exe", ["/list:TERMSRV/" + address[1] + ":" + address[2]],
-        { timeout: 4000, windowsHide: true });
-      return stdout.includes(username);
+    const credentialTarget = originalCredentials.buildTermsRVTarget(address[1], Number(address[2]));
+    const readCredential = async () => {
+      const result = await originalCredentials.defaultWindowsCredentialManager.read(credentialTarget);
+      assert.equal(result.ok, true, result.error);
+      assert.equal(result.existsGeneric, false);
+      return result.existsDomain;
     };
     await until(() => findMstsc(), "the Windows system client with the generated file");
-    await until(() => listCredential(), "the Windows session credential");
+    await until(() => readCredential(), "the Windows domain-password session credential");
     const observed = await until(async () => {
       if (requests.length) return "connection";
       const controls = await findMstsc("inspect");
@@ -761,7 +764,7 @@ export async function checkRdpSystemClient(view, container) {
     }
     assert(requests.every(([host, port]) => host === loopback && port === real.port));
     assert(await findMstsc("stop"));
-    await until(async () => !(await listCredential()), "the system client's credential cleanup after exit");
+    await until(async () => !(await readCredential()), "the system client's credential cleanup after exit");
     assert.equal((await invoke("stopSystemTunnel", tunnel)).success, true);
     await assert.rejects(once(createConnection({ host: loopback, port: Number(address[2]) }), "connect"), /ECONNREFUSED/);
     tunnel = null;
