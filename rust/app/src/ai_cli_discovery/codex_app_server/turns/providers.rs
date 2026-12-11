@@ -9,13 +9,14 @@ use tauri::{Manager, WebviewWindow, ipc::Channel};
 use tokio::time::{Duration, timeout};
 
 use super::{
-    Active, Authority, PrivateThread, Request, Turns, combined_prompt, delta, event, forms,
+    Active, Authority, McpToolEvents, PrivateThread, Request, Turns, combined_prompt, delta, event, forms,
     privacy, private_session, stage_attachments, verify,
 };
 use crate::ai_cli_discovery::{
     Environment, mimo_catalog, opencode_catalog,
     provider_server::{self, Options, Server},
 };
+use crate::external_mcp::agent::{AgentMcp, SERVER_NAME};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Protocol {
@@ -110,11 +111,13 @@ pub(super) async fn run(
     let protected = private_session(window, &request.chat_session_id).await?;
     let ask_questions =
         protocol == Protocol::OpenCodeV1 && request.allow_native_user_questions == Some(true);
-    let config = protocol.config(&env, ask_questions).to_string();
+    let mut config = protocol.config(&env, ask_questions);
+    let uses_mcp = protocol == Protocol::OpenCodeV1 && request.uses_mcp();
     let profile = serde_json::to_vec(&(
         env.home(),
         directory,
         &config,
+        uses_mcp,
         [
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",
@@ -163,6 +166,13 @@ pub(super) async fn run(
     if attachments.len() > 8 {
         return Err("Too many AI CLI attachments".into());
     }
+    let agent_mcp = if uses_mcp { request.start_mcp(window).await? } else { None };
+    if let Some(mcp) = &agent_mcp {
+        config["mcp"][SERVER_NAME] = json!({"type":"local","command":mcp.local_command(),
+            "environment":{},"enabled":true});
+        config["permission"][format!("{SERVER_NAME}_*")] = json!("allow");
+    }
+    let config = config.to_string();
     let options = Options {
         prefix: protocol.prefix(),
         user: if mimo { "netcatty" } else { "opencode" },
@@ -180,6 +190,7 @@ pub(super) async fn run(
         directory,
         protected,
         ask_questions,
+        uses_mcp,
     };
     let launch = provider_server::with_server(&env, &binary, options, |server| {
         session.run(server, resume, authority, &binary)
@@ -205,6 +216,7 @@ struct Conversation<'a> {
     directory: Option<&'a Path>,
     protected: bool,
     ask_questions: bool,
+    uses_mcp: bool,
 }
 
 impl Conversation<'_> {
@@ -479,9 +491,26 @@ impl Conversation<'_> {
         mut events: Events,
     ) -> Result<(), String> {
         let mut text = Output::default();
+        let mut tool_events = McpToolEvents::default();
         let mut answered_questions = HashSet::new();
         while let Some(frame) = events.next().await? {
             verify(self.window)?;
+            if self.uses_mcp {
+                let event = frame.get("payload").unwrap_or(&frame);
+                let part = &event["properties"]["part"];
+                let state = &part["state"];
+                if event["type"] == "message.part.updated" && part["type"] == "tool"
+                    && part["sessionID"] == session && matches!(state["status"].as_str(), Some("running" | "completed" | "error"))
+                    && let Some(name) = part["tool"].as_str()
+                    && name.strip_prefix("netcatty-remote-hosts_").is_some_and(AgentMcp::has_tool)
+                {
+                    text.end_reasoning(self).await?;
+                    let item = json!({"id":part["callID"],"arguments":state["input"],
+                        "error":{"message":state["error"]},"result":{"content":[{"text":state["output"]}]}});
+                    tool_events.emit(self.window, self.request, self.output, &item, name,
+                        state["status"] != "running").await?;
+                }
+            }
             if self.ask_questions {
                 let event = frame.get("payload").unwrap_or(&frame);
                 let request = &event["properties"];

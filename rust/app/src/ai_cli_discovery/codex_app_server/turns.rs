@@ -153,6 +153,20 @@ pub(crate) struct Request {
     codebuddy_options: Option<codebuddy::Options>,
 }
 
+impl Request {
+    fn uses_mcp(&self) -> bool {
+        self.tool_integration_mode.as_deref() == Some("mcp")
+    }
+
+    async fn start_mcp(&self, window: &WebviewWindow) -> Result<Option<AgentMcp>, String> {
+        if self.uses_mcp() {
+            AgentMcp::start(window, &self.chat_session_id).await.map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
 fn verify(window: &WebviewWindow) -> Result<(), String> {
     if window.label() != "main" && !window.label().starts_with("session-window-") {
         return Err("This window cannot start AI conversations".into());
@@ -394,11 +408,7 @@ async fn run_codex(
         &mut stages,
     )
     .await?;
-    let agent_mcp = if request.tool_integration_mode.as_deref() == Some("mcp") {
-        Some(AgentMcp::start(window, &request.chat_session_id).await?)
-    } else {
-        None
-    };
+    let agent_mcp = request.start_mcp(window).await?;
     let mut server = tokio::time::timeout(
         Duration::from_secs(15),
         Connection::start(&binary, script.as_deref(), &child_env, &version),
@@ -496,14 +506,15 @@ async fn run_codex(
                     && item["type"] == "mcpToolCall"
                     && item["server"] == SERVER_NAME
                     && let Some(name) = item["tool"].as_str()
-                    && agent_mcp.as_ref().is_some_and(|endpoint| endpoint.has_tool(name))
+                    && agent_mcp.is_some() && AgentMcp::has_tool(name)
                 {
                     if has_reasoning {
                         delta(window, request, output, &mut reasoning, "", true, true).await?;
                         event(output, json!({"type":"reasoning-end"}))?;
                         has_reasoning = false;
                     }
-                    tool_events.emit(window, request, output, item, name, method == "item/completed").await?;
+                    let display_name = format!("{SERVER_NAME}.{name}");
+                    tool_events.emit(window, request, output, item, &display_name, method == "item/completed").await?;
                 }
             }
             Some("item/agentMessage/delta") => {
@@ -568,17 +579,17 @@ async fn run_codex(
 
 #[derive(Default)]
 struct McpToolEvents {
-    calls: HashSet<String>,
+    calls: HashMap<String, String>,
     results: HashSet<String>,
 }
 
 impl McpToolEvents {
     async fn emit(&mut self, window: &WebviewWindow, request: &Request, output: &Channel<Value>,
-        item: &Value, tool: &str, completed: bool) -> Result<(), String>
+        item: &Value, name: &str, completed: bool) -> Result<(), String>
     {
         let Some(id) = item["id"].as_str().filter(|id| valid_id(id)) else { return Ok(()) };
-        let name = format!("{SERVER_NAME}.{tool}");
-        if self.calls.len() < 4096 && self.calls.insert(id.into()) {
+        if self.calls.len() < 4096 && !self.calls.contains_key(id) {
+            self.calls.insert(id.into(), name.into());
             let arguments = item["arguments"].as_object().cloned().unwrap_or_default();
             let restored = window.state::<crate::ai_privacy::AiPrivacy>().request("transform".into(),
                 json!({"chatSessionId":request.chat_session_id,"operation":"restoreStrict","value":arguments})).await;
@@ -587,7 +598,7 @@ impl McpToolEvents {
             }
             event(output, json!({"type":"tool-call","toolCallId":id,"toolName":name,"args":restored["value"]}))?;
         }
-        if completed && self.calls.contains(id) && self.results.insert(id.into()) {
+        if completed && self.calls.contains_key(id) && self.results.insert(id.into()) {
             let error = item["error"]["message"].as_str();
             let result = &item["result"];
             let text = match error {

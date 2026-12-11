@@ -4,10 +4,13 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use tauri::{Manager, WebviewWindow, ipc::Channel};
 
-use crate::ai_cli_discovery::{claude_catalog, environment::CLAUDE_CATALOG_ENV};
+use crate::{
+    ai_cli_discovery::{claude_catalog, environment::CLAUDE_CATALOG_ENV},
+    external_mcp::agent::{AgentMcp, SERVER_NAME},
+};
 
 use super::{
-    Authority, Connection, Environment, PrivateThread, Request, Turns, combined_prompt, delta,
+    Authority, Connection, Environment, McpToolEvents, PrivateThread, Request, Turns, combined_prompt, delta,
     event, privacy, private_session, verify,
 };
 
@@ -77,6 +80,7 @@ pub(super) async fn run(
         return Err("AI privacy does not support direct agent attachments. Remove the attachment before continuing.".into());
     }
     let attachments = prepare_attachments(attachments)?;
+    let agent_mcp = request.start_mcp(window).await?;
     let mut child = tokio::time::timeout(
         STARTUP,
         start(
@@ -86,6 +90,7 @@ pub(super) async fn run(
             &cwd,
             request.model.as_deref(),
             resume.as_deref(),
+            agent_mcp.as_ref(),
         ),
     )
     .await
@@ -97,7 +102,8 @@ pub(super) async fn run(
     let prompt = privacy(window, &request.chat_session_id, "redact", &history).await?;
     send_prompt(&mut child, &prompt, attachments).await?;
 
-    let mut decoder = Decoder::default();
+    let mut decoder = Decoder { scoped_mcp: agent_mcp.is_some(), ..Decoder::default() };
+    let mut tool_events = McpToolEvents::default();
     let mut pending_text = String::new();
     let mut pending_thinking = String::new();
     loop {
@@ -105,7 +111,11 @@ pub(super) async fn run(
             "Claude Code closed before completing the turn. Check the CLI login and provider settings."
         })?;
         verify(window)?;
-        for message in decoder.decode(&frame)? {
+        let messages = decoder.decode(&frame)?;
+        if agent_mcp.is_some() {
+            scoped_tool_events(window, request, output, &mut tool_events, &frame).await?;
+        }
+        for message in messages {
             match message {
                 Message::Session(id) => {
                     window.state::<Turns>().1.lock().unwrap().insert(
@@ -176,8 +186,9 @@ async fn start(
     cwd: &Path,
     model: Option<&str>,
     resume: Option<&str>,
+    mcp: Option<&AgentMcp>,
 ) -> Result<Connection, String> {
-    let args = turn_args(model, resume)?;
+    let args = turn_args(model, resume, mcp)?;
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let mut child = Connection::spawn_in(
         binary,
@@ -192,11 +203,20 @@ async fn start(
     Ok(child)
 }
 
-fn turn_args(model: Option<&str>, resume: Option<&str>) -> Result<Vec<String>, String> {
+fn turn_args(model: Option<&str>, resume: Option<&str>, mcp: Option<&AgentMcp>) -> Result<Vec<String>, String> {
+    let settings = mcp.map_or_else(|| claude_catalog::NO_TOOLS_SETTINGS.to_owned(), |_| {
+        json!({"disableAllHooks":true,"permissions":{"allow":[format!("mcp__{SERVER_NAME}__*")]}}).to_string()
+    });
     let mut args: Vec<_> = claude_catalog::RESTRICTED_ARGS
         .iter()
-        .map(|arg| (*arg).to_owned())
+        .map(|&arg| if arg == claude_catalog::NO_TOOLS_SETTINGS { settings.clone() } else { arg.to_owned() })
         .collect();
+    if let Some(mcp) = mcp {
+        let mut stdio = mcp.stdio();
+        stdio["type"] = json!("stdio");
+        args.push("--mcp-config".into());
+        args.push(json!({"mcpServers":{(SERVER_NAME):stdio}}).to_string());
+    }
     args.push("--include-partial-messages".into());
     if let Some(model) = model.filter(|name| !name.trim().is_empty()) {
         if model.len() > 512 || model.chars().any(char::is_control) {
@@ -223,6 +243,32 @@ fn turn_args(model: Option<&str>, resume: Option<&str>) -> Result<Vec<String>, S
         ));
     }
     Ok(args)
+}
+
+async fn scoped_tool_events(window: &WebviewWindow, request: &Request, output: &Channel<Value>,
+    events: &mut McpToolEvents, frame: &Value) -> Result<(), String>
+{
+    for block in frame["message"]["content"].as_array().into_iter().flatten() {
+        match (frame["type"].as_str(), block["type"].as_str()) {
+            (Some("assistant"), Some("tool_use")) => {
+                if let Some(name) = block["name"].as_str().filter(|name| AgentMcp::has_qualified_tool(name)) {
+                    let item = json!({"id":block["id"],"arguments":block["input"]});
+                    events.emit(window, request, output, &item, name, false).await?;
+                }
+            }
+            (Some("user"), Some("tool_result")) => {
+                if let Some(name) = block["tool_use_id"].as_str().and_then(|id| events.calls.get(id)).cloned() {
+                    let content = if block["content"].is_string() {
+                        json!([{"text":block["content"]}])
+                    } else { block["content"].clone() };
+                    let item = json!({"id":block["tool_use_id"],"result":{"content":content,"isError":block["is_error"]}});
+                    events.emit(window, request, output, &item, &name, true).await?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn resume_id(
@@ -343,6 +389,7 @@ pub(super) enum Message<'a> {
 #[derive(Default)]
 pub(super) struct Decoder {
     native_questions: bool,
+    scoped_mcp: bool,
     session: Option<String>,
     streamed_text: bool,
     streamed_thinking: bool,
@@ -356,8 +403,9 @@ impl Decoder {
         Self { native_questions, ..Self::default() }
     }
 
-    fn permits_question(&self, block: &Value) -> bool {
-        self.native_questions && block["name"] == "AskUserQuestion"
+    fn permits_tool(&self, block: &Value) -> bool {
+        let name = block["name"].as_str().unwrap_or_default();
+        (self.native_questions && name == "AskUserQuestion") || (self.scoped_mcp && AgentMcp::has_qualified_tool(name))
     }
 
     fn decode<'a>(&mut self, frame: &'a Value) -> Result<Vec<Message<'a>>, String> {
@@ -385,7 +433,7 @@ impl Decoder {
                 match stream["type"].as_str() {
                     Some("content_block_start")
                         if stream["content_block"]["type"] == "tool_use"
-                            && !self.permits_question(&stream["content_block"]) =>
+                            && !self.permits_tool(&stream["content_block"]) =>
                     {
                         return Err(tool_error());
                     }
@@ -426,7 +474,7 @@ impl Decoder {
             Some("assistant") => {
                 for block in frame["message"]["content"].as_array().into_iter().flatten() {
                     match block["type"].as_str() {
-                        Some("tool_use") if !self.permits_question(block) => return Err(tool_error()),
+                        Some("tool_use") if !self.permits_tool(block) => return Err(tool_error()),
                         Some("text") if !self.streamed_text => {
                             if let Some(text) =
                                 block["text"].as_str().filter(|text| !text.is_empty())
@@ -590,6 +638,7 @@ mod tests {
                     &cwd,
                     Some("sonnet/medium"),
                     resume.as_deref(),
+                    None,
                 )
                 .await
                 .unwrap();
@@ -628,6 +677,7 @@ mod tests {
                 &cwd,
                 Some("sonnet/medium"),
                 resume.as_deref(),
+                None,
             )
             .await
             .unwrap();

@@ -77,8 +77,16 @@ impl AgentMcp {
         json!({"command":self.executable,"args":["--external-mcp-stdio",self.discovery],"env":{}})
     }
 
-    pub(crate) fn has_tool(&self, name: &str) -> bool {
+    pub(crate) fn has_tool(name: &str) -> bool {
         CATALOG.iter().any(|tool| tool.info["name"] == name)
+    }
+
+    pub(crate) fn has_qualified_tool(name: &str) -> bool {
+        name.strip_prefix("mcp__netcatty-remote-hosts__").is_some_and(Self::has_tool)
+    }
+
+    pub(crate) fn local_command(&self) -> Value {
+        json!([self.executable, "--external-mcp-stdio", self.discovery])
     }
 }
 

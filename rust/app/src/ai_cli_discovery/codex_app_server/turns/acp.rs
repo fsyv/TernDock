@@ -9,9 +9,10 @@ use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 use tauri::{Manager, WebviewWindow, ipc::Channel};
 
+use crate::external_mcp::agent::{AgentMcp, SERVER_NAME};
 use super::super::{catalog_env_keys, error, resolve_selected};
 use super::{
-    Active, Authority, Connection, Environment, PrivateThread, Request, Turns, combined_prompt,
+    Active, Authority, Connection, Environment, McpToolEvents, PrivateThread, Request, Turns, combined_prompt,
     delta, event, forms, model_parts, privacy, private_session, valid_id, verify,
 };
 
@@ -160,9 +161,10 @@ async fn open_session(
     capabilities: &Value,
     cwd: &Path,
     previous: Option<&str>,
+    mcp_servers: &Value,
 ) -> Result<(Value, String, bool), String> {
     if let Some(previous) = previous {
-        let session = json!({"sessionId":previous,"cwd":cwd,"mcpServers":[]});
+        let session = json!({"sessionId":previous,"cwd":cwd,"mcpServers":mcp_servers});
         let resume = ["sessionCapabilities", "session_capabilities"]
             .iter()
             .any(|key| {
@@ -189,7 +191,7 @@ async fn open_session(
         }
     }
     let reply = child
-        .request("session/new", json!({"cwd":cwd,"mcpServers":[]}))
+        .request("session/new", json!({"cwd":cwd,"mcpServers":mcp_servers}))
         .await?;
     let id = reply["sessionId"]
         .as_str()
@@ -314,6 +316,14 @@ pub(super) async fn run(
         );
     }
     let previous = remembered.or(imported.filter(|_| !changed_profile));
+    let agent_mcp = if backend == Backend::Grok { request.start_mcp(window).await? } else { None };
+    let mcp_servers = agent_mcp.as_ref().map_or_else(|| json!([]), |mcp| {
+        let mut config = mcp.stdio();
+        config["name"] = json!(SERVER_NAME);
+        config["type"] = json!("stdio");
+        config["env"] = json!([]);
+        json!([config])
+    });
     let mut child = Connection::spawn_in(
         &binary,
         script.as_deref(),
@@ -335,6 +345,7 @@ pub(super) async fn run(
             &initialize["agentCapabilities"],
             &cwd,
             previous.as_deref(),
+            &mcp_servers,
         )
         .await?;
         if backend == Backend::Antigravity
@@ -380,6 +391,7 @@ pub(super) async fn run(
     let mut thinking = String::new();
     let mut reasoning = false;
     let mut questions = HashSet::new();
+    let mut tool_events = McpToolEvents::default();
     loop {
         let frame = tokio::select! {
             biased;
@@ -441,6 +453,30 @@ pub(super) async fn run(
                 .as_str()
                 .or_else(|| update["type"].as_str())
             {
+                Some(kind @ ("tool_call" | "tool_call_update")) if agent_mcp.is_some() => {
+                    let tool_id = update["toolCallId"].as_str().or_else(|| update["tool_call_id"].as_str());
+                    let reported = update["toolName"].as_str().or_else(|| update["tool_name"].as_str());
+                    let known = tool_id.and_then(|id| tool_events.calls.get(id).map(String::as_str));
+                    if let (Some(tool_id), Some(name)) = (tool_id, known.or(reported))
+                        && AgentMcp::has_qualified_tool(name)
+                    {
+                        let name = name.to_owned();
+                        let args = update.get("rawInput").or_else(|| update.get("input"));
+                        let status = update["status"].as_str().unwrap_or_default();
+                        let result = update.get("rawOutput").or_else(|| update.get("content"));
+                        let completed = kind == "tool_call_update" && (result.is_some()
+                            || matches!(status, "completed" | "failed" | "error" | "cancelled"));
+                        let result = result.map(|value| value.as_str().map_or_else(|| value.to_string(), str::to_owned));
+                        let item = json!({"id":tool_id,"arguments":args,"error":{"message":update["error"]},
+                            "result":{"content":[{"text":result}],"isError":matches!(status,"failed"|"error"|"cancelled")}});
+                        if reasoning {
+                            delta(window, request, output, &mut thinking, "", true, true).await?;
+                            event(output, json!({"type":"reasoning-end"}))?;
+                            reasoning = false;
+                        }
+                        tool_events.emit(window, request, output, &item, &name, completed).await?;
+                    }
+                }
                 Some("agent_thought_chunk" | "thought_chunk" | "thought")
                     if !fragment.is_empty() =>
                 {

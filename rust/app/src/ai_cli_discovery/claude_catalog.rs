@@ -10,6 +10,7 @@ use super::{
     resolve_selected,
 };
 
+pub(super) const NO_TOOLS_SETTINGS: &str = r#"{"disableAllHooks":true,"permissions":{"deny":["*"]}}"#;
 pub(super) const RESTRICTED_ARGS: &[&str] = &[
     "--print",
     "--verbose",
@@ -26,7 +27,7 @@ pub(super) const RESTRICTED_ARGS: &[&str] = &[
     "dontAsk",
     "--disable-slash-commands",
     "--settings",
-    r#"{"disableAllHooks":true,"permissions":{"deny":["*"]}}"#,
+    NO_TOOLS_SETTINGS,
 ];
 
 pub(super) async fn list(

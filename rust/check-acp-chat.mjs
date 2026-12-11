@@ -4,6 +4,7 @@ import path from "node:path";
 
 const fixture = String.raw`
 const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
 const { appendFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
@@ -16,8 +17,34 @@ const update = (sessionUpdate, text, id = sessionId) =>
   send({ method: "session/update", params: { sessionId: id, update: { sessionUpdate, content: { type: "text", text } } } });
 let active;
 let resumed = false;
+let scopedResult;
+async function readScopedTool(servers) {
+  if (!servers.length) return undefined;
+  const [config] = servers;
+  assert.equal(servers.length, 1);
+  assert.equal(config.name, "netcatty-remote-hosts");
+  assert.equal(config.type, "stdio");
+  assert.deepEqual(config.env, []);
+  const tool = spawn(config.command, config.args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  const lines = createInterface({ input: tool.stdout })[Symbol.asyncIterator]();
+  const request = async (id, method, params) => {
+    tool.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    const reply = JSON.parse((await lines.next()).value);
+    assert.equal(reply.id, id);
+    assert.equal(reply.error, undefined, JSON.stringify(reply.error));
+    return reply.result;
+  };
+  try {
+    await request(1, "initialize", { protocolVersion: "2025-03-26" });
+    const result = await request(2, "tools/call", { name: "read_attachment", arguments: { filename: "范围.txt" } });
+    assert.equal(JSON.parse(result.content[0].text).text, "Grok 会话范围");
+    return result.content[0].text;
+  } finally {
+    tool.stdin.end();
+  }
+}
 log({ args });
-createInterface({ input: process.stdin }).on("line", (line) => {
+createInterface({ input: process.stdin }).on("line", async (line) => {
   const { id, method, params, result } = JSON.parse(line);
   log({ id, method, params, result });
   const reply = (result) => send({ id, result });
@@ -27,9 +54,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       authMethods: backend === "grok" ? [{ id: "cached_token" }] : [],
     }); break;
     case "authenticate": reply({}); break;
-    case "session/new": reply({ sessionId, models: { currentModelId: "default" } }); break;
+    case "session/new":
+      scopedResult = await readScopedTool(params.mcpServers);
+      reply({ sessionId, models: { currentModelId: "default" } });
+      break;
     case "session/resume":
       resumed = true;
+      scopedResult = await readScopedTool(params.mcpServers);
       update("agent_message_chunk", "历史文本");
       reply({ sessionId, models: { currentModelId: "fixture-model" } });
       break;
@@ -42,6 +73,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       }
       update("agent_message_chunk", "其他会话", "foreign-session");
       update("agent_thought_chunk", "思考中");
+      if (scopedResult) {
+        const toolCallId = "scoped-mcp-call";
+        const toolName = "mcp__netcatty-remote-hosts__read_attachment";
+        send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call", toolCallId, toolName,
+          rawInput: { filename: "范围.txt" } } } });
+        send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call_update", toolCallId,
+          status: "completed", rawOutput: scopedResult } } });
+      }
       if (backend === "grok" && !resumed) {
         send({ id: "question", method: "_x.ai/ask_user_question", params: { sessionId, toolCallId: "question-id",
           questions: [{ question: "目标环境", options: [{ label: "测试" }, { label: "演示" }] }] } });
@@ -74,6 +113,12 @@ export async function checkAcpChat(evaluate, eventually, profile) {
   await writeFile(command, fixture);
   for (const backend of ["grok", "agy"]) {
     const chat = backend + "-observer-fixture";
+    const useMcp = backend === "grok" && process.argv.includes("--grok-scoped-tools");
+    if (useMcp) {
+      assert.equal((await evaluate(`netcatty.aiMcpUpdateSessions([], ${JSON.stringify(chat)})`)).ok, true);
+      const attachment = { filename: "范围.txt", mediaType: "text/plain", base64Data: Buffer.from("Grok 会话范围").toString("base64") };
+      assert.equal((await evaluate(`netcatty.aiMcpUpdateAttachments([${JSON.stringify(attachment)}], ${JSON.stringify(chat)})`)).ok, true);
+    }
     const start = (suffix, previous, prompt = "Hello") => evaluate(`(async () => {
       const api = window.netcatty;
       const requestId = ${JSON.stringify(chat + "-" + suffix)};
@@ -83,7 +128,7 @@ export async function checkAcpChat(evaluate, eventually, profile) {
         api.onAiSdkAgentError(requestId, value => { state.error = value; off.forEach(fn => fn()); })];
       return api.aiSdkAgentStream(requestId, ...${JSON.stringify([chat, backend, prompt, folder, null,
         backend === "grok" ? "fixture-model/high" : "fixture-model", previous, [], [],
-        null, null, null, { HOME: folder, USERPROFILE: folder }, command, null, "observer", null, false, false])});
+        useMcp ? "mcp" : null, null, null, { HOME: folder, USERPROFILE: folder }, command, null, "observer", null, false, false])});
     })()`);
     const finished = (label) => eventually(() => evaluate("window.acpTurn"), (state) => state.done || state.error, label);
     const text = (events) => events.filter((event) => event.type === "text-delta").map((event) => event.textDelta).join("");
@@ -99,6 +144,10 @@ export async function checkAcpChat(evaluate, eventually, profile) {
     const first = await finished(backend + " first ACP turn");
     assert.equal(first.error, null, first.error);
     assert.equal(text(first.events), "欢迎");
+    if (useMcp) {
+      assert.equal(first.events.find(({ type }) => type === "tool-call")?.toolName, "mcp__netcatty-remote-hosts__read_attachment");
+      assert.equal(JSON.parse(first.events.find(({ type }) => type === "tool-result").output).text, "Grok 会话范围");
+    }
     assert(first.events.some((event) => event.type === "reasoning-end"));
     assert(first.events.some((event) => event.type === "usage" && event.inputTokens === 6));
     const identity = first.events.find((event) => event.type === "session-id");
@@ -119,6 +168,7 @@ export async function checkAcpChat(evaluate, eventually, profile) {
     if (backend === "grok") {
       assert(records[0].args.includes("--disallowed-tools") && records[0].args.includes("high"));
       assert(records.some((row) => row.method === "authenticate" && row.params.methodId === "cached_token"));
+      if (useMcp) await evaluate(`netcatty.aiPrivacyClearSession(${JSON.stringify(chat)})`);
     } else {
       assert.deepEqual(records[0].args, ["acp", "--stdio"]);
       assert(records.some((row) => row.method === "session/set_model" && row.params.modelId === "fixture-model"));
