@@ -15,19 +15,22 @@ pub(super) async fn sftp_read(
     tool: &str,
     arguments: &Value,
 ) -> Result<Value, String> {
+    let privacy_revision = scope.privacy_revision();
     let id = arguments["sessionId"]
         .as_str()
         .filter(|id| !id.trim().is_empty())
         .ok_or("sessionId is required")?;
     let listing = tool == "sftp_list";
-    let path = arguments["path"]
+    let input_path = arguments["path"]
         .as_str()
-        .or(if listing { Some(".") } else { None })
+        .or_else(|| listing.then_some("."));
+    let restored = scope.restore(app, json!(input_path)).await?;
+    let path = restored
+        .as_str()
         .filter(|path| !path.is_empty() && path.len() <= 4096 && !path.contains('\0'))
         .ok_or("A valid remote path is required")?;
     let target = ssh_target(scope, id)?;
     let target_args = json!({"sessionId":id,"path":path});
-    let privacy_revision = scope.privacy_revision();
     if scope.permission_mode().needs_approval_for_reads() {
         scope
             .approvals

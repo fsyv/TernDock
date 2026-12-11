@@ -1041,6 +1041,8 @@
     onMcpApprovalCleared: (callback) => subscribe("netcatty:ai:mcp:approval-cleared", callback),
     aiMcpUpdateSessions: (sessions, chatSessionId) => chatSessionId === "__external_mcp__"
       ? invoke("external_mcp", { operation: "sessions", input: { sessions, chatSessionId } }) : undefined,
+    aiMcpMergeSessions: (sessions, chatSessionId) => chatSessionId === "__external_mcp__"
+      ? invoke("external_mcp", { operation: "mergeSessions", input: { sessions, chatSessionId } }) : undefined,
     aiAllowlistAddHost: (baseURL) => invoke("ai_allowlist_add_host", { baseUrl: baseURL }),
     aiFetch: (url, method, headers, body, providerId, publicUrl, followRedirects, skipTLSVerify, requestId) =>
       invoke("ai_fetch", { request: { url, method, headers, body, providerId, publicUrl: Boolean(publicUrl), followRedirects: Boolean(followRedirects), skipTLSVerify: Boolean(skipTLSVerify), requestId } }),

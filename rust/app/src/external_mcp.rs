@@ -29,6 +29,7 @@ use crate::app_lock::AppLock;
 const CHAT_ID: &str = "__external_mcp__";
 const HTTP_PORT: u16 = 47391;
 const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+const MAX_SCOPE_SESSIONS: usize = 400;
 
 fn timestamp() -> u64 {
     SystemTime::now()
@@ -89,6 +90,19 @@ impl Scope {
     }
 
     async fn redact(&self, app: &AppHandle, value: Value) -> Result<Value, String> {
+        self.apply_privacy(app, "redactExternal", value).await
+    }
+
+    async fn restore(&self, app: &AppHandle, value: Value) -> Result<Value, String> {
+        self.apply_privacy(app, "restoreExternal", value).await
+    }
+
+    async fn apply_privacy(
+        &self,
+        app: &AppHandle,
+        operation: &str,
+        value: Value,
+    ) -> Result<Value, String> {
         let config = self.redaction.lock().unwrap().clone();
         if config.is_null() {
             return Err("External MCP privacy settings are unavailable".into());
@@ -99,7 +113,7 @@ impl Scope {
         let result = app
             .state::<crate::ai_privacy::AiPrivacy>()
             .request(
-                "redactExternal".into(),
+                operation.into(),
                 json!({"session":self.privacy_session,"revision":self.privacy_revision(),
                     "config":config,"value":value}),
             )
@@ -111,7 +125,7 @@ impl Scope {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Session {
     session_id: String,
@@ -138,7 +152,7 @@ struct Session {
     active_port_forwards: Vec<PortForward>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct HostHop {
     host_id: String,
@@ -146,7 +160,7 @@ struct HostHop {
     hostname: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PortForward {
     rule_id: String,
@@ -349,9 +363,9 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn discovery(running: &Running, token: &str) -> Result<(), String> {
+fn discovery(running: &Running, token: &str, mode: PermissionMode) -> Result<(), String> {
     let data = json!({"version":1,"host":"127.0.0.1","port":running.internal.address().port(),
-        "token":token,"pid":std::process::id(),"permissionMode":running.scope.permission_mode(),"chatSessionId":CHAT_ID});
+        "token":token,"pid":std::process::id(),"permissionMode":mode,"chatSessionId":CHAT_ID});
     let bytes = serde_json::to_vec(&data).map_err(|error| error.to_string())?;
     write_file(&running.discovery, &bytes)
 }
@@ -449,7 +463,11 @@ impl State {
             http: None,
             discovery: file,
         };
-        discovery(&running, &running.scope.token.lock().unwrap())?;
+        discovery(
+            &running,
+            &running.scope.token.lock().unwrap(),
+            self.settings.permission_mode,
+        )?;
         self.running = Some(running);
         self.apply_http(app).await;
         Ok(true)
@@ -520,9 +538,16 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
     }
     let outcome = match operation.as_str() {
         "status" => Ok(()),
-        "permissionMode" => match serde_json::from_value::<PermissionMode>(input["mode"].take()) {
+        "permissionMode" => match serde_json::from_value::<PermissionMode>(input["mode"].clone()) {
             Ok(mode) => {
-                if let Some(runtime) = &state.running {
+                if state.settings.permission_mode != mode
+                    && let Some(runtime) = &state.running
+                {
+                    if let Err(error) =
+                        discovery(runtime, &runtime.scope.token.lock().unwrap(), mode)
+                    {
+                        return json!({"ok":false,"error":error});
+                    }
                     runtime.scope.set_permission_mode(mode);
                 }
                 state.settings.permission_mode = mode;
@@ -564,8 +589,9 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
             Ok(next) => {
                 let rotation = match &state.running {
                     Some(runtime) if input["rotateHttpToken"] == true => match mint_token()
-                        .and_then(|token| discovery(runtime, &token).map(|()| token))
-                    {
+                        .and_then(|token| {
+                            discovery(runtime, &token, next.permission_mode).map(|()| token)
+                        }) {
                         Ok(token) => Some((runtime, token)),
                         Err(error) => return json!({"ok":false,"error":error}),
                     },
@@ -578,7 +604,11 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
                         .await;
                     if applied["ok"] != true && !next.redaction.is_null() {
                         if let Some((runtime, _)) = rotation {
-                            let _ = discovery(runtime, &runtime.scope.token.lock().unwrap());
+                            let _ = discovery(
+                                runtime,
+                                &runtime.scope.token.lock().unwrap(),
+                                state.settings.permission_mode,
+                            );
                         }
                         return applied;
                     }
@@ -588,6 +618,10 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
                 }
                 if let Some((runtime, token)) = rotation {
                     *runtime.scope.token.lock().unwrap() = token;
+                    runtime
+                        .scope
+                        .privacy_revision
+                        .fetch_add(1, Ordering::Release);
                 }
                 if (next.persistent != state.settings.persistent
                     || next.idle_minutes != state.settings.idle_minutes)
@@ -605,15 +639,35 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
             }
             Err(error) => Err(error),
         },
-        "sessions" if window.label() == "main" && input["chatSessionId"] == CHAT_ID => {
+        "sessions" | "mergeSessions"
+            if window.label() == "main" && input["chatSessionId"] == CHAT_ID =>
+        {
             if input["sessions"].to_string().len() > 2 * 1024 * 1024 {
                 return json!({"ok":false,"error":"External MCP session list is too large"});
             }
             match serde_json::from_value::<Vec<Session>>(input["sessions"].take()) {
-                Ok(mut sessions) if sessions.len() <= 400 => {
+                Ok(mut sessions) if sessions.len() <= MAX_SCOPE_SESSIONS => {
                     sessions.retain(Session::valid);
                     if let Some(runtime) = &state.running {
-                        *runtime.scope.sessions.lock().unwrap() = sessions;
+                        let mut current = runtime.scope.sessions.lock().unwrap();
+                        if operation == "mergeSessions" {
+                            let mut combined = current.clone();
+                            for session in sessions {
+                                if let Some(existing) = combined
+                                    .iter_mut()
+                                    .find(|existing| existing.session_id == session.session_id)
+                                {
+                                    *existing = session;
+                                } else if combined.len() < MAX_SCOPE_SESSIONS {
+                                    combined.push(session);
+                                } else {
+                                    return json!({"ok":false,"error":"External MCP session list is too large"});
+                                }
+                            }
+                            *current = combined;
+                        } else {
+                            *current = sessions;
+                        }
                     }
                     return json!({"ok":true});
                 }

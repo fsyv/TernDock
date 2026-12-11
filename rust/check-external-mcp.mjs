@@ -130,7 +130,7 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
     assert.equal((await request(status, rpc(1, "ping"), { Origin: "https://example.com" })).status, 403);
     const tools = await request(status, rpc(1, "tools/list"));
     assert.deepEqual((await tools.json()).result.tools.map((tool) => tool.name),
-      ["get_environment", "terminal_read_context", "vault_hosts_list", "sftp_list", "sftp_read_file"]);
+      ["get_environment", "terminal_read_context", "vault_hosts_list", "sftp_list", "sftp_read_file", "host_open"]);
     child = spawn(path.join(process.env.SystemRoot, "System32", "cmd.exe"),
       ["/d", "/s", "/c", `""${status.launcherPath}""`],
       { windowsHide: true, windowsVerbatimArguments: true, stdio: ["pipe", "pipe", "inherit"] });
@@ -179,6 +179,8 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
     const privateVault = await call(protectedState, "vault_hosts_list", { group: "fixture" });
     assert.equal(privateVault.hosts[0].hostname, JSON.parse(text).hosts[0].hostname);
     assert(!JSON.stringify(privateVault).includes("fixture-label"));
+    const matchingAlias = await call(protectedState, "vault_hosts_list", { query: privateVault.hosts[0].label });
+    assert.equal(matchingAlias.hosts[0].id, fixtureHost.id);
 
     const exited = once(child, "exit");
     child.stdin.end();
@@ -209,7 +211,7 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
 export async function checkExternalMcpSftp(evaluate, eventually, sessionId) {
   const invoke = (name, ...args) => evaluate(`window.netcatty.${name}(...${JSON.stringify(args)})`);
   const app = await invoke("externalMcpSetConfig", {
-    redaction: { enabled: true, redactPrivateIps: false, cidrs: [], patterns: ["原始文件"] },
+    redaction: { enabled: true, redactPrivateIps: false, cidrs: [], patterns: ["原始文件", "原文件"] },
   });
   assert.equal(app.ok, true, app.error);
   await invoke("aiMcpSetPermissionMode", "confirm");
@@ -244,16 +246,89 @@ export async function checkExternalMcpSftp(evaluate, eventually, sessionId) {
     await clickApproval(["Once", "允许", "允許"]);
     const file = await approved;
     assert.equal(file.ok, true, file.error);
-    assert.equal(file.path, "/原文件.txt");
+    assert.match(file.path, /^\/.+\.txt$/);
+    assert(!file.path.includes("原文件"));
     assert.equal(typeof file.content, "string");
     assert(!file.content.includes("原始文件") && file.content.endsWith("\n"));
     await invoke("aiMcpSetPermissionMode", "observer");
     const listing = await call("sftp_list", { sessionId, path: "/" });
     assert.equal(listing.ok, true, listing.error);
-    assert(listing.entries.some((entry) => entry.name === "原文件.txt"));
+    const aliased = listing.entries.find((entry) => entry.name.endsWith(".txt") && !entry.name.includes("原文件"));
+    assert(aliased, "the file name was redacted in the SFTP listing");
+    const reusedAlias = await call("sftp_read_file", { sessionId, path: "/" + aliased.name });
+    assert.equal(reusedAlias.ok, true, reusedAlias.error);
+    assert.equal(reusedAlias.path, "/" + aliased.name);
     assert.match((await call("sftp_list", { sessionId: "outside-sftp-fixture", path: "/" })).error, /outside.*scope/);
   } finally {
     await invoke("externalMcpSetEnabled", false);
   }
   console.log("External MCP reused the live SSH transport for SFTP, with the original approval cards, scoped reads and file redaction.");
+}
+
+export async function checkExternalMcpHost(evaluate, eventually, sshOptions) {
+  const invoke = (name, ...args) => evaluate(`window.netcatty.${name}(...${JSON.stringify(args)})`);
+  const host = { ...sshOptions, id: "mcp-open-fixture", label: "MCP saved host fixture", protocol: "ssh", createdAt: Date.now() };
+  const storageKey = "netcatty_hosts_v1";
+  const original = await evaluate(`localStorage.getItem(${JSON.stringify(storageKey)})`);
+  const setHosts = (newValue) => evaluate(`((key, newValue) => {
+    const oldValue = localStorage.getItem(key);
+    if (newValue === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, newValue);
+    window.dispatchEvent(new StorageEvent('storage', {key, oldValue, newValue, storageArea: localStorage}));
+  })(${JSON.stringify(storageKey)}, ${JSON.stringify(newValue)})`);
+  await setHosts(JSON.stringify([...(JSON.parse(original) ?? []), host]));
+  await evaluate(`window.mcpOpenHostKey = window.netcatty.onHostKeyVerification(request => {
+    if (request.hostname === ${JSON.stringify(sshOptions.hostname)} && request.port === ${sshOptions.port}) {
+      void window.netcatty.respondHostKeyVerification(request.requestId, true);
+    }
+  })`);
+  const state = await invoke("externalMcpSetEnabled", true);
+  assert.equal(state.ok, true, state.error);
+  const call = async (name, params = {}) => {
+    const response = await fetch(state.http.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + state.http.bearerToken },
+      body: JSON.stringify(rpc(11, "tools/call", { name, arguments: params })),
+      signal: AbortSignal.timeout(25000),
+    });
+    const data = await response.json();
+    return data.error ? { error: data.error.message } : JSON.parse(data.result.content[0].text);
+  };
+  const matchingTabs = () => evaluate(`Array.from(document.querySelectorAll('[data-tab-type="session"]'))
+    .filter(tab => tab.textContent.includes(${JSON.stringify(host.label)})).map(tab => tab.dataset.tabId)`);
+  let openedId;
+  try {
+    await invoke("aiMcpSetPermissionMode", "observer");
+    assert.match((await call("host_open", { hostId: host.id })).error, /Observer/);
+    assert.deepEqual(await matchingTabs(), []);
+    await invoke("aiMcpSetPermissionMode", "confirm");
+    await eventually(() => call("vault_hosts_list", { query: host.label }),
+      (value) => value.hosts?.some(({ id }) => id === host.id), "the saved loopback host");
+    const approved = call("host_open", { hostId: host.id });
+    approved.catch(() => {});
+    await eventually(() => evaluate(`(() => {
+      const area = document.querySelector('[data-testid="external-mcp-approvals-host"]');
+      const button = [...area?.querySelectorAll('button') ?? []].find(element =>
+        ["Once", "允许", "允許"].includes(element.textContent.trim()));
+      button?.click();
+      return Boolean(button);
+    })()`), Boolean, "the original approve-once button for opening a host");
+    const opened = await approved;
+    assert.equal(opened.ok, true, opened.error);
+    openedId = opened.sessionId;
+    assert(openedId);
+    await eventually(matchingTabs, (tabs) => tabs.includes(openedId), "the original saved-host terminal tab");
+    assert((await call("get_environment")).hosts.some((entry) => entry.sessionId === openedId));
+    await invoke("aiMcpSetPermissionMode", "auto");
+    const reused = await call("host_open", { hostId: host.id });
+    assert.equal(reused.reused, true, reused.error);
+    assert.equal(reused.sessionId, openedId);
+    assert.deepEqual(await matchingTabs(), [openedId]);
+  } finally {
+    if (openedId) await evaluate(`document.querySelector('[data-tab-id=' + CSS.escape(${JSON.stringify(openedId)}) + '] button[aria-label]')?.click()`);
+    await invoke("externalMcpSetEnabled", false);
+    await evaluate("window.mcpOpenHostKey?.()");
+    await setHosts(original);
+  }
+  console.log("External MCP opened a saved host from the original approval card and reused the same tab on the next call.");
 }

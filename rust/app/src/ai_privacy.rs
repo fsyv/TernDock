@@ -138,7 +138,7 @@ pub async fn ai_privacy(window: WebviewWindow, operation: String, payload: Value
     if !permitted
         || matches!(
             operation.as_str(),
-            "configure" | "normalizeExternal" | "redactExternal"
+            "configure" | "normalizeExternal" | "redactExternal" | "restoreExternal"
         )
         || window
             .state::<crate::app_lock::AppLock>()

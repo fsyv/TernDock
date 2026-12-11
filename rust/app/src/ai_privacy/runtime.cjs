@@ -31,13 +31,17 @@ module.exports = function request(operation, payloadJson) {
       case 'normalizeExternal':
         result = { ok: true, value: normalizeRedactionConfig(payload) };
         break;
-      case 'redactExternal': {
+      case 'redactExternal':
+      case 'restoreExternal': {
         const config = normalizeRedactionConfig(payload.config);
         const fingerprint = JSON.stringify([payload.session, payload.revision, config]);
         if (externalPolicy?.fingerprint !== fingerprint) {
           externalPolicy = { fingerprint, session: createRedactionSession(config) };
         }
-        result = { ok: true, value: externalPolicy.session.redact(payload.value, { preserveRootKeys: true }) };
+        const value = operation === 'redactExternal'
+          ? externalPolicy.session.redact(payload.value, { preserveRootKeys: true })
+          : externalPolicy.session.restore(payload.value, { strict: true });
+        result = { ok: true, value };
         break;
       }
       case 'transform': {

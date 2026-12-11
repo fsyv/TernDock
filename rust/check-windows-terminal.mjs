@@ -291,6 +291,8 @@ const binary = process.env.NETCATTY_TEST_EXECUTABLE
 if (["--hidden-start", "--tray-lifecycle", "--global-hotkey", "--native-file-drag", "--plugin-byte-streams"]
   .some(flag => process.argv.includes(flag))) {
   // These fixtures need Windows desktop input or a foreground approval window.
+  const foregroundInput = ["--global-hotkey", "--native-file-drag", "--plugin-byte-streams"]
+    .some(flag => process.argv.includes(flag));
   const script = `
     $ErrorActionPreference = 'Stop'
     Add-Type -TypeDefinition @'
@@ -300,6 +302,8 @@ if (["--hidden-start", "--tray-lifecycle", "--global-hotkey", "--native-file-dra
       [DllImport("wtsapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
       private static extern bool WTSQuerySessionInformation(IntPtr server, int session, int info, out IntPtr value, out int length);
       [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr value);
+      [DllImport("user32.dll")] private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+      [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr desktop);
       public static int State() {
         IntPtr value;
         int length;
@@ -309,13 +313,22 @@ if (["--hidden-start", "--tray-lifecycle", "--global-hotkey", "--native-file-dra
         }
         try { return Marshal.ReadInt32(value); } finally { WTSFreeMemory(value); }
       }
+      public static bool CanReadInputDesktop() {
+        IntPtr desktop = OpenInputDesktop(0, false, 1);
+        if (desktop == IntPtr.Zero) return false;
+        CloseDesktop(desktop);
+        return true;
+      }
     }
 '@
     [FixtureSession]::State()
+    ${foregroundInput ? "[FixtureSession]::CanReadInputDesktop()" : ""}
   `;
   const { stdout } = await runFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
     Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true, timeout: 15000 });
-  assert.equal(stdout.trim(), "0", "Native desktop acceptance needs an active Windows session (WTS state 0, disconnected is 4)");
+  const [sessionState, inputDesktop] = stdout.trim().split(/\r?\n/);
+  assert.equal(sessionState, "0", "Native desktop acceptance needs an active Windows session (WTS state 0, disconnected is 4)");
+  if (foregroundInput) assert.equal(inputDesktop, "True", "The foreground test needs access to the unlocked Windows input desktop");
 }
 const profile = await mkdtemp(path.join(tmpdir(), "netcatty-rust-check-"));
 const externalEditorBridge = process.argv.includes("--remote-editor");
@@ -2151,6 +2164,7 @@ windowsChecks: try {
     } finally {
       await evaluate(`window.netcatty.closeSession(${JSON.stringify(sessionId)})`);
     }
+    await externalMcpHarness.checkExternalMcpHost(evaluate, eventually, sshOptions);
   }
 
   await evaluate(`(async () => {

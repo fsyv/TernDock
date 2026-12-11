@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
-use super::Scope;
+use super::{CHAT_ID, PermissionMode, Scope};
+use crate::app_lock::AppLock;
 use crate::terminal::flow;
 use crate::terminal_popup::handoff::renderer_request;
 
@@ -68,16 +69,16 @@ pub(super) async fn vault_hosts(
     scope: &Scope,
     arguments: &Value,
 ) -> Result<Value, String> {
-    let mut result = renderer_request(
-        app,
-        "main",
-        "host.list",
-        json!({
-            "query": arguments["query"].as_str(),
-            "group": arguments["group"].as_str(),
-        }),
-    )
-    .await?;
+    let filters = scope
+        .restore(
+            app,
+            json!({
+                "query": arguments["query"].as_str(),
+                "group": arguments["group"].as_str(),
+            }),
+        )
+        .await?;
+    let mut result = renderer_request(app, "main", "host.list", filters).await?;
     if let Some(hosts) = result["hosts"].as_array_mut() {
         const KEYS: &[&str] = &[
             "id",
@@ -99,5 +100,65 @@ pub(super) async fn vault_hosts(
             }
         }
     }
+    scope.redact(app, result).await
+}
+
+pub(super) async fn host_open(
+    app: &AppHandle,
+    scope: &Scope,
+    arguments: &Value,
+) -> Result<Value, String> {
+    let revision = scope.privacy_revision();
+    let mode = scope.permission_mode();
+    if mode == PermissionMode::Observer {
+        return Err("Opening a saved host is unavailable in Observer mode".into());
+    }
+    let id = arguments["hostId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && id.len() <= 256)
+        .ok_or("A saved host ID is required")?;
+    let mut params = json!({"hostId": id, "chatSessionId": CHAT_ID});
+    if let Some(workspace) = arguments.get("workspaceId") {
+        let workspace = workspace
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= 256)
+            .ok_or("workspaceId must be a workspace ID or current")?;
+        params["workspaceId"] = json!(workspace);
+    }
+    if let Some(new_tab) = arguments.get("newTab") {
+        params["newTab"] = match new_tab {
+            Value::Bool(_) => new_tab.clone(),
+            Value::String(value) if matches!(value.as_str(), "true" | "false") => new_tab.clone(),
+            _ => return Err("newTab must be true or false".into()),
+        };
+    }
+    let lookup = json!({"hostId":id});
+    let selected = renderer_request(app, "main", "host.get", lookup.clone()).await?;
+    if selected["ok"] != true || !selected["host"].is_object() {
+        return Err("Saved host is unavailable".into());
+    }
+    let host = &selected["host"];
+    if matches!(host["protocol"].as_str(), Some("rdp" | "vnc")) {
+        return Err("Graphical hosts require the remote desktop interface".into());
+    }
+    if mode == PermissionMode::Confirm {
+        let target =
+            json!({"hostId":"","sessionId":"","label":host["label"],"hostname":host["hostname"]});
+        scope
+            .approvals
+            .confirm(app, "host_open", &params, target)
+            .await?;
+        let current = renderer_request(app, "main", "host.get", lookup).await?;
+        if current != selected {
+            return Err("The saved host changed while approval was pending".into());
+        }
+    }
+    if scope.privacy_revision() != revision {
+        return Err("External MCP settings changed during the request".into());
+    }
+    app.state::<AppLock>().require_unlocked()?;
+    let result = renderer_request(app, "main", "host.open", params).await?;
     scope.redact(app, result).await
 }

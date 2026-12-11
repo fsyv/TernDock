@@ -284,7 +284,11 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Valu
             {"name":"sftp_list","description":"List a directory through a scoped SFTP connection.",
                 "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"}},"required":["sessionId"]}},
             {"name":"sftp_read_file","description":"Read a text file through a scoped SFTP connection.",
-                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"}},"required":["sessionId","path"]}}
+                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"}},"required":["sessionId","path"]}},
+            {"name":"host_open","description":"Open a saved terminal host or reuse its existing session.",
+                "inputSchema":{"type":"object","properties":{
+                    "hostId":{"type":"string"},"workspaceId":{"type":"string"},
+                    "newTab":{"type":"string","enum":["true","false"]}},"required":["hostId"]}}
         ]}),
         Some("tools/call") => {
             let arguments = &params["arguments"];
@@ -294,6 +298,7 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Valu
                     renderer::terminal_context(app, scope, arguments).await
                 }
                 Some("vault_hosts_list") => renderer::vault_hosts(app, scope, arguments).await,
+                Some("host_open") => renderer::host_open(app, scope, arguments).await,
                 Some(tool @ ("sftp_list" | "sftp_read_file")) => {
                     files::sftp_read(app, scope, tool, arguments).await
                 }
