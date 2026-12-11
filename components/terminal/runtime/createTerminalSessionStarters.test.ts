@@ -3731,9 +3731,11 @@ test("local session keeps timestamp anchors for preserved scrollback when reusin
   assert.deepEqual(disposedMarkerLines, []);
 });
 
-test("session data waits for prior terminal writes before evaluating prompt line breaks", async () => {
+test("session data waits for prior terminal writes before evaluating prompt line breaks", { timeout: 3000 }, async () => {
   const writes: string[] = [];
   const writeCallbacks: Array<() => void> = [];
+  let didWritePrompt: () => void = noop;
+  const promptWritten = new Promise<void>((resolve) => { didWritePrompt = resolve; });
   let onData: ((data: string) => void) | null = null;
   let cursorX = 0;
   let lineText = "";
@@ -3806,6 +3808,7 @@ test("session data waits for prior terminal writes before evaluating prompt line
     write: (data: string, callback?: () => void) => {
       writes.push(data);
       if (callback) writeCallbacks.push(callback);
+      if (writes.length === 2) didWritePrompt();
     },
     writeln: noop,
     scrollToBottom: noop,
@@ -3823,6 +3826,7 @@ test("session data waits for prior terminal writes before evaluating prompt line
   lineText = "hello";
   writeCallbacks.shift()?.();
 
+  await promptWritten;
   assert.deepEqual(writes, ["hello", "\r\n$ "]);
 });
 
