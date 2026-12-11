@@ -11,7 +11,7 @@ mod provider_models;
 mod provider_server;
 pub(crate) use codex_app_server::turns;
 pub(crate) mod codex_login;
-mod environment;
+pub(crate) mod environment;
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -394,6 +394,17 @@ impl Output {
             .trim()
             .into()
     }
+}
+
+#[cfg(windows)]
+pub(crate) async fn run_mcp_setup(
+    path: &Path,
+    arguments: &[&str],
+    env: &Environment,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let output = run(path, arguments, env, timeout).await?;
+    Ok(json!({"stdout":output.stdout,"stderr":output.stderr,"exitCode":output.exit_code}))
 }
 
 async fn run(

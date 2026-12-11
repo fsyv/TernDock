@@ -1,3 +1,4 @@
+mod client_setup;
 mod launcher;
 mod renderer;
 mod server;
@@ -459,6 +460,10 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
         return json!({"ok":false,"error":"Unauthorized IPC sender"});
     }
     let app = window.app_handle();
+    if operation == "clientSetup" {
+        return client_setup::request(app, &input).await
+            .unwrap_or_else(|error| json!({"ok":false,"state":"error","error":error}));
+    }
     if operation == "configure"
         && let Some(redaction) = input.get("redaction")
         && !redaction.is_null()

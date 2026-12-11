@@ -46,6 +46,29 @@ await build({
 });
 await build({
   absWorkingDir: root,
+  entryPoints: ["rust/app/src/external_mcp/client_setup.cjs"],
+  outfile: "dist/rust-host/external-mcp-setup.js",
+  bundle: true,
+  format: "iife",
+  globalName: "NetcattyMcpSetup",
+  platform: "browser",
+  target: "es2022",
+  define: { "process.platform": '"win32"' },
+  plugins: [{
+    name: "rust-external-mcp-setup",
+    setup(build) {
+      build.onResolve({ filter: /^(node:|\.\.?\/.*(?:shellUtils|desktopCliResolver|boundedCliCommand|netcattySkillInstaller)\.cjs$)/ },
+        ({ path }) => ({ path, namespace: "rust-external-mcp-setup" }));
+      build.onLoad({ filter: /.*/, namespace: "rust-external-mcp-setup" }, ({ path }) => ({
+        contents: path.endsWith("netcattySkillInstaller.cjs")
+          ? "exports.resolveUserHomeDir = env => env.USERPROFILE; exports.resolveGrokHomeDir = env => env.USERPROFILE;"
+          : "module.exports = {};",
+      }));
+    },
+  }],
+});
+await build({
+  absWorkingDir: root,
   entryPoints: ["rust/app/src/ai_skills/runtime.cjs"],
   outfile: "dist/rust-host/ai-skills.js",
   bundle: true,

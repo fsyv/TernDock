@@ -99,7 +99,9 @@ Cursor Agent CLI 登录模式的 Observer 对话已接入现有 SDK 桥接。Win
 
 Grok 和 Antigravity 的 ACP Observer 对话接入同一 SDK 桥接。`--acp-chat` 经 Windows 子进程核对了 Grok 登录协商、Antigravity 模型切换、中文输出、思考流、会话续聊、丢弃回放正文、用量、权限拒绝和协议取消。原版 ACP 测试通过 72 项，一项 Antigravity 进程信号回归在 Windows 失败。实际账户、其他运行模式、工具集成和安装版验收仍待完成。
 
-外部 MCP 已接入原版设置桥接、独立令牌、Windows 启动脚本和原生 stdio。Windows `--external-mcp` 从实际启动脚本握手，经 HTTP 核对认证、请求来源校验、令牌轮换、同一端口重新开启以及关闭后清理。`get_environment` 返回当前范围内的已连接和断开会话。`terminal_read_context` 复用原版 xterm 读取器，`vault_hosts_list` 复用原版保险库的查询和组筛选。测试从实际 PowerShell 标签读取限长内容，拒绝范围之外的会话，从原版保险库读取主机元数据并核对密码未返回。原版界面的同一次配置同时初始化聊天和外部 MCP 的隐私状态，测试覆盖启动、运行中遮蔽终端文本、私网地址和自定义匹配项，以及显式失效。外部客户端配置、其余工具、审批和安装版验收仍待完成。
+外部 MCP 已接入原版设置桥接、独立令牌、Windows 启动脚本和原生 stdio。Windows `--external-mcp` 从实际启动脚本握手，经 HTTP 核对认证、请求来源校验、令牌轮换、同一端口重新开启以及关闭后清理。`get_environment` 返回当前范围内的已连接和断开会话。`terminal_read_context` 复用原版 xterm 读取器，`vault_hosts_list` 复用原版保险库的查询和组筛选。测试从实际 PowerShell 标签读取限长内容，拒绝范围之外的会话，从原版保险库读取主机元数据并核对密码未返回。原版界面的同一次配置同时初始化聊天和外部 MCP 的隐私状态，测试覆盖启动、运行中遮蔽终端文本、私网地址和自定义匹配项，以及显式失效。其余工具、审批和安装版验收仍待完成。
+
+外部 MCP 的通用配置提示及 Codex、Claude Code、Grok 的状态查询与一键添加沿用原版配置流程。Rust 调用本机 CLI、限制命令范围，并在用户级目录保存当前可用工具的说明。Windows `--external-mcp` 验证真实 Claude Code 在独立配置目录生成 MCP 配置，Codex 和 Grok 使用隔离的 CLI 夹具。三者均核对实际启动脚本、发现文件路径、说明文件和重复添加结果，并验证同名无关服务器保持原样。原版配置模块的 31 个用例通过 30 个。另一个用例使用无盘符的 POSIX 主目录，在原仓库 `e9d1ac164` 下同样因 Windows 补入工作目录盘符而失败。
 
 Cursor 的 Windows 安装脚本和版本目录已接入原版的启动解析，CLI 探测使用 Windows Job 管理进程。当前源码通过 56 项 Rust 测试及严格 Clippy，覆盖了带空格和中文的 Cursor 安装路径。
 

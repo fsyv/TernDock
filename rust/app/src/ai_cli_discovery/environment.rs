@@ -34,7 +34,7 @@ const CODEBUDDY_CATALOG_ENV: &[&str] = &[
 const WINDOWS_SUFFIXES: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
 
 #[derive(Clone)]
-pub(super) struct Environment {
+pub(crate) struct Environment {
     vars: BTreeMap<String, OsString>,
     directories: Vec<PathBuf>,
 }

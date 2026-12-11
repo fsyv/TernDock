@@ -329,6 +329,8 @@ const copilotChat = process.argv.includes("--copilot-chat");
 const cursorChat = process.argv.includes("--cursor-chat");
 const acpChat = process.argv.includes("--acp-chat");
 const externalMcp = process.argv.includes("--external-mcp");
+const externalMcpHarness = externalMcp ? await import("./check-external-mcp.mjs") : null;
+const externalMcpClients = await externalMcpHarness?.prepareExternalMcpClients(profile);
 const providerChat = process.argv.includes("--provider-chat");
 const rdpClipboard = process.argv.includes("--rdp-clipboard-fixture");
 const explorerReveal = process.argv.includes("--explorer-reveal");
@@ -370,6 +372,7 @@ const appLaunch = {
     ...process.env,
     ...kubeFixture?.env,
     ...remoteEditor?.env,
+    ...externalMcpClients?.env,
     WEBVIEW2_USER_DATA_FOLDER: profile,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=" + port,
   },
@@ -1108,10 +1111,9 @@ windowsChecks: try {
   }
   console.log("The original terminal button and xterm accepted and executed a PowerShell command.");
   if (externalMcp) {
-    const { checkExternalMcp } = await import("./check-external-mcp.mjs");
     const terminalId = await evaluate(`document.querySelector('[data-tab-type="session"][data-state="active"]')?.dataset.tabId`);
     assert(terminalId, "the original PowerShell session is active");
-    await checkExternalMcp(evaluate, eventually, terminalId);
+    await externalMcpHarness.checkExternalMcp(evaluate, eventually, terminalId, externalMcpClients);
   }
   if (autocomplete) {
     await delay(250);

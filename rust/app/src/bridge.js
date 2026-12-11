@@ -297,6 +297,8 @@
   const windowAction = (action, title) => invoke("window_action", { action, title });
   const windowState = (kind) => invoke("window_state", { kind });
   const appLock = (action, input) => invoke("app_lock", { action, input });
+  const externalMcpSetup = (action, client) =>
+    invoke("external_mcp", { operation: "clientSetup", input: { action, client } });
   const trayPreferences = (kind, enabled) => invoke("tray_preferences", { kind, enabled });
   const trayPanel = (action, id) => invoke("tray_panel", { action, id })
     .catch(error => ({ success: false, error: String(error) }));
@@ -1025,6 +1027,13 @@
     externalMcpGetStatus: () => invoke("external_mcp", { operation: "status", input: null }),
     externalMcpSetEnabled: (enabled) => invoke("external_mcp", { operation: "enabled", input: { enabled } }),
     externalMcpSetConfig: (input) => invoke("external_mcp", { operation: "configure", input: input ?? {} }),
+    externalMcpGetUniversalSetupPrompt: () => externalMcpSetup("prompt"),
+    externalMcpCodexGetStatus: () => externalMcpSetup("status", "codex"),
+    externalMcpCodexAdd: () => externalMcpSetup("add", "codex"),
+    externalMcpClaudeGetStatus: () => externalMcpSetup("status", "claude"),
+    externalMcpClaudeAdd: () => externalMcpSetup("add", "claude"),
+    externalMcpGrokGetStatus: () => externalMcpSetup("status", "grok"),
+    externalMcpGrokAdd: () => externalMcpSetup("add", "grok"),
     aiMcpUpdateSessions: (sessions, chatSessionId) => chatSessionId === "__external_mcp__"
       ? invoke("external_mcp", { operation: "sessions", input: { sessions, chatSessionId } }) : undefined,
     aiAllowlistAddHost: (baseURL) => invoke("ai_allowlist_add_host", { baseUrl: baseURL }),

@@ -1,14 +1,87 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { access } from "node:fs/promises";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
 const rpc = (id, method, params = {}) => ({ jsonrpc: "2.0", id, method, params });
 
-export async function checkExternalMcp(evaluate, eventually, terminalId) {
+const clientFixture = String.raw`
+const fs = require("node:fs");
+const path = require("node:path");
+const [client, ...args] = process.argv.slice(2);
+const filename = path.join(__dirname, client + ".json");
+const existing = fs.existsSync(filename) ? JSON.parse(fs.readFileSync(filename, "utf8")) : null;
+if (args[0] !== "mcp") process.exit(20);
+if (args[1] === "list") {
+  console.log(JSON.stringify(existing ? [{ name: "netcatty-external", transport: existing }] : []));
+} else if (args[1] === "get") {
+  if (!existing) {
+    console.error("No MCP server found with name: netcatty-external");
+    process.exit(1);
+  }
+  console.log("Scope: User\nCommand: \"" + existing.command + "\"\nEnvironment:");
+  for (const [key, value] of Object.entries(existing.env)) console.log("  " + key + "=" + value);
+} else if (args[1] === "add") {
+  const separator = args.indexOf("--");
+  const envAt = args.indexOf(client === "codex" ? "--env" : "-e");
+  if (separator < 0 || envAt < 0 || args[separator + 2] || !args.includes("netcatty-external")) process.exit(21);
+  const variable = args[envAt + 1];
+  const equals = variable.indexOf("=");
+  fs.writeFileSync(filename, JSON.stringify({type: "stdio", command: args[separator + 1], args: [],
+    env: { [variable.slice(0, equals)]: variable.slice(equals + 1) }}));
+} else if (args[1] === "remove") {
+  fs.unlinkSync(filename);
+} else process.exit(22);
+`;
+
+export async function prepareExternalMcpClients(profile) {
+  const home = path.join(profile, "mcp-clients");
+  const bin = path.join(home, "bin");
+  const roaming = path.join(home, "AppData", "Roaming");
+  const local = path.join(home, "AppData", "Local");
+  await Promise.all([bin, roaming, local].map((folder) => mkdir(folder, { recursive: true })));
+  const script = path.join(bin, "fixture.cjs");
+  await writeFile(script, clientFixture);
+  for (const client of ["codex", "claude", "grok"]) {
+    await writeFile(path.join(bin, client + ".cmd"), `@"${process.execPath}" "${script}" ${client} %*\r\n`);
+  }
+  return { home, bin, env: { HOME: home, USERPROFILE: home, APPDATA: roaming, LOCALAPPDATA: local, CLAUDE_CONFIG_DIR: path.join(home, ".claude"),
+    GROK_HOME: path.join(home, ".grok"), PATH: bin + path.delimiter + process.env.PATH } };
+}
+
+async function checkClientSetup(invoke, status, clients) {
+  const prompt = await invoke("externalMcpGetUniversalSetupPrompt");
+  assert.equal(prompt.ok, true, prompt.error);
+  assert(prompt.prompt.includes("netcatty-external") && prompt.prompt.includes("terminal_read_context"));
+  assert(prompt.prompt.includes(JSON.stringify(status.launcherPath)) && prompt.prompt.includes(JSON.stringify(status.discoveryPath)));
+  const unrelated = { type: "stdio", command: "other-client.exe", args: [], env: {} };
+  const conflict = path.join(clients.bin, "grok.json");
+  await writeFile(conflict, JSON.stringify(unrelated));
+  assert.equal((await invoke("externalMcpGrokAdd")).state, "conflict");
+  assert.deepEqual(JSON.parse(await readFile(conflict, "utf8")), unrelated);
+  await writeFile(conflict, "null");
+  for (const [client, key, skillDir] of [["codex", "Codex", ".agents"], ["claude", "Claude", ".claude"], ["grok", "Grok", ".grok"]]) {
+    const before = await invoke(`externalMcp${key}GetStatus`);
+    assert.equal(before.state, "not_configured", before.error);
+    const result = await invoke(`externalMcp${key}Add`);
+    assert.equal(result.state, "configured", result.error);
+    assert.equal(result.skillInstalled, true);
+    assert.match(await readFile(path.join(clients.home, skillDir, "skills", "netcatty-mcp", "SKILL.md"), "utf8"), /managed-by: netcatty/);
+    const config = await readFile(path.join(clients.bin, client + ".json"), "utf8").then(JSON.parse, async (error) => {
+      if (client !== "claude" || error.code !== "ENOENT") throw error;
+      const persisted = JSON.parse(await readFile(path.join(clients.home, ".claude", ".claude.json"), "utf8"));
+      return persisted.mcpServers["netcatty-external"];
+    });
+    assert.equal(config.command, status.launcherPath);
+    assert.equal(config.env.NETCATTY_EXTERNAL_MCP_DISCOVERY_FILE, status.discoveryPath);
+    assert.equal((await invoke(`externalMcp${key}Add`)).state, "configured");
+  }
+}
+
+export async function checkExternalMcp(evaluate, eventually, terminalId, clients) {
   const invoke = (name, ...args) => evaluate(`window.netcatty.${name}(...${JSON.stringify(args)})`);
   const request = (status, message, override = {}) => fetch(status.http.url, {
     method: "POST",
@@ -45,6 +118,7 @@ export async function checkExternalMcp(evaluate, eventually, terminalId) {
   await access(status.discoveryPath);
   let child;
   try {
+    await checkClientSetup(invoke, status, clients);
     const synced = await invoke("aiMcpUpdateSessions", [
       { sessionId: terminalId, protocol: "local", os: "windows", connected: true,
         hostname: "192.168.0.17", label: "fixture-label", auth: "synthetic-secret" },
