@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/assets/brand/terndock.png" alt="TernDock" width="112" height="112"></p>
+<p align="center"><img src="public/icon.png" alt="TernDock" width="112" height="112"></p>
 
 <h1 align="center">TernDock</h1>
 

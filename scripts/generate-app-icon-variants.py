@@ -2,6 +2,7 @@
 """Compile TernDock's SVG artwork into the desktop icon sizes with ImageMagick 7."""
 from pathlib import Path
 import subprocess
+from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = ROOT / "public"
@@ -10,7 +11,6 @@ SOURCE = (PUBLIC / "icon.svg").read_text(encoding="utf-8")
 
 # Tile, bird, folded wing and beak. The variant IDs are saved in user settings.
 COLORS = {
-    "original":      ("#042e3b", "#fff0da", "#00aaa9", "#ffae18"),
     "bright":        ("#0879be", "#ffffff", "#83e1ff", "#ffd164"),
     "dark":          ("#111827", "#e6eef4", "#629cb3", "#eda74f"),
     "colorful":      ("#bd4931", "#fff1df", "#55e0ce", "#ffd555"),
@@ -42,12 +42,16 @@ def render(svg: str, target: Path, size: int, inset: int = 0) -> None:
 
 
 def main() -> None:
-    for name, palette in COLORS.items():
+    ET.register_namespace("", "http://www.w3.org/2000/svg")
+    for name in ("original", *COLORS):
         svg = SOURCE
-        for base, color in zip(COLORS["original"], palette):
-            svg = svg.replace(f'fill="{base}"', f'fill="{color}"')
-        if name == "rainbow":
-            svg = svg.replace("<title>", SPECTRUM + "<title>", 1)
+        if name in COLORS:
+            root = ET.fromstring(SOURCE)
+            for part, color in zip(("tile", "tern", "fold", "beak"), COLORS[name]):
+                root.find(f"*[@id='{part}']").set("fill", color)
+            if name == "rainbow":
+                root.insert(0, ET.fromstring(SPECTRUM))
+            svg = ET.tostring(root, encoding="unicode")
         render(svg, VARIANTS / f"{name}.png", 1024, inset=61)
         render(svg, VARIANTS / "macos" / f"{name}.png", 1024, inset=100)
 
