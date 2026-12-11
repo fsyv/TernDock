@@ -1455,6 +1455,7 @@ module.exports = {
   createBridgeRegistrar,
   filterExcludedFigSpecs,
   isExcludedFigSpec,
+  listFigSpecs,
   loadFigSpec,
   registerFigSpecHandlers,
   _waitForApplicationSpawnForTests: waitForApplicationSpawn,

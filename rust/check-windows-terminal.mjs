@@ -20,6 +20,7 @@ import originalArchiveExtract from "../electron/bridges/sftpBridge/archiveExtrac
 import originalCompressedUpload from "../electron/bridges/compressUploadBridge.cjs";
 import originalScpShell from "../electron/bridges/sftpBridge/scpShell.cjs";
 import originalTotp from "../domain/totp.shared.cjs";
+import originalFigSpecs from "../electron/main/registerBridges.cjs";
 import { checkSshAlgorithms, checkSshRoutes } from "./check-ssh-route.mjs";
 import { checkPortForwards } from "./check-port-forward.mjs";
 import { checkMonitor } from "./check-monitor.mjs";
@@ -356,8 +357,9 @@ const rdpRecording = process.argv.includes("--rdp-recording-fixture");
 const vncRecording = process.argv.includes("--vnc-recording-fixture");
 const networkPac = process.argv.includes("--network-pac") ? await startPacFixture() : null;
 const aiPublicWeb = process.argv.includes("--ai-public-web");
+const autocomplete = process.argv.includes("--autocomplete");
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
-const nativeData = (browserTls || recordingBridge || networkPac || aiPublicWeb || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || providerChat || rdpClipboard || explorerReveal || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
+const nativeData = (browserTls || recordingBridge || networkPac || aiPublicWeb || autocomplete || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || providerChat || rdpClipboard || explorerReveal || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(profile, "native-data")
   : null;
 const appLaunch = {
@@ -1063,7 +1065,8 @@ windowsChecks: try {
   await delay(1000);
   await evaluate('document.querySelector(".xterm-helper-textarea").focus()');
   const marker = path.join(profile, "terminal-ui-marker.txt");
-  const command = "Set-Content -LiteralPath '" + marker.replaceAll("'", "''") + "' -Value ('界面输入成功:' + $PID)";
+  const prompt = autocomplete ? "function global:prompt { 'PS ' + $PWD.Path + '> ' }; " : "";
+  const command = prompt + "Set-Content -LiteralPath '" + marker.replaceAll("'", "''") + "' -Value ('界面输入成功:' + $PID)";
   await request("Input.insertText", { text: command });
   await request("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
   await request("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
@@ -1086,6 +1089,19 @@ windowsChecks: try {
     throw error;
   }
   console.log("The original terminal button and xterm accepted and executed a PowerShell command.");
+  if (autocomplete) {
+    await delay(250);
+    await request("Input.insertText", { text: "git --vers" });
+    await eventually(
+      () => evaluate(`[...document.querySelectorAll("span")].some(element =>
+        element.textContent === "--version" && element.getClientRects().length > 0)`),
+      Boolean, "the original Git option completion popup",
+    );
+    const cancel = { key: "c", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 2 };
+    await request("Input.dispatchKeyEvent", { type: "rawKeyDown", ...cancel });
+    await request("Input.dispatchKeyEvent", { type: "keyUp", ...cancel });
+    console.log("The original xterm completion popup suggested Git's --version option.");
+  }
   if (process.argv.includes("--window-zoom")) {
     const keyCode = { "=": ["Equal", 187], "-": ["Minus", 189], "0": ["Digit0", 48] };
     const press = async (key) => {
@@ -1638,6 +1654,29 @@ windowsChecks: try {
   const keyFixture = process.argv.includes("--key-auth")
     ? await prepareKeyFixture(profile, fixtureIdentity)
     : undefined;
+  let autocompleteFixture;
+  if (autocomplete) {
+    const directory = path.join(profile, "autocomplete's fixture");
+    await mkdir(path.join(directory, "Rev Folder"), { recursive: true });
+    await writeFile(path.join(directory, "Rev 资料.txt"), "fixture");
+    await writeFile(path.join(directory, "ignore.txt"), "fixture");
+    const local = await evaluate(`window.netcatty.listAutocompleteLocalDir(${JSON.stringify(directory)}, true, 'rEV', 1)`);
+    assert.deepEqual(local, { success: true, entries: [{ name: "Rev Folder", type: "directory" }] });
+    const electronDir = fileURLToPath(new URL("../electron/", import.meta.url));
+    for (const os of ["windows", "macos"]) {
+      assert.deepEqual(await evaluate(`window.netcatty.listFigSpecs('${os}')`), await originalFigSpecs.listFigSpecs(electronDir, os));
+      assert.deepEqual(await evaluate(`window.netcatty.loadFigSpec('date', '${os}')`), await originalFigSpecs.loadFigSpec(electronDir, "date", os));
+    }
+    assert.equal(await evaluate("window.netcatty.loadFigSpec('../git', 'windows')"), null);
+
+    const { stdout } = await runFile("git.exe", ["--exec-path"], { windowsHide: true });
+    const bash = path.join(path.resolve(stdout.trim(), "..", "..", ".."), "bin", "bash.exe");
+    const remote = "/" + directory[0].toLowerCase() + directory.slice(2).replaceAll("\\", "/");
+    const script = await readFile(new URL("./app/src/ssh/directory_completion.sh", import.meta.url), "utf8");
+    const quote = (text) => "'" + text.replaceAll("'", "'\\''") + "'";
+    const command = `exec sh -c ${quote(script)} sh ${quote(remote)} 'rev' 0 2 0`;
+    autocompleteFixture = { bash, command, remote };
+  }
   let remoteArchives;
   if (process.argv.includes("--archive-exec")) {
     const { stdout } = await runFile("git.exe", ["--exec-path"], { windowsHide: true });
@@ -1861,6 +1900,20 @@ windowsChecks: try {
         }
       });
       session.on("exec", (accept, reject, { command }) => {
+        if (autocompleteFixture?.command === command) {
+          const stream = accept();
+          runFile(autocompleteFixture.bash, ["--noprofile", "--norc", "-c", "export PATH=/usr/bin:/bin; " + command],
+            { windowsHide: true, encoding: "buffer", timeout: 2500 }).then(({ stdout }) => {
+            stream.write(stdout);
+            stream.exit(0);
+            stream.end();
+          }, (error) => {
+            stream.stderr.write(error.message);
+            stream.exit(1);
+            stream.end();
+          });
+          return;
+        }
         if (remoteEditor && command === "netcatty-editor-fixture") {
           const stream = accept();
           stream.write("bridge stdout 中文\n");
@@ -2066,6 +2119,9 @@ windowsChecks: try {
         sessionLog: { enabled: true, directory: ${JSON.stringify(liveLogDirectory)}, format: "html" },
       });
       const observed = window.netcattyTest = { id, output: "", exit: null };
+      if (${autocomplete}) {
+        observed.completions = await api.listAutocompleteRemoteDir(id, ${JSON.stringify(autocompleteFixture?.remote)}, false, "REV", 2);
+      }
       api.onSessionData(id, (data) => {
         observed.output += data;
         api.ackSessionFlow(id, data.length);
@@ -2110,6 +2166,14 @@ windowsChecks: try {
   assert.equal(sshResult.exit.exitCode, 9);
   assert.equal(sshResult.endpointMismatchRejected, true);
   assert.equal(sshResult.splitReusedTransport, true);
+  if (autocomplete) {
+    assert.equal(sshResult.completions?.success, true, sshResult.completions?.error);
+    assert.deepEqual(sshResult.completions.entries.toSorted((a, b) => a.type.localeCompare(b.type)), [
+      { name: "Rev Folder", type: "directory" },
+      { name: "Rev 资料.txt", type: "file" },
+    ]);
+    console.log("Original Fig catalogs and Windows and SSH directory autocomplete passed in WebView2.");
+  }
   if (process.argv.includes("--flow-leases")) assert.equal(sshResult.outputHeld, true);
   const sshLog = await evaluate("window.netcatty.prepareSessionLog({ sessionId: window.netcattyTest.id })");
   assert.equal(sshLog.success, true, sshLog.error);

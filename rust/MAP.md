@@ -27,6 +27,7 @@
 | 终端弹窗 | 原版弹窗按源窗口和系统侧栏位置布局，五组几何输入与原版一致。Windows 经同一条 SSH 连接从原版 tmux 侧栏打开已命名套接字的会话，弹窗内执行命令并关闭，主终端继续连接。Linux WebKitGTK 从原版侧栏打开本地 tmux 会话，验证输入、关闭和源终端及 tmux 会话保留 | AI 观察入口、远程桌面弹窗、macOS 验收 |
 | 运行中终端的窗口迁移 | Windows 原版标签菜单将 PowerShell 移到新窗口并移回，逐项核对同一进程、变量和包含中文的滚动记录。源窗口关闭后，已迁出的 PowerShell 继续执行输入。关闭最后一个弹窗后，应用与该进程退出。已保存的 SSH 主机通过原版入口来回迁移，回环服务确认沿用同一条 SSH 通道。Linux WebKitGTK 通过原版菜单迁移 Bash 并核对前后进程。单元测试覆盖还原时的输出补发、日志去重和各窗口的暂停租约 | 源窗口关闭后继续录制日志、渲染器崩溃回退的桌面验收、macOS 验收 |
 | 本地终端 | 原界面打开 PowerShell 并输入命令。桌面测试覆盖 Unicode 输出、调整尺寸、退出码、关闭进程，以及持续输出超过 104 万个 UTF-16 单元后的 Ctrl+C | 其余 shell 平台行为和终端工作区交互的完整回归 |
+| 终端自动补全 | 使用原版 Fig 命令规范及原版终端弹窗，Rust 提供本地和 SSH 目录读取。Windows WebView2 的原版 PowerShell 标签输入 `git --vers` 后显示 `--version`。同轮验证本地目录过滤、SSH 文件名中的空格和 Unicode、两类主机的命令规范，以及无效规范名返回空结果 | 安装版验收 |
 | 终端输出流控 | 本地终端、SSH、Telnet 和串口共用 Rust 输出流控。Windows WebView 测试覆盖本地终端和 SSH 的暂停租约、已发输出的确认、转为持续暂停以及恢复输出 | 分离窗口间的暂停协调、低内存休眠和恢复的原界面端到端验收 |
 | SSH | Windows 回环服务验证了主机密钥确认、密码和 Ed25519 认证、收发、连接复用及退出。原版认证弹窗验证了 MFA 优先、多轮认证、密码纠正、取消，以及服务器撤回交互认证时的重新连接。TOTP 自动验证通过后，SFTP 复用该终端连接，关闭终端后文件连接继续可用 | 实机 MFA、FIDO、远程系统管理 |
 | Mosh | 原版终端入口经 Rust SSH 验证主机密钥和进行认证，再启动随包提供的 MoshCatty 客户端。Windows WebView2 与 Linux WebKitGTK 均连接真实的 Ubuntu `mosh-server`，验证拒绝主机密钥时未发送密码、使用正确密码建立 UDP 会话、命令输入输出、尺寸变更和正常退出。连接密钥只传给本地客户端，回环测试核对了原版桥接输出。远程服务程序路径的引用规则通过了 Rust Anything 的 12 个原版用例 | 原版主机菜单和系统 SSH 配置的完整回归、跳板和网络变化、三平台安装版验收 |
@@ -188,6 +189,7 @@ node rust/check-windows-terminal.mjs --container-system --system-manager
 node rust/check-windows-terminal.mjs --accelerators --system-manager
 node rust/check-windows-terminal.mjs --editor-window
 node rust/check-windows-terminal.mjs --remote-editor --port-forward
+node rust/check-windows-terminal.mjs --autocomplete --ai-provider --ai-public-web
 node rust/check-windows-terminal.mjs --oauth-callback
 rust-anything diff rust/command-path-rs
 rust-anything gate rust/command-path-rs

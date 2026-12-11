@@ -25,6 +25,7 @@ pub(crate) mod desktop;
 #[cfg(windows)]
 pub(crate) mod editor_bridge;
 pub(crate) mod diagnostics;
+pub(crate) mod directory_completion;
 pub(crate) mod et;
 mod exec;
 pub(crate) mod keygen;

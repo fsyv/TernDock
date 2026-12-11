@@ -1283,6 +1283,22 @@
     setGlobalTransferConcurrency: (limit) => invoke("set_global_transfer_concurrency", { limit }),
     onGlobalSftpTransferEvent: (callback) => subscribe("netcatty:transfer:global", callback),
     getHomeDir: () => localFiles({ kind: "home" }),
+    listFigSpecs: async (hostOs) => {
+      const index = await loadFigSpecIndex();
+      return index?.lists[hostOs === "macos" ? "macos" : "default"] ?? [];
+    },
+    loadFigSpec: async (commandName, hostOs) => {
+      const index = await loadFigSpecIndex();
+      if (!index || typeof commandName !== "string") return null;
+      const ids = hostOs === "macos" && Object.hasOwn(index.macOverrides, commandName)
+        ? index.macOverrides : index.defaultIds;
+      return Object.hasOwn(ids, commandName) && Number.isSafeInteger(ids[commandName])
+        ? figSpecAsset(ids[commandName]) : null;
+    },
+    listAutocompleteLocalDir: (path, foldersOnly, filterPrefix, limit) =>
+      invoke("autocomplete_local_dir", { query: { path, foldersOnly, filterPrefix, limit } }),
+    listAutocompleteRemoteDir: (sessionId, path, foldersOnly, filterPrefix, limit) =>
+      invoke("autocomplete_remote_dir", { sessionId, query: { path, foldersOnly, filterPrefix, limit } }),
     listDrives: () => localFiles({ kind: "drives" }),
     async listLocalTree(path, options = {}) {
       const scanId = options.scanId || crypto.randomUUID();
@@ -1903,6 +1919,24 @@
 
   function sftp(sftpId, operation, encoding) {
     return invokeWithError("operate_sftp", { sftpId, operation, encoding });
+  }
+
+  let figSpecIndex;
+  async function figSpecAsset(id) {
+    try {
+      const response = await fetch("/fig-specs/" + id + ".json");
+      return response.ok ? await response.json() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function loadFigSpecIndex() {
+    figSpecIndex ??= figSpecAsset("index").then(index => {
+      if (!index) figSpecIndex = undefined;
+      return index;
+    });
+    return figSpecIndex;
   }
 
   function localFiles(operation) {

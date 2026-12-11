@@ -24,6 +24,7 @@ mod desktop_tray;
 #[cfg(windows)]
 mod desktop_zoom;
 mod dialogs;
+mod directory_completion;
 mod editor_window;
 mod external_links;
 #[cfg(windows)]
@@ -555,6 +556,8 @@ fn main() {
                 terminal::pty_get_child_processes,
                 ssh::session_pwd::session_pwd,
                 ssh::remote_history::read_remote_history,
+                ssh::directory_completion::autocomplete_remote_dir,
+                directory_completion::autocomplete_local_dir,
                 #[cfg(windows)]
                 terminal::read_local_session_directory,
                 #[cfg(windows)]
