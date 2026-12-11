@@ -15,6 +15,8 @@ pub(super) fn attach(
     view.with_webview(move |platform| {
         let controller = platform.controller();
         let subscribed = windows::register_shortcuts(&controller, shortcut);
+        // Host administration pages use a separate browser profile, as in the original app.
+        let _ = windows::accept_page_certificate_errors(&controller);
         // A legacy runtime can lack ICoreWebView2_15. Navigation and custom
         // icons still work with the native browser on those installations.
         let _ = windows::register_favicons(&controller, favicon);

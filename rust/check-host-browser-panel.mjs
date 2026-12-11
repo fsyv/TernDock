@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -58,9 +59,10 @@ export async function seedHostBrowserDownloads(profile) {
   ]));
 }
 
-export async function checkHostBrowserPanel(evaluate, { isolatedStorage = true } = {}) {
+export async function checkHostBrowserPanel(evaluate, { isolatedStorage = true, certificate } = {}) {
   const visits = [];
-  const server = createServer((request, response) => {
+  const respond = (request, response) => {
+    response.setHeader("Access-Control-Allow-Origin", "*");
     if (request.url === "/redirect") {
       response.writeHead(302, { Location: "/second" }).end();
       return;
@@ -81,9 +83,11 @@ export async function checkHostBrowserPanel(evaluate, { isolatedStorage = true }
       (request.url === "/first" ? '<a style="position:fixed;inset:0;display:block" href="/popup" target="_blank">Open another tab</a>' : '') +
       '<script>(async () => {let denied = false; try { await window.__TAURI_INTERNALS__.invoke("window_state", {kind:"maximized"}); } catch { denied = true; }' +
       'await fetch("/probe?bridge=" + typeof window.netcatty + "&denied=" + denied); })()</script>');
-  }).listen(0, "127.0.0.1");
+  };
+  const server = (certificate ? createHttpsServer(certificate, respond) : createServer(respond))
+    .listen(0, "127.0.0.1");
   await once(server, "listening");
-  const origin = "http://127.0.0.1:" + server.address().port;
+  const origin = `${certificate ? "https" : "http"}://127.0.0.1:${server.address().port}`;
   const call = async (method, ...args) => {
     const result = await evaluate(`(async () => {
       try { return { value: await window.netcatty[${JSON.stringify(method)}](...${JSON.stringify(args)}) }; }
@@ -119,6 +123,12 @@ export async function checkHostBrowserPanel(evaluate, { isolatedStorage = true }
     assert.equal(await call("openHostBrowserUrl", { browserId: id, url: origin + "/first" }), true);
     assert.deepEqual(await open(id, "browser-host-a"), { reused: false });
     const first = await loaded("/first", "First local page");
+    if (certificate) {
+      assert.equal(await evaluate(`fetch(${JSON.stringify(origin + "/probe?main=1")})
+        .then(() => true, () => false)`), false, "the main WebView must still reject the untrusted certificate");
+      assert(!visits.some(({ path }) => path === "/probe?main=1"));
+      console.log("The self-signed device page loaded in the host browser profile, and the main WebView rejected the same certificate.");
+    }
     assert.equal(first.canGoBack, false);
     assert.deepEqual(await open(id, "browser-host-a"), { reused: true });
     await wait(() => visits.some(({ path }) => path === "/probe?bridge=undefined&denied=true"), "Remote page was not isolated from desktop commands");

@@ -2,12 +2,13 @@ use std::rc::Rc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
-    COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, ICoreWebView2,
+    COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW, ICoreWebView2, ICoreWebView2_14,
     ICoreWebView2_15, ICoreWebView2Controller,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler, FaviconChangedEventHandler,
-    GetFaviconCompletedHandler, take_pwstr,
+    GetFaviconCompletedHandler, ServerCertificateErrorDetectedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::E_OUTOFMEMORY;
 use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
@@ -25,6 +26,20 @@ pub enum Shortcut {
     CloseTab,
     Reload,
     FocusAddress,
+}
+
+pub fn accept_page_certificate_errors(controller: &ICoreWebView2Controller) -> Result<()> {
+    // SAFETY: Registration is on the UI thread of an isolated host browser page.
+    let page: ICoreWebView2_14 = unsafe { controller.CoreWebView2()? }.cast()?;
+    let handler = ServerCertificateErrorDetectedEventHandler::create(Box::new(|_, args| {
+        if let Some(args) = args {
+            // SAFETY: The runtime supplied these arguments for this page's request.
+            unsafe { args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW)? };
+        }
+        Ok(())
+    }));
+    // SAFETY: The host page retains its callback for the lifetime of its WebView.
+    unsafe { page.add_ServerCertificateErrorDetected(&handler, &mut 0) }
 }
 
 pub fn register_shortcuts(

@@ -317,7 +317,10 @@ if (["--hidden-start", "--tray-lifecycle", "--global-hotkey", "--native-file-dra
   assert.equal(stdout.trim(), "0", "Native desktop acceptance needs an active Windows session (WTS state 0, disconnected is 4)");
 }
 const profile = await mkdtemp(path.join(tmpdir(), "netcatty-rust-check-"));
-const remoteEditor = process.argv.includes("--remote-editor") ? await prepareRemoteEditor(profile) : null;
+const externalEditorBridge = process.argv.includes("--remote-editor");
+const remoteEditorWindow = process.argv.includes("--remote-editor-window")
+  || (externalEditorBridge && process.argv.includes("--editor-window"));
+const remoteEditor = externalEditorBridge || remoteEditorWindow ? await prepareRemoteEditor(profile) : null;
 const mimoModels = process.argv.includes("--mimo-models");
 const openCodeModels = process.argv.includes("--opencode-models");
 const copilotModels = process.argv.includes("--copilot-models");
@@ -339,6 +342,7 @@ await new Promise((resolve) => probe.close(resolve));
 const kubeFixture = process.argv.includes("--container-system") ? await prepareLocalKube(profile) : null;
 const browserSsh = process.argv.includes("--host-browser-ssh");
 const browserDownloads = process.argv.includes("--host-browser-downloads");
+const browserTls = process.argv.includes("--host-browser-tls");
 const plugins = process.argv.includes("--plugins");
 const pluginByteStreams = process.argv.includes("--plugin-byte-streams");
 if (browserSsh || browserDownloads || plugins || pluginByteStreams) {
@@ -352,7 +356,7 @@ const rdpRecording = process.argv.includes("--rdp-recording-fixture");
 const vncRecording = process.argv.includes("--vnc-recording-fixture");
 const networkPac = process.argv.includes("--network-pac") ? await startPacFixture() : null;
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
-const nativeData = (recordingBridge || networkPac || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || providerChat || rdpClipboard || explorerReveal || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
+const nativeData = (browserTls || recordingBridge || networkPac || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || providerChat || rdpClipboard || explorerReveal || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(profile, "native-data")
   : null;
 const appLaunch = {
@@ -932,7 +936,12 @@ windowsChecks: try {
     await checkZmodem(evaluate, "Telnet");
     await checkZmodem(evaluate, "Serial");
   }
-  if (process.argv.includes("--host-browser-panel")) await checkHostBrowserPanel(evaluate, { isolatedStorage: false });
+  if (browserTls || process.argv.includes("--host-browser-panel")) {
+    const certificate = browserTls
+      ? await (await import("./check-provider-fixture.mjs")).selfSignedLoopbackCertificate(profile, "host-browser")
+      : undefined;
+    await checkHostBrowserPanel(evaluate, { isolatedStorage: false, certificate });
+  }
   if (browserSsh || browserDownloads) {
     if (browserSsh) await checkHostBrowserSsh(evaluate, profile);
     if (browserDownloads) {
@@ -2442,7 +2451,7 @@ windowsChecks: try {
       publicKey: `ssh-ed25519 ${key.toString("base64")}`, addedAt: Date.now(),
     };
     await checkRemoteEditorSftp(evaluate, eventually, remoteEditor, sshOptions, knownHost, remotePath);
-    if (process.argv.includes("--editor-window")) {
+    if (remoteEditorWindow) {
       await checkEditorWindow({ evaluate, request }, connectWebView, {
         name: path.posix.basename(remotePath), input: "Remote editor fixture",
         readSource: () => sftpStorage.files.get(remotePath)?.toString("utf8"),
@@ -2455,10 +2464,12 @@ windowsChecks: try {
       });
       assert(editorTransport && sshClients.has(editorTransport), "The remote editor reopened the SSH connection");
     }
-    const bridgeFile = { path: "/remote-editor-bridge.bin", contents: Buffer.from([0, 13, 10, 255, 19, 1]) };
-    sftpStorage.files.set(bridgeFile.path, bridgeFile.contents);
-    await checkRemoteEditorBridge(evaluate, eventually, remoteEditor, sshOptions, knownHost, bridgeFile);
-    await checkRemoteEditorOsc(evaluate, eventually, remoteEditor, sshOptions);
+    if (externalEditorBridge) {
+      const bridgeFile = { path: "/remote-editor-bridge.bin", contents: Buffer.from([0, 13, 10, 255, 19, 1]) };
+      sftpStorage.files.set(bridgeFile.path, bridgeFile.contents);
+      await checkRemoteEditorBridge(evaluate, eventually, remoteEditor, sshOptions, knownHost, bridgeFile);
+      await checkRemoteEditorOsc(evaluate, eventually, remoteEditor, sshOptions);
+    }
   }
 
   console.log("Loopback SFTP passed direct key authentication, directory listing, Unicode paths, editing, rename and delete.");
