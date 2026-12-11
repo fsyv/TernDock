@@ -21,3 +21,5 @@
 `Netcatty-Rust` 的 `origin` 指向同目录下的 `Netcatty`。在 `Netcatty` 执行 `git pull` 后，在 Rust 迁移分支获取 `origin/main`，对照上次合入的原版提交检查差异，再合入新的提交。原版共用模块直接合入。涉及 Electron 桌面行为的变更同时更新对应的 Rust 实现和验收记录。
 
 生成候选安装包前确认这次使用的原版提交和 Rust 提交。安装验收通过后记录包的哈希及对应提交。原版目录继续独立跟踪上游。
+
+Windows x64 安装包使用 [`tauri.release.windows.json`](app/tauri.release.windows.json)。安装名为 `Netcatty Rust`，以当前 Windows 用户安装，并采用独立的应用标识 `app.netcatty.rust.desktop`。更新原版时按发布基准更新该配置的版本，再生成前端和 Rust 安装包。

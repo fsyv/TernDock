@@ -1,0 +1,12 @@
+{
+  "productName": "Netcatty Rust",
+  "version": "1.2.3",
+  "identifier": "app.netcatty.rust.desktop",
+  "bundle": {
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  }
+}
