@@ -3,6 +3,7 @@ use tauri::{AppHandle, Manager};
 
 use super::{CHAT_ID, PermissionMode, Scope};
 use crate::app_lock::AppLock;
+use crate::ssh::port_forward::PortForwards;
 use crate::terminal::flow;
 use crate::terminal_popup::handoff::renderer_request;
 
@@ -161,4 +162,61 @@ pub(super) async fn host_open(
     app.state::<AppLock>().require_unlocked()?;
     let result = renderer_request(app, "main", "host.open", params).await?;
     scope.redact(app, result).await
+}
+
+pub(super) async fn session_close(
+    app: &AppHandle,
+    scope: &Scope,
+    arguments: &Value,
+) -> Result<Value, String> {
+    let revision = scope.privacy_revision();
+    let mode = scope.permission_mode();
+    if mode == PermissionMode::Observer {
+        return Err("Closing a terminal is unavailable in Observer mode".into());
+    }
+    let id = arguments["sessionId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("sessionId is required")?;
+    let target = || {
+        scope.sessions.lock().unwrap().iter().find(|session| session.session_id == id)
+            .map(|session| json!({"sessionId":id,"hostId":"","label":session.label,"hostname":session.hostname}))
+            .ok_or_else(|| "Terminal session is outside the external MCP scope".to_owned())
+    };
+    let selected = target()?;
+    let params = json!({"sessionId":id});
+    if mode == PermissionMode::Confirm {
+        scope
+            .approvals
+            .confirm(app, "session_close", &params, selected.clone())
+            .await?;
+    }
+    if scope.privacy_revision() != revision || target()? != selected {
+        return Err(
+            "The terminal scope or External MCP settings changed during the request".into(),
+        );
+    }
+    app.state::<AppLock>().require_unlocked()?;
+    let result = renderer_request(app, "main", "session.close", params).await?;
+    if result["ok"] == true {
+        scope
+            .sessions
+            .lock()
+            .unwrap()
+            .retain(|session| session.session_id != id);
+    }
+    scope.redact(app, result).await
+}
+
+pub(super) async fn port_forward_list(
+    app: &AppHandle,
+    scope: &Scope,
+    tool: &str,
+) -> Result<Value, String> {
+    let value = if tool == "portforward_rules_list" {
+        renderer_request(app, "main", "portforward.rules.list", json!({})).await?
+    } else {
+        json!({"ok":true,"tunnels": app.state::<PortForwards>().external_tunnels()})
+    };
+    scope.redact(app, value).await
 }

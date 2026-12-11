@@ -84,7 +84,8 @@ impl Scope {
             let hosts = self.sessions.lock().unwrap();
             json!({"environment":"netcatty-terminal",
                 "description":"Scoped terminal sessions available to the agent.",
-                "hosts":*hosts,"hostCount":hosts.len(),"activePortForwardTunnels":[]})
+                "hosts":*hosts,"hostCount":hosts.len(),
+                "activePortForwardTunnels":app.state::<crate::ssh::port_forward::PortForwards>().external_tunnels()})
         };
         self.redact(app, value).await
     }

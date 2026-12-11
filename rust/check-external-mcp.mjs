@@ -130,7 +130,8 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
     assert.equal((await request(status, rpc(1, "ping"), { Origin: "https://example.com" })).status, 403);
     const tools = await request(status, rpc(1, "tools/list"));
     assert.deepEqual((await tools.json()).result.tools.map((tool) => tool.name),
-      ["get_environment", "terminal_read_context", "vault_hosts_list", "sftp_list", "sftp_read_file", "host_open"]);
+      ["get_environment", "terminal_read_context", "vault_hosts_list", "sftp_list", "sftp_read_file", "host_open",
+        "session_close", "portforward_rules_list", "portforward_tunnels_list"]);
     child = spawn(path.join(process.env.SystemRoot, "System32", "cmd.exe"),
       ["/d", "/s", "/c", `""${status.launcherPath}""`],
       { windowsHide: true, windowsVerbatimArguments: true, stdio: ["pipe", "pipe", "inherit"] });
@@ -296,6 +297,13 @@ export async function checkExternalMcpHost(evaluate, eventually, sshOptions) {
   };
   const matchingTabs = () => evaluate(`Array.from(document.querySelectorAll('[data-tab-type="session"]'))
     .filter(tab => tab.textContent.includes(${JSON.stringify(host.label)})).map(tab => tab.dataset.tabId)`);
+  const approveOnce = () => eventually(() => evaluate(`(() => {
+    const area = document.querySelector('[data-testid="external-mcp-approvals-host"]');
+    const button = [...area?.querySelectorAll('button') ?? []].find(element =>
+      ["Once", "允许", "允許"].includes(element.textContent.trim()));
+    button?.click();
+    return Boolean(button);
+  })()`), Boolean, "the original approve-once button for managing the host");
   let openedId;
   try {
     await invoke("aiMcpSetPermissionMode", "observer");
@@ -306,13 +314,7 @@ export async function checkExternalMcpHost(evaluate, eventually, sshOptions) {
       (value) => value.hosts?.some(({ id }) => id === host.id), "the saved loopback host");
     const approved = call("host_open", { hostId: host.id });
     approved.catch(() => {});
-    await eventually(() => evaluate(`(() => {
-      const area = document.querySelector('[data-testid="external-mcp-approvals-host"]');
-      const button = [...area?.querySelectorAll('button') ?? []].find(element =>
-        ["Once", "允许", "允許"].includes(element.textContent.trim()));
-      button?.click();
-      return Boolean(button);
-    })()`), Boolean, "the original approve-once button for opening a host");
+    await approveOnce();
     const opened = await approved;
     assert.equal(opened.ok, true, opened.error);
     openedId = opened.sessionId;
@@ -324,11 +326,56 @@ export async function checkExternalMcpHost(evaluate, eventually, sshOptions) {
     assert.equal(reused.reused, true, reused.error);
     assert.equal(reused.sessionId, openedId);
     assert.deepEqual(await matchingTabs(), [openedId]);
+    await invoke("aiMcpSetPermissionMode", "observer");
+    assert.match((await call("session_close", { sessionId: openedId })).error, /Observer/);
+    await invoke("aiMcpSetPermissionMode", "confirm");
+    assert.match((await call("session_close", { sessionId: "outside-scope" })).error, /outside.*scope/);
+    const close = call("session_close", { sessionId: openedId });
+    close.catch(() => {});
+    await approveOnce();
+    const closed = await close;
+    assert.equal(closed.status, "closed", closed.error);
+    assert.equal(closed.sessionId, openedId);
+    await eventually(matchingTabs, (tabs) => tabs.length === 0, "the original saved-host tab to close");
+    assert(!(await call("get_environment")).hosts.some((entry) => entry.sessionId === openedId));
+    openedId = undefined;
   } finally {
     if (openedId) await evaluate(`document.querySelector('[data-tab-id=' + CSS.escape(${JSON.stringify(openedId)}) + '] button[aria-label]')?.click()`);
     await invoke("externalMcpSetEnabled", false);
     await evaluate("window.mcpOpenHostKey?.()");
     await setHosts(original);
   }
-  console.log("External MCP opened a saved host from the original approval card and reused the same tab on the next call.");
+  console.log("External MCP opened, reused and closed a saved host through the original tab and approval card.");
+}
+
+export async function checkExternalMcpPortForward(evaluate, rule) {
+  const invoke = (name, ...args) => evaluate(`window.netcatty.${name}(...${JSON.stringify(args)})`);
+  await invoke("externalMcpSetConfig", { redaction: { enabled: true,
+    redactPrivateIps: false, patterns: [rule.label], cidrs: [] } });
+  const state = await invoke("externalMcpSetEnabled", true);
+  assert.equal(state.ok, true, state.error);
+  const inspect = async (name) => {
+    const response = await fetch(state.http.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + state.http.bearerToken },
+      body: JSON.stringify(rpc(12, "tools/call", { name, arguments: {} })),
+    });
+    const body = await response.json();
+    assert.equal(body.error, undefined, body.error?.message);
+    return JSON.parse(body.result.content[0].text);
+  };
+  try {
+    const rules = (await inspect("portforward_rules_list")).rules;
+    const current = rules.find(({ id }) => id === rule.id);
+    assert(current);
+    assert.equal(current.localPort, rule.localPort);
+    assert.notEqual(current.label, rule.label);
+    const tunnels = (await inspect("portforward_tunnels_list")).tunnels;
+    const active = tunnels.find(({ ruleId }) => ruleId === rule.id);
+    assert.equal(active?.status, "active");
+    assert((await inspect("get_environment")).activePortForwardTunnels.some(({ tunnelId }) => tunnelId === active.tunnelId));
+  } finally {
+    await invoke("externalMcpSetEnabled", false);
+  }
+  console.log("External MCP listed original saved rules and live port forwarding tunnel metadata with privacy applied.");
 }

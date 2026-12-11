@@ -28,7 +28,7 @@ async function eventually(read, label) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-export async function checkPortForwards(evaluate) {
+export async function checkPortForwards(evaluate, inspectActive) {
   const peers = new Set();
   const clients = new Set();
   const remoteListeners = new Map();
@@ -298,6 +298,7 @@ export async function checkPortForwards(evaluate) {
       return !!consent;
     })()`), "original forwarding host-key dialog");
     await eventually(async () => (await invoke("listPortForwards")).some((item) => item.ruleId === uiRule.id && item.status === "active"), "active forwarding rule from original UI");
+    await inspectActive?.(uiRule);
     const uiSocket = await connect(uiPort);
     await exchange(uiSocket, exact);
     const uiClosed = within(once(uiSocket, "close"), "UI-stopped forwarding connection");

@@ -2139,7 +2139,10 @@ windowsChecks: try {
     await checkSshAlgorithms(evaluate);
     await checkSshRoutes(evaluate, profile, sshOptions, rejectUntrusted.prompt.fingerprint);
   }
-  if (process.argv.includes("--port-forward")) await checkPortForwards(evaluate);
+  if (process.argv.includes("--port-forward")) {
+    const inspectActive = externalMcp ? (rule) => externalMcpHarness.checkExternalMcpPortForward(evaluate, rule) : undefined;
+    await checkPortForwards(evaluate, inspectActive);
+  }
   if (["--monitor", "--system-manager", "--container-system", "--accelerators"].some((flag) => process.argv.includes(flag))) {
     await checkMonitor(evaluate, {
       testSystem: process.argv.includes("--system-manager"),

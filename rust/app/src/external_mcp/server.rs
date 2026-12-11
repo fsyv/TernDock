@@ -288,7 +288,13 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Valu
             {"name":"host_open","description":"Open a saved terminal host or reuse its existing session.",
                 "inputSchema":{"type":"object","properties":{
                     "hostId":{"type":"string"},"workspaceId":{"type":"string"},
-                    "newTab":{"type":"string","enum":["true","false"]}},"required":["hostId"]}}
+                    "newTab":{"type":"string","enum":["true","false"]}},"required":["hostId"]}},
+            {"name":"session_close","description":"Close a terminal session in the current scope.",
+                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"}},"required":["sessionId"]}},
+            {"name":"portforward_rules_list","description":"List persisted port forwarding rules.",
+                "inputSchema":{"type":"object","properties":{}}},
+            {"name":"portforward_tunnels_list","description":"List active port forwarding tunnels.",
+                "inputSchema":{"type":"object","properties":{}}}
         ]}),
         Some("tools/call") => {
             let arguments = &params["arguments"];
@@ -299,6 +305,10 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Valu
                 }
                 Some("vault_hosts_list") => renderer::vault_hosts(app, scope, arguments).await,
                 Some("host_open") => renderer::host_open(app, scope, arguments).await,
+                Some("session_close") => renderer::session_close(app, scope, arguments).await,
+                Some(tool @ ("portforward_rules_list" | "portforward_tunnels_list")) => {
+                    renderer::port_forward_list(app, scope, tool).await
+                }
                 Some(tool @ ("sftp_list" | "sftp_read_file")) => {
                     files::sftp_read(app, scope, tool, arguments).await
                 }

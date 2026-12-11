@@ -314,6 +314,18 @@ impl Runtime {
 pub struct PortForwards(Mutex<Runtime>);
 
 impl PortForwards {
+    #[cfg(windows)]
+    pub(crate) fn external_tunnels(&self) -> Vec<Value> {
+        self.0
+            .lock()
+            .unwrap()
+            .tunnels
+            .iter()
+            .filter(|(_, tunnel)| tunnel.rule_id.is_some())
+            .map(|(id, tunnel)| tunnel.status(id))
+            .collect()
+    }
+
     pub(super) fn reusable(&self, endpoint: &EndpointKey) -> Option<Arc<Transport>> {
         self.0
             .lock()
