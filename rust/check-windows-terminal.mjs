@@ -919,6 +919,10 @@ windowsChecks: try {
     await checkCodebuddyAccount(evaluate, profile, appLaunch.env);
   }
   if (codebuddySettings) await codebuddySettings.checkCodebuddySettings(evaluate, profile, codebuddyHome);
+  if (process.argv.includes("--codebuddy-forms")) {
+    const { checkCodebuddyForms } = await import("./check-codebuddy-forms.mjs");
+    await checkCodebuddyForms(evaluate, eventually, profile);
+  }
   if (mimoModels) {
     const home = path.join(profile, "mimo-cli 配置");
     await mkdir(home);

@@ -15,7 +15,7 @@ use crate::ai_cli_discovery::{
 use super::{
     Active, Authority, Connection, Environment, PrivateThread, Request, Turns,
     claude::{Decoder, Message, prepare_attachments, resume_id},
-    combined_prompt, delta, event, privacy, private_session, verify,
+    combined_prompt, delta, event, forms, privacy, private_session, verify,
 };
 
 const STARTUP: Duration = Duration::from_secs(25);
@@ -58,6 +58,7 @@ impl Session {
 struct LaunchOptions {
     flags: Vec<String>,
     thinking_budget: Option<u64>,
+    native_questions: bool,
 }
 
 pub(super) async fn run(
@@ -95,7 +96,8 @@ pub(super) async fn run(
         .and_then(|vars| vars.get("NETCATTY_CODEBUDDY_THINKING"))
         .map(String::as_str)
         .or_else(|| env.get("NETCATTY_CODEBUDDY_THINKING"));
-    let launch = turn_options(request.model.as_deref(), options, thinking)?;
+    let mut launch = turn_options(request.model.as_deref(), options, thinking)?;
+    launch.native_questions = request.allow_native_user_questions == Some(true);
     let authority = Authority::CodeBuddy(profile.clone());
     let mut previous = request
         .existing_session_id
@@ -189,7 +191,8 @@ pub(super) async fn run(
         return Ok(());
     }
     send_prompt(&mut session.process, &prompt, attachments).await?;
-    let mut decoder = Decoder::default();
+    let mut decoder =
+        Decoder::with_native_questions(request.allow_native_user_questions == Some(true));
     let mut pending_text = String::new();
     let mut pending_thinking = String::new();
     loop {
@@ -206,6 +209,11 @@ pub(super) async fn run(
             "CodeBuddy closed before completing the turn. Check the CLI login and provider settings."
         })?;
         verify(window)?;
+        if frame["type"] == "control_request" {
+            let response = control_request(window, request, output, turn, &frame).await?;
+            session.process.write(response).await?;
+            continue;
+        }
         let fallback = result_fallback(&frame);
         for message in decode(&mut decoder, &frame, fallback.as_deref())? {
             match message {
@@ -279,6 +287,80 @@ pub(super) async fn run(
         }
         status(window, request, output, &frame).await?;
     }
+}
+
+async fn control_request(
+    window: &WebviewWindow,
+    request: &Request,
+    output: &Channel<Value>,
+    turn: &Active,
+    frame: &Value,
+) -> Result<Value, String> {
+    let id = frame["request_id"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 512)
+        .ok_or("Invalid CodeBuddy control request")?;
+    let payload = &frame["request"];
+    let response = match payload["subtype"].as_str() {
+        Some("elicitation_create") => {
+            let mode = payload["mode"].as_str().unwrap_or("form");
+            if mode != "form" {
+                json!({"action":"cancel"})
+            } else {
+                let form = json!({"mode":mode,"message":payload["message"],"requestedSchema":payload["requestedSchema"]});
+                let reply = forms::ask(window, request, output, turn, form, None).await?;
+                if reply.action == forms::Action::Accept {
+                    json!({"action":reply.action,"content":reply.content})
+                } else {
+                    json!({"action":reply.action})
+                }
+            }
+        }
+        Some("can_use_tool") => {
+            let mut response = json!({"allowed":false,"reason":"CodeBuddy tool execution was denied",
+                "tool_use_id":payload["tool_use_id"]});
+            if request.allow_native_user_questions == Some(true)
+                && payload["tool_name"] == "AskUserQuestion"
+            {
+                let questions = &payload["input"]["questions"];
+                let form = forms::original("form", questions, &Value::Null)?;
+                let reply =
+                    forms::ask(window, request, output, turn, form, Some(questions)).await?;
+                response["reason"] = json!("No answer was provided to AskUserQuestion.");
+                if reply.action == forms::Action::Accept {
+                    let result = forms::original("answers", questions, &reply.content)?;
+                    if result["outcome"] == "accepted" {
+                        let mut answers = serde_json::Map::new();
+                        for (question, labels) in
+                            result["answers"].as_object().into_iter().flatten()
+                        {
+                            let answer = result["annotations"][question]["notes"]
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| {
+                                    labels
+                                        .as_array()
+                                        .into_iter()
+                                        .flatten()
+                                        .filter_map(Value::as_str)
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                });
+                            answers.insert(question.clone(), json!(answer));
+                        }
+                        let mut input = payload["input"].clone();
+                        input["answers"] = Value::Object(answers);
+                        response = json!({"allowed":true,"updatedInput":input,"tool_use_id":payload["tool_use_id"]});
+                    }
+                }
+            }
+            response
+        }
+        _ => return Err("Unsupported CodeBuddy control request".into()),
+    };
+    Ok(
+        json!({"type":"control_response","response":{"subtype":"success","request_id":id,"response":response}}),
+    )
 }
 
 fn remember_session(state: &Turns, request: &Request, mut session: Session, turn: &Active) {
@@ -356,6 +438,18 @@ async fn start(
 ) -> Result<Connection, String> {
     let identity = if resume { "--resume" } else { "--session-id" };
     let mut args = codebuddy_catalog::STREAM_ARGS.to_vec();
+    if options.native_questions {
+        for (flag, value) in [
+            ("--tools", "AskUserQuestion"),
+            ("--permission-mode", "default"),
+        ] {
+            let index = args
+                .iter()
+                .position(|arg| *arg == flag)
+                .expect("shared CodeBuddy CLI flag");
+            args[index + 1] = value;
+        }
+    }
     args.extend(["--include-partial-messages", identity, id]);
     args.extend(options.flags.iter().map(String::as_str));
     if !profile.persist {
@@ -371,7 +465,7 @@ async fn start(
         Some(&profile.cwd),
     )
     .map_err(|_| "CodeBuddy could not launch")?;
-    codebuddy_catalog::initialize(&mut child)
+    codebuddy_catalog::initialize(&mut child, Some(options.native_questions))
         .await
         .map_err(|_| "CodeBuddy could not initialize its session")?;
     Ok(child)
@@ -452,6 +546,7 @@ fn turn_options(
     Ok(LaunchOptions {
         flags,
         thinking_budget,
+        native_questions: false,
     })
 }
 

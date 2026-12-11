@@ -4,17 +4,25 @@ const CANCELLED = { outcome: "cancelled" };
 const isText = (text, max) => typeof text === "string" && text.trim().length > 0 && text.length <= max;
 
 async function requestStructuredQuestion(questions, requestForm, source) {
-  if (!requestForm || !Array.isArray(questions) || !questions.length || questions.length > 8) return CANCELLED;
+  const form = requestForm && buildStructuredQuestion(questions, source);
+  if (!form) return CANCELLED;
+  const content = await requestForm(form,
+    (raw) => mapGrokQuestionAnswers(questions, raw, true).outcome === "accepted");
+  return mapGrokQuestionAnswers(questions, content, false);
+}
+
+function buildStructuredQuestion(questions, source) {
+  if (!Array.isArray(questions) || !questions.length || questions.length > 8) return null;
   const properties = {};
   const titles = new Set();
   for (const [index, item] of questions.entries()) {
-    if (!isText(item?.question, 2_000) || titles.has(item.question)) return CANCELLED;
+    if (!isText(item?.question, 2_000) || titles.has(item.question)) return null;
     titles.add(item.question);
     const options = item.options ?? [];
     if (!Array.isArray(options) || options.length > 16
       || options.some(option => !isText(option?.label, 500) || (option.description != null
         && (typeof option.description !== "string" || option.description.length > 1_000)))
-      || new Set(options.map(option => option.label)).size !== options.length) return CANCELLED;
+      || new Set(options.map(option => option.label)).size !== options.length) return null;
     const oneOf = options.map(({ label, description }, key) => ({
       const: String(key),
       title: description ? `${label} - ${description}` : label,
@@ -27,11 +35,10 @@ async function requestStructuredQuestion(questions, requestForm, source) {
         : { type: "string", title, oneOf };
   }
 
-  const content = await requestForm({
+  return {
     source,
     requestedSchema: { type: "object", properties, required: Object.keys(properties) },
-  }, (raw) => mapGrokQuestionAnswers(questions, raw, true).outcome === "accepted");
-  return mapGrokQuestionAnswers(questions, content, false);
+  };
 }
 
 function mapGrokQuestionAnswers(questions, content, validateRawLength) {
@@ -60,4 +67,4 @@ function mapGrokQuestionAnswers(questions, content, validateRawLength) {
   };
 }
 
-module.exports = { requestStructuredQuestion };
+module.exports = { requestStructuredQuestion, buildStructuredQuestion, mapGrokQuestionAnswers };

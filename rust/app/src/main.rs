@@ -571,6 +571,7 @@ fn main() {
                 ai_cli_discovery::turns::sdk_agent_start,
                 #[cfg(windows)]
                 ai_cli_discovery::turns::sdk_agent_control,
+                ai_cli_discovery::turns::forms::sdk_agent_elicitation,
                 #[cfg(windows)]
                 ai_cli_discovery::codex_login::codex_login,
                 #[cfg(windows)]

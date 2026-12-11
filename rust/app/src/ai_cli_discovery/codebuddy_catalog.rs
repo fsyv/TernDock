@@ -176,7 +176,7 @@ pub(super) async fn list(
 }
 
 async fn v2_models(child: &mut Connection) -> Result<Vec<Value>, String> {
-    initialize(child).await?;
+    initialize(child, None).await?;
     let models_request = json!({"subtype":"get_available_models"});
     let raw = request(child, models_request.clone()).await?;
     if raw["rawModels"]
@@ -189,10 +189,15 @@ async fn v2_models(child: &mut Connection) -> Result<Vec<Value>, String> {
     Ok(map_models(&simple["availableModels"]))
 }
 
-pub(super) async fn initialize(child: &mut Connection) -> Result<(), String> {
-    request(child, json!({"subtype":"initialize","hasPrompt":true}))
-        .await
-        .map(|_| ())
+pub(super) async fn initialize(
+    child: &mut Connection,
+    ask_user: Option<bool>,
+) -> Result<(), String> {
+    let mut payload = json!({"subtype":"initialize","hasPrompt":true});
+    if let Some(ask_user) = ask_user {
+        payload["capabilities"] = json!({"askUserQuestion":ask_user,"elicitation":{"form":true}});
+    }
+    request(child, payload).await.map(|_| ())
 }
 
 async fn request(child: &mut Connection, payload: Value) -> Result<Value, String> {

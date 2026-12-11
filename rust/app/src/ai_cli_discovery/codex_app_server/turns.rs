@@ -19,6 +19,7 @@ mod claude;
 mod codebuddy;
 mod copilot;
 mod cursor;
+pub(crate) mod forms;
 mod providers;
 
 #[derive(Default)]
@@ -27,6 +28,7 @@ pub(crate) struct Turns(
     Mutex<HashMap<String, PrivateThread>>,
     Mutex<HashMap<String, Question>>,
     Mutex<HashMap<String, codebuddy::Session>>,
+    forms::Forms,
 );
 
 struct Question {

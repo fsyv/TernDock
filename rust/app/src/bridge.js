@@ -1776,6 +1776,8 @@
       aiSdkAgentSteer: (requestId, chatSessionId, prompt, images) => invoke("sdk_agent_control", { operation: "steer", request: { requestId, chatSessionId, prompt, images } }),
       aiSdkAgentCancel: (requestId, chatSessionId) => invoke("sdk_agent_control", { operation: "cancel", request: { requestId, chatSessionId } }),
       aiSdkAgentCleanup: (chatSessionId) => invoke("sdk_agent_control", { operation: "cleanup", request: { chatSessionId } }),
+      aiSdkAgentElicitationResponse: (elicitationId, action, content) =>
+        invoke("sdk_agent_elicitation", { elicitationId, action, content }),
       onCodexAppServerInteractionRequest(callback) {
         codexQuestionListeners.add(callback);
         return () => codexQuestionListeners.delete(callback);

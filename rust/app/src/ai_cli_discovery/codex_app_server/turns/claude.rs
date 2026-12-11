@@ -342,6 +342,7 @@ pub(super) enum Message<'a> {
 
 #[derive(Default)]
 pub(super) struct Decoder {
+    native_questions: bool,
     session: Option<String>,
     streamed_text: bool,
     streamed_thinking: bool,
@@ -351,6 +352,14 @@ pub(super) struct Decoder {
 }
 
 impl Decoder {
+    pub(super) fn with_native_questions(native_questions: bool) -> Self {
+        Self { native_questions, ..Self::default() }
+    }
+
+    fn permits_question(&self, block: &Value) -> bool {
+        self.native_questions && block["name"] == "AskUserQuestion"
+    }
+
     fn decode<'a>(&mut self, frame: &'a Value) -> Result<Vec<Message<'a>>, String> {
         self.decode_with_fallback(frame, None)
     }
@@ -375,7 +384,8 @@ impl Decoder {
                 let index = stream["index"].as_u64();
                 match stream["type"].as_str() {
                     Some("content_block_start")
-                        if stream["content_block"]["type"] == "tool_use" =>
+                        if stream["content_block"]["type"] == "tool_use"
+                            && !self.permits_question(&stream["content_block"]) =>
                     {
                         return Err(tool_error());
                     }
@@ -416,7 +426,7 @@ impl Decoder {
             Some("assistant") => {
                 for block in frame["message"]["content"].as_array().into_iter().flatten() {
                     match block["type"].as_str() {
-                        Some("tool_use") => return Err(tool_error()),
+                        Some("tool_use") if !self.permits_question(block) => return Err(tool_error()),
                         Some("text") if !self.streamed_text => {
                             if let Some(text) =
                                 block["text"].as_str().filter(|text| !text.is_empty())

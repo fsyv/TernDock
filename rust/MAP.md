@@ -209,6 +209,8 @@ Windows x64 隔离版 `1.2.14` 基于 `66a9e2cf`。实际安装至含中文与�
 
 外部 MCP 端口转发沿用原版规则管理和 SSH 连接流程。Windows WebView2 验证原版卡片逐次批准创建、修改、复制、启动、停止和删除，拒绝启动时未打开监听端口。用户批准启动后通过回环连接逐字节核对转发数据。原版 Vault 路由和规则测试 116 项通过。
 
+`--codebuddy-forms` 验证窗口经原版会话事件呈现的 CodeBuddy 表单，覆盖提交、无效输入、重复提交、拒绝、撤下表单以及回复继续流式生成。原版 SDK 0.3.258 附带的 CodeBuddy 2.150.0 在 Windows WebView2 上向回环模型提供 `AskUserQuestion`，模型收到用户所选答案后返回后续回复。原版 CodeBuddy 与 Grok 问答的 50 项测试通过。
+
 同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。
