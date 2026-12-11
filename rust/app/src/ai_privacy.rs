@@ -169,6 +169,9 @@ pub async fn ai_privacy(window: WebviewWindow, operation: String, payload: Value
         window
             .state::<crate::ai_capabilities::ChatScopes>()
             .clear_chat(window.label(), &chat);
+        window
+            .state::<crate::ai_capabilities::commands::Commands>()
+            .clear_chat(window.label(), &chat);
     }
     output
 }

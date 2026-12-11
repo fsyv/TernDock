@@ -105,3 +105,21 @@ await build({
     },
   }],
 });
+await build({
+  absWorkingDir: root,
+  entryPoints: ["rust/app/src/ai_capabilities/pty.cjs"],
+  outfile: "dist/rust-host/ai-pty.js",
+  bundle: true,
+  format: "iife",
+  globalName: "NetcattyAiPty",
+  platform: "browser",
+  target: "es2022",
+  plugins: [{
+    name: "pty-text-helpers-only",
+    setup(build) {
+      build.onResolve({ filter: /^(?:node:(?:child_process|fs|path|url|string_decoder)|iconv-lite)$/ },
+        ({ path }) => ({ path, namespace: "pty-text-helpers-only" }));
+      build.onLoad({ filter: /.*/, namespace: "pty-text-helpers-only" }, () => ({ contents: "module.exports = {};" }));
+    },
+  }],
+});

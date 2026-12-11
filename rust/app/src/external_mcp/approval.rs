@@ -12,6 +12,7 @@ const REQUEST: &str = "netcatty:ai:mcp:approval-request";
 const CLEARED: &str = "netcatty:ai:mcp:approval-cleared";
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(110);
 const MAX_PENDING: usize = 32;
+const TERMINAL_REVIEW_ID: &str = "__terminal_review__";
 
 #[derive(Default)]
 pub(crate) struct ApprovalAttention(Mutex<AttentionState>);
@@ -79,10 +80,52 @@ impl ApprovalAttention {
 #[derive(Default)]
 pub(super) struct Approvals(Mutex<HashMap<String, oneshot::Sender<bool>>>);
 
+#[derive(Default)]
+pub(crate) struct TerminalApprovals(Approvals);
+
+impl TerminalApprovals {
+    pub(crate) async fn confirm(
+        &self,
+        app: &AppHandle,
+        arguments: &Value,
+        target: Value,
+    ) -> Result<(), String> {
+        self.0
+            .confirm_in_chat(
+                app,
+                TERMINAL_REVIEW_ID,
+                "terminal_execute",
+                arguments,
+                target,
+            )
+            .await
+    }
+
+    pub(super) fn answer(&self, id: &str, review: bool, approved: bool) -> bool {
+        if review {
+            self.0.pending(id)
+        } else {
+            self.0.respond(id, approved)
+        }
+    }
+}
+
 impl Approvals {
     pub(super) async fn confirm(
         &self,
         app: &AppHandle,
+        tool: &str,
+        arguments: &Value,
+        target: Value,
+    ) -> Result<(), String> {
+        self.confirm_in_chat(app, CHAT_ID, tool, arguments, target)
+            .await
+    }
+
+    async fn confirm_in_chat(
+        &self,
+        app: &AppHandle,
+        chat: &str,
         tool: &str,
         arguments: &Value,
         target: Value,
@@ -93,7 +136,7 @@ impl Approvals {
         {
             let mut current = self.0.lock().unwrap();
             if current.len() >= MAX_PENDING {
-                return Err("Too many pending External MCP approvals".into());
+                return Err("Too many pending tool approvals".into());
             }
             current.insert(id.clone(), send);
         }
@@ -107,13 +150,13 @@ impl Approvals {
             app,
             REQUEST,
             json!({"approvalId":id,"toolName":tool,"args":arguments,
-            "chatSessionId":CHAT_ID,"target":target,"allowSession":false}),
+            "chatSessionId":chat,"target":target,"allowSession":false}),
         ) {
-            return Err("The External MCP approval window is unavailable".into());
+            return Err("The tool approval window is unavailable".into());
         }
         ApprovalAttention::refresh(app, false);
         if !matches!(timeout(APPROVAL_TIMEOUT, reply).await, Ok(Ok(true))) {
-            return Err("External MCP approval was denied, expired or cancelled".into());
+            return Err("Tool approval was denied, expired or cancelled".into());
         }
         app.state::<AppLock>().require_unlocked()
     }

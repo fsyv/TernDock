@@ -216,6 +216,10 @@ fn publish(app: &AppHandle, runtime: &Runtime) {
             turns.cancel(None, None);
         }
         #[cfg(windows)]
+        if let Some(commands) = app.try_state::<crate::ai_capabilities::commands::Commands>() {
+            commands.cancel_window(None);
+        }
+        #[cfg(windows)]
         if let Some(drags) = app.try_state::<crate::local_file_drag::LocalFileDrags>() {
             drags.cancel_all();
         }

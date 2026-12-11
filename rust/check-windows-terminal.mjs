@@ -389,7 +389,7 @@ const networkPac = process.argv.includes("--network-pac") ? await startPacFixtur
 const aiPublicWeb = process.argv.includes("--ai-public-web");
 const autocomplete = process.argv.includes("--autocomplete");
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
-const nativeData = (browserTls || recordingBridge || networkPac || aiPublicWeb || autocomplete || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || cursorChat || acpChat || externalMcp || providerChat || rdpClipboard || explorerReveal || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
+const nativeData = (browserTls || recordingBridge || networkPac || aiPublicWeb || autocomplete || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || cursorChat || acpChat || externalMcp || aiScopedReads || providerChat || rdpClipboard || explorerReveal || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(externalMcpClients?.home ?? profile, "native-data")
   : null;
 const appLaunch = {
@@ -1161,6 +1161,9 @@ windowsChecks: try {
     const terminalId = await evaluate(`document.querySelector('[data-tab-type="session"][data-state="active"]')?.dataset.tabId`);
     assert(terminalId, "the original PowerShell session is active");
     await aiScopedReads.checkAiScopedTerminal(evaluate, terminalId);
+    if (process.argv.includes("--ai-terminal-exec")) {
+      await aiScopedReads.checkAiReviewedCommand(evaluate, terminalId, eventually);
+    }
   }
   if (externalMcp) {
     const terminalId = await evaluate(`document.querySelector('[data-tab-type="session"][data-state="active"]')?.dataset.tabId`);

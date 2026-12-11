@@ -192,6 +192,34 @@ impl Session {
         self.connected && matches!(self.protocol.as_str(), "ssh" | "sftp" | "mosh" | "et")
     }
 
+    pub(crate) fn supports_reviewed_command(&self) -> bool {
+        self.connected && matches!(self.protocol.as_str(), "local" | "ssh" | "mosh" | "et")
+            && self.device_type != "network"
+    }
+
+    pub(crate) fn same_command_target(&self, other: &Self) -> bool {
+        self.supports_reviewed_command()
+            && self.session_id == other.session_id
+            && self.host_id == other.host_id
+            && self.saved_host_id == other.saved_host_id
+            && self.protocol == other.protocol
+            && self.hostname == other.hostname
+            && self.username == other.username
+    }
+
+    pub(crate) fn shell_hint(&self) -> &str {
+        &self.shell_type
+    }
+
+    pub(crate) fn command_label(&self) -> String {
+        let label = if self.label.is_empty() { &self.protocol } else { &self.label };
+        if self.hostname.is_empty() {
+            label.to_owned()
+        } else {
+            format!("{label} ({})", self.hostname)
+        }
+    }
+
     pub(crate) fn valid(&self) -> bool {
         !self.session_id.is_empty()
             && self.session_id.len() <= 256
@@ -358,6 +386,10 @@ struct State {
 
 #[derive(Default)]
 pub(crate) struct ExternalMcp(AsyncMutex<State>);
+
+pub(crate) async fn permits_ai_writes(app: &AppHandle) -> bool {
+    app.state::<ExternalMcp>().0.lock().await.settings.permission_mode != PermissionMode::Observer
+}
 
 fn discovery_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app
@@ -576,14 +608,16 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
         },
         "approval" | "approvalReview" => {
             let id = input["approvalId"].as_str().unwrap_or_default();
-            let accepted = state.running.as_ref().is_some_and(|runtime| {
-                if operation == "approvalReview" {
+            let approved = input["approved"] == true;
+            let review = operation == "approvalReview";
+            let accepted = window.state::<TerminalApprovals>().answer(id, review, approved) || state.running.as_ref().is_some_and(|runtime| {
+                if review {
                     runtime.scope.approvals.pending(id)
                 } else {
                     runtime
                         .scope
                         .approvals
-                        .respond(id, input["approved"] == true)
+                        .respond(id, approved)
                 }
             });
             return json!({"ok":accepted,"accepted":accepted});
@@ -701,4 +735,4 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
     state.status(app)
 }
 
-pub(crate) use approval::ApprovalAttention;
+pub(crate) use approval::{ApprovalAttention, TerminalApprovals};

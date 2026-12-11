@@ -81,6 +81,55 @@ async function checkVaultReads(evaluate, call) {
   }
 }
 
+export async function checkAiReviewedCommand(evaluate, terminalId, eventually) {
+  const chat = "catty-own-command-fixture";
+  const other = "catty-other-command-fixture";
+  const call = (command, scope = chat) => invoke(evaluate, "aiExec", terminalId, command, scope);
+  const sessions = [{ sessionId: terminalId, connected: true, protocol: "local", os: "windows", label: "验收终端" }];
+  await invoke(evaluate, "aiMcpUpdateSessions", sessions, chat);
+  await invoke(evaluate, "aiMcpUpdateSessions", [], other);
+  try {
+    await invoke(evaluate, "aiMcpSetPermissionMode", "observer");
+    assert.match((await call("Write-Output 'test'")).error, /Observer/);
+    await invoke(evaluate, "aiMcpSetPermissionMode", "confirm");
+    assert.match((await call("Write-Output 'test'", other)).error, /in this scope/);
+    const reviewed = async (command, approve) => {
+      let result;
+      const pending = call(command).then((value) => { result = value; return value; });
+      pending.catch(() => {});
+      const labels = approve ? ["Once", "允许", "允許"] : ["Reject", "拒绝", "拒絕"];
+      try {
+        await eventually(() => evaluate(`(() => {
+          const host = document.querySelector('[data-testid="external-mcp-approvals-host"]');
+          const button = [...host?.querySelectorAll('button') ?? []].find(button => ${JSON.stringify(labels)}.includes(button.textContent.trim()));
+          button?.click();
+          return Boolean(button);
+        })()`), Boolean, "the original command review card");
+      } catch (error) {
+        const context = await invoke(evaluate, "aiCapability", "netcatty/readContext", { includeReadinessContext: true }, chat);
+        const directory = await evaluate(`window.__TAURI__.core.invoke('local_session_pwd', {sessionId:${JSON.stringify(terminalId)}})`);
+        throw Error(`Native command review was unavailable: ${JSON.stringify({ result,
+          terminal: { ready: context.cursorAtLineEnd, prompt: context.readinessContext?.split("\n").at(-1) },
+          directory: directory.directoryState ?? directory.error,
+          dialogError: String(error.stderr || error.message).slice(-1600) })}`);
+      }
+      return pending;
+    };
+    assert.match((await reviewed("Write-Output 'REVIEW_DENIED_COMMAND'", false)).error, /cancelled/);
+    const captured = await reviewed("Write-Output ('受审' + '命令')", true);
+    assert.equal(captured.ok, true, JSON.stringify(captured));
+    assert.equal(captured.exitCode, 0);
+    assert.equal(captured.stdout, "受审命令");
+    const after = await invoke(evaluate, "aiCapability", "netcatty/readContext", { range: "viewport" }, chat);
+    assert.match(after.content, /受审命令/);
+    assert.doesNotMatch(after.content, /__NCMCP_|REVIEW_DENIED_COMMAND/);
+    console.log("A one-time Windows review ran a single command in the scoped terminal and preserved its output and exit status.");
+  } finally {
+    await invoke(evaluate, "aiPrivacyClearSession", chat);
+    await invoke(evaluate, "aiPrivacyClearSession", other);
+  }
+}
+
 export async function checkAiScopedDesktop(evaluate, sessionId) {
   const chat = "catty-scoped-rdp-fixture-" + sessionId;
   const screenshot = (id) => invoke(evaluate, "aiCapability", "netcatty/readRemoteScreen", { sessionId: id, quality: "standard" }, chat);

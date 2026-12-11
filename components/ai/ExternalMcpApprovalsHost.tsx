@@ -31,10 +31,12 @@ import {
 import { STORAGE_KEY_AI_EXTERNAL_MCP_APPROVAL_ALERT } from '../../infrastructure/config/storageKeys';
 
 const EXTERNAL_MCP_CHAT_SESSION_ID = '__external_mcp__';
+const TERMINAL_REVIEW_CHAT_SESSION_ID = '__terminal_review__';
 
 function isExternalMcpApproval(request: ApprovalRequest): boolean {
   return request.toolCallId.startsWith('mcp_approval_')
-    && request.chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID;
+    && (request.chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID
+      || request.chatSessionId === TERMINAL_REVIEW_CHAT_SESSION_ID);
 }
 
 export const ExternalMcpApprovalsHost: React.FC = () => {
@@ -61,7 +63,7 @@ export const ExternalMcpApprovalsHost: React.FC = () => {
       setPendingApprovals((prev) => new Map(prev).set(request.toolCallId, request));
       if (alertedIdsRef.current.has(request.toolCallId)) return;
       alertedIdsRef.current.add(request.toolCallId);
-      notifyExternalMcpApproval(request, t);
+      if (request.chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID) notifyExternalMcpApproval(request, t);
     };
     const unsub = onApprovalRequest(handler);
     replayPendingApprovals(handler);
@@ -149,12 +151,14 @@ export const ExternalMcpApprovalsHost: React.FC = () => {
       data-testid="external-mcp-approvals-host"
     >
       <div className="rounded-lg border border-border/60 bg-background/95 p-3 shadow-lg backdrop-blur-sm">
-        <div className="mb-2 text-xs font-medium text-muted-foreground">
-          {t('ai.externalMcp.title')}
-        </div>
         <div className="space-y-2">
-          {entries.map(([id, req]) => (
+          {entries.map(([id, req], index) => (
             <div key={id} className="space-y-1.5">
+              {(index === 0 || entries[index - 1][1].chatSessionId !== req.chatSessionId) && (
+                <div className="mb-2 text-xs font-medium text-muted-foreground">
+                  {t(req.chatSessionId === TERMINAL_REVIEW_CHAT_SESSION_ID ? 'common.terminal' : 'ai.externalMcp.title')}
+                </div>
+              )}
               <Suspense fallback={null}>
                 <ToolCall
                   name={externalMcpApprovalToolLabel(req.toolName)}

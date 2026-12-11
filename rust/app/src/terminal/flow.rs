@@ -1,5 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
+#[cfg(windows)]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -30,6 +32,8 @@ struct State {
     backed_up: bool,
     flushing: bool,
     closed: bool,
+    #[cfg(windows)]
+    command_display: Option<crate::ai_capabilities::commands::DisplayFilter>,
 }
 
 struct Destination {
@@ -112,6 +116,10 @@ pub(crate) struct OutputFlow {
     wake: Notify,
     protocol: &'static str,
     subscribers: OnceLock<broadcast::Sender<Arc<str>>>,
+    #[cfg(windows)]
+    revision: AtomicU64,
+    #[cfg(windows)]
+    input_revision: AtomicU64,
     pub(crate) zmodem: super::zmodem::Control,
 }
 
@@ -140,11 +148,17 @@ impl OutputFlow {
                 backed_up: false,
                 flushing: false,
                 closed: false,
+                #[cfg(windows)]
+                command_display: None,
             }),
             blocking: Condvar::new(),
             wake: Notify::new(),
             protocol,
             subscribers: OnceLock::new(),
+            #[cfg(windows)]
+            revision: AtomicU64::new(0),
+            #[cfg(windows)]
+            input_revision: AtomicU64::new(0),
             zmodem: super::zmodem::Control::default(),
         })
     }
@@ -337,6 +351,55 @@ impl OutputFlow {
             .subscribe()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn update_input(&self) {
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        self.input_revision.fetch_add(1, Ordering::AcqRel);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn claim_command_input(&self, expected: u64) -> Option<u64> {
+        self.revision.compare_exchange(expected, expected.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire).ok()?;
+        Some(self.input_revision.fetch_add(1, Ordering::AcqRel).wrapping_add(1))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn claim_command_interrupt(&self, expected: u64) -> bool {
+        self.input_revision.compare_exchange(expected, expected.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn begin_command_display(
+        &self,
+        owner: &str,
+        revision: u64,
+        marker: &str,
+        command: &str,
+    ) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap();
+        if state.closed || state.destination().label != owner || state.blocked()
+            || state.command_display.is_some()
+            || self.revision.compare_exchange(revision, revision.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return Err("The terminal changed before the approved command could be sent".into());
+        }
+        self.display(&mut state, format!("{command}\r\n"))?;
+        state.command_display = Some(crate::ai_capabilities::commands::DisplayFilter::new(marker));
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn end_command_display(&self, marker: &str) {
+        let mut state = self.state.lock().unwrap();
+        if state.command_display.as_ref().is_some_and(|filter| filter.marker() == marker) {
+            state.command_display = None;
+        }
+    }
+
     fn send(&self, state: &mut State, data: String) -> Result<(), String> {
         if state.closed {
             return Err("The terminal has closed".into());
@@ -348,6 +411,23 @@ impl OutputFlow {
         {
             let _ = output.send(Arc::from(data.as_str()));
         }
+        #[cfg(windows)]
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        #[cfg(windows)]
+        let data = match state.command_display.as_mut() {
+            Some(filter) => {
+                let visible = filter.push(&data);
+                if visible.is_empty() {
+                    return Ok(());
+                }
+                visible
+            }
+            None => data,
+        };
+        self.display(state, data)
+    }
+
+    fn display(&self, state: &mut State, data: String) -> Result<(), String> {
         let units = data.encode_utf16().count();
         if !state.returning {
             state.unacked = state.unacked.saturating_add(units);

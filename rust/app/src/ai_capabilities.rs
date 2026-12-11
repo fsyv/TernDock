@@ -14,6 +14,7 @@ use crate::{
 };
 
 mod attachments;
+pub(crate) mod commands;
 
 const MAX_SCOPES_PER_WINDOW: usize = 128;
 const MAX_SESSIONS_PER_SCOPE: usize = 400;

@@ -655,13 +655,47 @@ pub async fn write_local(
     window
         .state::<crate::app_lock::AppLock>()
         .require_unlocked()?;
+    #[cfg(windows)]
+    if let Some(flow) = flow::for_session(window.app_handle(), window.label(), &session_id) {
+        flow.update_input();
+    }
+    write_terminal(&window, &session_id, bytes).await
+}
+
+#[cfg(windows)]
+pub(crate) async fn write_reviewed_command(
+    window: &WebviewWindow, id: &str, expected_flow: &Arc<flow::OutputFlow>, revision: u64, bytes: Vec<u8>,
+) -> Result<u64, String> {
+    window.state::<crate::app_lock::AppLock>().require_unlocked()?;
+    let flow = flow::for_session(window.app_handle(), window.label(), id)
+        .filter(|flow| Arc::ptr_eq(flow, expected_flow) && flow.destination_label() == window.label())
+        .ok_or("The terminal changed during command review")?;
+    let input = flow.claim_command_input(revision).ok_or("The terminal changed before the approved command was sent")?;
+    write_terminal(window, id, bytes).await?;
+    Ok(input)
+}
+
+#[cfg(windows)]
+pub(crate) async fn interrupt_reviewed_command(
+    window: &WebviewWindow, id: &str, expected_flow: &Arc<flow::OutputFlow>, input_revision: u64,
+) {
+    if window.state::<crate::app_lock::AppLock>().require_unlocked().is_ok()
+        && flow::for_session(window.app_handle(), window.label(), id).is_some_and(|flow| {
+            Arc::ptr_eq(&flow, expected_flow) && flow.destination_label() == window.label()
+                && !flow.closed() && flow.claim_command_interrupt(input_revision)
+        }) {
+        let _ = write_terminal(window, id, vec![3]).await;
+    }
+}
+
+async fn write_terminal(window: &WebviewWindow, session_id: &str, bytes: Vec<u8>) -> Result<(), String> {
     let Some(session) = window
         .state::<Terminals>()
-        .session(window.label(), &session_id)
+        .session(window.label(), session_id)
     else {
         return window
             .state::<crate::ssh::SshSessions>()
-            .write(window.label(), &session_id, bytes)
+            .write(window.label(), session_id, bytes)
             .await;
     };
     if session.output.zmodem.blocks(&bytes) {

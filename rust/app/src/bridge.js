@@ -1057,8 +1057,22 @@
       aiMcpUpdateLiveSessions: (sessions) => invoke("update_ai_live_sessions", { sessions }),
       aiMcpUpdateAttachments: (attachments, chatSessionId) =>
         invoke("update_ai_attachments", { attachments, chatSessionId: chatSessionId ?? "" }),
+      aiExecRequiresNativeReview: true,
+      aiExec: (sessionId, command, chatSessionId, delegationTag) =>
+        invoke("ai_exec_terminal", { sessionId, command, chatSessionId: chatSessionId ?? "", delegationTag }),
+      aiCattyCancelExec: (chatSessionId, delegationTag) => invoke("ai_terminal_control", {
+        operation: "cancel", input: { chatSessionId, delegationTag },
+      }),
+      aiSetChatSessionCancelled: (chatSessionId, cancelled = true, delegationTag) => invoke("ai_terminal_control", {
+        operation: "setCancelled", input: { chatSessionId, cancelled, delegationTag },
+      }),
+      aiMcpSetCommandBlocklist: (blocklist) => invoke("ai_terminal_control", { operation: "blocklist", input: { blocklist } }),
+      aiMcpSetCommandTimeout: (timeout) => invoke("ai_terminal_control", { operation: "timeout", input: { timeout } }),
       aiCapability: (rpcMethod, params, chatSessionId, delegationTag) =>
-        invoke("ai_capability", { rpcMethod, params: params ?? {}, chatSessionId: chatSessionId ?? "", delegationTag }),
+        rpcMethod === "netcatty/exec"
+          ? invoke("ai_exec_terminal", { sessionId: params?.sessionId ?? "", command: params?.command ?? "",
+              chatSessionId: chatSessionId ?? "", delegationTag })
+          : invoke("ai_capability", { rpcMethod, params: params ?? {}, chatSessionId: chatSessionId ?? "", delegationTag }),
     } : {}),
     aiAllowlistAddHost: (baseURL) => invoke("ai_allowlist_add_host", { baseUrl: baseURL }),
     aiFetch: (url, method, headers, body, providerId, publicUrl, followRedirects, skipTLSVerify, requestId) =>

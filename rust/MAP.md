@@ -217,6 +217,10 @@ Grok ACP 复用同一套原版结构化问题和表单，回环协议验证了�
 
 `--external-mcp --ai-scoped-reads --ai-vault` 在 Windows 验证了原版审批卡中的 Vault 主机创建、修改、SSH 配置预览及导入、保存的命令片段和脚本目标。内置 AI 同时从原版 Vault 读取主机、笔记和转发记录。回环 SSH 测试先通过原版主机密钥界面，再中断已认证的连接，经一次审批在同一个标签页恢复。连接恢复后再次请求重连返回连接已就绪，没有替换标签页。
 
+Windows x64 隔离验收版 `1.2.16` 基于 `800163cd`。NSIS 实际安装在含中文和空格的目录，卸载登记确认版本。安装包 SHA-256 为 `8FF2591A133FEB3B55C53F893B4D2A27BA1685F18745BDA3CFB8860381CBC8C6`，安装后程序与提取件均为 `4372DA470BCC0F2A72077D2C408EF2B605F0DF17E8F83C9350D07612B5BA63B5`。安装版集中验收通过 Vault、回环 SSH 原标签恢复、SFTP/SCP/归档、端口转发、CodeBuddy 真机问答及插件设置、Grok ACP 协议与实际 OpenCode v1 原生问答。应用等待最后的会话日志写入，再正常退出。
+
+`--ai-scoped-reads --ai-terminal-exec` 通过 Windows 实际 WebView2 和 ConPTY。内置 Catty 复用原版命令判断、输出清理和一次性审批卡。隔离聊天、观察模式和拒绝操作都未写入终端。确认后，Unicode 命令在原标签页产生真实输出并返回退出码，内部标记未出现在终端缓冲区。Windows 原版的 Git 分支入口仅在 macOS 和 Linux 打开，窗口背景模糊开关仅在 macOS 显示。
+
 同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。

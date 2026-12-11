@@ -244,6 +244,9 @@ fn release_window_services(app: &tauri::AppHandle, label: &str) {
         if let Some(scopes) = app.try_state::<ai_capabilities::ChatScopes>() {
             scopes.clear_window(label);
         }
+        if let Some(commands) = app.try_state::<ai_capabilities::commands::Commands>() {
+            commands.cancel_window(Some(label));
+        }
     }
     app.state::<remote_desktop::RemoteDesktops>()
         .close_window(label);
@@ -470,6 +473,10 @@ fn main() {
                 #[cfg(windows)]
                 ai_capabilities::ai_capability,
                 #[cfg(windows)]
+                ai_capabilities::commands::ai_exec_terminal,
+                #[cfg(windows)]
+                ai_capabilities::commands::ai_terminal_control,
+                #[cfg(windows)]
                 ai_capabilities::update_ai_scope,
                 #[cfg(windows)]
                 ai_capabilities::update_ai_live_sessions,
@@ -571,6 +578,7 @@ fn main() {
                 ai_cli_discovery::turns::sdk_agent_start,
                 #[cfg(windows)]
                 ai_cli_discovery::turns::sdk_agent_control,
+                #[cfg(windows)]
                 ai_cli_discovery::turns::forms::sdk_agent_elicitation,
                 #[cfg(windows)]
                 ai_cli_discovery::codex_login::codex_login,
@@ -758,7 +766,9 @@ fn main() {
                 app.manage(ai_cli_discovery::turns::Turns::default());
                 app.manage(external_mcp::ExternalMcp::default());
                 app.manage(external_mcp::ApprovalAttention::default());
+                app.manage(external_mcp::TerminalApprovals::default());
                 app.manage(ai_capabilities::ChatScopes::default());
+                app.manage(ai_capabilities::commands::Commands::default());
                 app.manage(deep_links::LaunchIntents::load(app.handle())?);
                 match plugin_guest::Plugins::load(app.handle()) {
                     Ok(host) => {
