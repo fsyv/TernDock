@@ -11,6 +11,7 @@ use crate::{
     app_lock::AppLock,
     external_mcp::{Session, renderer::read_terminal},
     remote_desktop::RemoteDesktops,
+    ssh::sftp,
     terminal_popup::handoff::renderer_request,
 };
 
@@ -174,6 +175,24 @@ async fn inspect(
             } else {
                 return Err("The selected session does not support this read operation".into());
             }
+        }
+        "netcatty/sftp/list" | "netcatty/sftp/read" | "netcatty/sftp/stat"
+        | "netcatty/sftp/home" => {
+            let id = params["sessionId"]
+                .as_str()
+                .ok_or("sessionId is required")?;
+            let session = selection
+                .iter()
+                .find(|session| session.id() == id)
+                .ok_or("SFTP session is outside the current AI scope")?;
+            if !session.can_read_sftp() {
+                return Err("This session has no active SFTP connection".into());
+            }
+            let operation = sftp::ScopedRead::from_tool(
+                method.strip_prefix("netcatty/sftp/").unwrap_or_default(),
+                params["path"].as_str(),
+            )?;
+            sftp::scoped_read(app, window.label(), id, operation).await?
         }
         _ => return Err("AI capability is unavailable".into()),
     };

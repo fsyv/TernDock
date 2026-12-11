@@ -95,6 +95,8 @@ struct Transport {
     port: u16,
     #[cfg(windows)]
     host_id: Option<String>,
+    #[cfg(windows)]
+    agent_sftp_gb18030: std::sync::atomic::AtomicBool,
     file_protocol: sftp::FileProtocol,
     single_channel: bool,
     forwarding: Arc<agent::forwarding::Forwarder>,

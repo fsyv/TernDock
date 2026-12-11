@@ -285,6 +285,10 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Valu
                 "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"}},"required":["sessionId"]}},
             {"name":"sftp_read_file","description":"Read a text file through a scoped SFTP connection.",
                 "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"}},"required":["sessionId","path"]}},
+            {"name":"sftp_stat","description":"Read metadata for a scoped SFTP path.",
+                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"}},"required":["sessionId","path"]}},
+            {"name":"sftp_home","description":"Read the home directory of a scoped SFTP connection.",
+                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"}},"required":["sessionId"]}},
             {"name":"host_open","description":"Open a saved terminal host or reuse its existing session.",
                 "inputSchema":{"type":"object","properties":{
                     "hostId":{"type":"string"},"workspaceId":{"type":"string"},
@@ -309,7 +313,7 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Valu
                 Some(tool @ ("portforward_rules_list" | "portforward_tunnels_list")) => {
                     renderer::port_forward_list(app, scope, tool).await
                 }
-                Some(tool @ ("sftp_list" | "sftp_read_file")) => {
+                Some(tool @ ("sftp_list" | "sftp_read_file" | "sftp_stat" | "sftp_home")) => {
                     files::sftp_read(app, scope, tool, arguments).await
                 }
                 _ => return Some(rpc_error(id, -32602, "Unknown tool")),

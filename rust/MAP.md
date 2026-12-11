@@ -111,6 +111,8 @@ Grok 和 Antigravity 的 ACP Observer 对话接入同一 SDK 桥接。`--acp-cha
 
 内置 AI 的终端范围与外部 MCP 分别由 Rust 维护。Windows WebView2 调试版验证内置 AI 通过原版读取器获得 PowerShell 界面内容，另一个空聊天无法访问该终端，清除聊天后原范围失效。真实 xrdp 的主窗口和复制窗口均经原版截图服务返回画面，跨窗口读取由实际拥有该远程连接的 WebView 响应。原版能力工具、保险库桥接和远程桌面截图的 140 项单元用例通过。
 
+内置 AI 和外部 MCP 共用已连接会话的原生 SFTP 读取路径。Windows `--external-mcp --ai-scoped-reads --port-forward` 使用回环 SSH 核对了目录、中文文件正文、文件大小和主目录信息，操作期间沿用原来的 SSH 认证。内置 AI 只读取本聊天范围内的会话。外部 MCP 的确认模式沿用原版审批卡，观察模式可读元数据，并核对隐私别名和正文脱敏。应用目标的严格 Clippy 通过。
+
 Cursor 的 Windows 安装脚本和版本目录已接入原版的启动解析，CLI 探测使用 Windows Job 管理进程。当前源码通过 56 项 Rust 测试及严格 Clippy，覆盖了带空格和中文的 Cursor 安装路径。
 
 已安装的 Windows x64 验收版通过 WebView2 桌面桥接连接了实际 OpenSSH。测试核对普通会话无法读取受保护文件、SFTP sudo 能读取该文件、错误 sudo 密码后可重试、拒绝 SCP sudo、关闭源终端后复用的 SFTP 会话仍可读取。实际同主机目录复制核对了中文文件、包含单引号的路径、空目录、完整字节及已有目标保护。`--sftp-sudo` 使用隔离容器，容器需装有 OpenSSH Server、sudo 和 socat，并运行 `rust/sftp-sudo-test-server.sh`，从 Windows 用 `NETCATTY_SFTP_FIXTURE` 指向容器。

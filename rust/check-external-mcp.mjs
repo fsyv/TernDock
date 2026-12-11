@@ -130,7 +130,7 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
     assert.equal((await request(status, rpc(1, "ping"), { Origin: "https://example.com" })).status, 403);
     const tools = await request(status, rpc(1, "tools/list"));
     assert.deepEqual((await tools.json()).result.tools.map((tool) => tool.name),
-      ["get_environment", "terminal_read_context", "vault_hosts_list", "sftp_list", "sftp_read_file", "host_open",
+      ["get_environment", "terminal_read_context", "vault_hosts_list", "sftp_list", "sftp_read_file", "sftp_stat", "sftp_home", "host_open",
         "session_close", "portforward_rules_list", "portforward_tunnels_list"]);
     child = spawn(path.join(process.env.SystemRoot, "System32", "cmd.exe"),
       ["/d", "/s", "/c", `""${status.launcherPath}""`],
@@ -259,6 +259,10 @@ export async function checkExternalMcpSftp(evaluate, eventually, sessionId) {
     const reusedAlias = await call("sftp_read_file", { sessionId, path: "/" + aliased.name });
     assert.equal(reusedAlias.ok, true, reusedAlias.error);
     assert.equal(reusedAlias.path, "/" + aliased.name);
+    const stat = await call("sftp_stat", { sessionId, path: "/" + aliased.name });
+    assert.equal(stat.ok, true, stat.error);
+    assert.equal(stat.stat.size, Buffer.byteLength("原始文件\n"));
+    assert.deepEqual(await call("sftp_home", { sessionId }), { ok: true, homeDir: "/" });
     assert.match((await call("sftp_list", { sessionId: "outside-sftp-fixture", path: "/" })).error, /outside.*scope/);
   } finally {
     await invoke("externalMcpSetEnabled", false);

@@ -519,20 +519,72 @@ pub async fn operate_sftp(
 }
 
 #[cfg(windows)]
-pub(crate) async fn external_read(
+pub(crate) enum ScopedRead {
+    List(String),
+    Read(String),
+    Stat(String),
+    Home,
+}
+
+#[cfg(windows)]
+impl ScopedRead {
+    pub(crate) fn from_tool(tool: &str, path: Option<&str>) -> Result<Self, String> {
+        let required = || {
+            path.filter(|path| !path.is_empty() && path.len() <= 4096 && !path.contains('\0'))
+                .map(str::to_owned)
+                .ok_or_else(|| "A valid remote path is required".to_owned())
+        };
+        match tool {
+            "list" => Ok(Self::List(if path.is_none() {
+                ".".into()
+            } else {
+                required()?
+            })),
+            "read" | "read_file" => Ok(Self::Read(required()?)),
+            "stat" => Ok(Self::Stat(required()?)),
+            "home" => Ok(Self::Home),
+            _ => Err("The requested SFTP read operation is unavailable".into()),
+        }
+    }
+
+    pub(crate) fn path(&self) -> Option<&str> {
+        match self {
+            Self::List(path) | Self::Read(path) | Self::Stat(path) => Some(path),
+            Self::Home => None,
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) async fn scoped_read(
     app: &tauri::AppHandle,
+    origin: &str,
     id: &str,
-    path: &str,
-    listing: bool,
+    operation: ScopedRead,
+) -> Result<Value, String> {
+    timeout(
+        Duration::from_secs(20),
+        read_scoped_transport(app, origin, id, operation),
+    )
+    .await
+    .map_err(|_| "The SFTP operation timed out")?
+}
+
+#[cfg(windows)]
+async fn read_scoped_transport(
+    app: &tauri::AppHandle,
+    origin: &str,
+    id: &str,
+    operation: ScopedRead,
 ) -> Result<Value, String> {
     let ssh = app.state::<SshSessions>();
     let sftp = app.state::<SftpSessions>();
     let windows = app.webview_windows();
-    let (owner, transport) = std::iter::once("main")
+    let (owner, transport) = std::iter::once(origin)
         .chain(
             windows
                 .keys()
-                .filter(|label| label.starts_with("session-window-"))
+                .filter(|label| origin == "main" && label.starts_with("session-window-"))
                 .map(String::as_str),
         )
         .find_map(|owner| {
@@ -551,23 +603,46 @@ pub(crate) async fn external_read(
         .ok_or("The requested SFTP transport is unavailable")?;
     app.state::<crate::app_lock::AppLock>().require_unlocked()?;
     let sftp = open_subsystem(&transport).await?;
+    let gb18030 = transport.agent_sftp_gb18030.load(Ordering::Acquire);
     let connection = SftpConnection {
         owner: owner.into(),
         ssh: transport,
         sftp: Some(sftp),
         sudo: false,
-        gb18030: AtomicBool::new(false),
+        gb18030: AtomicBool::new(gb18030),
     };
-    let result = if listing {
-        operate_connection(
+    let result = match operation {
+        ScopedRead::List(path) => {
+            operate_connection(&connection, Operation::List { path }, FilenameEncoding::Auto)
+                .await
+                .map(|entries| json!({"ok":true,"entries":entries}))
+        }
+        ScopedRead::Read(path) => {
+            read_file(connection.sftp()?, path_bytes(&path, gb18030), false, 1024 * 1024)
+                .await
+                .map(|content| json!({"ok":true,"path":path,"content":content}))
+        }
+        ScopedRead::Stat(path) => operate_connection(
             &connection,
-            Operation::List { path: path.into() },
+            Operation::Stat { path, follow: true },
             FilenameEncoding::Auto,
         )
         .await
-    } else {
-        read_file(connection.sftp()?, path_bytes(path, false), false, 1024 * 1024).await
+        .map(|stat| json!({"ok":true,"stat":stat})),
+        ScopedRead::Home => operate_connection(&connection, Operation::Home, FilenameEncoding::Auto)
+            .await
+            .and_then(|home| {
+                if home["success"] == true {
+                    Ok(json!({"ok":true,"homeDir":home["homeDir"]}))
+                } else {
+                    Err(home["error"].as_str().unwrap_or("Could not determine home directory").into())
+                }
+            }),
     };
+    connection
+        .ssh
+        .agent_sftp_gb18030
+        .store(connection.gb18030.load(Ordering::Acquire), Ordering::Release);
     connection.close().await;
     result
 }

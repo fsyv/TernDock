@@ -217,6 +217,8 @@ pub(super) async fn authenticate(
                 port,
                 #[cfg(windows)]
                 host_id: hop.host_id.clone(),
+                #[cfg(windows)]
+                agent_sftp_gb18030: Default::default(),
                 file_protocol: sftp::FileProtocol::parse(
                     hop.extra.get("fileProtocol").and_then(Value::as_str),
                 ),

@@ -46,3 +46,25 @@ export async function checkAiScopedDesktop(evaluate, sessionId) {
   }
   console.log("The built-in AI capability bridge captured a real scoped RDP frame through the original snapshot service.");
 }
+
+export async function checkAiScopedSftp(evaluate, sessionId) {
+  const chat = "catty-scoped-sftp-fixture";
+  const call = (operation, params) => invoke(evaluate, "aiCapability", `netcatty/sftp/${operation}`, params, chat);
+  const remote = "/原文件.txt";
+  const visible = { sessionId, path: remote };
+  assert.equal((await invoke(evaluate, "aiMcpUpdateSessions", [{ sessionId, connected: true, protocol: "ssh" }], chat)).ok, true);
+  try {
+    assert.equal((await call("read", { sessionId: "outside-catty-sftp", path: remote })).ok, false);
+    const listed = await call("list", { sessionId, path: "/" });
+    assert.equal(listed.ok, true, listed.error);
+    assert(listed.entries.some((entry) => entry.name === "原文件.txt"));
+    assert.deepEqual(await call("read", visible), { ok: true, path: remote, content: "原始文件\n" });
+    const status = await call("stat", visible);
+    assert.equal(status.ok, true, status.error);
+    assert.equal(status.stat.size, Buffer.byteLength("原始文件\n"));
+    assert.deepEqual(await call("home", { sessionId }), { ok: true, homeDir: "/" });
+  } finally {
+    await invoke(evaluate, "aiPrivacyClearSession", chat);
+  }
+  console.log("The built-in AI SFTP tools read the file, directory, metadata and home through the scoped SSH transport.");
+}

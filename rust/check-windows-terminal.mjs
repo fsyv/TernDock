@@ -2160,7 +2160,7 @@ windowsChecks: try {
     });
   }
   if (process.argv.includes("--tmux-fixture")) await checkTmux(evaluate, connectWebView);
-  if (externalMcp) {
+  if (externalMcp || aiScopedReads) {
     const sessionId = await evaluate(`(async () => {
       const api = window.netcatty;
       const unsubscribe = api.onHostKeyVerification(request => void api.respondHostKeyVerification(request.requestId, true));
@@ -2169,12 +2169,13 @@ windowsChecks: try {
     })()`);
     try {
       const established = authenticationAttempts;
-      await externalMcpHarness.checkExternalMcpSftp(evaluate, eventually, sessionId);
-      assert.equal(authenticationAttempts, established, "External MCP reused the original SSH transport");
+      if (externalMcp) await externalMcpHarness.checkExternalMcpSftp(evaluate, eventually, sessionId);
+      if (aiScopedReads) await aiScopedReads.checkAiScopedSftp(evaluate, sessionId);
+      assert.equal(authenticationAttempts, established, "The AI SFTP tools reused the original SSH transport");
     } finally {
       await evaluate(`window.netcatty.closeSession(${JSON.stringify(sessionId)})`);
     }
-    await externalMcpHarness.checkExternalMcpHost(evaluate, eventually, sshOptions);
+    if (externalMcp) await externalMcpHarness.checkExternalMcpHost(evaluate, eventually, sshOptions);
   }
 
   await evaluate(`(async () => {

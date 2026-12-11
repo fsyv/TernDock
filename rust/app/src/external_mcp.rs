@@ -181,6 +181,10 @@ impl Session {
         &self.protocol
     }
 
+    pub(crate) fn can_read_sftp(&self) -> bool {
+        self.connected && matches!(self.protocol.as_str(), "ssh" | "sftp" | "mosh" | "et")
+    }
+
     pub(crate) fn valid(&self) -> bool {
         !self.session_id.is_empty()
             && self.session_id.len() <= 256
