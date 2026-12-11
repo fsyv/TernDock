@@ -15,7 +15,7 @@ const INCIDENT_WINDOW: Duration = Duration::from_secs(120);
 const CALL_WINDOW: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
-pub(super) struct Recovery(Mutex<HashMap<String, Incident>>);
+pub(crate) struct Recovery(Mutex<HashMap<String, Incident>>);
 
 #[derive(Clone, Copy)]
 struct Incident {
@@ -71,13 +71,7 @@ pub(super) async fn request(
         return Err("The selected session does not support terminal reconnect".into());
     }
     let current = || {
-        let same = |session: Session| {
-            session.host_id == selected.host_id
-                && session.saved_host_id == selected.saved_host_id
-                && session.protocol == selected.protocol
-                && session.hostname == selected.hostname
-                && session.username == selected.username
-        };
+        let same = |session: Session| session.same_endpoint(&selected);
         if !scope.active.load(Ordering::Acquire)
             || scope.privacy_revision() != revision
             || !self::selected(scope, id).is_some_and(same)
@@ -104,21 +98,42 @@ pub(super) async fn request(
         let mut recovery = scope.recovery.0.lock().unwrap();
         let allowed = scope.sessions.lock().unwrap();
         recovery.retain(|key, _| allowed.iter().any(|session| &session.session_id == key));
-        let incident = recovery.entry(id.into()).or_insert_with(Incident::new);
+    }
+    let value = run(
+        app,
+        &scope.recovery,
+        "main",
+        id,
+        tool == "session_recover",
+        &current,
+    )
+    .await?;
+    scope.redact(app, value).await
+}
+
+pub(crate) async fn run(
+    app: &AppHandle,
+    recovery: &Recovery,
+    owner: &str,
+    id: &str,
+    recover_incident: bool,
+    current: &impl Fn() -> Result<(), String>,
+) -> Result<Value, String> {
+    current()?;
+    {
+        let mut incidents = recovery.0.lock().unwrap();
+        let incident = incidents.entry(id.into()).or_insert_with(Incident::new);
         if incident.running {
             return Ok(json!({"ok":true,"sessionId":id,"status":"reconnecting","started":false}));
         }
         incident.running = true;
     }
-    let _reservation = Reservation {
-        recovery: &scope.recovery,
-        id,
-    };
+    let _reservation = Reservation { recovery, id };
     let now = Instant::now();
-    let value = if tool == "session_recover" {
-        recover(app, &scope.recovery, id, now + CALL_WINDOW, &current).await?
+    let value = if recover_incident {
+        recover(app, recovery, owner, id, now + CALL_WINDOW, current).await?
     } else {
-        let state = inspect(app, id, &current).await?;
+        let state = inspect(app, owner, id, current).await?;
         if state["ok"] != true
             || state["stopped"] == true
             || state["busy"] == true
@@ -126,21 +141,22 @@ pub(super) async fn request(
         {
             recovery_state(id, state)
         } else if state["status"] == "connected" {
-            scope.recovery.0.lock().unwrap().remove(id);
+            recovery.0.lock().unwrap().remove(id);
             json!({"ok":true,"sessionId":id,"status":"connected","started":false,"shellReady":false})
         } else {
             reconnect(
                 app,
-                &scope.recovery,
+                recovery,
+                owner,
                 id,
                 now + Duration::from_secs(5),
-                &current,
+                current,
             )
             .await?
         }
     };
     current()?;
-    scope.redact(app, value).await
+    Ok(value)
 }
 
 fn selected(scope: &Scope, id: &str) -> Option<Session> {
@@ -155,6 +171,7 @@ fn selected(scope: &Scope, id: &str) -> Option<Session> {
 
 async fn inspect(
     app: &AppHandle,
+    owner: &str,
     id: &str,
     current: &impl Fn() -> Result<(), String>,
 ) -> Result<Value, String> {
@@ -163,7 +180,7 @@ async fn inspect(
         Duration::from_secs(2),
         renderer_request(
             app,
-            "main",
+            owner,
             "session.inspectRecovery",
             json!({"sessionId":id}),
         ),
@@ -211,12 +228,13 @@ fn recovery_state(id: &str, mut state: Value) -> Value {
 async fn recover(
     app: &AppHandle,
     recovery: &Recovery,
+    owner: &str,
     id: &str,
     deadline: Instant,
     current: &impl Fn() -> Result<(), String>,
 ) -> Result<Value, String> {
     loop {
-        let state = inspect(app, id, current).await?;
+        let state = inspect(app, owner, id, current).await?;
         if state["ok"] != true
             || state["stopped"] == true
             || state["waitingForInput"] == true
@@ -243,7 +261,7 @@ async fn recover(
             );
         }
         if state["status"] == "disconnected" && state["reconnecting"] != true {
-            let result = reconnect(app, recovery, id, deadline, current).await?;
+            let result = reconnect(app, recovery, owner, id, deadline, current).await?;
             if result["ok"] == false && result["code"] != "RECONNECT_BACKOFF" {
                 return Ok(result);
             }
@@ -258,6 +276,7 @@ async fn recover(
 async fn reconnect(
     app: &AppHandle,
     recovery: &Recovery,
+    owner: &str,
     id: &str,
     deadline: Instant,
     current: &impl Fn() -> Result<(), String>,
@@ -290,7 +309,7 @@ async fn reconnect(
     let params = json!({"sessionId":id,"expiresAt":timestamp() + timeout.as_millis() as u64});
     let result = tokio::time::timeout(
         timeout,
-        renderer_request(app, "main", "session.reconnect", params),
+        renderer_request(app, owner, "session.reconnect", params),
     )
     .await
     .map_err(|_| "Terminal reconnect acknowledgement timed out")??;

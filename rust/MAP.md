@@ -237,6 +237,8 @@ Windows 安装版另验证了托盘恢复和后台启动、系统全局快捷键
 
 Windows x64 隔离验收版 `1.2.17` 使用 Rust 提交 `771159d7`。NSIS 实际安装到含中文和空格的目录，登记确认版本。安装包 SHA-256 为 `B83B05AD5AAC3CE2023E31F0722379CE35A80C19A80A5EAA56C6ACD8CC01BE38`，安装与提取的程序均为 `EC9D010F5B8A4E86830161BB52D59AEA48DFC2AD937347D3B705BF48F0525D9C`。同一安装程序通过 `--ai-scoped-reads --ai-terminal-exec --ai-vault --ai-vault-writes --ai-sftp-writes --external-mcp --port-forward --archive-exec`，验证了 Catty Vault 的审批和并发编辑保护、七项逐条审批的 SFTP 写入与传输，以及原版端口转发、外部 MCP、SCP、归档和正常退出。严格 Clippy 通过，Rust 测试 79 项通过，6 项忽略。
 
+内置 Catty 的会话重连、恢复和关闭接入原版标签页处理，共用已有重试上限和连接状态判断。Windows WebView2 的 `--ai-session-actions` 在真实回环 SSH 上断开同一个已认证连接，再经原版审批卡恢复原标签。观察模式拒绝重连并保留原版的会话关闭操作，关闭后原标签和聊天会话清单同步移除。此项验收使用调试构建。
+
 同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。

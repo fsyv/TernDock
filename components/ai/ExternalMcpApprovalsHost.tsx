@@ -41,7 +41,7 @@ function isNativeApproval(request: ApprovalRequest): boolean {
 
 function approvalHeading(request: ApprovalRequest) {
   if (request.chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID) return 'ai.externalMcp.title';
-  if (request.toolName === 'terminal_execute') return 'common.terminal';
+  if (request.toolName === 'terminal_execute' || request.toolName.startsWith('session_')) return 'common.terminal';
   if (request.toolName.startsWith('sftp_')) return 'terminal.layer.sftp';
   return 'settings.vault.title';
 }

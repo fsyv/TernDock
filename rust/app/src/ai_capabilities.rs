@@ -9,12 +9,13 @@ use tauri::{Manager, WebviewWindow};
 use crate::{
     ai_privacy::AiPrivacy,
     app_lock::AppLock,
-    external_mcp::{Session, renderer::read_terminal, screen, use_vault},
+    external_mcp::{Session, renderer::read_terminal, screen, session_recovery::Recovery, use_vault},
     ssh::sftp,
 };
 
 mod attachments;
 pub(crate) mod commands;
+mod session_actions;
 pub(crate) mod sftp_actions;
 
 const MAX_SCOPES_PER_WINDOW: usize = 128;
@@ -26,6 +27,7 @@ struct ChatScope {
     terminals: Arc<Vec<Session>>,
     attachments: Arc<Vec<Arc<attachments::Attachment>>>,
     lifetime: Arc<()>,
+    recovery: Arc<Recovery>,
 }
 
 type WindowScopes = HashMap<String, ChatScope>;
@@ -36,6 +38,14 @@ pub(crate) struct ChatScopes(Mutex<HashMap<String, WindowScopes>>);
 impl ChatScopes {
     fn get(&self, owner: &str, chat: &str) -> Option<ChatScope> {
         self.0.lock().unwrap().get(owner)?.get(chat).cloned()
+    }
+
+    fn remove_terminal(&self, owner: &str, chat: &str, id: &str, lifetime: &Arc<()>) {
+        let mut state = self.0.lock().unwrap();
+        if let Some(scope) = state.get_mut(owner).and_then(|chats| chats.get_mut(chat))
+            && Arc::ptr_eq(&scope.lifetime, lifetime) {
+            Arc::make_mut(&mut scope.terminals).retain(|entry| entry.id() != id);
+        }
     }
 
     pub(crate) fn clear_window(&self, owner: &str) {
@@ -219,6 +229,9 @@ async fn inspect(
     let app = window.app_handle();
     if let Some(tool) = sftp_actions::tool(method) {
         return sftp_actions::run(window, chat, tool, params, &valid_privacy).await;
+    }
+    if matches!(method, "session/close" | "session/reconnect" | "session/recover") {
+        return session_actions::run(window, chat, method, params, &valid_privacy).await;
     }
     let value = match method {
         "netcatty/getContext" => json!({

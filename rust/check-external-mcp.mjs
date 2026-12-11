@@ -628,6 +628,39 @@ export async function checkExternalMcpHost(evaluate, eventually, sshOptions, dro
       assert.equal(reconnected.status, "connected", JSON.stringify(reconnected));
       assert.equal(reconnected.started, false);
       console.log("External MCP restored the disconnected SSH session in its original tab after individual user review.");
+      if (process.argv.includes("--ai-session-actions")) {
+        const chat = "catty-recovery-fixture";
+        const catty = (operation, sessionId = openedId) => invoke("aiCapability", `session/${operation}`, { sessionId }, chat);
+        try {
+          const current = { ...await inspectConnection(), hostname: host.hostname, username: host.username };
+          assert.equal((await invoke("aiMcpUpdateSessions", [current], chat)).ok, true);
+          await invoke("aiMcpSetPermissionMode", "observer");
+          assert.match((await catty("reconnect")).error, /Observer/);
+          await invoke("aiMcpSetPermissionMode", "confirm");
+          assert.match((await catty("recover", "catty-outside-fixture")).error, /outside.*scope/);
+          await eventually(dropConnection, Boolean, "the authenticated transport before Catty recovery");
+          await eventually(inspectConnection, (session) => session?.connected === false, "the disconnected Catty SSH session");
+          const requested = catty("recover");
+          requested.catch(() => {});
+          await approveOnce();
+          const recoveredByCatty = await requested;
+          assert.equal(recoveredByCatty.status, "ready", JSON.stringify(recoveredByCatty));
+          assert.equal(recoveredByCatty.sessionId, openedId);
+          assert.deepEqual(await matchingTabs(), [openedId]);
+          await invoke("aiMcpSetPermissionMode", "observer");
+          const closedByCatty = await catty("close");
+          assert.equal(closedByCatty.status, "closed", JSON.stringify(closedByCatty));
+          await eventually(matchingTabs, (tabs) => tabs.length === 0, "the Catty-managed tab to close normally");
+          const cattyScope = await invoke("aiCapability", "netcatty/getContext", {}, chat);
+          assert(!cattyScope.hosts.some((entry) => entry.sessionId === openedId));
+          openedId = undefined;
+          console.log("The built-in AI recovered the scoped SSH session in its original tab, then closed it in Observer mode.");
+          return;
+        } finally {
+          await invoke("aiPrivacyClearSession", chat);
+          await invoke("aiMcpSetPermissionMode", "confirm");
+        }
+      }
     }
     await invoke("aiMcpSetPermissionMode", "confirm");
     assert.match((await call("session_close", { sessionId: "outside-scope" })).error, /outside.*scope/);

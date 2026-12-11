@@ -8,7 +8,7 @@ mod launcher;
 pub(crate) mod renderer;
 pub(crate) mod screen;
 mod server;
-mod session_recovery;
+pub(crate) mod session_recovery;
 pub(crate) use launcher::bootstrap;
 
 use std::{
@@ -221,8 +221,11 @@ impl Session {
     }
 
     pub(crate) fn same_command_target(&self, other: &Self) -> bool {
-        self.supports_reviewed_command()
-            && self.session_id == other.session_id
+        self.supports_reviewed_command() && self.same_endpoint(other)
+    }
+
+    pub(crate) fn same_endpoint(&self, other: &Self) -> bool {
+        self.session_id == other.session_id
             && self.host_id == other.host_id
             && self.saved_host_id == other.saved_host_id
             && self.protocol == other.protocol
