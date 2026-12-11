@@ -47,7 +47,7 @@ async function webview(fragment) {
     socket.addEventListener("error", reject, { once: true });
   });
   let sequence = 0;
-  return expression => new Promise((resolve, reject) => {
+  const evaluate = expression => new Promise((resolve, reject) => {
     const id = ++sequence;
     const onMessage = ({ data }) => {
       const reply = JSON.parse(data);
@@ -67,6 +67,8 @@ async function webview(fragment) {
     socket.addEventListener("message", onMessage);
     socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true, userGesture: true } }));
   });
+  await waitFor(() => evaluate('typeof window.netcatty?.getAppInfo === "function"'), "the native bridge");
+  return evaluate;
 }
 
 async function about(main, version) {
