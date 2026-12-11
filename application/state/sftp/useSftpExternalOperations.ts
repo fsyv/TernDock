@@ -421,7 +421,7 @@ export const useSftpExternalOperations = (
       const side = tabRef?.side ?? getSideByTabId?.(tabId) ?? null;
 
       let sftpId = sftpSessionsRef.current.get(pane.connection.id);
-      if (!sftpId && ensureRemoteSftpId && side) {
+      if (ensureRemoteSftpId && side) {
         sftpId = await ensureRemoteSftpId(side, {
           connectionId: pane.connection.id,
           tabId,
@@ -430,10 +430,8 @@ export const useSftpExternalOperations = (
 
       // Reconnect replaces the pane's connection id — resolve again before write/return.
       const refreshedPane = (() => {
-        if (sftpTabId) {
-          const pinned = getPaneByTabId(sftpTabId);
-          if (pinned?.connection) return pinned;
-        }
+        const pinned = getPaneByTabId(tabId);
+        if (pinned?.connection) return pinned;
         return getTabByConnectionId?.(connectionId)?.pane
           ?? getPaneByConnectionId(connectionId)
           ?? pane;
@@ -447,10 +445,12 @@ export const useSftpExternalOperations = (
       }
 
       const liveConnectionId = refreshedPane.connection.id;
-      if (!sftpId) {
-        sftpId = sftpSessionsRef.current.get(liveConnectionId);
-      }
+      const liveSftpId = sftpSessionsRef.current.get(liveConnectionId);
+      sftpId ??= liveSftpId;
       if (!sftpId) throw new Error("SFTP session not found");
+      if (liveSftpId !== sftpId) {
+        throw new Error("SFTP connection changed while editing — file not saved to prevent writing to wrong host");
+      }
 
       if (liveConnectionId !== connectionId) {
         editorTabStore.remapSessionId(connectionId, liveConnectionId);

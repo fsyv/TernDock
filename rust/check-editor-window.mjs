@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
 async function until(read, description) {
@@ -30,7 +29,8 @@ function click(view, labels, selector = "button") {
 
 function shows(view, text) {
   return view.evaluate(`[...document.querySelectorAll(".monaco-editor .view-lines")].some(node =>
-    node.getClientRects().length && getComputedStyle(node).visibility === "visible" && node.textContent.includes(${js(text)})
+    node.getClientRects().length && getComputedStyle(node).visibility === "visible"
+    && node.textContent.replaceAll("\u00a0", " ").includes(${js(text)})
   )`);
 }
 
@@ -49,32 +49,41 @@ async function replace(view, content) {
   await until(() => shows(view, content), "edited Monaco content " + content);
 }
 
-export async function checkEditorWindow(home, connect, file) {
-  const input = "original-editor-content";
+export async function checkEditorWindow(home, connect, { name, input, readSource, beforeFirstSave }) {
   const saved = "saved-detached-window-中文";
   const dirty = "pending-dock-中文";
   await until(() => home.evaluate(`(() => {
-    const row = document.querySelector('[data-sftp-pane-side="left"] [data-entry-name="editor-window.txt"]');
+    const row = [...document.querySelectorAll('[data-sftp-pane-side="left"] [data-entry-name]')]
+      .find(node => node.dataset.entryName === ${js(name)} && node.getClientRects().length);
     if (!row) return false;
     row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 160, clientY: 220 }));
     return true;
-  })()`), "local text file in the original SFTP panel");
+  })()`), "text file in the original SFTP panel");
   await until(() => click(home, ["Edit", "编辑", "編輯"], '[role="menuitem"]'), "original Edit action");
-  await until(() => shows(home, input), "the original Monaco editor in the source window");
+  await until(() => shows(home, input), "the original Monaco editor in the source window").catch(async error => {
+    const state = await home.evaluate(`({ lines: [...document.querySelectorAll('.monaco-editor .view-lines')]
+      .map(node => node.textContent.slice(0, 150)), alerts: [...document.querySelectorAll('[role=alert], [data-sonner-toast]')]
+      .map(node => node.textContent.slice(0, 150)) })`);
+    throw new Error(`${error.message}\nEditor: ${js(state)}`, { cause: error });
+  });
   await until(() => click(home, popOut), "original Open in Editor Window button");
   const peer = await connect("#/editor-window");
   const closed = new Promise(resolve => peer.socket.addEventListener("close", resolve, { once: true }));
   try {
     await until(() => shows(peer, input), "the detached Monaco editor with the original text");
     await replace(peer, saved);
+    await beforeFirstSave?.();
     await until(() => click(peer, save), "Save to Remote in the detached editor");
-    await until(async () => (await readFile(file, "utf8")) === saved, "the detached editor's file bytes");
+    await until(async () => (await readSource()) === saved, "the detached editor's file bytes").catch(async error => {
+      const status = await peer.evaluate(`document.body.innerText.slice(-800)`);
+      throw new Error(`${error.message}\nEditor status: ${status}`, { cause: error });
+    });
     await until(() => peer.evaluate(`[...document.querySelectorAll('button')].some(button =>
       !button.disabled && ${js(save)}.includes(button.textContent.trim())
     )`), "the detached editor to finish saving");
     await replace(peer, dirty);
     const hasPrompt = () => peer.evaluate(`[...document.querySelectorAll('[role=alertdialog],[role=dialog]')].some(node =>
-      node.textContent.includes('editor-window.txt'))`);
+      node.textContent.includes(${js(name)}))`);
     await home.evaluate("window.netcatty.setCloseToTray(false)");
     for (const target of [home, peer]) {
       await target.evaluate("window.netcatty.windowClose()");
@@ -83,14 +92,14 @@ export async function checkEditorWindow(home, connect, file) {
       await until(async () => !await hasPrompt(), "the close confirmation to dismiss");
       assert.equal(await home.evaluate("Boolean(window.netcatty)"), true);
     }
-    assert.equal(await readFile(file, "utf8"), saved);
+    assert.equal(await readSource(), saved);
     await until(() => shows(peer, dirty), "retained unsaved text after cancel");
     await until(() => click(peer, dock), "original Dock to Main Window button");
     await until(() => shows(home, dirty), "the same dirty text in the docked editor");
     assert.equal(await Promise.race([closed.then(() => true), delay(8000).then(() => false)]), true);
-    assert.equal(await readFile(file, "utf8"), saved);
+    assert.equal(await readSource(), saved);
     await until(() => click(home, save), "Save to Remote in the docked editor");
-    await until(async () => (await readFile(file, "utf8")) === dirty, "the docked editor's file bytes");
+    await until(async () => (await readSource()) === dirty, "the docked editor's file bytes");
     await until(() => click(home, popOut), "detaching the same file again");
     const reopened = await connect("#/editor-window");
     const reopenedClosed = new Promise(resolve => reopened.socket.addEventListener("close", resolve, { once: true }));
@@ -101,12 +110,12 @@ export async function checkEditorWindow(home, connect, file) {
       await reopened.evaluate("window.netcatty.windowClose()");
       await until(() => click(reopened, ["Save and close", "保存并关闭", "儲存並關閉"], '[role=dialog] button'),
         "the native Save and Close action");
-      await until(async () => (await readFile(file, "utf8")) === finalText, "the bytes saved while closing");
+      await until(async () => (await readSource()) === finalText, "the bytes saved while closing");
       assert.equal(await Promise.race([reopenedClosed.then(() => true), delay(8000).then(() => false)]), true);
     } finally {
       reopened.socket.close();
     }
-    console.log("The original file pane detached its Monaco editor, preserved text on both close cancellations, docked unsaved text, and saved exact bytes from both windows and on native close.");
+    console.log(`The original file pane detached ${name}, preserved text on both close cancellations, docked unsaved text, and saved exact bytes from both windows and on native close.`);
   } finally {
     peer.socket.close();
   }

@@ -1755,6 +1755,8 @@ windowsChecks: try {
   };
   if (remoteArchives) sftpStorage.directories.add(remoteArchives.compressed.get("compressed-ok").options.targetPath);
   const knownPublicIdentity = ssh2.utils.parseKey(fixtureIdentity.public);
+  const remoteEditorPath = "/远程 #编辑.txt";
+  let editorTransport;
   let authenticationAttempts = 0;
   const keyboardMethods = new Map();
   sshFixture = new ssh2.Server({ hostKeys: [fixtureKey] }, (client) => {
@@ -1838,7 +1840,12 @@ windowsChecks: try {
           reject();
         } else {
           const sftp = accept();
-          if (remoteEditor) sftp.once("end", () => sftp.end());
+          if (remoteEditor) {
+            sftp.once("end", () => sftp.end());
+            sftp.on("OPEN", (_request, file) => {
+              if (file === remoteEditorPath) editorTransport = client;
+            });
+          }
           serveFixtureFiles(sftp, sftpStorage);
         }
       });
@@ -2420,10 +2427,13 @@ windowsChecks: try {
   assert((await stat(path.join(profile, "中文", "空目录"))).isDirectory());
   console.log("The original file pane extracted a real archive using its context menu.");
   if (process.argv.includes("--editor-window")) {
-    await checkEditorWindow({ evaluate, request }, connectWebView, editorFixturePath);
+    await checkEditorWindow({ evaluate, request }, connectWebView, {
+      name: path.basename(editorFixturePath), input: "original-editor-content",
+      readSource: () => readFile(editorFixturePath, "utf8"),
+    });
   }
   if (remoteEditor) {
-    const remotePath = "/远程 #编辑.txt";
+    const remotePath = remoteEditorPath;
     sftpStorage.files.set(remotePath, Buffer.from("Remote editor fixture\n"));
     const key = ssh2.utils.parseKey(fixtureKey).getPublicSSH();
     const knownHost = {
@@ -2432,6 +2442,19 @@ windowsChecks: try {
       publicKey: `ssh-ed25519 ${key.toString("base64")}`, addedAt: Date.now(),
     };
     await checkRemoteEditorSftp(evaluate, eventually, remoteEditor, sshOptions, knownHost, remotePath);
+    if (process.argv.includes("--editor-window")) {
+      await checkEditorWindow({ evaluate, request }, connectWebView, {
+        name: path.posix.basename(remotePath), input: "Remote editor fixture",
+        readSource: () => sftpStorage.files.get(remotePath)?.toString("utf8"),
+        beforeFirstSave: async () => {
+          const opened = editorTransport;
+          assert(opened && sshClients.has(opened), "The remote editor used a live SSH connection");
+          opened.end();
+          await eventually(() => !sshClients.has(opened), Boolean, "dropped SSH transport for the detached editor");
+        },
+      });
+      assert(editorTransport && sshClients.has(editorTransport), "The remote editor reopened the SSH connection");
+    }
     const bridgeFile = { path: "/remote-editor-bridge.bin", contents: Buffer.from([0, 13, 10, 255, 19, 1]) };
     sftpStorage.files.set(bridgeFile.path, bridgeFile.contents);
     await checkRemoteEditorBridge(evaluate, eventually, remoteEditor, sshOptions, knownHost, bridgeFile);

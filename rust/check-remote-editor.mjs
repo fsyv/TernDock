@@ -172,9 +172,15 @@ export async function checkRemoteEditorSftp(evaluate, eventually, fixture, sshOp
       localStorage.setItem(key, newValue);
       window.dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue, storageArea: localStorage }));
     }
-    document.querySelector('[data-section="sftp-main-split"] > [data-sftp-pane-side="left"] button svg.lucide-plus')
-      .closest("button").click();
+    document.querySelector('[data-tab-id="sftp"]').click();
   })()`);
+  await eventually(() => evaluate(`(() => {
+    const button = document.querySelector('[data-section="sftp-main-split"] > [data-sftp-pane-side="left"] button svg.lucide-plus')
+      ?.closest("button");
+    if (!button?.getClientRects().length) return false;
+    button.click();
+    return true;
+  })()`), Boolean, "visible New Connection action in the SFTP pane");
   await eventually(() => evaluate(`(() => {
     const choice = [...document.querySelectorAll('[data-host-picker-virtual="sftp"] span')]
       .find(item => item.textContent === ${JSON.stringify(host.label)});
@@ -188,7 +194,10 @@ export async function checkRemoteEditorSftp(evaluate, eventually, fixture, sshOp
       .find(item => item.getClientRects().length && getComputedStyle(item).visibility === 'visible');
     row?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 160, clientY: 220 }));
     return Boolean(row);
-  })()`), Boolean, "remote file in SFTP pane");
+  })()`), Boolean, "remote file in SFTP pane").catch(async error => {
+    const pane = await evaluate(`document.querySelector('[data-section="sftp-main-split"] > [data-sftp-pane-side="left"]')?.innerText.slice(0, 700)`);
+    throw new Error(`${error.message}\nSFTP pane: ${pane}`, { cause: error });
+  });
   await eventually(() => evaluate(`(() => {
     const action = [...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent.includes('Zed'));
     action?.click();

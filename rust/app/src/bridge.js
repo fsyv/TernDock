@@ -5,20 +5,20 @@
   if (window.top !== window || !isAppOrigin) return;
 
   const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
-  async function invokeBrowserAction(command, args) {
+  async function invokeWithError(command, args) {
     try {
       return await invoke(command, args);
     } catch (error) {
       throw error instanceof Error ? error : new Error(String(error));
     }
   }
-  const googleDrive = (operation, payload) => invokeBrowserAction("google_drive", { operation, payload: payload ?? null });
-  const oneDrive = (operation, payload) => invokeBrowserAction("onedrive", { operation, payload: payload ?? null });
-  const gitHub = (operation, payload) => invokeBrowserAction("github_sync", { operation, payload: payload ?? null });
+  const googleDrive = (operation, payload) => invokeWithError("google_drive", { operation, payload: payload ?? null });
+  const oneDrive = (operation, payload) => invokeWithError("onedrive", { operation, payload: payload ?? null });
+  const gitHub = (operation, payload) => invokeWithError("github_sync", { operation, payload: payload ?? null });
   const webdav = (operation, config, { syncedFile = null, etag = null } = {}) =>
-    invokeBrowserAction("webdav_sync", { operation, config: config ?? null, syncedFile, etag });
+    invokeWithError("webdav_sync", { operation, config: config ?? null, syncedFile, etag });
   const s3 = (operation, config, syncedFile = null) =>
-    invokeBrowserAction("s3_sync", { operation, config: config ?? null, syncedFile });
+    invokeWithError("s3_sync", { operation, config: config ?? null, syncedFile });
   const aiCallbacks = new Map();
   const codexQuestionListeners = new Set();
   const codexQuestionClearedListeners = new Set();
@@ -997,29 +997,29 @@
     prepareSessionLog: ({ sessionId }) => locateSessionLog(sessionId, false),
     revealSessionLog: ({ sessionId }) => locateSessionLog(sessionId, true),
     selectApplication: () => invoke("select_application"),
-    openExternal: (url) => invokeBrowserAction("open_external_link", { url }),
-    focusHostBrowser: (hostId) => invokeBrowserAction("focus_host_browser", { hostId }),
-    openHostBrowser: (options) => invokeBrowserAction("open_host_browser", {
+    openExternal: (url) => invokeWithError("open_external_link", { url }),
+    focusHostBrowser: (hostId) => invokeWithError("focus_host_browser", { hostId }),
+    openHostBrowser: (options) => invokeWithError("open_host_browser", {
       options, output: new window.__TAURI__.core.Channel(authenticationEvent),
     }),
-    openHostBrowserUrl: (options) => invokeBrowserAction("open_host_browser_url", { options }),
-    getHostBrowserPanelState: (browserId) => invokeBrowserAction("get_host_browser_panel_state", { browserId }),
-    setHostBrowserPanelLayout: (options) => invokeBrowserAction("set_host_browser_panel_layout", { options }),
-    commandHostBrowserPanel: (browserId, command) => invokeBrowserAction("command_host_browser_panel", { browserId, command }),
-    closeHostBrowserPanel: (browserId) => invokeBrowserAction("close_host_browser_panel", { browserId }),
-    requestHostBrowserPanel: (request) => invokeBrowserAction("request_host_browser_panel", { request }),
+    openHostBrowserUrl: (options) => invokeWithError("open_host_browser_url", { options }),
+    getHostBrowserPanelState: (browserId) => invokeWithError("get_host_browser_panel_state", { browserId }),
+    setHostBrowserPanelLayout: (options) => invokeWithError("set_host_browser_panel_layout", { options }),
+    commandHostBrowserPanel: (browserId, command) => invokeWithError("command_host_browser_panel", { browserId, command }),
+    closeHostBrowserPanel: (browserId) => invokeWithError("close_host_browser_panel", { browserId }),
+    requestHostBrowserPanel: (request) => invokeWithError("request_host_browser_panel", { request }),
     onHostBrowserPanelRequest: (callback) => subscribe("netcatty:host-browser:panel-request", callback),
     onHostBrowserPanelEvent: (callback) => subscribe("netcatty:host-browser:panel-event", callback),
-    listHostBrowserPanelBookmarks: (browserId) => invokeBrowserAction("list_host_browser_panel_bookmarks", { browserId }),
-    saveHostBrowserPanelBookmark: (browserId, bookmark) => invokeBrowserAction("save_host_browser_panel_bookmark", { browserId, bookmark }),
-    removeHostBrowserPanelBookmark: (browserId, id) => invokeBrowserAction("remove_host_browser_panel_bookmark", { browserId, id }),
-    listHostBrowserPanelDownloads: (browserId) => invokeBrowserAction("list_host_browser_panel_downloads", { browserId }),
-    commandHostBrowserPanelDownload: (browserId, command) => invokeBrowserAction("command_host_browser_panel_download", { browserId, command }),
-    getHostBrowserBookmarks: () => invokeBrowserAction("get_host_browser_bookmarks"),
-    applyHostBrowserBookmarks: (items) => invokeBrowserAction("apply_host_browser_bookmarks", { items }),
+    listHostBrowserPanelBookmarks: (browserId) => invokeWithError("list_host_browser_panel_bookmarks", { browserId }),
+    saveHostBrowserPanelBookmark: (browserId, bookmark) => invokeWithError("save_host_browser_panel_bookmark", { browserId, bookmark }),
+    removeHostBrowserPanelBookmark: (browserId, id) => invokeWithError("remove_host_browser_panel_bookmark", { browserId, id }),
+    listHostBrowserPanelDownloads: (browserId) => invokeWithError("list_host_browser_panel_downloads", { browserId }),
+    commandHostBrowserPanelDownload: (browserId, command) => invokeWithError("command_host_browser_panel_download", { browserId, command }),
+    getHostBrowserBookmarks: () => invokeWithError("get_host_browser_bookmarks"),
+    applyHostBrowserBookmarks: (items) => invokeWithError("apply_host_browser_bookmarks", { items }),
     onHostBrowserBookmarksChanged: (callback) => subscribe("netcatty:host-browser:bookmarks-changed", () => callback()),
     getHttpNetworkProxy: () => invoke("get_http_network_proxy"),
-    setHttpNetworkProxy: (settings) => invokeBrowserAction("set_http_network_proxy", { settings: settings ?? null }),
+    setHttpNetworkProxy: (settings) => invokeWithError("set_http_network_proxy", { settings: settings ?? null }),
     aiSyncProviders: (providers) => invoke("ai_sync_providers", { providers }),
     aiSyncWebSearch: (apiHost, apiKey) => invoke("ai_sync_web_search", { apiHost: apiHost ?? null, apiKey: apiKey ?? null }),
     aiAllowlistAddHost: (baseURL) => invoke("ai_allowlist_add_host", { baseUrl: baseURL }),
@@ -1056,11 +1056,11 @@
     onAiStreamData: (requestId, callback) => listenAiStream("data", requestId, callback),
     onAiStreamEnd: (requestId, callback) => listenAiStream("end", requestId, callback),
     onAiStreamError: (requestId, callback) => listenAiStream("error", requestId, callback),
-    prepareOAuthCallback: () => invokeBrowserAction("oauth_prepare"),
-    awaitOAuthCallback: (expectedState, sessionId) => invokeBrowserAction("oauth_await", {
+    prepareOAuthCallback: () => invokeWithError("oauth_prepare"),
+    awaitOAuthCallback: (expectedState, sessionId) => invokeWithError("oauth_await", {
       expectedState: expectedState ?? null, sessionId: sessionId ?? null,
     }),
-    cancelOAuthCallback: (sessionId) => invokeBrowserAction("oauth_cancel", { sessionId: sessionId ?? null }),
+    cancelOAuthCallback: (sessionId) => invokeWithError("oauth_cancel", { sessionId: sessionId ?? null }),
     googleExchangeCodeForTokens: (options) => googleDrive("exchange", options),
     googleRefreshAccessToken: (options) => googleDrive("refresh", options),
     googleGetUserInfo: (options) => googleDrive("userInfo", options),
@@ -1902,7 +1902,7 @@
   Object.defineProperty(window, "netcatty", { value: Object.freeze(api) });
 
   function sftp(sftpId, operation, encoding) {
-    return invoke("operate_sftp", { sftpId, operation, encoding });
+    return invokeWithError("operate_sftp", { sftpId, operation, encoding });
   }
 
   function localFiles(operation) {
