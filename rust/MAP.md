@@ -245,6 +245,10 @@ Windows x64 隔离验收版 `1.2.17` 使用 Rust 提交 `771159d7`。NSIS 实际
 
 Codex App Server 的 MCP 模式沿用原版工具名称和参数，从发起聊天的范围读取终端、文本附件、SFTP 以及 Vault 信息。Rust 在每轮建立独立的回环接口，回复发送给模型前脱敏，原版活动卡显示恢复后的内容。Windows WebView2 的 `--codex-scoped-tools` 验证了并行聊天隔离、读取权限、会话续接、取消及凭据清理。实际安装的 Codex CLI `0.174.0-alpha.17` 成功列出工具并读取同一聊天的终端上下文，该用例未调用模型。与原版 Vault 和外部 MCP 的集中回归均通过，桌面程序为调试构建。
 
+Windows x64 隔离验收版 `1.2.18` 基于原版 `e9d1ac164` 和 Rust 提交 `23dff4539`。NSIS 实际安装至含中文和空格的路径，卸载登记确认版本。安装包 SHA-256 为 `6976C94384146AA3C029D1DD2D62C4BF4653DAE26E3951051672602711FB4ECD`，已安装程序和从 NSIS 提取的程序 SHA-256 均为 `A6B2FA4A0345866829CEB129B5B8D26141371830D3368F08736FCDFC53060202`。`--sdk-scoped-tools --codex-scoped-tools --acp-chat --grok-scoped-tools` 在同一安装版上通过。真实 Claude Code 与 OpenCode v1 通过回环模型服务读取原版选定终端，并在活动卡显示各自的原版工具名称及结果。实际 Codex 列出工具并读回同一范围，Grok 使用 ACP 协议夹具验证附件读取、恢复及取消。
+
+同一安装版集中通过内置 AI 的 Vault、权限授予、单次终端执行、SFTP、主机打开和原标签恢复，以及外部 MCP、原版端口转发界面、SSH、SCP、归档和正常退出。严格 Clippy 通过，Rust 测试 79 项通过，6 项忽略。原版 OpenCode 测试的两项 Unix 路径断言在两个 Windows 检出目录均失败，Windows 原生 OpenCode 会话实际通过上述回环验收。
+
 同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。
