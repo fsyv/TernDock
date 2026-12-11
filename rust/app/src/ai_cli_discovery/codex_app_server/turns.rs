@@ -17,6 +17,7 @@ use crate::app_lock::AppLock;
 mod claude;
 mod codebuddy;
 mod copilot;
+mod cursor;
 mod providers;
 
 #[derive(Default)]
@@ -68,6 +69,12 @@ enum Authority {
     CodeBuddy(codebuddy::Profile),
     Copilot {
         cli: PathBuf,
+        profile: Vec<u8>,
+        protected: bool,
+    },
+    Cursor {
+        cli: PathBuf,
+        workspace: PathBuf,
         profile: Vec<u8>,
         protected: bool,
     },
@@ -147,7 +154,7 @@ pub(crate) async fn sdk_agent_start(
     verify(&window)?;
     if !matches!(
         request.sdk_backend.as_str(),
-        "claude" | "codebuddy" | "copilot" | "opencode" | "mimo"
+        "claude" | "codebuddy" | "copilot" | "cursor" | "opencode" | "mimo"
     ) && (request.sdk_backend != "codex"
         || request.codex_runtime.as_deref() != Some("app-server"))
     {
@@ -195,6 +202,7 @@ pub(crate) async fn sdk_agent_start(
                 "claude" => claude::run(&window, &request, &output).await,
                 "codebuddy" => codebuddy::run(&window, &request, &output, &turn).await,
                 "copilot" => copilot::run(&window, &request, &output, &turn).await,
+                "cursor" => cursor::run(&window, &request, &output).await,
                 "opencode" | "mimo" => providers::run(&window, &request, &output, &turn).await,
                 _ => run_codex(&window, &request, &output, receiver).await,
             }
