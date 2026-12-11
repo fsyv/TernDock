@@ -36,7 +36,7 @@ import { checkOAuthCallback } from "./check-oauth-callback.mjs";
 import { checkWebDav } from "./check-webdav.mjs";
 import { checkS3 } from "./check-s3-sync.mjs";
 import { checkNetworkProxy, startPacFixture } from "./check-network-proxy.mjs";
-import { checkAiProvider } from "./check-ai-provider.mjs";
+import { checkAiProvider, checkAiPublicWeb } from "./check-ai-provider.mjs";
 import { checkMosh } from "./check-mosh.mjs";
 import { checkEt } from "./check-et.mjs";
 import { checkZmodem } from "./check-zmodem.mjs";
@@ -355,8 +355,9 @@ if (browserDownloads) {
 const rdpRecording = process.argv.includes("--rdp-recording-fixture");
 const vncRecording = process.argv.includes("--vnc-recording-fixture");
 const networkPac = process.argv.includes("--network-pac") ? await startPacFixture() : null;
+const aiPublicWeb = process.argv.includes("--ai-public-web");
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
-const nativeData = (browserTls || recordingBridge || networkPac || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || providerChat || rdpClipboard || explorerReveal || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
+const nativeData = (browserTls || recordingBridge || networkPac || aiPublicWeb || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || providerChat || rdpClipboard || explorerReveal || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(profile, "native-data")
   : null;
 const appLaunch = {
@@ -989,6 +990,7 @@ windowsChecks: try {
     await checkNetworkProxy(evaluate, profile, undefined, networkPac);
   }
   if (process.argv.includes("--ai-provider")) await checkAiProvider(evaluate);
+  if (aiPublicWeb) await checkAiPublicWeb(evaluate);
   if (process.argv.includes("--sftp-sudo")) await checkSftpSudo(evaluate, process.env.NETCATTY_SFTP_FIXTURE);
   if (process.argv.includes("--oauth-callback")) {
     await checkOAuthCallback(evaluate);

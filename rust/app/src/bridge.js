@@ -1023,8 +1023,8 @@
     aiSyncProviders: (providers) => invoke("ai_sync_providers", { providers }),
     aiSyncWebSearch: (apiHost, apiKey) => invoke("ai_sync_web_search", { apiHost: apiHost ?? null, apiKey: apiKey ?? null }),
     aiAllowlistAddHost: (baseURL) => invoke("ai_allowlist_add_host", { baseUrl: baseURL }),
-    aiFetch: (url, method, headers, body, providerId, _skipHostCheck, followRedirects, skipTLSVerify, requestId) =>
-      invoke("ai_fetch", { request: { url, method, headers, body, providerId, followRedirects: Boolean(followRedirects), skipTLSVerify: Boolean(skipTLSVerify), requestId } }),
+    aiFetch: (url, method, headers, body, providerId, publicUrl, followRedirects, skipTLSVerify, requestId) =>
+      invoke("ai_fetch", { request: { url, method, headers, body, providerId, publicUrl: Boolean(publicUrl), followRedirects: Boolean(followRedirects), skipTLSVerify: Boolean(skipTLSVerify), requestId } }),
     aiChatStream,
     aiPrivacySetConfig: (payload) => invoke("ai_privacy", { operation: "configure", payload: payload ?? null }),
     aiPrivacyStatus: () => invoke("ai_privacy", { operation: "status", payload: null }),

@@ -1,3 +1,4 @@
+mod public_web;
 mod stream;
 
 use std::collections::HashMap;
@@ -160,6 +161,8 @@ pub struct Request {
     headers: Option<HashMap<String, String>>,
     body: Option<String>,
     provider_id: Option<String>,
+    #[serde(default)]
+    public_url: bool,
     #[serde(default)]
     follow_redirects: bool,
     #[serde(default, rename = "skipTLSVerify")]
@@ -346,6 +349,9 @@ async fn fetch(window: &WebviewWindow, mut input: Request) -> Result<Value, Stri
     }
     let method = Method::from_bytes(input.method.as_deref().unwrap_or("GET").as_bytes())
         .map_err(|_| "Invalid HTTP method")?;
+    if input.public_url {
+        return public_web::fetch(window, input, method).await;
+    }
     if !matches!(
         method,
         Method::GET

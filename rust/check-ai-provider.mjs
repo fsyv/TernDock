@@ -1,11 +1,51 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const fixtureKey = 'fixture-key+中文:/';
 const bearer = 'fixture-bearer-token';
 const modelResponse = { data: [{ id: 'fixture-model', context_length: 8192 }] };
+
+export async function checkAiPublicWeb(evaluate) {
+  const invoke = (method, args) => evaluate(`window.netcatty.${method}(...${JSON.stringify(args)})`);
+  const url = 'https://1.1.1.1/cdn-cgi/trace';
+  const fetch = target => invoke('aiFetch', [target, 'GET', {}, null, null, true, true]);
+  const settings = (await invoke('getHttpNetworkProxy', [])).settings;
+  const attempts = [];
+  const proxy = createServer((_, response) => response.writeHead(405).end());
+  proxy.on('connect', (request, socket) => {
+    attempts.push(request.url);
+    socket.end('HTTP/1.1 403 Fixture refusal\r\n\r\n');
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  try {
+    assert.equal((await invoke('aiFetch', [url, 'GET'])).error, 'URL host is not in the allowed list');
+    await invoke('setHttpNetworkProxy', [{ mode: 'system' }]);
+    const open = await fetch(url);
+    assert.equal(open.status, 200, open.error);
+    assert.match(open.data, /^h=1\.1\.1\.1$/m);
+
+    await invoke('setHttpNetworkProxy', [{ mode: 'custom', url: 'http://127.0.0.1:' + proxy.address().port }]);
+    for (const blocked of ['http://example.com/', 'https://127.0.0.1/', 'https://[::1]/']) {
+      assert.equal((await fetch(blocked)).error, 'URL host is not in the allowed list');
+    }
+    assert.deepEqual(attempts, []);
+    assert.match((await fetch(url)).error, /HTTP proxy error/);
+    assert(attempts.length > 0);
+    for (const authority of attempts) {
+      const parsed = new URL('https://' + authority);
+      assert(isIP(parsed.hostname.replace(/^\[|\]$/g, '')), 'CONNECT destination must be a resolved address');
+      assert(authority.endsWith(':443'));
+    }
+    console.log('Public HTTPS page fetching, local target rejection and literal HTTP proxy destinations passed in the desktop WebView.');
+  } finally {
+    proxy.close();
+    await invoke('setHttpNetworkProxy', [settings]);
+  }
+}
 
 export async function checkAiProvider(evaluate, checkSettings) {
   const sockets = new Set();

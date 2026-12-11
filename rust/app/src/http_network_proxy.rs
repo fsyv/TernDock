@@ -133,6 +133,23 @@ pub enum Routing {
 }
 
 impl Routing {
+    pub(crate) fn proxy_for(&self, target: &Url) -> Option<Url> {
+        match self {
+            Self::Direct => None,
+            Self::Custom { url, bypass } => (!bypass.matches(target)).then(|| url.clone()),
+            #[cfg(windows)]
+            Self::ResolvedProxy(url) => Some(url.clone()),
+            Self::System => {
+                #[cfg(windows)]
+                if let Some(route) = system_pac_route(target) {
+                    return route;
+                }
+                let matcher = hyper_util::client::proxy::matcher::Matcher::from_system();
+                system_proxy_url(&matcher, target)
+            }
+        }
+    }
+
     pub(crate) async fn for_url(self, url: &Url) -> Self {
         #[cfg(windows)]
         if matches!(self, Self::System) && url.scheme() == "http" && !Bypass(Vec::new()).matches(url) {
@@ -217,7 +234,6 @@ pub(crate) fn system_pac_route(target: &Url) -> Option<Option<Url>> {
     }
 }
 
-#[cfg(windows)]
 fn system_proxy_url(
     matcher: &hyper_util::client::proxy::matcher::Matcher,
     target: &Url,

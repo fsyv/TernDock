@@ -26,7 +26,7 @@ fs2 = "0.4"
 futures-util = { version = "0.3", features = ["sink"] }
 http = "1"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["http1", "server"] }
+hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 hyper-legacy = { package = "hyper", version = "0.14", default-features = false, features = ["tcp"] }
 hyper-tls-legacy = { package = "hyper-tls", version = "0.5" }
