@@ -882,10 +882,6 @@ windowsChecks: try {
     const { checkAcpChat } = await import("./check-acp-chat.mjs");
     await checkAcpChat(evaluate, eventually, profile);
   }
-  if (externalMcp) {
-    const { checkExternalMcp } = await import("./check-external-mcp.mjs");
-    await checkExternalMcp(evaluate, eventually);
-  }
   if (providerChat) {
     const { checkProviderChat } = await import("./check-provider-chat.mjs");
     await checkProviderChat(evaluate, eventually, profile);
@@ -1111,6 +1107,12 @@ windowsChecks: try {
     throw error;
   }
   console.log("The original terminal button and xterm accepted and executed a PowerShell command.");
+  if (externalMcp) {
+    const { checkExternalMcp } = await import("./check-external-mcp.mjs");
+    const terminalId = await evaluate(`document.querySelector('[data-tab-type="session"][data-state="active"]')?.dataset.tabId`);
+    assert(terminalId, "the original PowerShell session is active");
+    await checkExternalMcp(evaluate, eventually, terminalId);
+  }
   if (autocomplete) {
     await delay(250);
     await request("Input.insertText", { text: "git --vers" });

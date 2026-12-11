@@ -27,6 +27,8 @@ use crate::{
 };
 
 const SNAPSHOT_EVENT: &str = "netcatty:terminal:snapshot-request";
+#[cfg(windows)]
+const VAULT_AGENT_EVENT: &str = "netcatty:ai:vault-agent:request";
 const APPLY_EVENT: &str = "netcatty:terminal:apply-snapshot";
 const PREPARE_CLOSE_EVENT: &str = "netcatty:terminal-popup:prepare-close";
 const ATTACH_CLOSED_EVENT: &str = "netcatty:terminal-popup:attach-closed";
@@ -263,6 +265,29 @@ impl Replies {
             requests.retain(|_, pending| pending.owner != owner);
         }
     }
+}
+
+#[cfg(windows)]
+pub(crate) async fn renderer_request(
+    app: &AppHandle,
+    owner: &str,
+    operation: &str,
+    params: Value,
+) -> Result<Value, String> {
+    let state = app.state::<TerminalPopups>();
+    let result = state
+        .1
+        .exchange(
+            app,
+            owner,
+            VAULT_AGENT_EVENT,
+            json!({"op":operation,"params":params}),
+        )
+        .await?;
+    if !result.is_object() || result.to_string().len() > 2 * 1024 * 1024 {
+        return Err("Renderer response is invalid or too large".into());
+    }
+    Ok(result)
 }
 
 #[derive(Deserialize)]

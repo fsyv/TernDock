@@ -1,4 +1,5 @@
 mod launcher;
+mod renderer;
 mod server;
 pub(crate) use launcher::bootstrap;
 
@@ -67,6 +68,10 @@ impl Scope {
                 "description":"Scoped terminal sessions available to the agent.",
                 "hosts":*hosts,"hostCount":hosts.len(),"activePortForwardTunnels":[]})
         };
+        self.redact(app, value).await
+    }
+
+    async fn redact(&self, app: &AppHandle, value: Value) -> Result<Value, String> {
         let config = self.redaction.lock().unwrap().clone();
         if config.is_null() {
             return Err("External MCP privacy settings are unavailable".into());

@@ -24,7 +24,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::Scope;
+use super::{Scope, renderer};
 use crate::app_lock::AppLock;
 
 pub(super) const PATH: &str = "/mcp";
@@ -263,16 +263,40 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Valu
                 "capabilities":{"tools":{"listChanged":false}}})
         }
         Some("ping") => json!({}),
-        Some("tools/list") => json!({"tools":[{"name":"get_environment",
-            "description":"List scoped terminal sessions available to the agent.",
-            "inputSchema":{"type":"object","properties":{}}}]}),
-        Some("tools/call") if params["name"] == "get_environment" => {
-            match scope.environment(app).await {
+        Some("tools/list") => json!({"tools":[
+            {"name":"get_environment",
+                "description":"List scoped terminal sessions available to the agent.",
+                "inputSchema":{"type":"object","properties":{}}},
+            {"name":"terminal_read_context",
+                "description":"Read a bounded slice of the current terminal screen or scrollback from the active AI scope.",
+                "inputSchema":{"type":"object","properties":{
+                    "sessionId":{"type":"string","description":"Required when the scope contains more than one terminal."},
+                    "range":{"type":"string","enum":["viewport","tail","head","lines"]},
+                    "startLine":{"type":"number","description":"Zero-based line for the lines range."},
+                    "maxLines":{"type":"number","description":"Default 80, capped at 300."}
+                }}},
+            {"name":"vault_hosts_list",
+                "description":"List saved hosts in the vault (metadata only).",
+                "inputSchema":{"type":"object","properties":{
+                    "query":{"type":"string","description":"Case-insensitive search by label, hostname, username or tags."},
+                    "group":{"type":"string","description":"Case-sensitive group path including subgroups."}
+                }}}
+        ]}),
+        Some("tools/call") => {
+            let arguments = &params["arguments"];
+            let result = match params["name"].as_str() {
+                Some("get_environment") => scope.environment(app).await,
+                Some("terminal_read_context") => {
+                    renderer::terminal_context(app, scope, arguments).await
+                }
+                Some("vault_hosts_list") => renderer::vault_hosts(app, scope, arguments).await,
+                _ => return Some(rpc_error(id, -32602, "Unknown tool")),
+            };
+            match result {
                 Ok(content) => json!({"content":[{"type":"text","text":content.to_string()}]}),
                 Err(error) => return Some(rpc_error(id, -32000, &error)),
             }
         }
-        Some("tools/call") => return Some(rpc_error(id, -32602, "Unknown tool")),
         _ => return Some(rpc_error(id, -32601, "Method not found")),
     };
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))

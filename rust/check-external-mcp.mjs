@@ -8,13 +8,29 @@ import { createInterface } from "node:readline";
 
 const rpc = (id, method, params = {}) => ({ jsonrpc: "2.0", id, method, params });
 
-export async function checkExternalMcp(evaluate, eventually) {
+export async function checkExternalMcp(evaluate, eventually, terminalId) {
   const invoke = (name, ...args) => evaluate(`window.netcatty.${name}(...${JSON.stringify(args)})`);
   const request = (status, message, override = {}) => fetch(status.http.url, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + status.http.bearerToken, ...override },
     body: JSON.stringify(message),
   });
+  const call = async (status, name, args) => {
+    const reply = await request(status, rpc(6, "tools/call", { name, arguments: args }));
+    assert.equal(reply.status, 200);
+    const body = await reply.json();
+    return body.error ? { error: body.error.message } : JSON.parse(body.result.content[0].text);
+  };
+  const setHosts = (value) => evaluate(`((newValue) => {
+    const key = 'netcatty_hosts_v1';
+    const oldValue = localStorage.getItem(key);
+    if (newValue === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, newValue);
+    window.dispatchEvent(new StorageEvent('storage', {key, oldValue, newValue, storageArea: localStorage}));
+  })(${JSON.stringify(value)})`);
+  const previousHosts = await evaluate("localStorage.getItem('netcatty_hosts_v1')");
+  const fixtureHost = { id: "mcp-vault-host", label: "fixture-label", hostname: "192.168.0.17",
+    port: 22, username: "mcp-user", protocol: "ssh", group: "fixture/child", password: "synthetic-secret" };
   const portProbe = createServer();
   portProbe.listen(0, "127.0.0.1");
   await once(portProbe, "listening");
@@ -30,7 +46,7 @@ export async function checkExternalMcp(evaluate, eventually) {
   let child;
   try {
     const synced = await invoke("aiMcpUpdateSessions", [
-      { sessionId: "mcp-fixture", protocol: "ssh", os: "linux", connected: true,
+      { sessionId: terminalId, protocol: "local", os: "windows", connected: true,
         hostname: "192.168.0.17", label: "fixture-label", auth: "synthetic-secret" },
       { sessionId: "mcp-disconnected", protocol: "ssh", connected: false },
     ], "__external_mcp__");
@@ -38,7 +54,8 @@ export async function checkExternalMcp(evaluate, eventually) {
     assert.equal((await request(status, rpc(1, "ping"), { Authorization: "Bearer " + "0".repeat(64) })).status, 401);
     assert.equal((await request(status, rpc(1, "ping"), { Origin: "https://example.com" })).status, 403);
     const tools = await request(status, rpc(1, "tools/list"));
-    assert.deepEqual((await tools.json()).result.tools.map((tool) => tool.name), ["get_environment"]);
+    assert.deepEqual((await tools.json()).result.tools.map((tool) => tool.name),
+      ["get_environment", "terminal_read_context", "vault_hosts_list"]);
     child = spawn(path.join(process.env.SystemRoot, "System32", "cmd.exe"),
       ["/d", "/s", "/c", `""${status.launcherPath}""`],
       { windowsHide: true, windowsVerbatimArguments: true, stdio: ["pipe", "pipe", "inherit"] });
@@ -60,15 +77,33 @@ export async function checkExternalMcp(evaluate, eventually) {
     assert.equal(environment.hosts[0].label, "fixture-label");
     assert.equal(environment.hosts[0].auth, undefined);
     assert.equal(environment.hosts[1].connected, false);
+    const terminalQuery = { sessionId: terminalId, range: "viewport", maxLines: 80 };
+    const terminal = await call(status, "terminal_read_context", terminalQuery);
+    assert.equal(terminal.ok, true, terminal.error);
+    assert.equal(terminal.sessionId, terminalId);
+    assert.match(terminal.content, /界面输入成功/);
+    assert(terminal.returnedLines <= 80);
+    assert.match((await call(status, "terminal_read_context", { sessionId: "mcp-unscoped" })).error, /outside.*scope/);
+    await setHosts(JSON.stringify([...(JSON.parse(previousHosts) ?? []), fixtureHost]));
+    const listed = await eventually(() => call(status, "vault_hosts_list", { group: "fixture", query: "fixture-label mcp-user" }),
+      (result) => result.hosts?.some((host) => host.id === fixtureHost.id), "the original vault to publish the saved host");
+    assert.equal(listed.hosts.find((host) => host.id === fixtureHost.id).hostname, fixtureHost.hostname);
+    assert(!JSON.stringify(listed).includes("synthetic-secret"));
     const protectedState = await invoke("externalMcpSetConfig", {
-      redaction: { enabled: true, redactPrivateIps: true, cidrs: [], patterns: ["fixture-label"] },
+      redaction: { enabled: true, redactPrivateIps: true, cidrs: [], patterns: ["fixture-label", "界面输入成功"] },
     });
     assert.equal(protectedState.ok, true, protectedState.error);
     assert.deepEqual(await invoke("aiPrivacyStatus"), { ok: true, enabled: true });
     const redacted = await request(protectedState, rpc(7, "tools/call", { name: "get_environment", arguments: {} }));
     const text = (await redacted.json()).result.content[0].text;
     assert(!text.includes("192.168.0.17") && !text.includes("fixture-label") && !text.includes("synthetic-secret"));
-    assert.equal(JSON.parse(text).hosts[0].sessionId, "mcp-fixture");
+    assert.equal(JSON.parse(text).hosts[0].sessionId, terminalId);
+    const privateTerminal = await call(protectedState, "terminal_read_context", terminalQuery);
+    assert.equal(privateTerminal.ok, true, privateTerminal.error);
+    assert(!privateTerminal.content.includes("界面输入成功"));
+    const privateVault = await call(protectedState, "vault_hosts_list", { group: "fixture" });
+    assert.equal(privateVault.hosts[0].hostname, JSON.parse(text).hosts[0].hostname);
+    assert(!JSON.stringify(privateVault).includes("fixture-label"));
 
     const exited = once(child, "exit");
     child.stdin.end();
@@ -88,9 +123,10 @@ export async function checkExternalMcp(evaluate, eventually) {
   } finally {
     if (child?.exitCode === null) child.kill();
     await invoke("externalMcpSetEnabled", false);
+    await setHosts(previousHosts);
   }
   await assert.rejects(access(status.discoveryPath), { code: "ENOENT" });
   await eventually(() => request(status, rpc(5, "ping")).then(() => false, () => true), Boolean,
     "the stopped External MCP listener");
-  console.log("External MCP passed authenticated HTTP, native stdio, scoped environment, token rotation and shutdown.");
+  console.log("External MCP passed authenticated HTTP and stdio, scoped xterm and vault reads, privacy, token rotation and shutdown.");
 }

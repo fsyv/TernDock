@@ -1031,6 +1031,8 @@
     aiFetch: (url, method, headers, body, providerId, publicUrl, followRedirects, skipTLSVerify, requestId) =>
       invoke("ai_fetch", { request: { url, method, headers, body, providerId, publicUrl: Boolean(publicUrl), followRedirects: Boolean(followRedirects), skipTLSVerify: Boolean(skipTLSVerify), requestId } }),
     aiChatStream,
+    onVaultAgentRequest: (callback) => subscribe("netcatty:ai:vault-agent:request", callback),
+    respondVaultAgent: (requestId, response) => invoke("terminal_snapshot_reply", { requestId, response }),
     aiPrivacySetConfig: (payload) => invoke("external_mcp", { operation: "configure", input: { redaction: payload ?? null } }),
     aiPrivacyStatus: () => invoke("ai_privacy", { operation: "status", payload: null }),
     aiPrivacyTransform: (payload) => invoke("ai_privacy", { operation: "transform", payload }),
