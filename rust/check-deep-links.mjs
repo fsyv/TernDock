@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,7 +9,14 @@ import { setTimeout as delay } from "node:timers/promises";
 assert.equal(process.platform, "win32");
 const binary = path.resolve(process.env.NETCATTY_TEST_EXECUTABLE);
 const product = process.env.NETCATTY_TEST_PRODUCT_NAME;
-assert.match(product, /^Netcatty Windows (?:Acceptance|Verification) [a-z0-9-]+$/i, "Use a Windows build with its own Tauri app identifier");
+if (product === "Netcatty Rust") {
+  const token = process.env.NETCATTY_TEST_CLEAN_PROFILE_TOKEN;
+  assert.match(token, /^[a-f\d-]{36}$/i);
+  const profile = path.join(process.env.APPDATA, "app.netcatty.rust.desktop", ".acceptance-profile");
+  assert.equal(await readFile(profile, "utf8"), token);
+} else {
+  assert.match(product, /^Netcatty Windows (?:Acceptance|Verification) [a-z0-9-]+$/i, "Use a Windows build with its own Tauri app identifier");
+}
 const profile = await mkdtemp(path.join(tmpdir(), "netcatty-rust-deep-link-check-"));
 const directory = path.join(profile, "终端 目录");
 await mkdir(directory);
@@ -26,6 +33,18 @@ function closed(process) {
     process.once("error", reject);
     process.once("exit", (code, signal) => resolve({ code, signal }));
   });
+}
+
+function shellCommand(entry) {
+  try {
+    const result = execFileSync("reg.exe", ["query", entry, "/ve"], {
+      timeout: 4000, windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    });
+    return /REG_SZ\s+([^\r\n]+)/.exec(result)?.[1].trim();
+  } catch (error) {
+    if (error.status !== 1) throw error;
+    return undefined;
+  }
 }
 
 async function eventually(read, check, label, limit = 15000) {
@@ -172,7 +191,16 @@ try {
   await eventually(() => connections, count => count === 2, "the JumpServer URI making its own Telnet connection");
   assert.deepEqual(await evaluate("launchEvents.at(-1)"), { kind: "jms", url: jmsUrl });
 
+  const originalVerb = "HKCR\\Directory\\shell\\Netcatty\\command";
+  const originalCommand = product === "Netcatty Rust" ? shellCommand(originalVerb) : undefined;
   assert.deepEqual(await evaluate("netcatty.setExplorerContextMenuEnabled(true)"), { enabled: true, supported: true, success: true });
+  if (product === "Netcatty Rust") {
+    assert.equal(shellCommand(originalVerb), originalCommand);
+    assert.equal(shellCommand("HKCU\\Software\\Classes\\Directory\\shell\\NetcattyRust\\command"),
+      `"${binary}" -- --open-terminal-path="%1."`);
+    assert.equal(shellCommand("HKCU\\Software\\Classes\\Directory\\Background\\shell\\NetcattyRust\\command"),
+      `"${binary}" -- --open-terminal-path="%V."`);
+  }
   await launchAgain("--", `--open-terminal-path=${directory}.`);
   await eventually(() => evaluate("launchEvents.at(-1)"), event => event?.kind === "terminalPath", "the Explorer terminal launch");
   assert.deepEqual(await evaluate("launchEvents.at(-1)"), { kind: "terminalPath", path: directory });

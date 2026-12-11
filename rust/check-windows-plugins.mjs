@@ -2,13 +2,18 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-export async function checkWindowsPlugins(evaluate, eventually, cdp) {
+export async function checkWindowsPlugins(evaluate, eventually, cdp, installedProfile = null) {
   const hello = "com.netcatty.hello";
   const smoke = "com.netcatty.runtime-smoke-browser";
+  const page = "com.netcatty.hello-world-v2";
   const fixture = process.env.NETCATTY_TEST_PLUGIN_PACKAGES;
   const fixtureData = process.env.NETCATTY_TEST_PLUGIN_DATA;
   assert(fixture && fixtureData, "Use isolated Windows plugin fixture paths");
-  assert.match(path.basename(fixtureData), /^app\.netcatty\.rust\.acceptance\.[a-z0-9-]+$/i);
+  if (installedProfile) {
+    assert.equal(path.resolve(fixtureData), path.resolve(installedProfile));
+  } else {
+    assert.match(path.basename(fixtureData), /^app\.netcatty\.rust\.acceptance\.[a-z0-9-]+$/i);
+  }
   assert.equal((await evaluate("netcatty.getPluginRuntimeStatus()")).available, true);
   async function install(filename, enable) {
     return evaluate(`netcatty.installPluginPackage(${JSON.stringify(path.join(fixture, filename))}, ${JSON.stringify({ enable })})`);
@@ -17,7 +22,7 @@ export async function checkWindowsPlugins(evaluate, eventually, cdp) {
     return evaluate(`netcatty.${method}(...${JSON.stringify(args)})`);
   }
   for (const plugin of await invoke("listPlugins")) {
-    if (plugin.id === hello || plugin.id === smoke) await invoke("uninstallPlugin", plugin.id);
+    if ([hello, smoke, page].includes(plugin.id)) await invoke("uninstallPlugin", plugin.id);
   }
   await invoke("configurePluginLogs", { saveToDisk: false, verbose: false });
   const installed = await install("hello.ncpkg", false);
@@ -89,28 +94,64 @@ export async function checkWindowsPlugins(evaluate, eventually, cdp) {
   await invoke("applyPluginTheme", { mode: entry.palette.base, choice: null, expectedRevision: applied.selection.revision });
   assert.equal(await invoke("uninstallPlugin", forest.id), true);
   const views = await install("hello-views.ncpkg", true);
-  const clickPage = `(() => {
-    const nav = [...document.querySelectorAll('button[title]')].find(button => /^(Hello · Vault|你好 · Vault 页面)/.test(button.title));
-    if (!nav) return false;
-    nav.click();
-    return true;
-  })()`;
-  await eventually(() => evaluate(clickPage), Boolean, "original Vault plugin navigation");
+  assert.equal(views.id, page);
+  const pageKey = "plugin-vault:" + page + ".vault";
+  const navSelector = JSON.stringify(`[data-vault-nav-item="${pageKey}"] button`);
+  const pageSelector = JSON.stringify(`[data-plugin-vault-page="${pageKey}"]`);
+  await cdp("DOM.enable", {});
+  await evaluate(`document.querySelector('[data-tab-id="vault"]')?.click()`);
+  await eventually(() => evaluate(`(() => {
+    const panel = document.querySelector(${pageSelector});
+    if (panel?.getClientRects().length) return true;
+    const nav = document.querySelector(${navSelector}) ?? [...document.querySelectorAll('button[title]')]
+      .find(button => /^(Hello · Vault|你好 · Vault 页面)/.test(button.title));
+    if (nav?.getClientRects().length) nav.click();
+    return false;
+  })()`), Boolean, "original Vault plugin navigation")
+    .catch(async error => {
+      console.error("Vault navigation:", await evaluate(`[...document.querySelectorAll('[data-vault-nav-item], button[title*="Vault"]')]
+        .map(node => ({ id: node.dataset.vaultNavItem, title: node.title, shown: Boolean(node.getClientRects().length) }))`));
+      throw error;
+    });
   const locate = async (id) => {
-    const { root } = await cdp("DOM.getDocument", { depth: -1, pierce: true });
-    const pending = [root];
-    while (pending.length) {
-      const node = pending.pop();
-      const attributes = node.attributes ?? [];
-      if (attributes.some((key, index) => index % 2 === 0 && key === "id" && attributes[index + 1] === id)) return node;
-      pending.push(...(node.children ?? []), ...(node.shadowRoots ?? []));
+    const { documents, strings } = await cdp("DOMSnapshot.captureSnapshot", { computedStyles: [] });
+    for (const { nodes } of documents) {
+      const index = nodes.attributes.findIndex(attributes => attributes.some((name, offset) =>
+        offset % 2 === 0 && strings[name] === "id" && strings[attributes[offset + 1]] === id));
+      if (index !== -1) return { backendNodeId: nodes.backendNodeId[index], nodeName: strings[nodes.nodeName[index]] };
     }
     return null;
   };
-  const greeting = await eventually(() => locate("button"), node => node?.nodeName === "BUTTON", "original host-rendered plugin button", 18000);
+  const greeting = await eventually(async () => {
+    await evaluate(`(() => {
+      const surfaces = document.querySelectorAll('[role="dialog"][data-host-security-surface]');
+      const prompt = [...surfaces].find(node => node.textContent.includes(${JSON.stringify(page)}));
+      const allow = [...(prompt?.querySelectorAll('button') ?? [])].find(button =>
+        /^(Allow this operation|允许此次操作)$/.test(button.textContent.trim()));
+      if (allow && !allow.disabled) allow.click();
+    })()`);
+    return locate("button");
+  }, node => node?.nodeName === "BUTTON", "original host-rendered plugin button", 18000)
+    .catch(async error => {
+      console.error("Plugin vault page:", await evaluate(`(() => {
+        const panel = document.querySelector(${pageSelector});
+        return { text: panel?.innerText, surface: Boolean(panel?.querySelector('[data-plugin-remote-surface]')),
+          viewError: Boolean(panel?.querySelector('[data-plugin-view-error]')),
+          html: panel?.innerHTML.slice(0, 750),
+          topTab: document.querySelector('[data-tab-id="vault"]')?.dataset.state,
+          prompt: document.querySelector('[role="dialog"]')?.innerText };
+      })()`));
+      throw error;
+    });
   const button = await cdp("DOM.resolveNode", { backendNodeId: greeting.backendNodeId });
   await cdp("Runtime.callFunctionOn", { objectId: button.object.objectId, functionDeclaration: "function() { this.click(); }", userGesture: true });
-  await eventually(() => locate("result"), node => node?.children?.some(child => /\b1\b/.test(child.nodeValue)), "the plugin page's updated click count");
+  await eventually(async () => {
+    const result = await locate("result");
+    if (!result) return "";
+    const node = await cdp("DOM.resolveNode", { backendNodeId: result.backendNodeId });
+    return (await cdp("Runtime.callFunctionOn", { objectId: node.object.objectId, functionDeclaration: "function() { return this.textContent; }",
+      returnByValue: true })).result.value;
+  }, text => /\b1\b/.test(text), "the plugin page's updated click count");
   assert.equal(await invoke("uninstallPlugin", views.id), true);
   console.log("Original .ncpkg packages installed, the offline WebView2 runtime activated, and plugin command, settings, storage, restart, disable and uninstall worked.");
   console.log("Original plugin permissions, completion, opt-in logs, theme selection and the isolated host-rendered Vault page completed through the retained UI.");

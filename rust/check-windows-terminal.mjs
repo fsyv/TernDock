@@ -363,6 +363,16 @@ const codebuddySettings = process.argv.includes("--codebuddy-settings") ? await 
 const codebuddyHome = externalMcpClients?.home ?? path.join(profile, "CodeBuddy 用户配置");
 if (codebuddySettings) await codebuddySettings.prepareCodebuddySettings(codebuddyHome);
 const vaultRestore = process.argv.includes("--vault-restore");
+const cleanInstall = process.argv.includes("--clean-install");
+const installedProfile = process.env.NETCATTY_TEST_CLEAN_PROFILE_TOKEN
+  ? path.join(process.env.APPDATA, "app.netcatty.rust.desktop")
+  : null;
+if (installedProfile) {
+  const token = process.env.NETCATTY_TEST_CLEAN_PROFILE_TOKEN;
+  assert.match(token, /^[a-f\d-]{36}$/i);
+  assert.equal(await readFile(path.join(installedProfile, ".acceptance-profile"), "utf8"), token);
+}
+if (cleanInstall) assert(installedProfile && process.env.NETCATTY_TEST_EXECUTABLE);
 const sftpRelay = process.argv.includes("--sftp-relay");
 if (mimoModels) assert(process.env.NETCATTY_TEST_MIMO_BINARY, "Set NETCATTY_TEST_MIMO_BINARY to the native MiMo CLI");
 const probe = createServer();
@@ -429,8 +439,10 @@ if (copilotModels) {
     }
   }
 }
-if (browserSsh || plugins || pluginByteStreams) {
+if (cleanInstall || browserSsh || plugins || pluginByteStreams) {
   delete appLaunch.env.WEBVIEW2_USER_DATA_FOLDER;
+}
+if (browserSsh || plugins || pluginByteStreams) {
   appLaunch.env.TMP = profile;
   appLaunch.env.TEMP = profile;
 }
@@ -902,6 +914,21 @@ windowsChecks: try {
   assert.equal(info.name, process.env.NETCATTY_TEST_PRODUCT_NAME || "Netcatty");
   assert.match(info.version, /^\d+\.\d+\.\d+/);
   assert.equal(info.platform, "win32");
+  if (cleanInstall) {
+    const { checkCleanInstall } = await import("./check-windows-clean-install.mjs");
+    const restart = async () => {
+      void evaluate("window.netcatty.setCloseToTray(false).then(() => window.netcatty.windowClose())").catch(() => {});
+      assert.deepEqual(await Promise.race([ended, delay(8000).then(() => null)]), { code: 0, signal: null });
+      restartedApp = spawn(binary, appLaunch);
+      const stopped = new Promise(resolve => restartedApp.once("exit", (code, signal) => resolve({ code, signal })));
+      const next = await connectWebView();
+      restartedSocket = next.socket;
+      await eventually(() => interfaceReady(next.evaluate), Boolean, "reopened Vault");
+      return { ...next, stopped };
+    };
+    await checkCleanInstall({ evaluate, connectWebView, eventually, restart, profile });
+    break windowsChecks;
+  }
   if (cursorChat || acpChat || codexTools || nativeSdkTools || copilotChat || providerChat || externalMcp || aiScopedReads) {
     await eventually(
       () => evaluate("window.netcatty.aiPrivacyStatus()"),
@@ -998,7 +1025,7 @@ windowsChecks: try {
     assert.deepEqual(cancelled, { cancel: { success: true }, result: "Upload staging cancelled" });
     console.log("WebView2 streamed a multi-chunk File into an owned staging file, verified its bytes, and cancelled an incomplete upload.");
   }
-  if (plugins) await checkWindowsPlugins(evaluate, eventually, request);
+  if (plugins) await checkWindowsPlugins(evaluate, eventually, request, installedProfile);
   if (pluginByteStreams) {
     const { checkWindowsByteStreams } = await import("./check-windows-byte-streams.mjs");
     await checkWindowsByteStreams(evaluate, eventually, profile, port);
@@ -1553,8 +1580,8 @@ windowsChecks: try {
       if (vaultRestore) {
         const { checkVaultRestore } = await import("./check-vault-restore.mjs");
         const verification = /^Netcatty Windows Verification ([a-f\d]{8})$/i.exec(info.name);
-        assert(nativeData || verification, "Vault restore needs an isolated Windows acceptance build");
-        const directory = nativeData || path.join(process.env.APPDATA, `app.netcatty.rust.acceptance.win-${verification[1]}`);
+        assert(nativeData || verification || installedProfile, "Vault restore needs an isolated Windows profile");
+        const directory = nativeData || installedProfile || path.join(process.env.APPDATA, `app.netcatty.rust.acceptance.win-${verification[1]}`);
         await checkVaultRestore(evaluate, settings.evaluate, eventually, directory);
       }
     } finally {

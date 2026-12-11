@@ -13,7 +13,7 @@ async function request(info, query, path = '/oauth/callback') {
   url.search = new URLSearchParams(query).toString();
   const response = await fetch(url, { signal: AbortSignal.timeout(4000), headers: { Connection: 'close' } });
   const page = await response.text();
-  return { status: response.status, page: page.replace(/[\t ]+(?=\r?\n)/g, '').trimEnd() };
+  return { status: response.status, page: page.replace(/\r\n/g, '\n').replace(/[\t ]+(?=\n)/g, '').trimEnd() };
 }
 
 async function finishCallback(info, query) {
