@@ -20,7 +20,7 @@ const BASE64_RE = /^[A-Za-z0-9+/]+=*$/;
  * blobs are at least header(3) + one AES block(16) = 19 bytes. Header-only
  * base64 such as `enc:v1:djEw` must not be treated as ciphertext.
  *
- * Keep in sync with electron/bridges/credentialBridge.cjs.
+ * Keep the Chromium headers in sync with electron/bridges/credentialBridge.cjs.
  *
  * References:
  * - components/os_crypt/sync/os_crypt_mac.mm (kObfuscationPrefixV10 = "v10")
@@ -29,6 +29,7 @@ const BASE64_RE = /^[A-Za-z0-9+/]+=*$/;
  */
 const V10_HEADER = [0x76, 0x31, 0x30] as const; // "v10"
 const V11_HEADER = [0x76, 0x31, 0x31] as const; // "v11"
+const NETCATTY_RUST_HEADER = [0x4e, 0x43, 0x52, 0x31] as const; // "NCR1"
 // Version (4) + provider GUID {df9d8cd0-1501-11d1-8c7a-00c04fc297eb} (16).
 const DPAPI_BLOB_PREFIX = [
   0x01, 0x00, 0x00, 0x00,
@@ -94,6 +95,10 @@ export const isEncryptedCredentialPlaceholder = (
   if (!payload || !BASE64_RE.test(payload)) return false;
   const decoded = decodeBase64Bytes(payload);
   if (!decoded) return false;
+  if (startsWithBytes(decoded, NETCATTY_RUST_HEADER)) {
+    // Version marker, AES-GCM nonce, authentication tag, and a nonempty value.
+    return decoded.byteLength >= NETCATTY_RUST_HEADER.length + 12 + 16 + 1;
+  }
   if (startsWithBytes(decoded, V10_HEADER) || startsWithBytes(decoded, V11_HEADER)) {
     return isValidV10V11CiphertextLength(decoded.byteLength);
   }

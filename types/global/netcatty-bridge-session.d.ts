@@ -662,6 +662,9 @@ declare global {
         bootEpoch?: number;
       }) => void
     ): () => void;
+    onHostKeyVerificationCancelled?(
+      cb: (request: { requestId: string; sessionId: string }) => void,
+    ): () => void;
     respondHostKeyVerification?(
       requestId: string,
       accept: boolean,

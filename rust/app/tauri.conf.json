@@ -1,0 +1,56 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "TernDock",
+  "mainBinaryName": "terndock",
+  "version": "0.0.0",
+  "identifier": "app.terndock.dev",
+  "build": {
+    "frontendDist": "../../dist"
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": []
+    }
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "capabilities": [{
+        "identifier": "desktop-events",
+        "windows": ["main", "settings", "tray-panel", "terminal-popup-*", "session-window-*", "editor-window-*"],
+        "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+      }],
+      "headers": {
+        "X-Content-Type-Options": "nosniff",
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Embedder-Policy": "credentialless"
+      }
+    }
+  },
+  "bundle": {
+    "publisher": "TernDock",
+    "resources": {
+      "../../resources/mosh": "mosh",
+      "../../resources/et": "et"
+    },
+    "windows": {
+      "nsis": {
+        "installerIcon": "../../build/icon.ico",
+        "uninstallerIcon": "../../build/icon.ico",
+        "installerHooks": "installer-hooks.nsh"
+      }
+    },
+    "linux": {
+      "deb": {
+        "depends": ["ffmpeg", "gstreamer1.0-plugins-good", "gstreamer1.0-plugins-bad", "gstreamer1.0-plugins-ugly", "libayatana-appindicator3-1"]
+      }
+    },
+    "icon": [
+      "../../build/icon.ico",
+      "../../build/icon.icns",
+      "../../build/icons/128x128.png"
+    ]
+  }
+}

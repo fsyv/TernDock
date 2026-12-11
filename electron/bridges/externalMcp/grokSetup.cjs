@@ -191,7 +191,7 @@ function classifyGrokExternalMcpStatus({ entries, launcherPath, grokPath, discov
     };
   }
 
-  if (pathsMatch(extractCommandExecutable(existingCommand), launcherPath)) {
+  if (pathsMatch(existingCommand, launcherPath) || pathsMatch(extractCommandExecutable(existingCommand), launcherPath)) {
     if (!hasRequiredDiscoveryEnv(getGrokEntryEnv(entry), discoveryEnv)) {
       return {
         ...base,

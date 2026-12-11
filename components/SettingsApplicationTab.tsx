@@ -16,7 +16,9 @@ type AppInfo = {
   platform?: string;
 };
 
-const REPO_URL = "https://github.com/binaricat/Netcatty";
+const FORK_REPOSITORY = import.meta.env?.VITE_TERNDOCK_REPOSITORY?.trim().replace(/\/+$/, "");
+const REPO_URL = FORK_REPOSITORY || "https://github.com/binaricat/Netcatty";
+const REPOSITORY_CREDIT = FORK_REPOSITORY ? "" : " · binaricat/Netcatty";
 const BUG_REPORT_TEMPLATE = "bug_report.yml";
 
 const mapIssuePlatform = (platform?: string) => {
@@ -57,7 +59,7 @@ export const buildIssueUrl = (appInfo: AppInfo) => {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "unknown";
   params.set(
     "logs",
-    `Reported from Netcatty Settings (${appInfo.name} ${appInfo.version || "unknown"}).\n\nUser-Agent: ${ua}`,
+    `Reported from TernDock Settings (${appInfo.name} ${appInfo.version || "unknown"}).\n\nUser-Agent: ${ua}`,
   );
 
   return `${REPO_URL}/issues/new?${params.toString()}`;
@@ -97,7 +99,7 @@ interface SettingsApplicationTabProps {
 export default function SettingsApplicationTab({ updateState, checkNow, openReleasePage, installUpdate, startDownload, isUpdateDemoMode }: SettingsApplicationTabProps) {
   const { t } = useI18n();
   const { openExternal, getApplicationInfo } = useApplicationBackend();
-  const [appInfo, setAppInfo] = useState<AppInfo>({ name: "Netcatty", version: "" });
+  const [appInfo, setAppInfo] = useState<AppInfo>({ name: "TernDock", version: "" });
   const [lastCheckResult, setLastCheckResult] = useState<'none' | 'available' | 'upToDate'>('none');
 
   useEffect(() => {
@@ -174,7 +176,7 @@ export default function SettingsApplicationTab({ updateState, checkNow, openRele
           <div className="flex items-center gap-4">
             <AppLogo className="w-16 h-16" />
             <div>
-              <AppWordmark accessibleLabel="Netcatty" className="h-8 w-auto text-foreground" />
+              <AppWordmark accessibleLabel="TernDock" className="h-8 w-auto text-foreground" />
               <div className="flex items-center gap-2 mt-1">
                 <span className="text-sm text-muted-foreground">
                   {appInfo.version ? appInfo.version : " "}
@@ -232,7 +234,7 @@ export default function SettingsApplicationTab({ updateState, checkNow, openRele
               <ActionRow
                 icon={<Bug size={18} />}
                 title={t("settings.application.reportProblem")}
-                subtitle={t("settings.application.reportProblem.subtitle")}
+                subtitle={t("settings.application.reportProblem.subtitle") + REPOSITORY_CREDIT}
                 onClick={() => void handleOpenExternal(issueUrl)}
               />
             </SettingsAnchor>
@@ -240,7 +242,7 @@ export default function SettingsApplicationTab({ updateState, checkNow, openRele
               <ActionRow
                 icon={<MessageCircle size={18} />}
                 title={t("settings.application.community")}
-                subtitle={t("settings.application.community.subtitle")}
+                subtitle={t("settings.application.community.subtitle") + REPOSITORY_CREDIT}
                 onClick={() => void handleOpenExternal(discussionsUrl)}
               />
             </SettingsAnchor>
@@ -248,7 +250,7 @@ export default function SettingsApplicationTab({ updateState, checkNow, openRele
               <ActionRow
                 icon={<Github size={18} />}
                 title="GitHub"
-                subtitle={t("settings.application.github.subtitle")}
+                subtitle={t("settings.application.github.subtitle") + REPOSITORY_CREDIT}
                 onClick={() => void handleOpenExternal(REPO_URL)}
               />
             </SettingsAnchor>
@@ -256,7 +258,7 @@ export default function SettingsApplicationTab({ updateState, checkNow, openRele
               <ActionRow
                 icon={<Newspaper size={18} />}
                 title={t("settings.application.whatsNew")}
-                subtitle={t("settings.application.whatsNew.subtitle")}
+                subtitle={t("settings.application.whatsNew.subtitle") + REPOSITORY_CREDIT}
                 onClick={() => void handleOpenExternal(releasesUrl)}
               />
             </SettingsAnchor>

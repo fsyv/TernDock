@@ -136,7 +136,7 @@ test("forceReconnect reopens even when a mapping exists", async () => {
   assert.equal(sftpId, "sftp-new");
 });
 
-test("probe failure triggers reconnect", async () => {
+test("a closed Rust SFTP session triggers reconnect", async () => {
   let connectCalls = 0;
   const released: string[] = [];
   const sessions = { current: new Map([["conn-1", "sftp-dead"]]) };
@@ -146,7 +146,7 @@ test("probe failure triggers reconnect", async () => {
     sftpSessionsRef: sessions,
     lastConnectedHostRef: { current: { left: host, right: null } },
     probeSession: async () => {
-      throw new Error("SFTP session not found");
+      throw new Error("session closed");
     },
     releaseConnection: async (connectionId) => { released.push(connectionId); },
     connect: async () => {

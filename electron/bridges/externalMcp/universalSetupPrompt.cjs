@@ -3,7 +3,7 @@
 const EXTERNAL_MCP_NAME = "netcatty-external";
 const DISCOVERY_ENV_VAR = "NETCATTY_EXTERNAL_MCP_DISCOVERY_FILE";
 
-function buildUniversalSetupPrompt({ launcherPath, discoveryPath, skillContent }) {
+function buildUniversalSetupPrompt({ launcherPath, discoveryPath, launcherEnv, skillContent }) {
   if (typeof launcherPath !== "string" || !launcherPath.trim()) {
     throw new Error("Netcatty External MCP launcher path is unavailable.");
   }
@@ -18,6 +18,7 @@ function buildUniversalSetupPrompt({ launcherPath, discoveryPath, skillContent }
     command: launcherPath,
     args: [],
     env: {
+      ...launcherEnv,
       [DISCOVERY_ENV_VAR]: discoveryPath,
     },
   };

@@ -1,0 +1,50 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "E:\\code\\moonlight\\Netcatty-Rust\\electron\\shared",
+  "unit": "pathLikeCommand.cjs",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "pathlikecommand-rs",
+  "exports": [
+    {
+      "name": "isPathLikeCommand",
+      "file": "pathLikeCommand.cjs",
+      "line": 3,
+      "params": [
+        {
+          "name": "command",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "getCommandBasename",
+      "file": "pathLikeCommand.cjs",
+      "line": 8,
+      "params": [
+        {
+          "name": "command",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "messages": true,
+  "end_state": "scaffold"
+}

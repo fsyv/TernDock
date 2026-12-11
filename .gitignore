@@ -113,6 +113,7 @@ coverage
 # Root / packaging outputs (also blocked by Layer 1; kept for nested paths)
 /build/*
 !/build/icons
+!/build/icon.ico
 !/build/installer.nsh
 /electron/native/**/build
 /electron/bridges/windowsHelloHelper/build/
@@ -175,3 +176,7 @@ build_with_vs2022.bat
 
 # Local plugin example staging and bundles
 /examples/plugins/*/.package/
+# Rust desktop migration and verification sources
+!/rust/
+/rust/**/target/
+/rust/app/gen/schemas/

@@ -54,6 +54,7 @@ export interface RemoteDesktopRecordingsApi {
     bytes: number;
     durationMs: number;
     playbackUrl: string;
+    mimeType?: string;
   }>;
   abort(options: { recordingId: string }): Promise<{ ok: boolean }>;
   saveThumbnail?(options: {
@@ -117,11 +118,15 @@ export function pickRemoteDesktopRecordingMimeType(
         'video/webm;codecs=vp9',
         'video/webm;codecs=vp8',
         'video/webm',
+        'video/mp4;codecs=avc1.4d002a,mp4a.40.2',
+        'video/mp4',
       ]
     : [
         'video/webm;codecs=vp9',
         'video/webm;codecs=vp8',
         'video/webm',
+        'video/mp4;codecs=avc1.4d002a',
+        'video/mp4',
       ];
   for (const candidate of candidates) {
     try {
@@ -412,7 +417,7 @@ export function useRemoteDesktopRecorder({
                 endedAt,
                 durationMs: finalDurationMs,
                 bytes: finished.bytes,
-                mimeType: run.mimeType || 'video/webm',
+                mimeType: finished.mimeType || run.mimeType || 'video/webm',
                 hasAudio: run.hasAudio,
                 ...(hasThumbnail ? { hasThumbnail: true } : {}),
                 ...(run.width && run.height ? { width: run.width, height: run.height } : {}),

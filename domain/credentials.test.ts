@@ -53,6 +53,12 @@ test("isEncryptedCredentialPlaceholder detects complete v10 device-bound ciphert
   assert.equal(isEncryptedCredentialPlaceholder(ENC), true);
 });
 
+test("isEncryptedCredentialPlaceholder recognizes complete Rust credential ciphertext", () => {
+  const bytes = Buffer.concat([Buffer.from("NCR1"), Buffer.alloc(29)]);
+  assert.equal(isEncryptedCredentialPlaceholder(`enc:v1:${bytes.toString("base64")}`), true);
+  assert.equal(isEncryptedCredentialPlaceholder(`enc:v1:${bytes.subarray(0, 32).toString("base64")}`), false);
+});
+
 test("isEncryptedCredentialPlaceholder rejects intermediate v10 lengths that are neither CBC nor GCM", () => {
   const body = Buffer.alloc(24, 0);
   Buffer.from("v10", "utf8").copy(body, 0);

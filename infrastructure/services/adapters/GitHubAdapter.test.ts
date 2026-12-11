@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { downloadGistRevision, downloadSyncGist } from './GitHubAdapter.ts';
+import { deleteSyncGist, downloadGistRevision, downloadSyncGist, getUserInfo } from './GitHubAdapter.ts';
 import { SYNC_CONSTANTS } from '../../../domain/sync.ts';
+import { netcattyBridge } from '../netcattyBridge.ts';
 
 type FetchCall = {
   url: string;
@@ -42,6 +43,42 @@ const FULL_CONTENT = JSON.stringify(FULL_SYNCED_FILE, null, 2);
 const TRUNCATED_CONTENT = FULL_CONTENT.slice(0, 900);
 const utf8ByteLength = (value: string): number =>
   new TextEncoder().encode(value).byteLength;
+
+test('the desktop routes Gist REST requests through the bridge and forwards cancellation', async t => {
+  const cancelled: string[] = [];
+  let activeId: string | undefined;
+  let finish: ((value: { status: number; statusText: string; body: string }) => void) | undefined;
+  const files = { [SYNC_CONSTANTS.SYNC_FILE_NAME]: { content: FULL_CONTENT } };
+  t.mock.method(netcattyBridge, 'get', () => ({
+    githubApiRequest: async ({ url, method, accessToken, requestId }: {
+      url: string; method: string; accessToken: string; requestId?: string;
+    }) => {
+      assert.equal(accessToken, 'fixture-token');
+      if (url.endsWith('/user')) {
+        activeId = requestId;
+        return new Promise(resolve => { finish = resolve; });
+      }
+      assert.equal(url, SYNC_CONSTANTS.GITHUB_API_BASE + '/gists/gist-1');
+      if (method === 'DELETE') return { status: 204, statusText: 'No Content', body: '' };
+      assert.equal(method, 'GET');
+      return { status: 200, statusText: 'OK', body: JSON.stringify({ files }) };
+    },
+    githubCancelApiRequest: async (id: string) => {
+      cancelled.push(id);
+      finish?.({ status: 200, statusText: 'OK', body: '{}' });
+    },
+  }));
+  const { restore } = installFetchMock(() => assert.fail('desktop Gist REST request used renderer fetch'));
+  t.after(restore);
+  assert.deepEqual(await downloadSyncGist('fixture-token', 'gist-1'), FULL_SYNCED_FILE);
+  await deleteSyncGist('fixture-token', 'gist-1');
+  const cancellation = new AbortController();
+  const profile = getUserInfo('fixture-token', cancellation.signal);
+  assert.ok(activeId);
+  cancellation.abort();
+  await assert.rejects(profile, { name: 'AbortError' });
+  assert.deepEqual(cancelled, [activeId]);
+});
 
 test('downloadSyncGist fetches raw_url when Gist API marks the file truncated', async () => {
   const rawUrl = 'https://gist.githubusercontent.com/u/abc/raw/netcatty-vault.json';

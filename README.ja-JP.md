@@ -1,8 +1,19 @@
-<p align="center">
-  <img src="public/icon.png" alt="Netcatty" width="128" height="128">
-</p>
+<p align="center"><img src="docs/assets/brand/terndock.png" alt="TernDock" width="112" height="112"></p>
 
-<h1 align="center">Netcatty</h1>
+<h1 align="center">TernDock</h1>
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja-JP.md)
+
+TernDock は Rust、Tauri、WebView2 を使った Windows 用のリモート接続アプリです。SSH セッションの管理、SFTP によるファイル転送、RDP や VNC を使ったリモートデスクトップ接続を一つの画面で行えます。
+
+TernDock は [Netcatty](https://github.com/binaricat/Netcatty) から派生し、元の操作画面とプラグイン形式を引き継いでいます。
+
+[Windows ビルド設定](rust/app/tauri.release.windows.json) · [アイコンの原稿](docs/assets/brand/README.md) · [GPL-3.0](LICENSE)
+
+依存パッケージ、Rust MSVC、Windows C++ ビルドツールを用意し、`npm run pack:rust:windows` を実行すると Windows x64 インストーラーを生成できます。
+
+<details>
+<summary>上流の Netcatty の資料、スクリーンショットと謝辞</summary>
 
 <p align="center">
   <strong>🔥 AI 搭載の SSH クライアント、SFTP ブラウザ & ターミナルマネージャー 🚀</strong><br/>
@@ -446,3 +457,5 @@ WeChat で QR コードをスキャンして **Netcatty 公式ユーザーグル
 <p align="center">
   ❤️ を込めて作成 by <a href="https://ko-fi.com/binaricat">binaricat</a>
 </p>
+
+</details>

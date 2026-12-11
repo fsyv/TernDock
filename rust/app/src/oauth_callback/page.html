@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${safeTitle}</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --background: 220 28% 8%;
+      --foreground: 210 40% 95%;
+      --card: 220 22% 12%;
+      --muted: 220 10% 70%;
+      --border: 220 22% 18%;
+      --accent: ${accent};
+      --radius: 0.65rem;
+      --ring: 200 100% 61%;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        color-scheme: light;
+        --background: 216 33% 96%;
+        --foreground: 222 47% 12%;
+        --card: 0 0% 100%;
+        --muted: 220 10% 45%;
+        --border: 220 16% 82%;
+        --ring: 208 100% 50%;
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      font-family: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+      background:
+        radial-gradient(900px circle at 15% 0%, hsl(var(--accent) / 0.10), transparent 38%),
+        radial-gradient(1200px circle at 85% 10%, hsl(var(--ring) / 0.16), transparent 40%),
+        hsl(var(--background));
+      color: hsl(var(--foreground));
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 32px;
+    }
+    .shell {
+      width: min(560px, 92vw);
+      border-radius: calc(var(--radius) + 10px);
+      background: hsl(var(--card));
+      border: 1px solid hsl(var(--border));
+      box-shadow: 0 18px 40px hsl(var(--foreground) / 0.12);
+      padding: 28px;
+      animation: fadeUp 220ms ease-out;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .logo {
+      width: 36px;
+      height: 36px;
+    }
+    .brand {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: hsl(var(--foreground));
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 28px;
+      letter-spacing: -0.02em;
+    }
+    .title-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .title-icon {
+      width: 22px;
+      height: 22px;
+      color: hsl(var(--accent));
+    }
+    .subtitle {
+      margin: 0;
+      font-size: 15px;
+      line-height: 1.6;
+      color: hsl(var(--muted));
+    }
+    .detail {
+      margin-top: 16px;
+      padding: 12px 14px;
+      background: hsl(var(--background) / 0.6);
+      border-radius: calc(var(--radius) - 4px);
+      border: 1px dashed hsl(var(--border));
+      font-size: 13px;
+      line-height: 1.5;
+      word-break: break-word;
+    }
+    .footer {
+      margin-top: 22px;
+      font-size: 13px;
+      color: hsl(var(--muted));
+    }
+    .accent {
+      color: hsl(var(--accent));
+      font-weight: 600;
+    }
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="header">
+      ${brandIcon}
+      <div>
+        <div class="brand">TernDock</div>
+      </div>
+    </div>
+    <h1 class="title-row"><span>${safeTitle}</span>${titleIcon}</h1>
+    <p class="subtitle">${safeMessage}</p>
+    ${detailBlock}
+    <div class="footer">You can close this window and return to <span class="accent">TernDock</span>.</div>
+  </div>
+
+</body>
+</html>

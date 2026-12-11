@@ -1,0 +1,27 @@
+{
+  "unit": "pathLikeCommand.cjs",
+  "files": 1,
+  "fingerprint": "4bafe2c52e5ee113",
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": true
+  },
+  "cases": 32,
+  "cases_hash": "4224b3240f130d89",
+  "coverage": {
+    "lines": 15,
+    "reached": 15,
+    "files": [
+      {
+        "file": "pathLikeCommand.cjs",
+        "lines": 15,
+        "reached": 15,
+        "missed": ""
+      }
+    ]
+  },
+  "generated": 32,
+  "dropped": 0,
+  "inapplicable": 0
+}

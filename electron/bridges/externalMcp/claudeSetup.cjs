@@ -178,7 +178,7 @@ function classifyClaudeExternalMcpStatus({
   const existingCommand = extractExistingCommand(getResult);
   const existingArgs = extractExistingArgs(getResult);
   const existingScope = extractExistingScope(getResult);
-  if (pathsMatch(extractCommandExecutable(existingCommand), launcherPath)) {
+  if (pathsMatch(existingCommand, launcherPath) || pathsMatch(extractCommandExecutable(existingCommand), launcherPath)) {
     if (existingArgs.length > 0) {
       return {
         ...base,

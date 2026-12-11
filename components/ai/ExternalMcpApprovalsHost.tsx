@@ -1,5 +1,5 @@
 /**
- * Always-mounted host for External MCP approval cards.
+ * Always-mounted host for native approval cards.
  * Confirm-mode write tools from Codex/Claude/Cursor/Grok must be approvable
  * even when the Catty AI side panel has never been opened.
  */
@@ -31,10 +31,19 @@ import {
 import { STORAGE_KEY_AI_EXTERNAL_MCP_APPROVAL_ALERT } from '../../infrastructure/config/storageKeys';
 
 const EXTERNAL_MCP_CHAT_SESSION_ID = '__external_mcp__';
+const CATTY_REVIEW_CHAT_SESSION_ID = '__catty_review__';
 
-function isExternalMcpApproval(request: ApprovalRequest): boolean {
+function isNativeApproval(request: ApprovalRequest): boolean {
   return request.toolCallId.startsWith('mcp_approval_')
-    && request.chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID;
+    && (request.chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID
+      || request.chatSessionId === CATTY_REVIEW_CHAT_SESSION_ID);
+}
+
+function approvalHeading(request: ApprovalRequest) {
+  if (request.chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID) return 'ai.externalMcp.title';
+  if (request.toolName === 'terminal_execute' || request.toolName.startsWith('session_')) return 'common.terminal';
+  if (request.toolName.startsWith('sftp_')) return 'terminal.layer.sftp';
+  return 'settings.vault.title';
 }
 
 export const ExternalMcpApprovalsHost: React.FC = () => {
@@ -57,11 +66,11 @@ export const ExternalMcpApprovalsHost: React.FC = () => {
 
   useEffect(() => {
     const handler = (request: ApprovalRequest) => {
-      if (!isExternalMcpApproval(request)) return;
+      if (!isNativeApproval(request)) return;
       setPendingApprovals((prev) => new Map(prev).set(request.toolCallId, request));
       if (alertedIdsRef.current.has(request.toolCallId)) return;
       alertedIdsRef.current.add(request.toolCallId);
-      notifyExternalMcpApproval(request, t);
+      if (request.chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID) notifyExternalMcpApproval(request, t);
     };
     const unsub = onApprovalRequest(handler);
     replayPendingApprovals(handler);
@@ -149,12 +158,14 @@ export const ExternalMcpApprovalsHost: React.FC = () => {
       data-testid="external-mcp-approvals-host"
     >
       <div className="rounded-lg border border-border/60 bg-background/95 p-3 shadow-lg backdrop-blur-sm">
-        <div className="mb-2 text-xs font-medium text-muted-foreground">
-          {t('ai.externalMcp.title')}
-        </div>
         <div className="space-y-2">
-          {entries.map(([id, req]) => (
+          {entries.map(([id, req], index) => (
             <div key={id} className="space-y-1.5">
+              {(index === 0 || approvalHeading(entries[index - 1][1]) !== approvalHeading(req)) && (
+                <div className="mb-2 text-xs font-medium text-muted-foreground">
+                  {t(approvalHeading(req))}
+                </div>
+              )}
               <Suspense fallback={null}>
                 <ToolCall
                   name={externalMcpApprovalToolLabel(req.toolName)}

@@ -5,6 +5,7 @@ export const isSessionError = (err: unknown): boolean => {
     msg.includes("session not found") ||
     msg.includes("sftp session") ||
     msg.includes("session lost") ||
+    msg.includes("session closed") ||
     msg.includes("channel not ready") ||
     msg.includes("readdir is not a function") ||
     msg.includes("channel closed") ||

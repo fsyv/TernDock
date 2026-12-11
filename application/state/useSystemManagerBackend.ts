@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from 'react';
 import type { ContainerRuntimeId } from '../../domain/systemManager/containerRuntime';
+import { buildTmuxAttachCommand } from '../../domain/systemManager/tmuxShell';
 import type {
   DockerContainerAction,
   DockerImageManageAction,
@@ -45,6 +46,12 @@ export function useSystemManagerBackend() {
       return { success: false as const, error: 'listTmuxSessions unavailable' };
     }
     return bridge.listTmuxSessions(sessionId);
+  }, []);
+
+  const getTmuxAttachCommand = useCallback(async (sessionId: string, sessionName: string, windowIndex?: number) => {
+    const bridge = netcattyBridge.get();
+    if (bridge?.getTmuxAttachCommand) return bridge.getTmuxAttachCommand({ sessionId, sessionName, windowIndex });
+    return { success: true, command: buildTmuxAttachCommand(sessionName, windowIndex), error: undefined };
   }, []);
 
   const createTmuxSession = useCallback(async (options: {
@@ -239,6 +246,7 @@ export function useSystemManagerBackend() {
     listSystemProcesses,
     signalSystemProcess,
     listTmuxSessions,
+    getTmuxAttachCommand,
     createTmuxSession,
     listTmuxWindows,
     listTmuxPanes,
@@ -262,6 +270,7 @@ export function useSystemManagerBackend() {
     listSystemProcesses,
     signalSystemProcess,
     listTmuxSessions,
+    getTmuxAttachCommand,
     createTmuxSession,
     listTmuxWindows,
     listTmuxPanes,

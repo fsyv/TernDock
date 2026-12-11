@@ -1,8 +1,19 @@
-<p align="center">
-  <img src="public/icon.png" alt="Netcatty" width="128" height="128">
-</p>
+<p align="center"><img src="docs/assets/brand/terndock.png" alt="TernDock" width="112" height="112"></p>
 
-<h1 align="center">Netcatty</h1>
+<h1 align="center">TernDock</h1>
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja-JP.md)
+
+A Windows remote connection workspace built with Rust, Tauri and WebView2. Manage SSH sessions, transfer files with SFTP and connect to remote desktops with RDP or VNC.
+
+TernDock is a fork of [Netcatty](https://github.com/binaricat/Netcatty). The original interface, plugin format and upstream credits are preserved.
+
+[Windows build configuration](rust/app/tauri.release.windows.json) · [Project artwork](docs/assets/brand/README.md) · [GPL-3.0](LICENSE)
+
+Build the Windows x64 installer with `npm run pack:rust:windows` after installing the dependencies, Rust MSVC and the Windows C++ build tools.
+
+<details>
+<summary>Upstream Netcatty reference, screenshots and acknowledgements</summary>
 
 <p align="center">
   <strong>🔥 AI-Powered SSH Client, SFTP Browser & Terminal Manager 🚀</strong><br/>
@@ -484,3 +495,5 @@ This project is licensed under the **GPL-3.0 License** - see the [LICENSE](LICEN
 <p align="center">
   Made with ❤️ by <a href="https://ko-fi.com/binaricat">binaricat</a>
 </p>
+
+</details>

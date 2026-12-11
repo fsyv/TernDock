@@ -16,6 +16,9 @@ import { loadLocaleMessages } from './application/i18n/messages';
 import { resolveDefaultUiLocale } from './infrastructure/config/i18n';
 import { STORAGE_KEY_UI_LANGUAGE } from './infrastructure/config/storageKeys';
 import { localStorageAdapter } from './infrastructure/persistence/localStorageAdapter';
+import { installRustSessionLogFormatter } from './rust/session-log-renderer';
+
+installRustSessionLogFormatter();
 
 // Startup timeline marks (see electron/perfTrace.cjs); visible in DevTools too.
 performance.mark('netcatty:renderer:entry-evaluated');

@@ -784,9 +784,9 @@ export function buildExternalEditorBinWrapperScript(
   const safeName = /^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(commandName) ? commandName : 'ncedit';
   return [
     '#!/bin/sh',
-    '# Netcatty session-scoped external editor helper (OSC 7337)',
+    '# TernDock session-scoped external editor helper (OSC 7337)',
     'if [ -z "${NETCATTY_EXTERNAL_EDITOR:-}" ]; then',
-    `  printf 'netcatty: %s helper is only active inside a Netcatty terminal session\\n' '${safeName}' >&2`,
+    `  printf 'netcatty: %s helper is only active inside a TernDock terminal session\\n' '${safeName}' >&2`,
     '  exit 1',
     'fi',
     `_nc_editor='${safeEditor}'`,

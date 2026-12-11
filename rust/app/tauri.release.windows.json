@@ -1,0 +1,11 @@
+{
+  "version": "1.2.3",
+  "identifier": "app.terndock.desktop",
+  "bundle": {
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

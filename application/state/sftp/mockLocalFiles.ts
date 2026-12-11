@@ -191,7 +191,7 @@ export function buildMockLocalFiles(path: string): SftpFileEntry[] {
     ],
     "C:/Users/damao/Desktop": [
       {
-        name: "Netcatty",
+        name: "TernDock",
         type: "directory",
         size: 0,
         sizeFormatted: "--",
@@ -321,7 +321,7 @@ export function buildMockLocalFiles(path: string): SftpFileEntry[] {
     ],
     "/Users/damao/Desktop": [
       {
-        name: "Netcatty",
+        name: "TernDock",
         type: "directory",
         size: 0,
         sizeFormatted: "--",

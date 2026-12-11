@@ -260,7 +260,12 @@ export type RemoteDesktopSaveClipboardFileOptions =
       data: Uint8Array | string;
     }
   | {
-      action: "finish" | "abort";
+      action: "finish";
+      streamId: string;
+      expectedBytes?: number;
+    }
+  | {
+      action: "abort";
       streamId: string;
     };
 
@@ -375,6 +380,7 @@ export interface RemoteDesktopRecordingsBridgeApi {
     bytes: number;
     durationMs: number;
     playbackUrl: string;
+    mimeType?: string;
   }>;
   abort(options: { recordingId: string }): Promise<{ ok: boolean }>;
   getPlaybackUrl(options: {
@@ -510,7 +516,7 @@ declare global {
 }
 
 export class BridgeUnavailableError extends Error {
-  constructor(message = "Netcatty bridge unavailable") {
+  constructor(message = "TernDock bridge unavailable") {
     super(message);
     this.name = "BridgeUnavailableError";
   }
