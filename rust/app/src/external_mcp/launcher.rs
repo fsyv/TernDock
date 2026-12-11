@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsStr,
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
@@ -6,11 +7,13 @@ use std::{
 };
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::{server::PATH, write_file};
+use super::server::PATH;
 
 const MAX_MESSAGE: usize = 4 * 1024 * 1024;
+pub(super) const DISCOVERY_ENV: &str = "NETCATTY_EXTERNAL_MCP_DISCOVERY_FILE";
+pub(super) const STDIO_ENV: &str = "NETCATTY_EXTERNAL_MCP_STDIO";
 
 #[derive(Deserialize)]
 struct Discovery {
@@ -19,37 +22,21 @@ struct Discovery {
     token: String,
 }
 
-pub(super) fn write_command(
-    command: &Path,
-    executable: &Path,
-    discovery: &Path,
-) -> Result<(), String> {
-    let exe = executable
-        .to_str()
-        .ok_or("Invalid Netcatty executable path")?
-        .replace('%', "%%");
-    let path = discovery
-        .to_str()
-        .ok_or("Invalid MCP discovery path")?
-        .replace('%', "%%");
-    if [&exe, &path]
-        .iter()
-        .any(|path| path.contains(['\r', '\n', '"']))
-    {
-        return Err("Invalid path for the Windows MCP launcher".into());
-    }
-    let script = format!(
-        "@echo off\r\nsetlocal DisableDelayedExpansion\r\n\"{exe}\" --external-mcp-stdio \"{path}\"\r\n"
-    );
-    write_file(command, script.as_bytes())
+pub(super) fn environment(discovery: &Path) -> Value {
+    json!({(DISCOVERY_ENV):discovery,(STDIO_ENV):"1"})
 }
 
 pub(crate) fn bootstrap() -> Option<i32> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new("--external-mcp-stdio")) {
+    let explicit = args.next().as_deref() == Some(OsStr::new("--external-mcp-stdio"));
+    let path = if explicit {
+        args.next()
+    } else if std::env::var_os(STDIO_ENV).as_deref() == Some(OsStr::new("1")) {
+        std::env::var_os(DISCOVERY_ENV)
+    } else {
         return None;
-    }
-    let Some(path) = args.next() else {
+    };
+    let Some(path) = path else {
         eprintln!("Netcatty MCP requires a discovery file.");
         return Some(1);
     };

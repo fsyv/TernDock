@@ -379,7 +379,7 @@ const aiPublicWeb = process.argv.includes("--ai-public-web");
 const autocomplete = process.argv.includes("--autocomplete");
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
 const nativeData = (browserTls || recordingBridge || networkPac || aiPublicWeb || autocomplete || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || cursorChat || acpChat || externalMcp || providerChat || rdpClipboard || explorerReveal || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
-  ? path.join(profile, "native-data")
+  ? path.join(externalMcpClients?.home ?? profile, "native-data")
   : null;
 const appLaunch = {
   env: {

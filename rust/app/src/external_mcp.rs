@@ -356,16 +356,13 @@ struct State {
 #[derive(Default)]
 pub(crate) struct ExternalMcp(AsyncMutex<State>);
 
-fn files(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
-    let root = app
+fn discovery_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?
-        .join("external-mcp");
-    Ok((
-        root.join("discovery.json"),
-        root.join("netcatty-external-mcp.cmd"),
-    ))
+        .join("external-mcp")
+        .join("discovery.json"))
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -400,9 +397,9 @@ impl State {
         let running = self.running.as_ref();
         let settings = &self.settings;
         let url = settings.url();
-        let (discovery, launcher) = files(app)
-            .map(|(a, b)| (Some(a), Some(b)))
-            .unwrap_or_default();
+        let discovery = discovery_path(app).ok();
+        let launcher = std::env::current_exe().ok();
+        let launcher_env = discovery.as_deref().map(launcher::environment);
         let last = running.map(|runtime| runtime.scope.last_activity.load(Ordering::Relaxed));
         let count = running.map_or(0, |runtime| runtime.scope.sessions.lock().unwrap().len());
         let listening = running.is_some_and(|runtime| runtime.http.is_some());
@@ -410,7 +407,7 @@ impl State {
         json!({
             "ok":true,"enabled":running.is_some(),"state":if running.is_some(){"running"}else{"disabled"},
             "host":"127.0.0.1","port":running.map(|runtime| runtime.internal.address().port()),
-            "discoveryPath":discovery,"launcherPath":launcher,"chatSessionId":CHAT_ID,
+            "discoveryPath":discovery,"launcherPath":launcher,"launcherEnv":launcher_env,"chatSessionId":CHAT_ID,
             "exposedSessionCount":count,"mode":if settings.persistent{"persistent"}else{"temporary"},
             "idleTimeoutMinutes":settings.idle_minutes,"sessionIdleTimeoutMinutes":settings.session_idle_minutes,
             "lastActivityAt":last,"idleExpiresAt":last.filter(|_| !settings.persistent)
@@ -457,9 +454,7 @@ impl State {
         if self.running.is_some() {
             return Ok(false);
         }
-        let (file, command) = files(app)?;
-        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-        launcher::write_command(&command, &executable, &file)?;
+        let file = discovery_path(app)?;
         let scope = Arc::new(Scope {
             token: Mutex::new(mint_token()?),
             active: AtomicBool::new(true),

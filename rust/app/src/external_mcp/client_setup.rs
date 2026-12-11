@@ -14,7 +14,7 @@ use crate::{
     app_lock::AppLock,
 };
 
-use super::{files, launcher, write_file};
+use super::{discovery_path, launcher, write_file};
 
 const ENTRY: &str = "netcatty-external";
 const MANAGED: &str = "managed-by: netcatty";
@@ -56,12 +56,8 @@ fn run(
         .asset_resolver()
         .get("rust-host/external-mcp-setup.js".into())
         .ok_or("External MCP setup runtime is unavailable")?;
-    let (discovery, command) = files(&app)?;
-    launcher::write_command(
-        &command,
-        &std::env::current_exe().map_err(|error| error.to_string())?,
-        &discovery,
-    )?;
+    let discovery = discovery_path(&app)?;
+    let command = std::env::current_exe().map_err(|error| error.to_string())?;
     let environment = Environment::read();
     let home = environment
         .get("USERPROFILE")
@@ -72,6 +68,7 @@ fn run(
     let binary = environment.resolve(client);
     let root = skill_root(client, &home, &environment);
     let input = json!({"client":client,"action":action,"launcherPath":command,"discoveryPath":discovery,
+        "launcherEnv":launcher::environment(&discovery),
         "skillContent":SKILL,"homeDir":home,"cliPath":binary});
     let runtime = Runtime::new().map_err(|error| error.to_string())?;
     runtime.set_memory_limit(32 * 1024 * 1024);
@@ -137,21 +134,18 @@ fn validate_command(
     launcher: &Path,
     discovery: &Path,
 ) -> Result<(), String> {
-    let env = format!(
-        "NETCATTY_EXTERNAL_MCP_DISCOVERY_FILE={}",
-        discovery.display()
-    );
+    let env = format!("{}={}", launcher::DISCOVERY_ENV, discovery.display());
+    let mode = format!("{}=1", launcher::STDIO_ENV);
     let launcher = launcher
         .to_str()
         .ok_or("Invalid external MCP launcher path")?;
-    let add = match client {
-        "codex" => vec!["mcp", "add", ENTRY, "--env", &env, "--", launcher],
-        "claude" => vec![
-            "mcp", "add", "-s", "user", ENTRY, "-e", &env, "--", launcher,
-        ],
-        "grok" => vec!["mcp", "add", ENTRY, "-e", &env, "--", launcher],
-        _ => vec![],
+    let (mut add, flag) = match client {
+        "codex" => (vec!["mcp", "add", ENTRY], "--env"),
+        "claude" => (vec!["mcp", "add", "-s", "user", ENTRY], "-e"),
+        "grok" => (vec!["mcp", "add", ENTRY], "-e"),
+        _ => return Err("Invalid external MCP client".into()),
     };
+    add.extend([flag, env.as_str(), flag, mode.as_str(), "--", launcher]);
     let read = match client {
         "codex" => args == ["mcp", "list", "--json"],
         "claude" => args == ["mcp", "get", ENTRY],

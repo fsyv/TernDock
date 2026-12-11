@@ -71,20 +71,25 @@ if (args[1] === "list") {
   for (const [key, value] of Object.entries(existing.env)) console.log("  " + key + "=" + value);
 } else if (args[1] === "add") {
   const separator = args.indexOf("--");
-  const envAt = args.indexOf(client === "codex" ? "--env" : "-e");
+  const flag = client === "codex" ? "--env" : "-e";
+  const envAt = args.indexOf(flag);
   if (separator < 0 || envAt < 0 || args[separator + 2] || !args.includes("netcatty-external")) process.exit(21);
-  const variable = args[envAt + 1];
-  const equals = variable.indexOf("=");
-  fs.writeFileSync(filename, JSON.stringify({type: "stdio", command: args[separator + 1], args: [],
-    env: { [variable.slice(0, equals)]: variable.slice(equals + 1) }}));
+  const env = {};
+  for (let index = envAt; index < separator; index += 2) {
+    const variable = args[index + 1];
+    const equals = variable?.indexOf("=");
+    if (args[index] !== flag || !(equals > 0)) process.exit(21);
+    env[variable.slice(0, equals)] = variable.slice(equals + 1);
+  }
+  fs.writeFileSync(filename, JSON.stringify({type: "stdio", command: args[separator + 1], args: [], env }));
 } else if (args[1] === "remove") {
   fs.unlinkSync(filename);
 } else process.exit(22);
 `;
 
 export async function prepareExternalMcpClients(profile) {
-  const home = path.join(profile, "mcp-clients");
-  const bin = path.join(home, "bin");
+  const home = path.join(profile, "MCP 用户配置");
+  const bin = path.join(profile, "mcp-client-bin");
   const roaming = path.join(home, "AppData", "Roaming");
   const local = path.join(home, "AppData", "Local");
   await Promise.all([bin, roaming, local].map((folder) => mkdir(folder, { recursive: true })));
@@ -121,7 +126,7 @@ async function checkClientSetup(invoke, status, clients) {
       return persisted.mcpServers["netcatty-external"];
     });
     assert.equal(config.command, status.launcherPath);
-    assert.equal(config.env.NETCATTY_EXTERNAL_MCP_DISCOVERY_FILE, status.discoveryPath);
+    assert.deepEqual(config.env, status.launcherEnv);
     assert.equal((await invoke(`externalMcp${key}Add`)).state, "configured");
   }
 }
@@ -177,6 +182,9 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
   assert.equal(status.ok, true, status.error);
   assert.equal(status.http.listening, true, status.http.error);
   assert.equal(status.permissionMode, "observer");
+  assert.match(status.discoveryPath, /MCP 用户配置/);
+  assert.equal(status.launcherEnv.NETCATTY_EXTERNAL_MCP_DISCOVERY_FILE, status.discoveryPath);
+  assert.equal(status.launcherEnv.NETCATTY_EXTERNAL_MCP_STDIO, "1");
   await access(status.launcherPath);
   await access(status.discoveryPath);
   let child;
@@ -194,9 +202,9 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
     const catalogFile = process.env.NETCATTY_TEST_MCP_CATALOG ?? new URL("../dist/rust-host/native-mcp-catalog.json", import.meta.url);
     const generated = JSON.parse(await readFile(catalogFile, "utf8"));
     assert.deepEqual((await tools.json()).result.tools, generated.map((tool) => tool.info));
-    child = spawn(path.join(process.env.SystemRoot, "System32", "cmd.exe"),
-      ["/d", "/s", "/c", `""${status.launcherPath}""`],
-      { windowsHide: true, windowsVerbatimArguments: true, stdio: ["pipe", "pipe", "inherit"] });
+    child = spawn(status.launcherPath, [], {
+      windowsHide: true, stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, ...status.launcherEnv },
+    });
     const lines = createInterface({ input: child.stdout });
     const replies = new Map();
     lines.on("line", (line) => {

@@ -13,14 +13,14 @@ function host(operation, args = []) {
 
 module.exports = async function request(input) {
   try {
-    const { client, action, launcherPath, discoveryPath, skillContent, homeDir, cliPath } = JSON.parse(input);
+    const { client, action, launcherPath, discoveryPath, launcherEnv, skillContent, homeDir, cliPath } = JSON.parse(input);
     if (action === "prompt") {
-      return JSON.stringify({ ok: true, prompt: buildUniversalSetupPrompt({ launcherPath, discoveryPath, skillContent }), error: null });
+      return JSON.stringify({ ok: true, prompt: buildUniversalSetupPrompt({ launcherPath, discoveryPath, launcherEnv, skillContent }), error: null });
     }
     const run = (_path, _env, arguments_) => host("run", arguments_);
     const deps = {
       launcherPath,
-      discoveryEnv: { NETCATTY_EXTERNAL_MCP_DISCOVERY_FILE: discoveryPath },
+      discoveryEnv: launcherEnv,
       getShellEnv: () => ({ USERPROFILE: homeDir }),
       resolveCliFromPath: () => cliPath,
       resolveDesktopManagedCli: () => null,
