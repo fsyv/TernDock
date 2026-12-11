@@ -296,11 +296,8 @@ async function prepareKeyFixture(directory, subject) {
 const binary = process.env.NETCATTY_TEST_EXECUTABLE
   ? path.resolve(process.env.NETCATTY_TEST_EXECUTABLE)
   : fileURLToPath(new URL("./app/target/debug/netcatty-desktop.exe", import.meta.url));
-if (["--hidden-start", "--tray-lifecycle", "--global-hotkey", "--native-file-drag", "--plugin-byte-streams"]
+if (["--global-hotkey", "--native-file-drag", "--plugin-byte-streams"]
   .some(flag => process.argv.includes(flag))) {
-  // These fixtures need Windows desktop input or a foreground approval window.
-  const foregroundInput = ["--global-hotkey", "--native-file-drag", "--plugin-byte-streams"]
-    .some(flag => process.argv.includes(flag));
   const script = `
     $ErrorActionPreference = 'Stop'
     Add-Type -TypeDefinition @'
@@ -330,13 +327,13 @@ if (["--hidden-start", "--tray-lifecycle", "--global-hotkey", "--native-file-dra
     }
 '@
     [FixtureSession]::State()
-    ${foregroundInput ? "[FixtureSession]::CanReadInputDesktop()" : ""}
+    [FixtureSession]::CanReadInputDesktop()
   `;
   const { stdout } = await runFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
     Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true, timeout: 15000 });
   const [sessionState, inputDesktop] = stdout.trim().split(/\r?\n/);
   assert.equal(sessionState, "0", "Native desktop acceptance needs an active Windows session (WTS state 0, disconnected is 4)");
-  if (foregroundInput) assert.equal(inputDesktop, "True", "The foreground test needs access to the unlocked Windows input desktop");
+  assert.equal(inputDesktop, "True", "The foreground test needs access to the unlocked Windows input desktop");
 }
 const profile = await mkdtemp(path.join(tmpdir(), "netcatty-rust-check-"));
 const externalEditorBridge = process.argv.includes("--remote-editor");
