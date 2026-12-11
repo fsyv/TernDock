@@ -6,9 +6,95 @@ use tauri::{Manager, WebviewWindow};
 use super::{ChatScopes, authorize, commands::Commands};
 use crate::{
     ai_privacy::AiPrivacy,
-    external_mcp::{CattyApprovals, PermissionMode, ai_permission_mode, session_recovery},
+    external_mcp::{
+        CattyApprovals, PermissionMode, ai_permission_mode,
+        renderer::{host_open_params, saved_terminal_host},
+        session_recovery,
+    },
     terminal_popup::handoff::renderer_request,
 };
+
+pub(super) async fn open_saved(
+    window: &WebviewWindow,
+    chat: &str,
+    input: &Value,
+    valid_privacy: &Value,
+) -> Result<Value, String> {
+    let app = window.app_handle();
+    let scopes = window.state::<ChatScopes>();
+    let original = scopes
+        .get(window.label(), chat)
+        .ok_or("AI terminal scope is unavailable")?;
+    let mode = ai_permission_mode(app).await;
+    if mode == PermissionMode::Observer {
+        return Err("Opening a saved host is unavailable in Observer mode".into());
+    }
+    let current = || async {
+        authorize(window, chat)?;
+        if ai_permission_mode(app).await != mode
+            || window
+                .state::<Commands>()
+                .chat_cancelled(window.label(), chat)
+            || !scopes
+                .get(window.label(), chat)
+                .is_some_and(|scope| Arc::ptr_eq(&scope.lifetime, &original.lifetime))
+        {
+            return Err("The conversation or permission mode changed during host review".into());
+        }
+        Ok(())
+    };
+    current().await?;
+    let params = host_open_params(input, chat)?;
+    let selected = saved_terminal_host(app, window.label(), &params["hostId"]).await?;
+    let target = json!({"hostId":"","sessionId":"","label":selected["label"],"hostname":selected["hostname"]});
+    let mut review = params.clone();
+    if let Some(fields) = review.as_object_mut() {
+        fields.remove("chatSessionId");
+    }
+    current().await?;
+    let revoked = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            if let Err(error) = current().await {
+                return error;
+            }
+        }
+    };
+    let approvals = app.state::<CattyApprovals>();
+    tokio::select! {
+        biased;
+        error = revoked => return Err(error),
+        result = approvals.confirm(app, "host_open", &review, target) => result?,
+    }
+    if saved_terminal_host(app, window.label(), &params["hostId"]).await? != selected {
+        return Err("The saved host changed while approval was pending".into());
+    }
+    let privacy = window
+        .state::<AiPrivacy>()
+        .request("checkSession".into(), json!(chat))
+        .await;
+    if privacy != *valid_privacy {
+        return Err("The AI privacy policy changed during host review".into());
+    }
+    current().await?;
+    let mut result = renderer_request(app, window.label(), "host.open", params).await?;
+    if result["ok"] == true
+        && let Some(id) = result["sessionId"].as_str()
+    {
+        if scopes.get(window.label(), chat).is_some_and(|scope| {
+            Arc::ptr_eq(&scope.lifetime, &original.lifetime)
+                && scope.terminals.iter().any(|terminal| terminal.id() == id)
+        }) {
+            result["scopeBound"] = json!(true);
+        } else {
+            return Ok(
+                json!({"ok":false,"sessionId":id,"code":"SESSION_SCOPE_BIND_FAILED",
+                "error":"Host opened but its session could not be bound to the requesting chat scope."}),
+            );
+        }
+    }
+    Ok(result)
+}
 
 pub(super) async fn run(
     window: &WebviewWindow,

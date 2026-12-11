@@ -572,21 +572,33 @@ export async function checkExternalMcpHost(evaluate, eventually, sshOptions, dro
     button?.click();
     return Boolean(button);
   })()`), Boolean, "the original approve-once button for managing the host");
+  const cattyOpenChat = process.argv.includes("--ai-host-open") ? "catty-open-host-fixture" : null;
+  const cattyOpen = (params) => invoke("aiCapability", "vault/hosts/open", params, cattyOpenChat);
   let openedId;
   try {
     await invoke("aiMcpSetPermissionMode", "observer");
     assert.match((await call("host_open", { hostId: host.id })).error, /Observer/);
+    if (cattyOpenChat) {
+      await invoke("aiMcpUpdateSessions", [], cattyOpenChat);
+      assert.match((await cattyOpen({ hostId: host.id })).error, /Observer/);
+    }
     assert.deepEqual(await matchingTabs(), []);
     await invoke("aiMcpSetPermissionMode", "confirm");
     await eventually(() => call("vault_hosts_list", { query: host.label }),
       (value) => value.hosts?.some(({ id }) => id === host.id), "the saved loopback host");
-    const approved = call("host_open", { hostId: host.id });
+    const approved = cattyOpenChat ? cattyOpen({ hostId: host.id }) : call("host_open", { hostId: host.id });
     approved.catch(() => {});
     await approveOnce();
     const opened = await approved;
     assert.equal(opened.ok, true, opened.error);
     openedId = opened.sessionId;
     assert(openedId);
+    if (cattyOpenChat) {
+      assert.equal(opened.scopeBound, true, JSON.stringify(opened));
+      const cattyScope = await invoke("aiCapability", "netcatty/getContext", {}, cattyOpenChat);
+      assert(cattyScope.hosts.some((entry) => entry.sessionId === openedId));
+      console.log("The built-in AI opened the original saved-host tab after review and bound it to the requesting conversation.");
+    }
     await eventually(matchingTabs, (tabs) => tabs.includes(openedId), "the original saved-host terminal tab");
     await eventually(() => evaluate(`(() => {
       const security = [...document.querySelectorAll('[data-host-security-surface]')]
@@ -595,12 +607,13 @@ export async function checkExternalMcpHost(evaluate, eventually, sshOptions, dro
       confirm?.click();
       return Boolean(confirm);
     })()`), Boolean, "the original SSH host key confirmation in the terminal");
-    assert((await call("get_environment")).hosts.some((entry) => entry.sessionId === openedId));
+    if (!cattyOpenChat) assert((await call("get_environment")).hosts.some((entry) => entry.sessionId === openedId));
     await invoke("aiMcpSetPermissionMode", "auto");
     const reused = await call("host_open", { hostId: host.id });
     assert.equal(reused.reused, true, reused.error);
     assert.equal(reused.sessionId, openedId);
     assert.deepEqual(await matchingTabs(), [openedId]);
+    assert((await call("get_environment")).hosts.some((entry) => entry.sessionId === openedId));
     await invoke("aiMcpSetPermissionMode", "observer");
     assert.match((await call("session_close", { sessionId: openedId })).error, /Observer/);
     const catalog = (await send("tools/list")).result.tools;
@@ -674,6 +687,7 @@ export async function checkExternalMcpHost(evaluate, eventually, sshOptions, dro
     assert(!(await call("get_environment")).hosts.some((entry) => entry.sessionId === openedId));
     openedId = undefined;
   } finally {
+    if (cattyOpenChat) await invoke("aiPrivacyClearSession", cattyOpenChat);
     if (openedId) await evaluate(`document.querySelector('[data-tab-id=' + CSS.escape(${JSON.stringify(openedId)}) + '] button[aria-label]')?.click()`);
     await setStorage(enabledKey, originalEnabled);
     await setStorage(terminalKey, originalTerminalSettings);

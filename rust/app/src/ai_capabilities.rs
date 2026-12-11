@@ -233,6 +233,9 @@ async fn inspect(
     if matches!(method, "session/close" | "session/reconnect" | "session/recover") {
         return session_actions::run(window, chat, method, params, &valid_privacy).await;
     }
+    if method == "vault/hosts/open" {
+        return session_actions::open_saved(window, chat, params, &valid_privacy).await;
+    }
     let value = match method {
         "netcatty/getContext" => json!({
             "environment":"netcatty-terminal", "description":"Terminal sessions scoped to this chat.",

@@ -185,12 +185,33 @@ pub(super) async fn host_open(
     if mode == PermissionMode::Observer {
         return Err("Opening a saved host is unavailable in Observer mode".into());
     }
+    let params = host_open_params(arguments, CHAT_ID)?;
+    let selected = saved_terminal_host(app, "main", &params["hostId"]).await?;
+    if mode == PermissionMode::Confirm {
+        let target = json!({"hostId":"","sessionId":"","label":selected["label"],"hostname":selected["hostname"]});
+        scope
+            .approvals
+            .confirm(app, "host_open", &params, target)
+            .await?;
+        if saved_terminal_host(app, "main", &params["hostId"]).await? != selected {
+            return Err("The saved host changed while approval was pending".into());
+        }
+    }
+    if scope.privacy_revision() != revision {
+        return Err("External MCP settings changed during the request".into());
+    }
+    app.state::<AppLock>().require_unlocked()?;
+    let result = renderer_request(app, "main", "host.open", params).await?;
+    scope.redact(app, result).await
+}
+
+pub(crate) fn host_open_params(arguments: &Value, chat: &str) -> Result<Value, String> {
     let id = arguments["hostId"]
         .as_str()
         .map(str::trim)
         .filter(|id| !id.is_empty() && id.len() <= 256)
         .ok_or("A saved host ID is required")?;
-    let mut params = json!({"hostId": id, "chatSessionId": CHAT_ID});
+    let mut params = json!({"hostId": id, "chatSessionId": chat});
     if let Some(workspace) = arguments.get("workspaceId") {
         let workspace = workspace
             .as_str()
@@ -206,8 +227,15 @@ pub(super) async fn host_open(
             _ => return Err("newTab must be true or false".into()),
         };
     }
-    let lookup = json!({"hostId":id});
-    let selected = renderer_request(app, "main", "host.get", lookup.clone()).await?;
+    Ok(params)
+}
+
+pub(crate) async fn saved_terminal_host(
+    app: &AppHandle,
+    owner: &str,
+    id: &Value,
+) -> Result<Value, String> {
+    let selected = renderer_request(app, owner, "host.get", json!({"hostId":id})).await?;
     if selected["ok"] != true || !selected["host"].is_object() {
         return Err("Saved host is unavailable".into());
     }
@@ -215,24 +243,7 @@ pub(super) async fn host_open(
     if matches!(host["protocol"].as_str(), Some("rdp" | "vnc")) {
         return Err("Graphical hosts require the remote desktop interface".into());
     }
-    if mode == PermissionMode::Confirm {
-        let target =
-            json!({"hostId":"","sessionId":"","label":host["label"],"hostname":host["hostname"]});
-        scope
-            .approvals
-            .confirm(app, "host_open", &params, target)
-            .await?;
-        let current = renderer_request(app, "main", "host.get", lookup).await?;
-        if current != selected {
-            return Err("The saved host changed while approval was pending".into());
-        }
-    }
-    if scope.privacy_revision() != revision {
-        return Err("External MCP settings changed during the request".into());
-    }
-    app.state::<AppLock>().require_unlocked()?;
-    let result = renderer_request(app, "main", "host.open", params).await?;
-    scope.redact(app, result).await
+    Ok(host.clone())
 }
 
 pub(super) async fn session_close(

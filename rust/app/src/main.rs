@@ -186,7 +186,7 @@ fn desktop_window<'a>(
     #[cfg(windows)]
     let catty_native_reviews = serde_json::json!(external_mcp::catty_vault_review_tools()
         .into_iter().chain(ai_capabilities::sftp_actions::review_tools())
-        .chain(["session_reconnect", "session_recover"]).collect::<Vec<_>>());
+        .chain(["session_reconnect", "session_recover", "host_open"]).collect::<Vec<_>>());
     #[cfg(not(windows))]
     let catty_native_reviews = serde_json::json!([]);
     WebviewWindowBuilder::new(app, label, WebviewUrl::App(route.into()))
