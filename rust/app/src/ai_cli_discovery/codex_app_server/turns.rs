@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use super::{Connection, Environment, launch};
 use crate::app_lock::AppLock;
 
+mod acp;
 mod claude;
 mod codebuddy;
 mod copilot;
@@ -75,6 +76,13 @@ enum Authority {
     Cursor {
         cli: PathBuf,
         workspace: PathBuf,
+        profile: Vec<u8>,
+        protected: bool,
+    },
+    Acp {
+        backend: acp::Backend,
+        cli: PathBuf,
+        cwd: PathBuf,
         profile: Vec<u8>,
         protected: bool,
     },
@@ -154,7 +162,7 @@ pub(crate) async fn sdk_agent_start(
     verify(&window)?;
     if !matches!(
         request.sdk_backend.as_str(),
-        "claude" | "codebuddy" | "copilot" | "cursor" | "opencode" | "mimo"
+        "agy" | "claude" | "codebuddy" | "copilot" | "cursor" | "grok" | "opencode" | "mimo"
     ) && (request.sdk_backend != "codex"
         || request.codex_runtime.as_deref() != Some("app-server"))
     {
@@ -203,6 +211,8 @@ pub(crate) async fn sdk_agent_start(
                 "codebuddy" => codebuddy::run(&window, &request, &output, &turn).await,
                 "copilot" => copilot::run(&window, &request, &output, &turn).await,
                 "cursor" => cursor::run(&window, &request, &output).await,
+                "agy" => acp::run(acp::Backend::Antigravity, &window, &request, &output, &turn).await,
+                "grok" => acp::run(acp::Backend::Grok, &window, &request, &output, &turn).await,
                 "opencode" | "mimo" => providers::run(&window, &request, &output, &turn).await,
                 _ => run_codex(&window, &request, &output, receiver).await,
             }
@@ -288,7 +298,7 @@ pub(crate) async fn sdk_agent_control(
             if let Some(turn) = turn {
                 if matches!(
                     turn.backend.as_str(),
-                    "codebuddy" | "copilot" | "opencode" | "mimo"
+                    "agy" | "codebuddy" | "copilot" | "grok" | "opencode" | "mimo"
                 ) {
                     turn.interrupt.cancel();
                 } else {

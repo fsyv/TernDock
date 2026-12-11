@@ -97,6 +97,8 @@ Windows x64 安装验收使用原版 `e9d1ac164`、Rust 宿主提交 `3c45a81fe`
 
 Cursor Agent CLI 登录模式的 Observer 对话已接入现有 SDK 桥接。Windows `--cursor-chat` 通过安装器同形的启动脚本和本机模拟进程核对了中文文本与思考流、去除重复聚合消息、推理档位、同一个会话续聊以及停止后进程退出。原版 Cursor CLI 和启动脚本测试通过 31 项，两项 MCP 工作区合并测试失败。正式 Cursor 账户、API Key 对话、代理工具调用及安装版验收仍待完成。
 
+Grok 和 Antigravity 的 ACP Observer 对话接入同一 SDK 桥接。`--acp-chat` 经 Windows 子进程核对了 Grok 登录协商、Antigravity 模型切换、中文输出、思考流、会话续聊、丢弃回放正文、用量、权限拒绝和协议取消。原版 ACP 测试通过 72 项，一项 Antigravity 进程信号回归在 Windows 失败。实际账户、其他运行模式、工具集成和安装版验收仍待完成。
+
 Cursor 的 Windows 安装脚本和版本目录已接入原版的启动解析，CLI 探测使用 Windows Job 管理进程。当前源码通过 56 项 Rust 测试及严格 Clippy，覆盖了带空格和中文的 Cursor 安装路径。
 
 已安装的 Windows x64 验收版通过 WebView2 桌面桥接连接了实际 OpenSSH。测试核对普通会话无法读取受保护文件、SFTP sudo 能读取该文件、错误 sudo 密码后可重试、拒绝 SCP sudo、关闭源终端后复用的 SFTP 会话仍可读取。实际同主机目录复制核对了中文文件、包含单引号的路径、空目录、完整字节及已有目标保护。`--sftp-sudo` 使用隔离容器，容器需装有 OpenSSH Server、sudo 和 socat，并运行 `rust/sftp-sudo-test-server.sh`，从 Windows 用 `NETCATTY_SFTP_FIXTURE` 指向容器。

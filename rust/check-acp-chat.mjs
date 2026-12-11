@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+const fixture = String.raw`
+const { appendFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { createInterface } = require("node:readline");
+const args = process.argv.slice(2);
+const backend = args.includes("agent") ? "grok" : "agy";
+const log = (entry) => appendFileSync(join(__dirname, backend + ".jsonl"), JSON.stringify(entry) + "\n");
+const send = (payload) => console.log(JSON.stringify({ jsonrpc: "2.0", ...payload }));
+const sessionId = backend + "-fixture-session";
+const update = (sessionUpdate, text, id = sessionId) =>
+  send({ method: "session/update", params: { sessionId: id, update: { sessionUpdate, content: { type: "text", text } } } });
+let active;
+let resumed = false;
+log({ args });
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params, result } = JSON.parse(line);
+  log({ id, method, params, result });
+  const reply = (result) => send({ id, result });
+  switch (method) {
+    case "initialize": reply({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      authMethods: backend === "grok" ? [{ id: "cached_token" }] : [],
+    }); break;
+    case "authenticate": reply({}); break;
+    case "session/new": reply({ sessionId, models: { currentModelId: "default" } }); break;
+    case "session/resume":
+      resumed = true;
+      update("agent_message_chunk", "历史文本");
+      reply({ sessionId, models: { currentModelId: "fixture-model" } });
+      break;
+    case "session/set_model": reply({}); break;
+    case "session/prompt":
+      active = id;
+      if (params.prompt[0]?.text === "Hold") {
+        update("agent_message_chunk", "等待");
+        break;
+      }
+      update("agent_message_chunk", "其他会话", "foreign-session");
+      update("agent_thought_chunk", "思考中");
+      send({ id: "permission", method: "session/request_permission", params: {
+        sessionId, options: [{ optionId: "allow", kind: "allow_once" }],
+      } });
+      break;
+    case "session/cancel": process.exit(0); break;
+    default:
+      if (id === "permission") {
+        update("agent_message_chunk", resumed ? "继续" : "欢迎");
+        send({ id: active, result: { stopReason: "end_turn", usage: { inputTokens: 6, outputTokens: 3 } } });
+      }
+  }
+});
+`;
+
+export async function checkAcpChat(evaluate, eventually, profile) {
+  const folder = path.join(profile, "acp-chat");
+  await mkdir(folder);
+  const command = path.join(folder, "fixture.cjs");
+  await writeFile(command, fixture);
+  for (const backend of ["grok", "agy"]) {
+    const chat = backend + "-observer-fixture";
+    const start = (suffix, previous, prompt = "Hello") => evaluate(`(async () => {
+      const api = window.netcatty;
+      const requestId = ${JSON.stringify(chat + "-" + suffix)};
+      const state = window.acpTurn = { events: [], done: false, error: null };
+      const off = [api.onAiSdkAgentEvent(requestId, value => state.events.push(value)),
+        api.onAiSdkAgentDone(requestId, () => { state.done = true; off.forEach(fn => fn()); }),
+        api.onAiSdkAgentError(requestId, value => { state.error = value; off.forEach(fn => fn()); })];
+      return api.aiSdkAgentStream(requestId, ...${JSON.stringify([chat, backend, prompt, folder, null,
+        backend === "grok" ? "fixture-model/high" : "fixture-model", previous, [], [],
+        null, null, null, { HOME: folder, USERPROFILE: folder }, command, null, "observer", null, false, false])});
+    })()`);
+    const finished = (label) => eventually(() => evaluate("window.acpTurn"), (state) => state.done || state.error, label);
+    const text = (events) => events.filter((event) => event.type === "text-delta").map((event) => event.textDelta).join("");
+    assert.equal((await start("first", null)).ok, true);
+    const first = await finished(backend + " first ACP turn");
+    assert.equal(first.error, null, first.error);
+    assert.equal(text(first.events), "欢迎");
+    assert(first.events.some((event) => event.type === "reasoning-end"));
+    assert(first.events.some((event) => event.type === "usage" && event.inputTokens === 6));
+    const identity = first.events.find((event) => event.type === "session-id");
+    assert.equal(identity.sessionId, backend + "-fixture-session");
+    assert.equal((await start("second", identity.sessionId)).ok, true);
+    const second = await finished(backend + " resumed ACP turn");
+    assert.equal(second.error, null, second.error);
+    assert.equal(text(second.events), "继续");
+    assert.equal((await start("hold", identity.sessionId, "Hold")).ok, true);
+    await eventually(() => evaluate("window.acpTurn"), (state) => text(state.events) === "等待", backend + " active ACP turn");
+    await evaluate(`window.netcatty.aiSdkAgentCancel(${JSON.stringify(chat + "-hold")}, ${JSON.stringify(chat)})`);
+    assert.equal((await finished(backend + " cancelled ACP turn")).error, null);
+    const records = (await readFile(path.join(folder, backend + ".jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
+    assert(records.some((row) => row.method === "session/resume"));
+    assert(records.some((row) => row.method === "session/cancel" && row.params.sessionId === identity.sessionId));
+    assert.deepEqual(records.filter((row) => row.id === "permission").map((row) => row.result?.outcome?.outcome),
+      ["cancelled", "cancelled"]);
+    if (backend === "grok") {
+      assert(records[0].args.includes("--disallowed-tools") && records[0].args.includes("high"));
+      assert(records.some((row) => row.method === "authenticate" && row.params.methodId === "cached_token"));
+    } else {
+      assert.deepEqual(records[0].args, ["acp", "--stdio"]);
+      assert(records.some((row) => row.method === "session/set_model" && row.params.modelId === "fixture-model"));
+    }
+  }
+  console.log("Grok and Antigravity ACP Observer turns passed session resume, streaming, usage and permission denial in WebView2.");
+}

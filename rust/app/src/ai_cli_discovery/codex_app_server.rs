@@ -418,11 +418,16 @@ impl Connection {
         let _ = timeout(Duration::from_secs(2), self._child.wait()).await;
     }
 
-    async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    async fn begin_request(&mut self, method: &str, params: Value) -> Result<u64, String> {
         self.next_id += 1;
         let id = self.next_id;
         self.write(json!({"id":id,"method":method,"params":params}))
             .await?;
+        Ok(u64::from(id))
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.begin_request(method, params).await?;
         loop {
             let response = self.next_message().await?;
             if response.get("method").is_some() {
@@ -438,7 +443,7 @@ impl Connection {
                 }
                 continue;
             }
-            if response["id"].as_u64() != Some(u64::from(id)) {
+            if response["id"].as_u64() != Some(id) {
                 continue;
             }
             if let Some(result) = response.get("result") {

@@ -327,6 +327,7 @@ const openCodeModels = process.argv.includes("--opencode-models");
 const copilotModels = process.argv.includes("--copilot-models");
 const copilotChat = process.argv.includes("--copilot-chat");
 const cursorChat = process.argv.includes("--cursor-chat");
+const acpChat = process.argv.includes("--acp-chat");
 const providerChat = process.argv.includes("--provider-chat");
 const rdpClipboard = process.argv.includes("--rdp-clipboard-fixture");
 const explorerReveal = process.argv.includes("--explorer-reveal");
@@ -360,7 +361,7 @@ const networkPac = process.argv.includes("--network-pac") ? await startPacFixtur
 const aiPublicWeb = process.argv.includes("--ai-public-web");
 const autocomplete = process.argv.includes("--autocomplete");
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
-const nativeData = (browserTls || recordingBridge || networkPac || aiPublicWeb || autocomplete || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || cursorChat || providerChat || rdpClipboard || explorerReveal || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
+const nativeData = (browserTls || recordingBridge || networkPac || aiPublicWeb || autocomplete || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || cursorChat || acpChat || providerChat || rdpClipboard || explorerReveal || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(profile, "native-data")
   : null;
 const appLaunch = {
@@ -868,6 +869,10 @@ windowsChecks: try {
   if (cursorChat) {
     const { checkCursorChat } = await import("./check-cursor-chat.mjs");
     await checkCursorChat(evaluate, eventually, profile);
+  }
+  if (acpChat) {
+    const { checkAcpChat } = await import("./check-acp-chat.mjs");
+    await checkAcpChat(evaluate, eventually, profile);
   }
   if (providerChat) {
     const { checkProviderChat } = await import("./check-provider-chat.mjs");
