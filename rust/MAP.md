@@ -13,7 +13,7 @@
 | 本地文件和目录打开 | 原版传输目标定位和系统默认程序入口接入 Rust 后端。Linux WebKitGTK 在隔离配置中使用测试用系统启动器，核对带中文与空格的文件和目录路径，以及空路径与不存在路径的错误结果 | 原版菜单到真实文件管理器和默认程序的三平台验收 |
 | 网页链接 | 原版外部链接优先交给系统浏览器，启动失败时打开使用独立浏览数据的 Tauri 窗口。Linux 从应用页面点击新窗口链接，并使用回环网站和测试用系统启动器验证了跳转、子窗口 Cookie、网页无法调用应用命令、手动关闭及初始页面加载失败时清理。Windows WebView2 验证了应用元数据及拒绝文件 URL | Windows 与 macOS 的系统浏览器及回退窗口验收、macOS 14 以下的浏览会话持久化 |
 | 内嵌主机浏览器 | 原版面板调用 Rust 创建原生子 WebView。Windows WebView2 和 Linux WebKitGTK 连接回环网页，验证等待打开的链接、标题、重定向、前进后退、标签页切换与排序和关闭。网页无法调用桌面命令，不同主机不共享 Cookie。Linux 从原版终端工具栏打开面板，通过地址栏加载网页，通过新标签按钮添加标签，还用实际鼠标点击子视图内的链接打开新标签。两平台的 SSH 浏览测试覆盖主机密钥拒绝与接受、连接断开和重试、独立面板的会话隔离、跳板及远端域名解析。代理断开期间，本地对照端口未收到网页请求。地址处理经 `rust-anything` 匹配 67 个录制样本和两轮补充样本，原版面板逻辑的 20 项测试通过 | SSH 主机菜单完整流程、HTTPS 证书提示、覆盖层快照、键盘快捷键、站点图标、macOS SSH 浏览以及三平台安装版验收 |
-| 主机浏览器下载 | Windows WebView2 和 Linux WebKitGTK 利用网页的 HttpOnly Cookie 下载文件，核对实际进度和字节。历史按主机保存，保留原版另存为、打开位置、移除及清理操作。测试验证同名文件及传输途中出现的文件均被保留、原生另存为、显式取消和关闭面板时停止传输。Windows 安装版和 Linux 都验证内联 PDF 进入下载面板。原版文件名提取逻辑经 `rust-anything` 匹配 64 个录制样本和 83 个补充样本 | macOS 的内联 PDF 和原生取消、打开文件和定位文件的系统界面、三平台安装版验收 |
+| 主机浏览器下载 | Windows WebView2 和 Linux WebKitGTK 利用网页的 HttpOnly Cookie 下载文件，核对实际进度和字节。历史按主机保存，保留原版另存为、打开位置、移除及清理操作。测试验证同名文件及传输途中出现的文件均被保留、原生另存为、显式取消和关闭面板时停止传输。Windows 安装版和 Linux 都验证内联 PDF 进入下载面板。原版文件名提取逻辑经 `rust-anything` 匹配 64 个录制样本和 83 个补充样本 | macOS 的内联 PDF 和原生取消、系统默认程序打开文件、安装版定位文件验收 |
 | 主机浏览器书签 | Rust 读取原版书签文件和云同步载荷，保留每主机和全局作用域、顺序和自定义图标。Linux WebKitGTK 从原版生成的书签文件启动，再通过原版同步桥接写入更新。测试比对两版结果，并核对无效输入未改变内存状态、文件或通知。面板桥接验证了按主机显示和增删书签，并保留全局书签。图标校验经 `rust-anything` 匹配 64 个录制样本和 82 个补充样本，原版云同步的 92 项前端测试通过 | 网站图标和面板书签编辑菜单、云同步界面和三平台安装版验收 |
 | 云同步的浏览器授权回调 | Rust 在回环地址接收授权结果，沿用首选端口、超时、取消和替换规则及原版结果页面。Windows WebView2 和 Linux WebKitGTK 与原版桥接对比了端口占用回退、授权前访问、Unicode 授权码、状态不匹配、身份提供方错误、缺少授权码及取消重试。两平台均从应用打开独立授权窗口，将回环结果交回原应用，并用系统窗口操作关闭。Rust 测试验证了并发准备和释放监听端口 | 真实账号在线授权、第三方授权页脚本自行关闭窗口和 macOS 验收 |
 | Google Drive 同步 | 原版前端通过 Rust 交换和刷新令牌、读取用户资料，并在 `appDataFolder` 查找、创建、更新、下载和删除同步文件。Linux WebKitGTK 经隔离 HTTPS 测试服务逐项对照原版请求、表单及上传字节，覆盖中文文件名和文件 ID、过期令牌、配额错误及缺失文件。从原版设置页启用加密保险库，完成浏览器授权、保存令牌并上传加密文件。重启后仍可从系统凭据存储解开令牌。Windows WebView2 验证了原版入口的参数校验及现有桌面流程 | 真实 Google 账号授权和同步及三平台安装版验收 |
@@ -49,7 +49,7 @@
 | SFTP | 回环服务验证直连、复用 SSH 会话、中文路径、文本编辑及流式上传下载。Windows 原版双栏文件面板通过右键复制目录。上传测试覆盖暂停、断线重连和桌面程序重启后的续传。下载重连后从已确认的偏移继续，并保留远端追加前的快照长度。两台回环 SSH 服务验证了跨主机复制的两段暂停、续传及应用重启后的上传续传 | 原版任务列表从实际保存的状态恢复跨主机任务，最终安装版回归 |
 | SCP | Windows WebView 测试经回环 SSH 调用 OpenSSH 的 SCP 收发端，验证了强制 SCP、强制 SFTP 拒绝回退、自动回退、复用终端连接、中文路径、编辑、权限、重命名、上传下载、混合 SCP/SFTP 复制、取消及压缩上传 | 各平台实机服务器、符号链接和非 UTF-8 文件名端到端验收，以及原界面的连接和文件操作全流程 |
 | 文件归档 | 原版文件面板通过右键解压真实归档。在 Windows 验证了 TAR、ZIP、四种压缩 TAR 和独立 GZIP，核对中文路径和空目录。回环 SSH 用原版命令作对照执行 TAR.GZ 与 ZIP 的远程压缩、解压及覆盖冲突处理。Windows WebView 桥接测试验证了打包下载的中文目录、空目录、传输事件、冲突回退和传输中取消，以及压缩上传的进度、暂停继续、取消、远端合并和失败回滚 | 各平台文件属性与链接、受限 SSH 服务器、原界面归档及压缩传输的完整验收 |
-| 会话日志 | Rust 管理日志文件和活动写入，WebView 复用原版终端格式和输出脱敏逻辑。Windows 已验证 PowerShell 持续 TXT 记录和时间戳、Telnet RAW 记录和分段回显改写、SSH HTML 记录、活动文件保护及退出前刷新。真实保存对话框通过手动录制启停验证，手动与自动记录可以并行。离线保存的三种格式逐字匹配原版 | 串口录制、全部重连和分离窗口场景、各平台文件管理器和指定应用，以及终端屏幕导出对话框的端到端验收 |
+| 会话日志 | Rust 管理日志文件和活动写入，WebView 复用原版终端格式和输出脱敏逻辑。Windows 已验证 PowerShell 持续 TXT 记录和时间戳、Telnet RAW 记录和分段回显改写、SSH HTML 记录、活动文件保护及退出前刷新。真实保存对话框通过手动录制启停验证，手动与自动记录可以并行。离线保存的三种格式逐字匹配原版。Windows 调试版通过原版日志入口在资源管理器定位日志文件 | 串口录制、全部重连和分离窗口场景、安装版与其他平台的文件管理器、指定应用，以及终端屏幕导出对话框的端到端验收 |
 | 本地数据 | 本地文件列表、二进制写入和尾读已通过 Windows 测试。Windows DPAPI 凭据完成合成数据往返测试。App Lock 单元测试覆盖密码持久化、重启锁定和密码校验值脱敏 | Vault 工作流和原版数据验收，系统认证，macOS 与 Linux 凭据存储 |
 | 其他桌面功能 | 原版前端和源码供核对。原界面的打开文件、选择目录和保存对话框已接入 Tauri | 原生对话框操作验收，同步、插件运行时和 AI Agent |
 | 发布 | 已构建 Windows x64 调试 NSIS 和 Ubuntu 24.04 x64 调试 DEB。NSIS 内提取的程序通过 Windows WebView2 测试。DEB 在 Ubuntu 容器内完成真实安装、通过原版界面启动 Bash 并输入命令、关闭应用及 Bash、卸载。加入运行中终端的窗口迁移后，Windows 和 Ubuntu 调试版的 24 项 Rust 单元测试通过 | 三个平台的正式安装包，Windows 安装与卸载、三平台的升级及完整功能验收 |
@@ -153,6 +153,8 @@ Windows 主窗口和独立会话窗口沿用原版的 `Ctrl+=`、`Ctrl+-`、`Ctr
 主机浏览器的 `--host-browser-ssh` 测试使用独立 SSH 服务器、跳板和 HTTP 服务验证路由，关闭面板后核对 SSH 连接和临时浏览目录均已释放。Windows 测试使用单独的 Tauri 应用标识符构建程序，避免 WebView2 共享同一数据目录造成代理参数冲突。Windows 的原版端口转发界面及本地、远端和动态转发也通过回归。macOS 的 SSH 浏览使用系统 WebKit 的代理接口，当前只有 macOS 14 及以上可以启用，原生验收仍待完成。[Microsoft WebView2 数据目录与代理配置](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/webview2-idl?view=webview2-1.0.4258.31) [Apple Network 代理回退](https://developer.apple.com/documentation/network/nw_proxy_config_set_failover_allowed%28_%3A_%3A%29?language=objc)
 
 `--host-browser-downloads` 运行带会话 Cookie 的 HTTP 测试服务，经原生 WebView 验证进度、取消和另存为。Linux 使用临时的 XDG 下载目录。Windows 使用独立 Tauri 标识符构建的测试程序，通过 `NETCATTY_TEST_EXECUTABLE` 指定程序，通过 `NETCATTY_TEST_DOWNLOAD_DIR` 指定 Windows 的实际下载目录。测试使用唯一文件名并在清理前核对文件内容。[WebKitGTK 下载 API](https://webkitgtk.org/reference/webkit2gtk/stable/class.Download.html) [Microsoft WebView2 下载事件](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2downloadstartingeventargs?view=webview2-1.0.3405.78)
+
+`--explorer-reveal` 在 Windows WebView2 调试版从主机浏览器下载面板定位文件，并从终端日志入口定位正在写入的日志。两条路径都通过 Windows Shell 打开资源管理器并核对选中项，覆盖中文、空格与逗号。使用旧版 `1.2.5` 执行同一下载定位场景时，资源管理器未选中目标文件。[Windows Shell 文件选择](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shopenfolderandselectitems)
 
 从新目录运行以下命令。Windows 集成测试在独立的 WebView2 测试配置和本机回环 SSH/SFTP 服务中执行。
 

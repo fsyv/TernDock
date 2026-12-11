@@ -1,6 +1,11 @@
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+use std::ptr::NonNull;
+
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{E_POINTER, HWND, RPC_E_CHANGED_MODE},
     System::{
+        Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
         SystemInformation::{ComputerNameDnsHostname, GetComputerNameExW, OSVERSIONINFOW},
         WindowsProgramming::GetUserNameW,
     },
@@ -9,10 +14,55 @@ use windows::Win32::{
             TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TD_WARNING_ICON,
             TDF_ALLOW_DIALOG_CANCELLATION, TaskDialogIndirect,
         },
+        Shell::{Common::ITEMIDLIST, SHOpenFolderAndSelectItems, SHParseDisplayName},
         WindowsAndMessaging::IDCANCEL,
     },
 };
-use windows_core::{HSTRING, PCWSTR, PWSTR};
+use windows_core::{Error, HSTRING, PCWSTR, PWSTR, Result};
+
+pub(crate) struct ItemId(NonNull<ITEMIDLIST>);
+
+impl ItemId {
+    pub(crate) fn parse(path: &Path) -> Result<Self> {
+        let display: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut id = std::ptr::null_mut();
+        // SAFETY: The path is NUL-terminated and id is a writable Shell out parameter.
+        unsafe { SHParseDisplayName(PCWSTR(display.as_ptr()), None, &mut id, 0, None)? };
+        NonNull::new(id)
+            .map(Self)
+            .ok_or_else(|| Error::from_hresult(E_POINTER))
+    }
+
+    pub(crate) fn as_ptr(&self) -> *const ITEMIDLIST {
+        self.0.as_ptr().cast_const()
+    }
+}
+
+impl Drop for ItemId {
+    fn drop(&mut self) {
+        // SAFETY: This guard owns the ID list allocated by SHParseDisplayName.
+        unsafe { CoTaskMemFree(Some(self.0.as_ptr().cast())) };
+    }
+}
+
+pub fn reveal_file(path: &Path) -> std::io::Result<()> {
+    // SAFETY: COM is initialized and balanced on this same thread.
+    let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if initialized != RPC_E_CHANGED_MODE {
+        initialized.ok().map_err(std::io::Error::other)?;
+    }
+
+    let selected = ItemId::parse(path).and_then(|item| {
+        // SAFETY: The absolute ID stays live through the call. An empty selection
+        // tells Explorer to open the parent and select this exact item.
+        unsafe { SHOpenFolderAndSelectItems(item.as_ptr(), None, 0) }
+    });
+    if initialized.is_ok() {
+        // SAFETY: CoInitializeEx succeeded on this thread, including S_FALSE.
+        unsafe { CoUninitialize() };
+    }
+    selected.map_err(std::io::Error::other)
+}
 
 pub fn build_number() -> Option<u32> {
     let mut version = OSVERSIONINFOW {

@@ -1,20 +1,17 @@
 use std::ffi::c_void;
-use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
-use std::ptr::NonNull;
+use std::path::PathBuf;
 
-use windows::Win32::Foundation::{E_POINTER, HWND};
-use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::IDataObject;
 use windows::Win32::System::Ole::{
     DROPEFFECT_COPY, DROPEFFECT_LINK, OleInitialize, OleUninitialize,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON};
-use windows::Win32::UI::Shell::{
-    BHID_DataObject, Common::ITEMIDLIST, SHCreateShellItemArrayFromIDLists, SHDoDragDrop,
-    SHParseDisplayName,
-};
+use windows::Win32::UI::Shell::{BHID_DataObject, SHCreateShellItemArrayFromIDLists, SHDoDragDrop};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-use windows::core::{Error, PCWSTR, Result};
+use windows::core::Result;
+
+use crate::desktop::ItemId;
 
 fn window(hwnd: isize) -> HWND {
     HWND(hwnd as *mut c_void)
@@ -49,34 +46,8 @@ impl Drop for Ole {
     }
 }
 
-struct ItemId(NonNull<ITEMIDLIST>);
-
-impl ItemId {
-    fn parse(path: &Path) -> Result<Self> {
-        let display: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-        let mut id = std::ptr::null_mut();
-        // SAFETY: display is a live NUL-terminated string of filesystem path
-        // units, and id points to the output parameter expected by the shell.
-        unsafe { SHParseDisplayName(PCWSTR(display.as_ptr()), None, &mut id, 0, None)? };
-        NonNull::new(id)
-            .map(Self)
-            .ok_or_else(|| Error::from_hresult(E_POINTER))
-    }
-}
-
-impl Drop for ItemId {
-    fn drop(&mut self) {
-        // SAFETY: A successful SHParseDisplayName allocated this item ID list
-        // with the task allocator and the guard owns it uniquely.
-        unsafe { CoTaskMemFree(Some(self.0.as_ptr().cast())) };
-    }
-}
-
 fn data_object(items: &[ItemId]) -> Result<IDataObject> {
-    let item_ids: Vec<*const ITEMIDLIST> = items
-        .iter()
-        .map(|item| item.0.as_ptr().cast_const())
-        .collect();
+    let item_ids: Vec<_> = items.iter().map(ItemId::as_ptr).collect();
     // SAFETY: All pointers are live absolute shell IDs owned by items.
     unsafe {
         let shell_items = SHCreateShellItemArrayFromIDLists(&item_ids)?;

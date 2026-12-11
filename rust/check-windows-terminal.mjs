@@ -324,6 +324,7 @@ const copilotModels = process.argv.includes("--copilot-models");
 const copilotChat = process.argv.includes("--copilot-chat");
 const providerChat = process.argv.includes("--provider-chat");
 const rdpClipboard = process.argv.includes("--rdp-clipboard-fixture");
+const explorerReveal = process.argv.includes("--explorer-reveal");
 const codebuddyAccount = process.argv.includes("--codebuddy-account");
 const vaultRestore = process.argv.includes("--vault-restore");
 const sftpRelay = process.argv.includes("--sftp-relay");
@@ -351,7 +352,7 @@ const rdpRecording = process.argv.includes("--rdp-recording-fixture");
 const vncRecording = process.argv.includes("--vnc-recording-fixture");
 const networkPac = process.argv.includes("--network-pac") ? await startPacFixture() : null;
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
-const nativeData = (recordingBridge || networkPac || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || providerChat || rdpClipboard || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
+const nativeData = (recordingBridge || networkPac || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || providerChat || rdpClipboard || explorerReveal || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(profile, "native-data")
   : null;
 const appLaunch = {
@@ -502,6 +503,45 @@ function acceptWindowsSaveDialog(destination = "", directory = "") {
   ], { timeout: 11000, windowsHide: true, env: { ...process.env, NETCATTY_TEST_SAVE_FILENAME: path.basename(destination), NETCATTY_TEST_SAVE_DIRECTORY: directory } }).catch((error) => {
     throw new Error("Windows Save File automation failed: " + (error.stderr?.trim() || error.code || error.signal), { cause: error });
   });
+}
+
+async function checkExplorerSelection(file, reveal) {
+  const powershell = (script, environment = {}) => runFile("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"),
+  ], { timeout: 11000, windowsHide: true, env: { ...process.env, ...environment } });
+  const before = await powershell(`
+    $shell = New-Object -ComObject Shell.Application
+    @($shell.Windows()) | ForEach-Object { $_.HWND }
+  `);
+  await reveal();
+  const selection = await powershell(`
+    $file = $env:NETCATTY_TEST_EXPLORER_FILE
+    $directory = [IO.Path]::GetDirectoryName($file)
+    $existing = $env:NETCATTY_TEST_EXPLORER_WINDOWS -split ','
+    $shell = New-Object -ComObject Shell.Application
+    $deadline = [DateTime]::UtcNow.AddSeconds(7)
+    do {
+      foreach ($window in @($shell.Windows())) {
+        try {
+          if ($window.Document.Folder.Self.Path -ne $directory) { continue }
+          $selected = @($window.Document.SelectedItems()) | ForEach-Object { $_.Path }
+          if ($selected -contains $file) {
+            if ([string]$window.HWND -notin $existing) {
+              try { $window.Quit() } catch {}
+            }
+            [Console]::WriteLine('Selected')
+            exit 0
+          }
+        } catch { continue }
+      }
+      Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+  `, {
+    NETCATTY_TEST_EXPLORER_FILE: file,
+    NETCATTY_TEST_EXPLORER_WINDOWS: before.stdout.trim().split(/\s+/).join(","),
+  });
+  assert.equal(selection.stdout.trim(), "Selected", "Explorer did not select " + file);
+  console.log("Explorer selected the exact fixture path:", file);
 }
 
 const sourceMtime = 1_600_000_001;
@@ -895,7 +935,10 @@ windowsChecks: try {
   if (process.argv.includes("--host-browser-panel")) await checkHostBrowserPanel(evaluate, { isolatedStorage: false });
   if (browserSsh || browserDownloads) {
     if (browserSsh) await checkHostBrowserSsh(evaluate, profile);
-    if (browserDownloads) await checkHostBrowserDownloads(evaluate, process.env.NETCATTY_TEST_DOWNLOAD_DIR, acceptWindowsSaveDialog);
+    if (browserDownloads) {
+      await checkHostBrowserDownloads(evaluate, process.env.NETCATTY_TEST_DOWNLOAD_DIR, acceptWindowsSaveDialog,
+        explorerReveal ? checkExplorerSelection : undefined);
+    }
     void evaluate("window.netcatty.setCloseToTray(false).then(() => window.netcatty.windowClose())").catch(() => {});
     assert.deepEqual(await Promise.race([ended, delay(6000).then(() => null)]), { code: 0, signal: null });
     break windowsChecks;
@@ -1173,7 +1216,7 @@ windowsChecks: try {
   assert.deepEqual(credential, { available: true, protected: true, noDoubleWrap: true, roundtrip: true });
   console.log("Windows credential encryption passed round trip and double-wrap protection.");
 
-  const liveLogDirectory = path.join(profile, "live-logs");
+  const liveLogDirectory = path.join(profile, explorerReveal ? "Logs, 中文终端" : "live-logs");
   await evaluate(`(async () => {
     const api = window.netcatty;
     const id = await api.startLocalSession({
@@ -1201,6 +1244,12 @@ windowsChecks: try {
   assert.match(path.basename(liveLog.filePath), /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.txt$/);
   assert.equal(path.basename(path.dirname(liveLog.filePath)), "Local");
   assert.match(await readFile(liveLog.filePath, "utf8"), /\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\] RUST_PTY_你好/);
+  if (explorerReveal) {
+    await checkExplorerSelection(liveLog.filePath, async () => {
+      const revealed = await evaluate("window.netcatty.revealSessionLog({ sessionId: window.netcattyTest.id })");
+      assert.deepEqual(revealed, { success: true, filePath: liveLog.filePath });
+    });
+  }
   assert.deepEqual(
     await evaluate(`window.netcatty.clearSessionLogsDir(${JSON.stringify(liveLogDirectory)})`),
     { success: true, deletedCount: 0, failedCount: 0 },

@@ -1,6 +1,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::{Command, Stdio};
 
 fn basename(input: &str) -> &str {
@@ -222,15 +223,8 @@ pub(super) fn save_as(source: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn reveal(path: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    let mut app = {
-        let mut app = Command::new("explorer.exe");
-        let mut argument = std::ffi::OsString::from("/select,");
-        argument.push(path);
-        app.arg(argument);
-        app
-    };
+#[cfg(not(windows))]
+fn reveal_command(path: &Path) -> io::Result<Command> {
     #[cfg(target_os = "macos")]
     let mut app = {
         let mut app = Command::new("/usr/bin/open");
@@ -257,12 +251,20 @@ pub(super) fn reveal(path: &Path) -> io::Result<()> {
         .arg("");
         app
     };
-    let result = app
+    Ok(app)
+}
+
+pub(super) fn reveal(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    let revealed = netcatty_windows_webview::desktop::reveal_file(path).is_ok();
+    #[cfg(not(windows))]
+    let revealed = reveal_command(path)?
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
-    if result.is_ok_and(|status| status.success()) {
+        .status()
+        .is_ok_and(|status| status.success());
+    if revealed {
         return Ok(());
     }
     crate::open_file::open_default(

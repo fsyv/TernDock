@@ -1,4 +1,3 @@
-use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -392,12 +391,14 @@ pub fn forget_live_log(
     Ok(())
 }
 
+#[cfg(windows)]
 fn reveal(path: &Path) -> io::Result<()> {
-    if cfg!(windows) {
-        let mut parameter = OsString::from("/select,");
-        parameter.push(path);
-        let _ = Command::new("explorer.exe").arg(parameter).status()?;
-    } else if cfg!(target_os = "macos") {
+    netcatty_windows_webview::desktop::reveal_file(path)
+}
+
+#[cfg(not(windows))]
+fn reveal(path: &Path) -> io::Result<()> {
+    if cfg!(target_os = "macos") {
         if !Command::new("open").arg("-R").arg(path).status()?.success() {
             return Err(io::Error::other("Could not show the session log in Finder"));
         }

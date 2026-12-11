@@ -32,9 +32,9 @@ async function saveWithGtk(path) {
   throw new Error("The browser's native save dialog did not open");
 }
 
-export async function checkHostBrowserDownloads(evaluate, directory, saveDialog) {
+export async function checkHostBrowserDownloads(evaluate, directory, saveDialog, checkReveal) {
   const key = "netcatty-browser-test-" + randomUUID();
-  const stem = key + "-中文";
+  const stem = key + "-中文, 文件";
   const filename = stem + ".bin";
   const cancelledName = key + "-cancel.bin";
   const pdfName = key + ".pdf";
@@ -147,6 +147,9 @@ export async function checkHostBrowserDownloads(evaluate, directory, saveDialog)
     assert.equal(completed.filename, stem + " (2).bin");
     assert.equal(completed.received, payload.length);
     assert.deepEqual(await readFile(final), payload);
+    if (checkReveal) {
+      await checkReveal(final, async () => assert.equal(await operation("reveal", completed.id), true));
+    }
     assert.equal(await readFile(seed, "utf8"), "retain the existing download");
     assert.equal(await readFile(intervening, "utf8"), "keep a file created while the download was active");
     await wait(() => evaluate(`window.nativeDownloadFixture.events.some(event => event.startedId === ${JSON.stringify(started.id)})`), "The downloads pane did not receive the start event");
