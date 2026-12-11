@@ -177,7 +177,8 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
   const port = portProbe.address().port;
   await new Promise((resolve) => portProbe.close(resolve));
   await invoke("aiMcpSetPermissionMode", "observer");
-  await invoke("externalMcpSetConfig", { httpEnabled: true, httpPort: port });
+  await invoke("externalMcpSetConfig", { httpEnabled: true, httpPort: port,
+    redaction: { enabled: false, redactPrivateIps: false, cidrs: [], patterns: [] } });
   const status = await invoke("externalMcpSetEnabled", true);
   assert.equal(status.ok, true, status.error);
   assert.equal(status.http.listening, true, status.http.error);
@@ -326,7 +327,7 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
   console.log("External MCP passed authenticated HTTP and stdio, scoped xterm and vault reads, privacy, token rotation and shutdown.");
 }
 
-export async function checkExternalMcpSftp(evaluate, eventually, sessionId) {
+export async function checkExternalMcpSftp(evaluate, eventually, sessionId, profile) {
   const invoke = (name, ...args) => evaluate(`window.netcatty.${name}(...${JSON.stringify(args)})`);
   assert.deepEqual(await invoke("setExternalMcpApprovalAlertMode", { mode: "off" }), { mode: "off" });
   assert.deepEqual(await invoke("setExternalMcpApprovalAlertMode", { mode: "always" }), { mode: "always" });
@@ -413,10 +414,39 @@ export async function checkExternalMcpSftp(evaluate, eventually, sessionId) {
     await invoke("aiMcpSetPermissionMode", "auto");
     await approve("sftp_delete", relative(destination));
     assert((await call("sftp_stat", relative(destination))).error);
+    const packageCatalog = process.env.NETCATTY_TEST_MCP_CATALOG;
+    const hasTransfers = !packageCatalog || JSON.parse(await readFile(packageCatalog, "utf8"))
+      .some((tool) => tool.info.name === "sftp_upload");
+    if (hasTransfers) {
+      const localSource = path.join(profile, "MCP 上传.bin");
+      const localTarget = path.join(profile, "MCP 下载.bin");
+      const remotePath = folder + "/真实传输.bin";
+      const payload = Buffer.concat([Buffer.from("中文原始内容\r\n"), Buffer.of(0xff, 0x00)]);
+      await writeFile(localSource, payload);
+      await evaluate(`window.agentTransferEvents = [];
+        window.stopAgentTransferEvents = netcatty.onGlobalSftpTransferEvent((event) => {
+          if (window.agentTransferEvents.length < 100) window.agentTransferEvents.push(event);
+        });`);
+      const uploaded = await approve("sftp_upload", { sessionId, localPath: localSource, remotePath });
+      const downloaded = await approve("sftp_download", { sessionId, localPath: localTarget, remotePath });
+      assert.deepEqual(await readFile(localTarget), payload);
+      assert.equal(uploaded.totalBytes, payload.length);
+      assert.equal(downloaded.totalBytes, payload.length);
+      const transferIds = [uploaded.transferId, downloaded.transferId];
+      const events = await eventually(() => evaluate("window.agentTransferEvents"),
+        (events) => transferIds.every((id) => events.some((event) => event.type === "completed" && event.transferId === id)),
+        "the native transfer completion events in the original WebView");
+      await evaluate("window.stopAgentTransferEvents?.()");
+      for (const id of [uploaded.transferId, downloaded.transferId]) {
+        assert(events.some((event) => event.type === "started" && event.transferId === id && event.origin === "agent" && event.sessionId === sessionId));
+        assert(events.some((event) => event.type === "completed" && event.transferId === id));
+      }
+      console.log("External MCP uploaded and downloaded binary data through the original transfer queue and approval cards.");
+    }
   } finally {
     await invoke("externalMcpSetEnabled", false);
   }
-  console.log("External MCP reused the live SSH transport for SFTP, with scoped reads, file redaction and approval for each file change.");
+  console.log("External MCP reused the live SSH transport for SFTP, with scoped reads, file redaction and approval for file changes.");
 }
 
 export async function checkExternalMcpHost(evaluate, eventually, sshOptions) {

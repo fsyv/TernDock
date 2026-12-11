@@ -121,6 +121,8 @@ Windows 外部 MCP 客户端现在直接启动 Rust 可执行文件，启动模�
 
 外部 MCP 的工具名称、说明和参数由原版能力目录生成。Windows 调试版核对了主机详情的凭据过滤、主机备注、笔记列表、按 UTF-16 分段读取、版本变化以及脱敏。新建、编辑和删除笔记经过原版审批卡，拒绝删除后复查了笔记内容，观察模式拒绝写入。内置 AI 的文件读取复用原版文件面板的 SFTP 和 SCP 选择，强制 SCP 用例核对了主目录、文件大小，以及未另请求 SFTP 子系统。
 
+外部 MCP 的单文件上传和下载复用 Rust 传输队列与已认证的 SSH 连接。Windows 调试版从原版审批卡单次允许上传和下载，核对了中文路径、二进制文件逐字节一致、起止事件和所属会话。排队任务开始前重新核对审批范围及连接，关闭请求时可撤销对应传输。
+
 Cursor 的 Windows 安装脚本和版本目录已接入原版的启动解析，CLI 探测使用 Windows Job 管理进程。当前源码通过 56 项 Rust 测试及严格 Clippy，覆盖了带空格和中文的 Cursor 安装路径。
 
 已安装的 Windows x64 验收版通过 WebView2 桌面桥接连接了实际 OpenSSH。测试核对普通会话无法读取受保护文件、SFTP sudo 能读取该文件、错误 sudo 密码后可重试、拒绝 SCP sudo、关闭源终端后复用的 SFTP 会话仍可读取。实际同主机目录复制核对了中文文件、包含单引号的路径、空目录、完整字节及已有目标保护。`--sftp-sudo` 使用隔离容器，容器需装有 OpenSSH Server、sudo 和 socat，并运行 `rust/sftp-sudo-test-server.sh`，从 Windows 用 `NETCATTY_SFTP_FIXTURE` 指向容器。
@@ -198,6 +200,8 @@ Windows x64 隔离验收版 `1.2.12` 基于原版 `e9d1ac164` 与 Rust 提交 `d
 同一安装版另通过 `--external-mcp --ai-scoped-reads --archive-exec --port-forward`。核对了原版工具目录、笔记读取与审批修改、上传归档合并及失败回滚、自动和强制 SCP、原版端口转发界面的启动与停止，以及正常退出。
 
 后续 Windows 调试版合并运行 `--rdp-copy-window --ai-scoped-reads --external-mcp-rdp`。真实 xrdp 的主窗口和复制窗口均返回原版截图。外部 MCP 将图片与脱敏后的元数据分别返回，验证范围外会话被拒绝，并逐一核对图像格式、字节数和截图所属的会话。
+
+Windows x64 隔离验收版 `1.2.13` 基于原版 `e9d1ac164` 与 Rust 提交 `af13d0be`。NSIS 实际安装到含中文和空格的目录，卸载注册项确认版本。安装包 SHA-256 为 `CC674924E3563450BCAB9AA14E7E870D7964ED992BF8367777869FEB5A70F083`，安装后程序和从 NSIS 提取的程序 SHA-256 均为 `56A33E81E13A97C06A814443C79D17053544A342C9E5117958AA75084EE5BA63`。安装版通过主窗口和复制窗口的 RDP 画面及 MCP 图像结果。真实 Claude Code 已将正确的原生程序路径和启动环境写入隔离配置。其状态输出中的无引号安装路径含空格，原版的判定器报出冲突，该轮没有通过外部 MCP 集中验收。
 
 同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 

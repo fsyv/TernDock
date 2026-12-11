@@ -17,6 +17,8 @@ use tokio::time::timeout;
 use super::{SshOptions, SshSessions, TerminalEvent, Transport, authenticate, message};
 
 pub mod archive;
+#[cfg(windows)]
+pub(crate) mod agent_transfer;
 pub(crate) mod external_edits;
 mod scp;
 mod sudo;

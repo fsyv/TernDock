@@ -1,8 +1,79 @@
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
 use super::{PermissionMode, Scope};
 use crate::{app_lock::AppLock, ssh::sftp};
+
+pub(super) async fn sftp_transfer(
+    app: &AppHandle,
+    scope: &Arc<Scope>,
+    tool: &str,
+    arguments: &Value,
+) -> Result<Value, String> {
+    if scope.permission_mode() == PermissionMode::Observer {
+        return Err("SFTP transfers are unavailable in Observer mode".into());
+    }
+    let id = arguments["sessionId"]
+        .as_str()
+        .ok_or("sessionId is required")?
+        .to_owned();
+    let selected = ssh_target(scope, &id)?;
+    let target = sftp::scoped_transport(app, "main", &id)?;
+    let revision = scope.privacy_revision();
+    let restored = scope.restore(app, json!({
+        "localPath":arguments["localPath"].as_str(),"remotePath":arguments["remotePath"].as_str(),
+    })).await?;
+    let required_path = |key: &str| {
+        restored[key]
+            .as_str()
+            .filter(|path| !path.is_empty() && !path.chars().any(char::is_control))
+            .ok_or_else(|| format!("A valid {key} is required"))
+    };
+    let local_path = std::path::absolute(required_path("localPath")?)
+        .map_err(|error| error.to_string())?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "The local path is invalid")?;
+    let remote_path = required_path("remotePath")?.to_owned();
+    let host_key = selected["hostId"]
+        .as_str()
+        .filter(|host| !host.is_empty())
+        .unwrap_or(&id)
+        .to_owned();
+    let request = sftp::agent_transfer::Request {
+        session_id: id.clone(),
+        host_key,
+        local_path,
+        remote_path,
+        upload: tool == "sftp_upload",
+    };
+    let reviewed =
+        json!({"sessionId":id,"localPath":request.local_path,"remotePath":request.remote_path});
+    let mut approval_target = selected.clone();
+    approval_target["hostId"] = json!("");
+    let expected_scope = Arc::clone(scope);
+    let verify = move || {
+        if !expected_scope
+            .active
+            .load(std::sync::atomic::Ordering::Acquire)
+            || revision != expected_scope.privacy_revision()
+            || selected != ssh_target(&expected_scope, &id)?
+        {
+            return Err("The approved SFTP transfer scope changed".into());
+        }
+        Ok(())
+    };
+    verify()?;
+    scope
+        .approvals
+        .confirm(app, tool, &reviewed, approval_target)
+        .await?;
+    verify()?;
+    let response = sftp::agent_transfer::copy(app, target, request, verify).await?;
+    scope.redact(app, response).await
+}
 
 pub(super) async fn sftp_read(
     app: &AppHandle,

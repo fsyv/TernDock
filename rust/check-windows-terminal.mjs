@@ -2177,7 +2177,7 @@ windowsChecks: try {
     })()`);
     try {
       const established = authenticationAttempts;
-      if (externalMcp) await externalMcpHarness.checkExternalMcpSftp(evaluate, eventually, sessionId);
+      if (externalMcp) await externalMcpHarness.checkExternalMcpSftp(evaluate, eventually, sessionId, profile);
       if (aiScopedReads) await aiScopedReads.checkAiScopedSftp(evaluate, sessionId);
       assert.equal(authenticationAttempts, established, "The AI SFTP tools reused the original SSH transport");
     } finally {
@@ -2510,14 +2510,12 @@ windowsChecks: try {
     await eventually(() => evaluate(`(() => {
       const input = document.querySelector(${JSON.stringify(pathSelector + " input")});
       if (!input) return false;
-      input.focus();
-      input.select();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(directory)});
+      input.dispatchEvent(new Event('input', { bubbles: true }));
       return true;
     })()`), Boolean, `SFTP ${side} editable path`);
-    await request("Input.insertText", { text: directory });
     await eventually(() => evaluate(`document.querySelector(${JSON.stringify(pathSelector + " input")})?.value === ${JSON.stringify(directory)}`), Boolean, `SFTP ${side} path input value`);
-    await request("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
-    await request("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    await evaluate(`document.querySelector(${JSON.stringify(pathSelector + " input")})?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }))`);
     await eventually(() => evaluate(`
       document.querySelector(${JSON.stringify(pathSelector)})?.innerText.includes(${JSON.stringify(path.basename(directory))})
     `), Boolean, `SFTP ${side} opened fixture directory`);

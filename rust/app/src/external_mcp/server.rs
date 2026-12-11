@@ -239,7 +239,7 @@ fn rpc_error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Value> {
+async fn dispatch(message: Value, app: &AppHandle, scope: &Arc<Scope>) -> Option<Value> {
     if message["jsonrpc"] != "2.0" || !message["method"].is_string() {
         return Some(rpc_error(Value::Null, -32600, "Invalid Request"));
     }
@@ -287,6 +287,9 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Valu
                 }
                 Some(tool @ ("sftp_list" | "sftp_read_file" | "sftp_stat" | "sftp_home")) => {
                     files::sftp_read(app, scope, tool, arguments).await
+                }
+                Some(tool @ ("sftp_download" | "sftp_upload")) => {
+                    files::sftp_transfer(app, scope, tool, arguments).await
                 }
                 Some(
                     tool @ ("sftp_write_file" | "sftp_mkdir" | "sftp_delete" | "sftp_rename"

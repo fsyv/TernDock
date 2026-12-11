@@ -229,9 +229,41 @@ pub struct Transfer {
     skip_admission: bool,
     #[serde(skip)]
     scp: bool,
+    #[serde(skip)]
+    agent_session: Option<String>,
 }
 
 impl Transfer {
+    #[cfg(windows)]
+    pub(super) fn agent_copy(
+        transfer_id: String,
+        sftp_id: String,
+        request: &super::agent_transfer::Request,
+        gb18030: bool,
+    ) -> Self {
+        let encoding = gb18030.then(|| "gb18030".to_owned());
+        let mut transfer = if request.upload {
+            Self {
+                transfer_id,
+                source_path: request.local_path.clone(),
+                target_type: Endpoint::Sftp,
+                target_sftp_id: Some(sftp_id),
+                target_path: request.remote_path.clone(),
+                target_encoding: encoding,
+                target_host_id: Some(request.host_key.clone()),
+                ..Self::default()
+            }
+        } else {
+            let mut transfer = Self::download_for_editor(
+                transfer_id, sftp_id, request.remote_path.clone(), request.local_path.clone(), encoding,
+            );
+            transfer.source_host_id = Some(request.host_key.clone());
+            transfer
+        };
+        transfer.agent_session = Some(request.session_id.clone());
+        transfer
+    }
+
     pub(super) fn download_for_editor(
         transfer_id: String,
         sftp_id: String,
@@ -337,6 +369,11 @@ impl Transfer {
             "directoryEntryIndex": self.directory_entry_index,
             "directoryEntryIdentity": self.directory_entry_identity,
         });
+        if let Some(session) = &self.agent_session {
+            event["origin"] = json!("agent");
+            event["background"] = json!(true);
+            event["sessionId"] = json!(session);
+        }
         control.snapshot().add_checkpoint(&mut event);
         event
     }
@@ -423,7 +460,15 @@ fn failed(error: impl std::fmt::Display) -> TransferError {
 #[tauri::command]
 pub async fn start_transfer(
     window: WebviewWindow,
+    transfer: Transfer,
+) -> Result<Value, String> {
+    start_transfer_authorized(window, transfer, || Ok(())).await
+}
+
+pub(super) async fn start_transfer_authorized(
+    window: WebviewWindow,
     mut transfer: Transfer,
+    authorize: impl FnOnce() -> Result<(), String>,
 ) -> Result<Value, String> {
     window
         .state::<crate::app_lock::AppLock>()
@@ -515,6 +560,7 @@ pub async fn start_transfer(
         if control.snapshot().phase.stopped() {
             return Err(control.stopped().await);
         }
+        authorize().map_err(failed)?;
         let _ = window.emit(TRANSFER_EVENT, transfer.event("started", &control));
         run(&window, &transfer, &control).await
     }
