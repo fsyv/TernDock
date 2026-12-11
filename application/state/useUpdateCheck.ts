@@ -157,7 +157,7 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
         return {
           ...prev,
           hasUpdate: isAvailableOnly ? true : prev.hasUpdate,
-          autoDownloadStatus: isAvailableOnly ? 'idle' : snapshot.status,
+          autoDownloadStatus: snapshot.status === 'available' ? 'idle' : snapshot.status,
           downloadPercent: isAvailableOnly ? 0 : snapshot.percent,
           downloadError: isAvailableOnly ? null : snapshot.error,
           // Use snapshot version if no release data or if versions differ

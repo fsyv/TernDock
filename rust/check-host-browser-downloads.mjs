@@ -211,6 +211,7 @@ export async function checkHostBrowserDownloads(evaluate, directory, saveDialog,
       try {
         if ((await readFile(path)).equals(expected)) await unlink(path);
       } catch (error) {
+        // eslint-disable-next-line no-unsafe-finally -- An undeletable fixture invalidates the test run.
         if (error.code !== "ENOENT") throw error;
       }
     }

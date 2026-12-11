@@ -7,6 +7,7 @@ import {
 import { createTerminalTextRenderer, terminalDataToPlainText } from '@/domain/terminalLogSanitizer.shared.cjs';
 import { createSessionLogOutputFilter, formatLogTimestamp, type ProgrammaticLogRewrite } from '../domain/sessionLogOutput.shared.cjs';
 import type { SessionLogFormat } from '../domain/models/history';
+import { netcattyBridge } from '../infrastructure/services/netcattyBridge';
 
 type LogContent = {
   terminalData: string;
@@ -163,9 +164,9 @@ function createLiveSessionLog(
 }
 
 export function installRustSessionLogFormatter() {
-  const bridge = window.netcatty as (typeof window.netcatty & {
+  const bridge = netcattyBridge.get() as (NetcattyBridge & {
     installSessionLogFormatter?: (formatter: LogFormatter) => void;
-  });
+  }) | undefined;
   bridge?.installSessionLogFormatter?.({
     timestamp: (startTime) => toLocalISOString(new Date(startTime)),
     content({ terminalData, hostLabel, startTime, plainText }, format) {

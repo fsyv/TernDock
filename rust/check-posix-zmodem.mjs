@@ -51,6 +51,7 @@ export async function checkPtyZmodem(evaluate, id, protocol) {
     assert.equal((await readFile(join(folder, "empty.dat"))).length, 0);
     await write("printf 'PTY-%s\\n' ZMODEM-READY\r");
     await wait("window.ptyZmodem.output.includes('PTY-ZMODEM-READY')", "the terminal did not resume after the transfer");
+    // eslint-disable-next-line no-control-regex -- CAN is part of the ZMODEM frame.
     assert(!/\*\*\x18B|\x18{5}/.test(await evaluate("window.ptyZmodem.output")), "protocol framing reached the terminal");
     if (protocol === "local") {
       await write("printf '%s%s' 'tail-' 'before-exit'; exit 7\r");

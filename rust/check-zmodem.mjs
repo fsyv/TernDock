@@ -184,8 +184,9 @@ export async function checkZmodem(evaluate, protocol = "SSH") {
     await wait("window.zFixture.output.includes('fixture-3$')", "The terminal did not recover after cancel");
     await write("status\r");
     await wait("window.zFixture.output.includes('fixture-4$')", "The terminal stopped accepting input after cancel");
-    assert(!/\*\*\x18B/.test(await evaluate("window.zFixture.output")), "The terminal displayed a protocol preamble");
-    assert(!/\x18{5}/.test(await evaluate("window.zFixture.output")), "The terminal displayed a protocol abort sequence");
+    const rendered = await evaluate("window.zFixture.output");
+    assert(!rendered.includes("**\x18B"), "The terminal displayed a protocol preamble");
+    assert(!rendered.includes("\x18".repeat(5)), "The terminal displayed a protocol abort sequence");
     console.log(`ZMODEM transferred and verified a binary batch through ${protocol}, cancelled a second transfer and restored terminal output.`);
     if (process.platform === "linux" && !container && protocol === "SSH" && process.argv.includes("--zmodem-dialog")) {
       await delay(1100);

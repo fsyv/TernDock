@@ -191,7 +191,6 @@ const wUnits = s => {
   at += 4
   for (let i = 0; i < s.length; i++) { iv.setUint16(at, s.charCodeAt(i), true); at += 2 }
 }
-const wStr = s => { wU8(4); wUnits(s) }
 const wDyn = v => {
   switch (typeof v) {
     case 'undefined': wU8(0); return true

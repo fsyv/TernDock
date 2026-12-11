@@ -20,7 +20,28 @@ export default [
   // every other electron/ file matches no config and stays unlinted as before.
   { ...js.configs.recommended, ignores: ["electron/**"] },
   {
-    ignores: ["node_modules/**", "**/dist/**", "scripts/**", "public/monaco/**", "packages/netcatty-ironrdp-wasm/**", ".github/**", ".claude/**", "release/**", "release-build/**", ".worktrees/**"],
+    ignores: ["node_modules/**", "**/dist/**", "scripts/**", "public/monaco/**", "packages/netcatty-ironrdp-wasm/**", ".github/**", ".claude/**", "release/**", "release-build/**", ".worktrees/**", "rust/**/target/**", "rust/vendor/**"],
+  },
+  {
+    files: ["rust/*.mjs", "rust/command-path-rs/*.cjs"],
+    languageOptions: { globals: { ...globals.node, WebSocket: "readonly" } },
+  },
+  {
+    files: ["rust/app/src/bridge.js", "rust/app/src/plugin_guest/bootstrap.mjs"],
+    languageOptions: {
+      globals: {
+        ...globals.browser,
+        netcattyCattyNativeReviews: "readonly",
+        netcattyWindowsBuild: "readonly",
+        netcattyPluginHostAvailable: "readonly",
+      },
+    },
+  },
+  {
+    files: ["rust/app/src/ai_privacy/runtime.cjs", "rust/app/src/external_mcp/client_setup.cjs"],
+    languageOptions: {
+      globals: { __privacyByteLength: "readonly", __netcattyMcpSetup: "readonly" },
+    },
   },
   {
     files: ["**/*.{ts,tsx}"],

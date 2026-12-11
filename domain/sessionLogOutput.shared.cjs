@@ -4,6 +4,8 @@ const { createProgrammaticCommandLogRewriter } = require("./programmaticCommandL
 
 const SUDO_AUTOFILL_MARKER_PATTERN = /__NETCATTY_SUDO_[a-z0-9_]+__/gi;
 const SUDO_AUTOFILL_REWRITE_PATTERN =
+  // The injected terminal command may begin with Ctrl+U.
+  // eslint-disable-next-line no-control-regex
   /\x15?((?:builtin\s+|command\s+)?sudo)\s+-p\s+'\[sudo\] password for %p: (__NETCATTY_SUDO_[a-z0-9_]+__)'([^\r\n]*)(?:\r\n|\r|\n|$)/i;
 
 function formatLogTimestamp(timestamp = Date.now()) {

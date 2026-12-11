@@ -92,14 +92,16 @@ const child = spawn(binary, [], {
 const exited = once(child, "exit");
 try {
   let main = await webview();
+  const preference = upgradeVersion ? await main("netcatty.getAutoUpdate()") : null;
+  if (preference) await main("netcatty.setAutoUpdate(false)");
   let settings = await about(main, installerVersion);
   const logoHash = createHash("sha256").update(await readFile("public/icon.svg")).digest("hex");
-  const embedded = await settings(`(async () => {
+  const embedded = await waitFor(() => settings(`(async () => {
     const logo = [...document.images].find(img => img.getAttribute("src") === "/icon.svg");
     if (!logo?.complete || !logo.naturalWidth || !logo.getClientRects().length) return null;
     const bytes = await (await fetch(logo.src)).arrayBuffer();
     return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), n => n.toString(16).padStart(2, "0")).join("");
-  })()`);
+  })()`), "the bundled logo in About");
   assert.equal(embedded, logoHash, "the installed About page uses the branded icon");
   assert.equal(await settings('netcatty.updateSource'), "native");
   const fork = "https://github.com/fsyv/TernDock";
@@ -109,14 +111,14 @@ try {
 
   if (upgradeVersion) {
     // With the background toggle off, the manual button is responsible for discovery.
-    await main('localStorage.setItem("netcatty-release-test-marker", "保留"); netcatty.setAutoUpdate(false)');
+    await main('localStorage.setItem("netcatty-release-test-marker", "保留")');
     assert.deepEqual(await settings("netcatty.getAutoUpdate()"), { enabled: false });
     await settings(`document.querySelector(${JSON.stringify(checkButton)}).click()`);
     await waitFor(() => settings(visible("v" + upgradeVersion)), "the newer version reported in About", 45000);
     const afterCheck = await settings("netcatty.getUpdateStatus()");
     assert.equal(afterCheck.version, upgradeVersion);
     assert.equal(afterCheck.status, "available");
-    await waitFor(() => settings(visible(afterCheck.releaseNotes.split("\n")[0])), "the release notes in About");
+    await waitFor(() => settings(visible(afterCheck.releaseNotes.split(/\r?\n/)[0])), "the release notes in About");
     assert.equal(await main(versionRequest), installerVersion, "discovery must not install an update");
     const download = '[role="tabpanel"][id$="-content-application"] button';
     await settings(`[...document.querySelectorAll(${JSON.stringify(download)})].find(button => button.textContent.includes("v" + ${JSON.stringify(upgradeVersion)})).click()`);
@@ -130,6 +132,13 @@ try {
     assert.deepEqual(await settings("netcatty.getAutoUpdate()"), { enabled: false });
     const status = await settings("netcatty.checkForUpdate()");
     assert.deepEqual(status, { available: false, supported: true });
+    await main(`(async () => {
+      localStorage.removeItem("netcatty-release-test-marker");
+      netcatty.onUpdateNotAvailable(() => { window.observedScheduledUpdateCheck = true; });
+      await netcatty.setAutoUpdate(true);
+    })()`);
+    await waitFor(() => main("window.observedScheduledUpdateCheck === true"), "the scheduled check with automatic updates enabled", 45000);
+    if (!preference.enabled) await main("netcatty.setAutoUpdate(false)");
     console.log("The installed app discovered, downloaded and confirmed the signed GitHub upgrade, restarted, and retained its settings and data.");
   }
 
