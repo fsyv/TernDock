@@ -271,6 +271,16 @@ export function sanitizePortForwardRuleForAgent(rule: PortForwardingRule): Recor
   };
 }
 
+function sameForwardingReview(expected: unknown, current: unknown): boolean {
+  if (expected === current) return true;
+  if (!expected || !current || typeof expected !== 'object' || typeof current !== 'object') return false;
+  const defined = (object: object) => Object.entries(object).filter(([, value]) => value !== undefined);
+  const currentEntries = new Map(defined(current));
+  const expectedEntries = defined(expected);
+  return expectedEntries.length === currentEntries.size
+    && expectedEntries.every(([key, value]) => sameForwardingReview(value, currentEntries.get(key)));
+}
+
 function summarizeVaultNoteForList(note: VaultNote) {
   return {
     id: note.id,
@@ -735,6 +745,20 @@ export async function handleVaultAgentOp(
   params: Record<string, unknown>,
   deps: VaultAgentApiDeps,
 ): Promise<Record<string, unknown>> {
+  if (op.startsWith('portforward.') && params.approvedForward) {
+    const rule = op === 'portforward.rules.create'
+      ? undefined : deps.getPortForwardingRules().find((entry) => entry.id === params.ruleId);
+    const hostId = params.hostId ?? rule?.hostId;
+    const host = op === 'portforward.stop' || op === 'portforward.rules.delete'
+      ? undefined : deps.getHosts().find((entry) => entry.id === hostId);
+    const current = {
+      rule: rule ? sanitizePortForwardRuleForAgent(rule) : null,
+      host: host ? sanitizeHostForAgent(deps.resolveEffectiveHost(host)) : null,
+    };
+    if (!sameForwardingReview(params.approvedForward, current)) {
+      return { ok: false, error: 'The approved forwarding rule or SSH host changed during review.' };
+    }
+  }
   switch (op) {
     case 'terminal.readContext': return handleTerminalContextRead(params);
     case 'session.inspectRecovery': {

@@ -95,5 +95,61 @@ export async function checkCodebuddySettings(evaluate, profile, home) {
     });
   `);
   assert.deepEqual(await evaluate(`netcatty.aiSdkAgentMcpStatus({}, ${JSON.stringify(cli)})`), { ok: true, servers });
+  if (process.env.NETCATTY_TEST_CODEBUDDY_CLI) await checkInstalledCli(evaluate, profile, process.env.NETCATTY_TEST_CODEBUDDY_CLI);
   console.log("Windows WebView2 checked CodeBuddy marketplace and plugin settings and the live MCP status protocol.");
+}
+
+async function checkInstalledCli(evaluate, profile, cli) {
+  const home = path.join(profile, "CodeBuddy CLI 独立配置");
+  const server = path.join(home, "mcp-fixture.cjs");
+  await mkdir(home);
+  await writeFile(server, `
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method, params } = JSON.parse(line);
+      if (id === undefined) return;
+      const result = method === 'initialize'
+        ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'netcatty-mcp-fixture', version: '1.0.0' } }
+        : method === 'tools/list' ? { tools: [] } : {};
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    });
+  `);
+  const proxy = "http://127.0.0.1:1";
+  const isolated = {
+    HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
+    CODEBUDDY_API_KEY: "fixture-test-key", CODEBUDDY_AUTH_TOKEN: "fixture-test-token", CODEBUDDY_BASE_URL: proxy,
+    HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy,
+    CODEBUDDY_DISABLE_AUTO_MEMORY: "1", DISABLE_AUTOUPDATER: "1", CODEBUDDY_FORCE_HEADLESS_BUNDLE: "1",
+  };
+  const options = {
+    cwd: home, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: home, TMP: home, ...isolated },
+    timeout: 15000, windowsHide: true,
+  };
+  await runFile(process.execPath, [cli, "mcp", "add", "--scope", "user", "netcatty-local-fixture", "--", process.execPath, server], options);
+  const health = await runFile(process.execPath, [cli, "mcp", "list"], options);
+  assert.match(health.stdout, /netcatty-local-fixture: .*Connected/);
+  const reference = await new Promise((resolve, reject) => {
+    const child = execFile(process.execPath, [cli, "--input-format=stream-json", "--output-format=stream-json", "--verbose"], {
+      ...options, env: { ...options.env, CODEBUDDY_CODE_ENTRYPOINT: "sdk-ts" },
+    }, (error, stdout) => {
+      if (error) return reject(error);
+      const packet = stdout.trim().split(/\r?\n/).map((line) => {
+        try { return JSON.parse(line); } catch { return {}; }
+      }).find((packet) => packet.type === "control_response" && packet.response?.request_id === "fixture");
+      resolve(packet?.response);
+    });
+    child.stdin.on("error", reject);
+    child.stdin.end(JSON.stringify({ type: "control_request", request_id: "fixture", request: { subtype: "mcp_status" } }) + "\n");
+  });
+  const result = await evaluate(`netcatty.aiSdkAgentMcpStatus(${JSON.stringify(isolated)}, ${JSON.stringify(cli)})`);
+  assert.equal(result.ok, true, result.error);
+  if (reference?.subtype === "error") {
+    assert.match(reference.error, /Unknown control request subtype: mcp_status/);
+    assert.deepEqual(result.servers, []);
+    console.log("The pinned CodeBuddy CLI connected to a real local MCP peer and returned the original empty SDK status list for its unsupported control request.");
+  } else {
+    assert.equal(reference?.subtype, "success");
+    assert.deepEqual(result.servers, reference.response.mcp_servers ?? []);
+    assert.match(JSON.stringify(result.servers), /netcatty-local-fixture/);
+    console.log("The pinned CodeBuddy CLI connected to the real local MCP peer and reported its server metadata.");
+  }
 }

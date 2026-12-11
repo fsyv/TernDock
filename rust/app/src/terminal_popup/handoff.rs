@@ -276,6 +276,11 @@ pub(crate) async fn renderer_request(
     params: Value,
 ) -> Result<Value, String> {
     let state = app.state::<TerminalPopups>();
+    let deadline = if operation == "portforward.start" {
+        Duration::from_secs(75)
+    } else {
+        Duration::from_secs(15)
+    };
     let result = state
         .1
         .exchange(
@@ -283,7 +288,7 @@ pub(crate) async fn renderer_request(
             owner,
             VAULT_AGENT_EVENT,
             json!({"op":operation,"params":params}),
-            Duration::from_secs(15),
+            deadline,
         )
         .await?;
     let limit = if operation == "remoteDesktop.readScreen" {

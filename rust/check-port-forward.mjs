@@ -28,7 +28,7 @@ async function eventually(read, label) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-export async function checkPortForwards(evaluate, inspectActive) {
+export async function checkPortForwards(evaluate, inspectActive, verifyExternalChanges) {
   const peers = new Set();
   const clients = new Set();
   const remoteListeners = new Map();
@@ -289,14 +289,15 @@ export async function checkPortForwards(evaluate, inspectActive) {
       return true;
     })()`);
     await eventually(() => clickControl("play"), "original forwarding rule Start control");
-    await eventually(() => evaluate(`(() => {
+    const approveHostKey = () => evaluate(`(() => {
       const dialog = document.querySelector("[data-port-forward-host-key-dialog]");
       const consent = [...(dialog?.querySelectorAll("button") || [])].find((button) =>
         /^(Continue|继续|繼續|Continuar|Продолжить)$/i.test(button.textContent.trim())
       );
       consent?.click();
       return !!consent;
-    })()`), "original forwarding host-key dialog");
+    })()`);
+    await eventually(approveHostKey, "original forwarding host-key dialog");
     await eventually(async () => (await invoke("listPortForwards")).some((item) => item.ruleId === uiRule.id && item.status === "active"), "active forwarding rule from original UI");
     await inspectActive?.(uiRule);
     const uiSocket = await connect(uiPort);
@@ -305,6 +306,14 @@ export async function checkPortForwards(evaluate, inspectActive) {
     await eventually(() => clickControl("square"), "original forwarding rule Stop control");
     await uiClosed;
     await eventually(async () => !(await invoke("listPortForwards")).some((item) => item.ruleId === uiRule.id), "original forwarding rule stopped");
+    await verifyExternalChanges?.(uiRule, {
+      eventually, approveHostKey,
+      async checkRelay(port) {
+        const socket = await connect(port);
+        await exchange(socket, exact);
+        socket.destroy();
+      },
+    });
     console.log("Port forwarding passed local, dynamic SOCKS5 and remote byte relay, durable rule adoption, cancellation, pipe teardown and shared terminal reuse.");
     console.log("The original port forwarding view started a saved rule, presented its host-key dialog, relayed bytes and stopped the live listener.");
   } finally {

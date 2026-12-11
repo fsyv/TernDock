@@ -30,6 +30,12 @@ const vaultWrites = {
   vault_groups_update: 'group.update',
   vault_groups_delete: 'group.delete',
   vault_hosts_delete: 'host.delete',
+  portforward_rules_create: 'portforward.rules.create',
+  portforward_rules_update: 'portforward.rules.update',
+  portforward_rules_duplicate: 'portforward.rules.duplicate',
+  portforward_rules_delete: 'portforward.rules.delete',
+  portforward_start: 'portforward.start',
+  portforward_stop: 'portforward.stop',
 };
 
 const nativeTools = [

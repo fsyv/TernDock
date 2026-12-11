@@ -301,6 +301,18 @@ describe("external MCP client setup classifiers", () => {
     assert.equal(status.state, "conflict");
   });
 
+  it("recognises an unquoted native Grok launcher with spaces and Unicode", () => {
+    const launcherPath = "C:\\Program Files\\安装验收\\netcatty-desktop.exe";
+    const discoveryEnv = { NETCATTY_EXTERNAL_MCP_DISCOVERY_FILE: "C:\\用户 配置\\discovery.json", NETCATTY_EXTERNAL_MCP_STDIO: "1" };
+    const status = classifyGrokExternalMcpStatus({
+      entries: [{ name: EXTERNAL_MCP_GROK_NAME, transport: { type: "stdio", command: launcherPath, args: [], env: discoveryEnv } }],
+      launcherPath,
+      grokPath: "C:\\bin\\grok.exe",
+      discoveryEnv,
+    });
+    assert.equal(status.state, "configured");
+  });
+
   it("flags Grok conflict when launcher has extra args", () => {
     const status = classifyGrokExternalMcpStatus({
       entries: [{

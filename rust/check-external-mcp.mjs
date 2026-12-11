@@ -117,7 +117,7 @@ async function checkClientSetup(invoke, status, clients) {
     const before = await invoke(`externalMcp${key}GetStatus`);
     assert.equal(before.state, "not_configured", before.error);
     const result = await invoke(`externalMcp${key}Add`);
-    assert.equal(result.state, "configured", result.error);
+    assert.equal(result.state, "configured", `${client} registration: ${JSON.stringify(result)}`);
     assert.equal(result.skillInstalled, true);
     assert.match(await readFile(path.join(clients.home, skillDir, "skills", "netcatty-mcp", "SKILL.md"), "utf8"), /managed-by: netcatty/);
     const config = await readFile(path.join(clients.bin, client + ".json"), "utf8").then(JSON.parse, async (error) => {
@@ -561,4 +561,73 @@ export async function checkExternalMcpPortForward(evaluate, rule) {
     await invoke("externalMcpSetEnabled", false);
   }
   console.log("External MCP listed original saved rules and live port forwarding tunnel metadata with privacy applied.");
+}
+
+export async function checkExternalMcpForwardChanges(evaluate, rule, { eventually, approveHostKey, checkRelay }) {
+  const invoke = (name, ...args) => evaluate(`window.netcatty.${name}(...${JSON.stringify(args)})`);
+  await invoke("externalMcpSetConfig", { redaction: { enabled: true, redactPrivateIps: false, patterns: [], cidrs: [] } });
+  await invoke("aiMcpSetPermissionMode", "confirm");
+  const state = await invoke("externalMcpSetEnabled", true);
+  assert.equal(state.ok, true, state.error);
+  const send = async (method, params) => {
+    const response = await fetch(state.http.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + state.http.bearerToken },
+      body: JSON.stringify(rpc(12, method, params)),
+      signal: AbortSignal.timeout(20000),
+    });
+    return response.json();
+  };
+  const call = async (name, args = {}) => {
+    const body = await send("tools/call", { name, arguments: args });
+    return body.error ? { ok: false, error: body.error.message } : JSON.parse(body.result.content[0].text);
+  };
+  const review = async (name, args, { allow = true, checkHostKey = false } = {}) => {
+    let settled = false;
+    const pending = call(name, args).finally(() => { settled = true; });
+    pending.catch(() => {});
+    const options = allow ? ["Once", "允许", "允許"] : ["Reject", "拒绝", "拒絕"];
+    await eventually(() => evaluate(`(() => {
+      const card = document.querySelector('[data-testid="external-mcp-approvals-host"]');
+      const button = [...(card?.querySelectorAll('button') ?? [])].find(
+        button => ${JSON.stringify(options)}.includes(button.textContent.trim()));
+      button?.click();
+      return Boolean(button);
+    })()`), `approval for ${name}`);
+    if (checkHostKey) await eventually(async () => settled || await approveHostKey(), "optional host-key approval");
+    return pending;
+  };
+  try {
+    const list = await send("tools/list", {});
+    if (!list.result.tools.some(({ name }) => name === "portforward_start")) return;
+    const { type, localPort, bindAddress, remoteHost, remotePort, hostId } = rule;
+    const created = await review("portforward_rules_create", {
+      type, localPort, bindAddress, remoteHost, remotePort, hostId,
+      label: "验证原生端口转发", autoStart: "false", autoReconnect: "false",
+    });
+    assert.equal(created.ok, true, created.error);
+    assert.equal(created.rule.remotePort, remotePort);
+    const ruleId = created.rule.id;
+    const updated = await review("portforward_rules_update", { ruleId, label: "验证修改" });
+    assert.equal(updated.rule?.label, "验证修改", updated.error);
+    const duplicated = await review("portforward_rules_duplicate", { ruleId });
+    assert.equal(duplicated.ok, true, duplicated.error);
+    assert.notEqual(duplicated.rule.id, ruleId);
+    assert.equal((await review("portforward_rules_delete", { ruleId: duplicated.rule.id })).ok, true);
+    await invoke("aiMcpSetPermissionMode", "observer");
+    assert.match((await call("portforward_start", { ruleId })).error, /Observer/);
+    await invoke("aiMcpSetPermissionMode", "confirm");
+    assert.match((await review("portforward_start", { ruleId }, { allow: false })).error, /denied/);
+    assert(!(await invoke("listPortForwards")).some((tunnel) => tunnel.ruleId === ruleId));
+    const started = await review("portforward_start", { ruleId }, { checkHostKey: true });
+    assert.equal(started.ok, true, started.error);
+    await checkRelay(localPort);
+    assert.equal((await review("portforward_stop", { ruleId })).ok, true);
+    assert(!(await invoke("listPortForwards")).some((tunnel) => tunnel.ruleId === ruleId));
+    assert.equal((await review("portforward_rules_delete", { ruleId })).ok, true);
+    assert(!(await call("portforward_rules_list")).rules.some((entry) => entry.id === ruleId));
+    console.log("External MCP applied individually approved forwarding edits, started and stopped a saved tunnel, and verified loopback bytes.");
+  } finally {
+    await invoke("externalMcpSetEnabled", false);
+  }
 }

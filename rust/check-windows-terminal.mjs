@@ -2164,7 +2164,9 @@ windowsChecks: try {
   }
   if (process.argv.includes("--port-forward")) {
     const inspectActive = externalMcp ? (rule) => externalMcpHarness.checkExternalMcpPortForward(evaluate, rule) : undefined;
-    await checkPortForwards(evaluate, inspectActive);
+    const verifyExternalChanges = externalMcp
+      ? (rule, fixture) => externalMcpHarness.checkExternalMcpForwardChanges(evaluate, rule, fixture) : undefined;
+    await checkPortForwards(evaluate, inspectActive, verifyExternalChanges);
   }
   if (["--monitor", "--system-manager", "--container-system", "--accelerators"].some((flag) => process.argv.includes(flag))) {
     await checkMonitor(evaluate, {

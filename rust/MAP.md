@@ -205,6 +205,10 @@ Windows x64 隔离验收版 `1.2.13` 基于原版 `e9d1ac164` 与 Rust 提交 `a
 
 Claude Code 配置判定器现可识别完整的无引号程序路径，并继续验证参数、环境变量和配置范围。原版 SDK 0.3.258 的 CodeBuddy 市场与插件设置在两个隔离配置中逐项比对，确认返回结果、较早保存的配置、启用与禁用以及市场移除行为一致。Windows WebView2 也通过了从已选 CLI 读取 MCP 状态的协议用例。`--external-mcp --ai-scoped-reads --archive-exec --port-forward --codebuddy-settings` 在 Windows 调试构建上通过，包含原版审批卡确认后以 Unicode 路径上传和下载二进制文件、按字节核对内容、接收传输事件及正常退出。
 
+Windows x64 隔离版 `1.2.14` 基于 `66a9e2cf`。实际安装至含中文与空格的目录，卸载登记确认版本，安装包 SHA-256 为 `7B9D291205CD784F383B09A911AC38676C6BF070006B162F98AF027115BAE309`，安装后程序与提取件均为 `35DD7B8C56F14D68CE9766C33502FAFDF3B2C7303F04BED72FBE4F64DC5EF2EB`。安装版通过了真实 Claude Code 的路径识别。实际 CodeBuddy 2.150.0 连接了本地 MCP 服务，但其 `mcp_status` 控制请求返回未支持，原版 SDK 和 Rust 桌面桥均返回空列表。Grok 配置夹具暴露了原判定器对含空格路径的同类问题，导致该轮未完成集中验收。Grok 判定器现在先核对完整的原生程序路径，仍要求参数和环境变量匹配。
+
+外部 MCP 端口转发沿用原版规则管理和 SSH 连接流程。Windows WebView2 验证原版卡片逐次批准创建、修改、复制、启动、停止和删除，拒绝启动时未打开监听端口。用户批准启动后通过回环连接逐字节核对转发数据。原版 Vault 路由和规则测试 116 项通过。
+
 同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。
