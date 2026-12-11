@@ -3,7 +3,7 @@
 // can use Node CommonJS globals freely; consumed from
 // electron-builder.config.cjs.
 //
-// Binaries are produced by .github/workflows/build-et-binaries.yml and
+// Binaries are produced by the upstream Netcatty-et-bin workflow and
 // downloaded into resources/et/<platform-arch>/ by
 // scripts/fetch-et-binaries.cjs (gated on ET_BIN_RELEASE).
 //

@@ -554,7 +554,7 @@ export const enTerminalMessages: Messages = {
   'cloudSync.header.preparingVault': 'Preparing vault...',
   'cloudSync.header.providersConnected': '{count} provider(s) connected',
   'cloudSync.githubFlow.title': 'Connect to GitHub',
-  'cloudSync.githubFlow.desc': 'Copy the code below and enter it on GitHub to authorize Netcatty.',
+  'cloudSync.githubFlow.desc': 'Copy the code below and enter it on GitHub to authorize Gist sync.',
   'cloudSync.githubFlow.copyCode': 'Copy code',
   'cloudSync.githubFlow.copied': 'Copied!',
   'cloudSync.githubFlow.openGitHub': 'Open GitHub',

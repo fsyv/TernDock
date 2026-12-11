@@ -48,7 +48,7 @@ export async function checkCleanInstall({ evaluate, connectWebView, eventually, 
   try {
     assert.equal((await evaluate("netcatty.getAppInfo()")).name, "TernDock");
     await eventually(() => evaluate(`[...document.images].some(img =>
-      img.getAttribute("src") === "/logo.svg" && img.complete && img.naturalWidth && img.getClientRects().length)`),
+      img.getAttribute("src") === "/icon.svg" && img.complete && img.naturalWidth && img.getClientRects().length)`),
       Boolean, "the TernDock bird on the empty Vault");
     const hosts = "JSON.parse(localStorage.getItem('netcatty_hosts_v1')) ?? []";
     assert.deepEqual(await evaluate(hosts), [], "first launch starts with an empty Vault");

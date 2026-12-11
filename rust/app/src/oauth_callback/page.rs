@@ -67,7 +67,7 @@ impl Page<'_> {
                 "accent" => output.push_str(accent),
                 "titleIcon" => output.push_str(icon),
                 "brandIcon" => {
-                    let icon = include_str!("../../../../public/logo.svg").replacen(
+                    let icon = include_str!("../../../../public/icon.svg").replacen(
                         "<svg ",
                         r#"<svg class="logo" aria-hidden="true" "#,
                         1,

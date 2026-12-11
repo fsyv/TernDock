@@ -10,7 +10,10 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 use crate::{editor_window::EditorWindows, http_network_proxy::NetworkProxy};
 
 #[derive(Default)]
-pub(crate) struct AutoUpdate(Mutex<State>);
+pub(crate) struct AutoUpdate {
+    state: Mutex<State>,
+    check: tokio::sync::Mutex<()>,
+}
 
 #[derive(Default)]
 struct State {
@@ -28,7 +31,23 @@ struct Status {
     percent: u64,
     error: Option<String>,
     version: Option<String>,
+    release_notes: Option<String>,
+    release_date: Option<String>,
     is_checking: bool,
+}
+
+impl Status {
+    fn availability(&self) -> Value {
+        json!({
+            "available": true,
+            "supported": true,
+            "version": self.version,
+            "releaseNotes": self.release_notes,
+            "releaseDate": self.release_date,
+            "downloading": self.phase == Phase::Downloading,
+            "ready": self.phase == Phase::Ready,
+        })
+    }
 }
 
 #[derive(Default, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -60,7 +79,7 @@ pub(crate) async fn auto_update(window: WebviewWindow, request: Request) -> Resu
         Request::Check => Ok(check(app).await),
         Request::Download => Ok(download(app).await),
         Request::Install => Ok(install(app).await),
-        Request::Status => Ok(json!(app.state::<AutoUpdate>().0.lock().unwrap().status)),
+        Request::Status => Ok(json!(app.state::<AutoUpdate>().state.lock().unwrap().status)),
         Request::GetPreference => Ok(json!({ "enabled": enabled(app) })),
         Request::SetPreference { enabled } => {
             write_preference(app, enabled)?;
@@ -130,21 +149,13 @@ async fn check(app: &AppHandle) -> Value {
         return json!({ "available": false, "supported": false, "error": "Auto-update is not configured for this package." });
     }
     let state = app.state::<AutoUpdate>();
+    let _checking = state.check.lock().await;
     {
-        let mut state = state.0.lock().unwrap();
-        match state.status.phase {
-            Phase::Downloading => {
-                return json!({ "available": true, "supported": true, "downloading": true, "version": state.status.version });
-            }
-            Phase::Ready => {
-                return json!({ "available": true, "supported": true, "ready": true, "version": state.status.version });
-            }
-            _ => {}
+        let mut current = state.state.lock().unwrap();
+        if matches!(current.status.phase, Phase::Downloading | Phase::Ready) {
+            return current.status.availability();
         }
-        if state.status.is_checking {
-            return json!({ "available": false, "supported": true, "checking": true });
-        }
-        state.status.is_checking = true;
+        current.status.is_checking = true;
     }
     let result = async {
         let routing = app.state::<NetworkProxy>().routing()?;
@@ -158,30 +169,32 @@ async fn check(app: &AppHandle) -> Value {
             .map_err(|error| error.to_string())
     }
     .await;
-    let mut current = state.0.lock().unwrap();
+    let mut current = state.state.lock().unwrap();
     current.status.is_checking = false;
     let update = match result {
         Ok(Some(update)) => update,
         Ok(None) => {
             current.status = Status::default();
             current.update = None;
+            current.bytes = None;
             drop(current);
             let _ = app.emit("netcatty:update:update-not-available", ());
             return json!({ "available": false, "supported": true });
         }
         Err(error) => return json!({ "available": false, "supported": true, "error": error }),
     };
-    let details = json!({
-        "available": true, "supported": true, "version": update.version,
-        "releaseNotes": update.body.as_deref().unwrap_or_default(),
-        "releaseDate": update.date.and_then(|date| chrono::DateTime::from_timestamp(date.unix_timestamp(), date.nanosecond())).map(|date| date.to_rfc3339()),
-    });
     current.status = Status {
         phase: Phase::Available,
         version: Some(update.version.clone()),
+        release_notes: Some(update.body.clone().unwrap_or_default()),
+        release_date: update.date
+            .and_then(|date| chrono::DateTime::from_timestamp(date.unix_timestamp(), date.nanosecond()))
+            .map(|date| date.to_rfc3339()),
         ..Status::default()
     };
+    let details = current.status.availability();
     current.update = Some(update);
+    current.bytes = None;
     drop(current);
     let _ = app.emit("netcatty:update:update-available", &details);
     if enabled(app) {
@@ -196,7 +209,7 @@ async fn check(app: &AppHandle) -> Value {
 async fn download(app: &AppHandle) -> Value {
     let state = app.state::<AutoUpdate>();
     let update = {
-        let mut current = state.0.lock().unwrap();
+        let mut current = state.state.lock().unwrap();
         if matches!(current.status.phase, Phase::Downloading | Phase::Ready) {
             return json!({ "success": true });
         }
@@ -219,13 +232,13 @@ async fn download(app: &AppHandle) -> Value {
         let percent = total.filter(|total| *total > 0).map_or(0.0, |total| (transferred as f64 * 100.0 / total as f64).min(100.0));
         if last.elapsed() < Duration::from_millis(150) && percent < 100.0 { return; }
         last = Instant::now();
-        state.0.lock().unwrap().status.percent = percent.round() as u64;
+        state.state.lock().unwrap().status.percent = percent.round() as u64;
         let _ = app.emit("netcatty:update:download-progress", json!({
             "percent": percent, "transferred": transferred, "total": total.unwrap_or(0),
             "bytesPerSecond": (transferred as f64 / started.elapsed().as_secs_f64().max(0.001)) as u64,
         }));
     }, || {}).await;
-    let mut current = state.0.lock().unwrap();
+    let mut current = state.state.lock().unwrap();
     match result {
         Ok(bytes) => {
             current.bytes = Some(bytes.into());
@@ -251,7 +264,7 @@ async fn download(app: &AppHandle) -> Value {
 async fn install(app: &AppHandle) -> Value {
     let state = app.state::<AutoUpdate>();
     let (update, bytes) = {
-        let mut state = state.0.lock().unwrap();
+        let mut state = state.state.lock().unwrap();
         if state.installing {
             return json!(null);
         }
@@ -276,7 +289,7 @@ async fn install(app: &AppHandle) -> Value {
         .can_apply_update(app, &labels)
         .await
     {
-        state.0.lock().unwrap().installing = false;
+        state.state.lock().unwrap().installing = false;
         let _ = app.emit("netcatty:update:needs-save", ());
         return json!(null);
     }
@@ -287,7 +300,7 @@ async fn install(app: &AppHandle) -> Value {
         Ok(Err(error)) => error.to_string(),
         Err(error) => error.to_string(),
     };
-    let mut state = state.0.lock().unwrap();
+    let mut state = state.state.lock().unwrap();
     state.installing = false;
     state.status.phase = Phase::Error;
     state.status.error = Some(error.clone());

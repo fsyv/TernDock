@@ -2,6 +2,7 @@
 declare global {
   interface NetcattyBridge {
     // Auto-update
+    updateSource?: 'native';
     checkForUpdate?(): Promise<{
       available: boolean;
       supported?: boolean;
@@ -9,11 +10,13 @@ declare global {
       version?: string;
       releaseNotes?: string;
       releaseDate?: string | null;
+      ready?: boolean;
+      downloading?: boolean;
       error?: string;
     }>;
     downloadUpdate?(): Promise<{ success: boolean; error?: string }>;
     installUpdate?(): void;
-    getUpdateStatus?(): Promise<{ status: 'idle' | 'available' | 'downloading' | 'ready' | 'error'; percent: number; error: string | null; version: string | null; isChecking?: boolean }>;
+    getUpdateStatus?(): Promise<{ status: 'idle' | 'available' | 'downloading' | 'ready' | 'error'; percent: number; error: string | null; version: string | null; releaseNotes?: string | null; releaseDate?: string | null; isChecking?: boolean }>;
 
     onUpdateDownloadProgress?(cb: (progress: {
       percent: number;

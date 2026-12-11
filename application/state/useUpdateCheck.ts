@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { checkForUpdates, getReleaseUrl, type ReleaseInfo, type UpdateCheckResult } from '../../infrastructure/services/updateService';
+import { checkForUpdates, getReleaseUrl, nativeReleaseInfo, type ReleaseInfo, type UpdateCheckResult } from '../../infrastructure/services/updateService';
 import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
 import { STORAGE_KEY_UPDATE_DISMISSED_VERSION, STORAGE_KEY_UPDATE_LAST_CHECK, STORAGE_KEY_UPDATE_LATEST_RELEASE, STORAGE_KEY_AUTO_UPDATE_ENABLED, STORAGE_KEY_DEBUG_UPDATE_DEMO } from '../../infrastructure/config/storageKeys';
 import { netcattyBridge } from '../../infrastructure/services/netcattyBridge';
@@ -14,9 +14,6 @@ const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const STARTUP_CHECK_DELAY_MS = 8000;
 // Enable demo mode for development (set via localStorage: localStorage.setItem('debug.updateDemo', '1'))
 const IS_UPDATE_DEMO_MODE = localStorageAdapter.readString(STORAGE_KEY_DEBUG_UPDATE_DEMO) === '1';
-
-// Debug logging for update checks (no-op in production)
-const debugLog = (..._args: unknown[]) => {};
 
 export type AutoDownloadStatus = 'idle' | 'downloading' | 'ready' | 'error';
 
@@ -164,15 +161,8 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
           downloadPercent: isAvailableOnly ? 0 : snapshot.percent,
           downloadError: isAvailableOnly ? null : snapshot.error,
           // Use snapshot version if no release data or if versions differ
-          latestRelease: (!prev.latestRelease || (snapshot.version && prev.latestRelease.version !== snapshot.version)) ? (snapshot.version ? {
-            version: snapshot.version,
-            tagName: `v${snapshot.version}`,
-            name: `v${snapshot.version}`,
-            body: '',
-            htmlUrl: '',
-            publishedAt: new Date().toISOString(),
-            assets: [],
-          } : prev.latestRelease) : prev.latestRelease,
+          latestRelease: snapshot.version && prev.latestRelease?.version !== snapshot.version
+            ? nativeReleaseInfo({ ...snapshot, version: snapshot.version }) : prev.latestRelease,
         };
       });
     });
@@ -184,13 +174,11 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
     if (!enabled) return;
     const bridge = netcattyBridge.get();
 
-    // When electron-updater confirms no update in its feed, don't write
-    // STORAGE_KEY_UPDATE_LAST_CHECK — that would throttle the GitHub API
-    // fallback for an hour.  Let performCheck write it on success so the
-    // GitHub check can still discover releases not yet in the updater feed.
-    const cleanupNotAvailable = bridge?.onUpdateNotAvailable?.(() => {
-      // No-op for now — the GitHub fallback will handle lastCheckedAt.
-    });
+    const cleanupNotAvailable = bridge?.updateSource === 'native'
+      ? bridge.onUpdateNotAvailable?.(() => {
+        setUpdateState((prev) => ({ ...prev, hasUpdate: false, latestRelease: null }));
+      })
+      : undefined;
 
     const cleanupAvailable = bridge?.onUpdateAvailable?.((info) => {
       // Cancel any pending startup GitHub API check — electron-updater is
@@ -220,15 +208,8 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
         downloadError: shouldTrackDownload ? null : prev.downloadError,
         // Use electron-updater's version if GitHub API hasn't resolved yet or
         // if the updater reports a different version than the cached release.
-        latestRelease: (!prev.latestRelease || prev.latestRelease.version !== info.version) ? {
-          version: info.version,
-          tagName: `v${info.version}`,
-          name: `v${info.version}`,
-          body: info.releaseNotes || '',
-          htmlUrl: '',
-          publishedAt: info.releaseDate || new Date().toISOString(),
-          assets: [],
-        } : prev.latestRelease,
+        latestRelease: (!prev.latestRelease || prev.latestRelease.version !== info.version || bridge.updateSource === 'native')
+          ? nativeReleaseInfo(info) : prev.latestRelease,
       }));
     });
 
@@ -283,19 +264,16 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
   }, [enabled]);
 
   const performCheck = useCallback(async (currentVersion: string): Promise<UpdateCheckResult | null> => {
-    debugLog('performCheck called', { currentVersion, IS_UPDATE_DEMO_MODE });
     
     // In demo mode, use a fake version to allow checking
     const effectiveVersion = IS_UPDATE_DEMO_MODE ? '0.0.1' : currentVersion;
     
     if (!effectiveVersion || effectiveVersion === '0.0.0') {
-      debugLog('Skipping check - invalid version:', effectiveVersion);
       // Skip check for dev builds
       return null;
     }
 
     if (isCheckingRef.current) {
-      debugLog('Already checking, skipping');
       return null;
     }
 
@@ -304,9 +282,19 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
 
     try {
       let result: UpdateCheckResult;
-      
-      if (IS_UPDATE_DEMO_MODE) {
-        debugLog('Demo mode: creating fake update result');
+      const bridge = netcattyBridge.get();
+      const native = bridge?.updateSource === 'native' && !IS_UPDATE_DEMO_MODE;
+      if (native) {
+        const status = await bridge.checkForUpdate?.();
+        const release = status?.available && status.version
+          ? nativeReleaseInfo({ ...status, version: status.version }) : null;
+        result = {
+          hasUpdate: release !== null,
+          currentVersion,
+          latestRelease: release,
+          ...(status?.error && { error: status.error }),
+        };
+      } else if (IS_UPDATE_DEMO_MODE) {
         // Simulate a short delay like a real API call
         await new Promise(resolve => setTimeout(resolve, 500));
         // In demo mode, create a fake update result
@@ -318,7 +306,7 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
             tagName: 'v1.0.0',
             name: 'TernDock v1.0.0',
             body: 'Demo release for testing update notification',
-            htmlUrl: 'https://github.com/binaricat/Netcatty/releases',
+            htmlUrl: getReleaseUrl(),
             publishedAt: new Date().toISOString(),
             assets: [],
           },
@@ -326,15 +314,13 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
       } else {
         result = await checkForUpdates(currentVersion);
       }
-      debugLog('Check result:', result);
-      debugLog('Latest release version:', result.latestRelease?.version);
       const now = Date.now();
 
       // Only advance last-check time and cache release on successful checks.
       // Failed checks (result.error set, no latestRelease) must not update
       // the timestamp — otherwise stale cached release data persists for an
       // hour while the throttle prevents re-checking.
-      if (!result.error) {
+      if (!native && !result.error) {
         localStorageAdapter.writeNumber(STORAGE_KEY_UPDATE_LAST_CHECK, now);
         if (result.latestRelease) {
           localStorageAdapter.writeString(STORAGE_KEY_UPDATE_LATEST_RELEASE, JSON.stringify(result.latestRelease));
@@ -343,14 +329,11 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
 
       // Check if this version was dismissed
       const dismissedVersion = localStorageAdapter.readString(STORAGE_KEY_UPDATE_DISMISSED_VERSION);
-      const showUpdate = result.hasUpdate && 
-        result.latestRelease?.version !== dismissedVersion;
+      const showUpdate = result.hasUpdate && (native || result.latestRelease?.version !== dismissedVersion);
+      if (native && showUpdate) localStorageAdapter.remove(STORAGE_KEY_UPDATE_DISMISSED_VERSION);
       
-      debugLog('Show update:', showUpdate, 'dismissed version:', dismissedVersion);
-      debugLog('Setting state with hasUpdate:', showUpdate);
 
       setUpdateState((prev) => {
-        debugLog('State updated:', { ...prev, hasUpdate: showUpdate, latestRelease: result.latestRelease });
         return {
           ...prev,
           isChecking: false,
@@ -369,7 +352,7 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
         isChecking: false,
         error: errorMsg,
       }));
-      return null;
+      return { hasUpdate: false, currentVersion, latestRelease: null, error: errorMsg };
     } finally {
       isCheckingRef.current = false;
     }
@@ -380,7 +363,6 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
 
     // Prevent concurrent checks (performCheck owns isCheckingRef)
     if (isCheckingRef.current) {
-      debugLog('checkNow: already checking, skipping');
       return null;
     }
 
@@ -428,10 +410,8 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
       return null;
     }
 
-    // Delegate to performCheck (GitHub API) — completely independent of
-    // electron-updater's startAutoCheck() in the main process.
-    // performCheck sets isCheckingRef, isChecking, hasUpdate, latestRelease.
     const result = await performCheck(effectiveVersion);
+    const native = netcattyBridge.get()?.updateSource === 'native' && !IS_UPDATE_DEMO_MODE;
 
     // Determine manual check status.  performCheck already suppressed dismissed
     // versions in state (hasUpdate=false), so we must respect that here too —
@@ -439,7 +419,7 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
     // trigger a background download via checkForUpdate below.
     const dismissedVersion = localStorageAdapter.readString(STORAGE_KEY_UPDATE_DISMISSED_VERSION);
     const isAvailable = result !== null && !result.error && result.hasUpdate &&
-      result.latestRelease?.version !== dismissedVersion;
+      (native || result.latestRelease?.version !== dismissedVersion);
     const nextStatus: ManualCheckStatus =
       result === null || result.error ? 'error' : isAvailable ? 'available' : 'up-to-date';
 
@@ -453,7 +433,7 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
       manualCheckResetTimeoutRef.current = setTimeout(() => {
         setUpdateState((prev) => ({ ...prev, manualCheckStatus: 'idle' }));
       }, 5000);
-    } else if ((nextStatus === 'available' || nextStatus === 'error') && autoDownloadStatusRef.current === 'idle') {
+    } else if (!native && (nextStatus === 'available' || nextStatus === 'error') && autoDownloadStatusRef.current === 'idle') {
       // Trigger electron-updater as a fallback. This covers two cases:
       // 1. 'available': GitHub found an update but electron-updater hasn't
       //    started a download yet — kick it off.
@@ -550,6 +530,10 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
         openReleasePage();
         return;
       }
+      if (checkResult.error) {
+        setUpdateState((prev) => ({ ...prev, autoDownloadStatus: 'error', downloadError: checkResult.error ?? null }));
+        return;
+      }
       if (checkResult.available === false) {
         openReleasePage();
         return;
@@ -583,14 +567,11 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
   // Startup check with delay - runs once on mount
   useEffect(() => {
     if (!enabled) return;
-    debugLog('Startup check effect mounted, IS_UPDATE_DEMO_MODE:', IS_UPDATE_DEMO_MODE);
     
     // In demo mode, trigger check immediately after a short delay
     if (IS_UPDATE_DEMO_MODE) {
-      debugLog('Demo mode: scheduling update check in', STARTUP_CHECK_DELAY_MS, 'ms');
       
       startupCheckTimeoutRef.current = setTimeout(() => {
-        debugLog('=== Demo mode: Triggering update check ===');
         void performCheck('0.0.1');
       }, STARTUP_CHECK_DELAY_MS);
       
@@ -609,14 +590,9 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
   useEffect(() => {
     if (!enabled) return;
     // Skip in demo mode (handled above)
-    if (IS_UPDATE_DEMO_MODE) {
+    if (IS_UPDATE_DEMO_MODE || netcattyBridge.get()?.updateSource === 'native') {
       return;
     }
-
-    debugLog('Version check effect', {
-      hasChecked: hasCheckedOnStartupRef.current,
-      currentVersion: updateState.currentVersion
-    });
 
     if (hasCheckedOnStartupRef.current) {
       return;
@@ -665,7 +641,6 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
     }
 
     hasCheckedOnStartupRef.current = true;
-    debugLog('Starting delayed update check for version:', updateState.currentVersion);
 
     let checkArmed = true;
     startupCheckTimeoutRef.current = setTimeout(async () => {
@@ -674,13 +649,11 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
       // after the timer was scheduled.
       const stillEnabled = localStorageAdapter.readString(STORAGE_KEY_AUTO_UPDATE_ENABLED);
       if (stillEnabled === 'false') {
-        debugLog('Skipping startup check — auto-update disabled after timer was scheduled');
         return;
       }
       // If electron-updater's auto-check already started a download, skip the
       // redundant GitHub API check to avoid duplicate toast notifications.
       if (autoDownloadStatusRef.current !== 'idle') {
-        debugLog('Skipping startup check — auto-download already active');
         return;
       }
       // If the main process check is still in flight, reschedule the
@@ -689,7 +662,6 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
       try {
         const snapshot = await netcattyBridge.get()?.getUpdateStatus?.();
         if (snapshot?.isChecking) {
-          debugLog('Main process check still in flight — rescheduling fallback');
           startupCheckTimeoutRef.current = setTimeout(async () => {
             if (autoDownloadStatusRef.current !== 'idle') return;
             // Re-check if the main process check is still running to avoid
@@ -698,7 +670,6 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
               const snap = await netcattyBridge.get()?.getUpdateStatus?.();
               if (snap?.isChecking || (snap?.status && snap.status !== 'idle')) return;
             } catch { /* fall through */ }
-            debugLog('=== Rescheduled fallback check triggered ===');
             void performCheck(updateState.currentVersion);
           }, 5000);
           return;
@@ -706,7 +677,6 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
       } catch {
         // Bridge unavailable — fall through to GitHub check
       }
-      debugLog('=== Delayed check triggered ===');
       void performCheck(updateState.currentVersion);
     }, STARTUP_CHECK_DELAY_MS);
 

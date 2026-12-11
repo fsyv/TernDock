@@ -160,7 +160,7 @@ async function main(env = process.env) {
   const release = pickLatestEtBinRelease(releases);
   if (!release) {
     throw new Error(
-      "could not find a non-draft et-bin-* release in the et binary repository. Publish build-et-binaries artifacts with release_tag (for example et-bin-6.2.10-1) before packaging.",
+      "could not find a non-draft et-bin-* release in the et binary repository. Publish a binary release upstream or configure ET_BIN_RELEASE for a mirror before packaging.",
     );
   }
 

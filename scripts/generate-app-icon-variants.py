@@ -57,7 +57,7 @@ def main() -> None:
 
     render(SOURCE, PUBLIC / "icon-win.png", 1024)
     (PUBLIC / "icon.png").write_bytes((VARIANTS / "original.png").read_bytes())
-    (PUBLIC / "logo.svg").write_text(SOURCE, encoding="utf-8")
+    render(SOURCE, ROOT / "docs" / "assets" / "brand" / "terndock.png", 512, inset=31)
     for size in (16, 32, 48, 64, 128, 256, 512):
         render(SOURCE, ROOT / "build" / "icons" / f"{size}x{size}.png", size)
     for name, size in (("tray-icon", 16), ("tray-icon@2x", 32)):

@@ -1,6 +1,6 @@
 # TernDock artwork
 
-TernDock's arctic tern has a warm white body, a tangerine folded wing and a golden beak on an ultramarine tile. [Desktop artwork](../../../public/icon.svg) · [Windows application icon](../../../build/icon.ico) · [ImageGen color study](terndock.png)
+TernDock's arctic tern has a warm white body, a tangerine folded wing and a golden beak on an ultramarine tile. [README logo](terndock.png) · [Vector artwork](../../../public/icon.svg) · [Windows application icon](../../../build/icon.ico)
 
 The small window and tray icons use a vector tracing of the bird. Run `python scripts/generate-app-icon-variants.py` with ImageMagick 7 to regenerate the Windows ICOs, runtime palette variants and PNG sizes. The macOS bundle can be regenerated on macOS using `scripts/generate-mac-icon.sh`.
 

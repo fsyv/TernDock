@@ -554,7 +554,7 @@ export const esTerminalMessages: Messages = {
   'cloudSync.header.preparingVault': 'Preparando bóveda...',
   'cloudSync.header.providersConnected': '{count} proveedor(es) conectado(s)',
   'cloudSync.githubFlow.title': 'Conectar con GitHub',
-  'cloudSync.githubFlow.desc': 'Copia el código de abajo e ingrésalo en GitHub para autorizar a Netcatty.',
+  'cloudSync.githubFlow.desc': 'Copia el código de abajo e ingrésalo en GitHub para autorizar la sincronización con Gist.',
   'cloudSync.githubFlow.copyCode': 'Copiar código',
   'cloudSync.githubFlow.copied': '¡Copiado!',
   'cloudSync.githubFlow.openGitHub': 'Abrir GitHub',

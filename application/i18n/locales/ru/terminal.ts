@@ -574,7 +574,7 @@ export const ruTerminalMessages: Messages = {
   'cloudSync.header.preparingVault': 'Подготовка хранилища...',
   'cloudSync.header.providersConnected': 'Подключено провайдеров: {count}',
   'cloudSync.githubFlow.title': 'Подключить GitHub',
-  'cloudSync.githubFlow.desc': 'Скопируйте код ниже и введите его на GitHub, чтобы авторизовать Netcatty.',
+  'cloudSync.githubFlow.desc': 'Скопируйте код ниже и введите его на GitHub, чтобы разрешить синхронизацию через Gist.',
   'cloudSync.githubFlow.copyCode': 'Скопировать код',
   'cloudSync.githubFlow.copied': 'Скопировано!',
   'cloudSync.githubFlow.openGitHub': 'Открыть GitHub',

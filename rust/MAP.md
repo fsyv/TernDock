@@ -1,4 +1,4 @@
-# Netcatty Rust 迁移记录
+# TernDock 迁移记录
 
 完整迁移尚在进行。当前 Rust 分支已合入原版 `e9d1ac164`。项目采用 Tauri 和 WebView。当前发布判断见 [Windows x64 产品审查](#windows-x64-产品审查)，架构与上游同步方式见 [迁移决定](DECISIONS.md)。
 

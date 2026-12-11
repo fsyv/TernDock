@@ -911,7 +911,7 @@ export const zhCNVaultMessages: Messages = {
   'cloudSync.header.preparingVault': '正在准备 Vault...',
   'cloudSync.header.providersConnected': '已连接 {count} 个 provider',
   'cloudSync.githubFlow.title': '连接到 GitHub',
-  'cloudSync.githubFlow.desc': '复制下面的 code，并在 GitHub 页面输入以授权 Netcatty。',
+  'cloudSync.githubFlow.desc': '复制下方的代码，并在 GitHub 页面输入以授权 Gist 同步。',
   'cloudSync.githubFlow.copyCode': '复制 code',
   'cloudSync.githubFlow.copied': '已复制',
   'cloudSync.githubFlow.openGitHub': '打开 GitHub',

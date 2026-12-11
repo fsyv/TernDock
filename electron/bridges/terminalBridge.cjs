@@ -3054,7 +3054,7 @@ function bundledMoshClient(opts = {}) {
 /**
  * Locate the EternalTerminal `et` client bundled by electron-builder via
  * `extraResources` (see electron-builder.config.cjs and
- * .github/workflows/build-et-binaries.yml).
+ * the upstream Netcatty Eternal Terminal binary release).
  *
  * Returns an absolute path when the binary is on disk, otherwise null. In
  * dev / non-packaged runs the path is computed against the project root so

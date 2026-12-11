@@ -1966,6 +1966,7 @@
       providePluginTerminal: (request) => plugins("terminalProvide", request),
       cancelPluginTerminalRequest: (requestId) => plugins("terminalCancel", { requestId }),
       publishPluginTerminalSessionEvent: (event) => plugins("terminalSessionEvent", event),
+      updateSource: "native",
       checkForUpdate: () => invoke("auto_update", { request: { op: "check" } }),
       downloadUpdate: () => invoke("auto_update", { request: { op: "download" } }),
       installUpdate: () => invoke("auto_update", { request: { op: "install" } }),

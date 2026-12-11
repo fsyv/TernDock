@@ -4,8 +4,21 @@
  * GitHub API-based version comparison used by useUpdateCheck for the notification banner.
  */
 
-const GITHUB_API_URL = 'https://api.github.com/repos/binaricat/Netcatty/releases/latest';
-const RELEASES_PAGE_URL = 'https://github.com/binaricat/Netcatty/releases';
+import { PROJECT_SLUG, RELEASES_PAGE_URL } from '../config/projectLinks';
+
+const GITHUB_API_URL = `https://api.github.com/repos/${PROJECT_SLUG}/releases/latest`;
+
+export function nativeReleaseInfo(info: { version: string; releaseNotes?: string | null; releaseDate?: string | null }): ReleaseInfo {
+  return {
+    version: info.version,
+    tagName: `v${info.version}`,
+    name: `TernDock v${info.version}`,
+    body: info.releaseNotes || '',
+    htmlUrl: getReleaseUrl(info.version),
+    publishedAt: info.releaseDate || '',
+    assets: [],
+  };
+}
 
 export interface ReleaseInfo {
   version: string;       // e.g. "1.0.0" (without 'v' prefix)

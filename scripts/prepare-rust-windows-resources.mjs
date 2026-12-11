@@ -7,6 +7,9 @@ if (process.platform !== "win32" || process.arch !== "x64") {
   throw new Error("Build the Windows x64 installer on Windows x64.");
 }
 
+// TernDock ships the verified Eternal Terminal binary published by upstream.
+process.env.ET_BIN_OWNER ||= "binaricat";
+
 for (const [file, fetcher] of [
   ["mosh/win32-x64/mosh-client.exe", mosh],
   ["et/win32-x64/et.exe", et],

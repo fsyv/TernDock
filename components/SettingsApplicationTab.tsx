@@ -9,6 +9,7 @@ import type { UpdateState, UseUpdateCheckResult } from "../application/state/use
 import { useI18n } from "../application/i18n/I18nProvider";
 import { SettingsAnchor, SettingsTabContent } from "./settings/settings-ui";
 import { toast } from "./ui/toast";
+import { PROJECT_URL, RELEASES_PAGE_URL } from "../infrastructure/config/projectLinks";
 
 type AppInfo = {
   name: string;
@@ -16,9 +17,6 @@ type AppInfo = {
   platform?: string;
 };
 
-const FORK_REPOSITORY = import.meta.env?.VITE_TERNDOCK_REPOSITORY?.trim().replace(/\/+$/, "");
-const REPO_URL = FORK_REPOSITORY || "https://github.com/binaricat/Netcatty";
-const REPOSITORY_CREDIT = FORK_REPOSITORY ? "" : " · binaricat/Netcatty";
 const BUG_REPORT_TEMPLATE = "bug_report.yml";
 
 const mapIssuePlatform = (platform?: string) => {
@@ -52,8 +50,8 @@ export const buildIssueUrl = (appInfo: AppInfo) => {
 
   const installSource =
     appInfo.version === "0.0.0"
-      ? "Built from source (npm run dev / pack)"
-      : "GitHub Release (.dmg / .exe / .AppImage / .deb / .rpm / .pacman)";
+      ? "Built from source"
+      : "GitHub Release (Windows installer)";
   params.set("install_source", installSource);
 
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "unknown";
@@ -62,18 +60,22 @@ export const buildIssueUrl = (appInfo: AppInfo) => {
     `Reported from TernDock Settings (${appInfo.name} ${appInfo.version || "unknown"}).\n\nUser-Agent: ${ua}`,
   );
 
-  return `${REPO_URL}/issues/new?${params.toString()}`;
+  return `${PROJECT_URL}/issues/new?${params.toString()}`;
 };
 
 const ActionRow: React.FC<{
   icon: React.ReactNode;
   title: string;
   subtitle: string;
-  onClick: () => void;
-}> = ({ icon, title, subtitle, onClick }) => (
-  <button
-    type="button"
-    onClick={onClick}
+  href: string;
+  onOpen: (url: string) => void;
+}> = ({ icon, title, subtitle, href, onOpen }) => (
+  <a
+    href={href}
+    onClick={(event) => {
+      event.preventDefault();
+      onOpen(href);
+    }}
     className={cn(
       "w-full flex items-center gap-3 rounded-lg px-3 py-3 text-left",
       "hover:bg-muted/50 transition-colors"
@@ -84,7 +86,7 @@ const ActionRow: React.FC<{
       <div className="text-sm font-medium leading-tight">{title}</div>
       <div className="text-xs text-muted-foreground mt-0.5 truncate">{subtitle}</div>
     </div>
-  </button>
+  </a>
 );
 
 interface SettingsApplicationTabProps {
@@ -100,7 +102,6 @@ export default function SettingsApplicationTab({ updateState, checkNow, openRele
   const { t } = useI18n();
   const { openExternal, getApplicationInfo } = useApplicationBackend();
   const [appInfo, setAppInfo] = useState<AppInfo>({ name: "TernDock", version: "" });
-  const [lastCheckResult, setLastCheckResult] = useState<'none' | 'available' | 'upToDate'>('none');
 
   useEffect(() => {
     let cancelled = false;
@@ -140,34 +141,25 @@ export default function SettingsApplicationTab({ updateState, checkNow, openRele
       return;
     }
 
-    setLastCheckResult('none');
-
     const result = await checkNow();
 
-    if (result?.hasUpdate && result.latestRelease) {
-      setLastCheckResult('available');
+    if (result?.error) {
+      toast.error(t('update.error'));
+    } else if (result?.hasUpdate && result.latestRelease) {
       toast.info(
         t('update.available.message', { version: result.latestRelease.version }),
         t('update.available.title')
       );
-      // Don't auto-open the release page here — checkNow() already triggers
-      // electron-updater on supported platforms, and the Settings > System tab
-      // shows a "Manual Download" link on unsupported platforms.
     } else if (result) {
-      setLastCheckResult('upToDate');
       toast.success(
         t('update.upToDate.message', { version: appInfo.version }),
         t('update.upToDate.title')
       );
     }
 
-    // Reset the result after 3 seconds
-    setTimeout(() => setLastCheckResult('none'), 3000);
   };
 
   const issueUrl = useMemo(() => buildIssueUrl(appInfo), [appInfo]);
-  const releasesUrl = `${REPO_URL}/releases`;
-  const discussionsUrl = `${REPO_URL}/discussions`;
 
   return (
     <SettingsTabContent value="application">
@@ -215,7 +207,7 @@ export default function SettingsApplicationTab({ updateState, checkNow, openRele
             >
               {updateState.isChecking ? (
                 <Loader2 size={16} className="animate-spin" />
-              ) : lastCheckResult === 'upToDate' ? (
+              ) : updateState.manualCheckStatus === 'up-to-date' ? (
                 <Check size={16} />
               ) : (
                 <RefreshCcw size={16} />
@@ -226,6 +218,18 @@ export default function SettingsApplicationTab({ updateState, checkNow, openRele
               }
             </Button>
           </SettingsAnchor>
+          {updateState.latestRelease && (updateState.hasUpdate || updateState.autoDownloadStatus === 'ready' || updateState.autoDownloadStatus === 'downloading') && (
+            <div className="mt-3 space-y-2 text-sm">
+              {updateState.latestRelease.body && (
+                <p className="max-h-36 overflow-auto whitespace-pre-wrap break-words text-muted-foreground">
+                  {updateState.latestRelease.body}
+                </p>
+              )}
+              <button type="button" className="text-primary underline-offset-4 hover:underline" onClick={openReleasePage}>
+                {t("settings.application.whatsNew")} · v{updateState.latestRelease.version}
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex-1">
@@ -234,32 +238,36 @@ export default function SettingsApplicationTab({ updateState, checkNow, openRele
               <ActionRow
                 icon={<Bug size={18} />}
                 title={t("settings.application.reportProblem")}
-                subtitle={t("settings.application.reportProblem.subtitle") + REPOSITORY_CREDIT}
-                onClick={() => void handleOpenExternal(issueUrl)}
+                subtitle={t("settings.application.reportProblem.subtitle")}
+                href={issueUrl}
+                onOpen={handleOpenExternal}
               />
             </SettingsAnchor>
             <SettingsAnchor anchorId="application-community">
               <ActionRow
                 icon={<MessageCircle size={18} />}
                 title={t("settings.application.community")}
-                subtitle={t("settings.application.community.subtitle") + REPOSITORY_CREDIT}
-                onClick={() => void handleOpenExternal(discussionsUrl)}
+                subtitle={t("settings.application.community.subtitle")}
+                href={`${PROJECT_URL}/discussions`}
+                onOpen={handleOpenExternal}
               />
             </SettingsAnchor>
             <SettingsAnchor anchorId="application-github">
               <ActionRow
                 icon={<Github size={18} />}
                 title="GitHub"
-                subtitle={t("settings.application.github.subtitle") + REPOSITORY_CREDIT}
-                onClick={() => void handleOpenExternal(REPO_URL)}
+                subtitle={t("settings.application.github.subtitle")}
+                href={PROJECT_URL}
+                onOpen={handleOpenExternal}
               />
             </SettingsAnchor>
             <SettingsAnchor anchorId="application-whats-new">
               <ActionRow
                 icon={<Newspaper size={18} />}
                 title={t("settings.application.whatsNew")}
-                subtitle={t("settings.application.whatsNew.subtitle") + REPOSITORY_CREDIT}
-                onClick={() => void handleOpenExternal(releasesUrl)}
+                subtitle={t("settings.application.whatsNew.subtitle")}
+                href={RELEASES_PAGE_URL}
+                onOpen={handleOpenExternal}
               />
             </SettingsAnchor>
           </div>

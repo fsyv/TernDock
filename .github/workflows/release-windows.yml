@@ -1,0 +1,176 @@
+name: TernDock Windows
+
+on:
+  push:
+    tags:
+      - "v[0-9]*"
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: "Stable upstream tag for the Windows build check"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terndock-windows-release
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    if: github.repository == 'fsyv/TernDock' && (github.event_name == 'push' || github.ref == 'refs/heads/main')
+    runs-on: windows-2025
+    timeout-minutes: 50
+    env:
+      RELEASE_TAG: ${{ inputs.upstream_tag || github.ref_name }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/rust/app/target
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Check out the tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the upstream release and prepare release notes
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw 'Expected a stable upstream tag vX.Y.Z.'
+          }
+          $upstream = gh api "repos/binaricat/Netcatty/releases/tags/$env:RELEASE_TAG" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $upstream.draft -or $upstream.prerelease -or $upstream.tag_name -cne $env:RELEASE_TAG) {
+            throw 'The tag must match a published stable Netcatty release.'
+          }
+          git fetch --no-tags https://github.com/binaricat/Netcatty.git "refs/tags/$env:RELEASE_TAG"
+          if ($LASTEXITCODE) { throw 'Cannot resolve the upstream source tag.' }
+          git merge-base --is-ancestor 'FETCH_HEAD^{commit}' HEAD
+          if ($LASTEXITCODE) { throw 'Sync the source of this upstream release into TernDock before building.' }
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          if ($LASTEXITCODE) { throw 'The release commit must be on the fork main branch.' }
+          $version = $env:RELEASE_TAG.Substring(1)
+          $released = gh release list -R $env:GITHUB_REPOSITORY --exclude-drafts --exclude-pre-releases --limit 100 --json tagName | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Could not check existing TernDock releases.' }
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and @($released | Where-Object {
+            $_.tagName -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -and [version]$_.tagName.Substring(1) -ge [version]$version
+          }).Count) { throw 'TernDock already published this version or a newer version.' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          $notes = @(
+            "TernDock $env:RELEASE_TAG for Windows x64."
+            ""
+            "Includes the upstream Netcatty $env:RELEASE_TAG release. Upstream release notes: $($upstream.html_url)"
+            ""
+            "Download the NSIS setup for a first installation. Once using a TernDock release with the signed update channel, check for updates from Settings."
+          )
+          if ($released.Count -eq 0) {
+            $notes[2] = "First TernDock release, with the Rust and WebView2 Windows desktop, the TernDock logo, and signed in-app updates."
+            $notes += "", "Upstream release notes: $($upstream.html_url)"
+          } else {
+            $previous = $released[0].tagName
+            $notes += "", "TernDock changes: https://github.com/$env:GITHUB_REPOSITORY/compare/$previous...$env:RELEASE_TAG"
+          }
+          Set-Content -LiteralPath release-notes.md -Value $notes -Encoding utf8
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Rust
+        run: |
+          rustup default stable-x86_64-pc-windows-msvc
+          rustc --version
+
+      - name: Restore Rust build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/app/target
+          key: terndock-windows-x64-${{ hashFiles('rust/app/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            terndock-windows-x64-${{ hashFiles('rust/app/Cargo.lock') }}-
+
+      - name: Install locked renderer dependencies
+        run: npm ci --ignore-scripts --no-audit
+
+      - name: Build Windows NSIS installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm run pack:rust:windows -- "$env:RELEASE_TAG"
+
+      - name: Install and verify the Windows application
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./scripts/check-windows-install.ps1 -Version $env:VERSION
+
+      - name: Sign the accepted NSIS installer
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        shell: pwsh
+        run: |
+          if (!$env:TAURI_SIGNING_PRIVATE_KEY -or !$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
+            throw 'Configure both Tauri updater signing secrets.'
+          }
+          $installer = "release/windows-x64/TernDock_$($env:VERSION)_x64-setup.exe"
+          node node_modules/@tauri-apps/cli/tauri.js signer sign --app-version $env:VERSION $installer
+          if ($LASTEXITCODE) { throw 'Windows update signing failed.' }
+
+      - name: Generate the signed update manifest and checksums
+        run: node scripts/stage-windows-release.mjs "$env:RELEASE_TAG" release-notes.md
+
+      - name: Upload verified release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: terndock-windows-x64
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            release-notes.md
+            release/windows-x64/TernDock_${{ steps.version.outputs.version }}_x64-setup.exe
+            release/windows-x64/TernDock_${{ steps.version.outputs.version }}_x64-setup.exe.sig
+            release/windows-x64/latest.json
+            release/windows-x64/SHA256SUMS.txt
+
+  publish:
+    if: github.event_name == 'push' && github.repository == 'fsyv/TernDock'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: terndock-windows-x64
+
+      - name: Publish the Windows release and its update manifest together
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="TernDock_${TAG#v}_x64-setup.exe"
+          cd release/windows-x64
+          sha256sum --check SHA256SUMS.txt
+          assets=("$base" "$base.sig" latest.json SHA256SUMS.txt)
+          for asset in "${assets[@]}"; do
+            test -s "$asset"
+          done
+          if draft=$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft); then
+            test "$draft" = true
+            gh release upload "$TAG" "${assets[@]}" --repo "$REPO" --clobber
+          else
+            gh release create "$TAG" "${assets[@]}" --repo "$REPO" --verify-tag --draft \
+              --title "TernDock $TAG" --notes-file ../../release-notes.md
+          fi
+          gh release edit "$TAG" --repo "$REPO" --draft=false --latest
