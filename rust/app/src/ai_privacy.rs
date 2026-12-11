@@ -38,7 +38,7 @@ impl AiPrivacy {
         }
         let (response, result) = oneshot::channel();
         let work = (operation, text, response);
-        let queued = if work.0 == "configure" {
+        let queued = if matches!(work.0.as_str(), "configure" | "syncNoteGrants") {
             worker.send(work).await.is_ok()
         } else {
             worker.try_send(work).is_ok()
@@ -136,9 +136,10 @@ pub async fn ai_privacy(window: WebviewWindow, operation: String, payload: Value
     let permitted = matches!(window.label(), "main" | "settings")
         || window.label().starts_with("session-window-");
     if !permitted
+        || (operation == "syncNoteGrants" && !matches!(window.label(), "main" | "settings"))
         || matches!(
             operation.as_str(),
-            "configure" | "normalizeExternal" | "redactExternal" | "restoreExternal"
+            "configure" | "normalizeExternal" | "redactExternal" | "restoreExternal" | "vaultNoteGrant"
         )
         || window
             .state::<crate::app_lock::AppLock>()

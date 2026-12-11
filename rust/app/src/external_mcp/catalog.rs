@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use tauri::{AppHandle, Manager};
 
 use super::{CattyApprovals, PermissionMode, Scope, ai_permission_mode};
-use crate::{app_lock::AppLock, terminal_popup::handoff::renderer_request};
+use crate::{ai_privacy::AiPrivacy, app_lock::AppLock, terminal_popup::handoff::renderer_request};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +44,7 @@ pub(crate) fn catty_vault_review_tools() -> Vec<&'static str> {
 
 pub(crate) async fn use_vault(
     app: &AppHandle,
+    chat: &str,
     method: &str,
     args: &Value,
     scope_current: impl Fn() -> Result<(), String> + Send + Sync,
@@ -81,7 +82,25 @@ pub(crate) async fn use_vault(
             Ok(())
         };
         current().await?;
-        let review_required = mode == PermissionMode::Confirm || !operation.starts_with("note.");
+        let is_note_write = operation.starts_with("note.");
+        let privacy = app.state::<AiPrivacy>();
+        let remembered = if mode == PermissionMode::Confirm && is_note_write {
+            let query = json!({"rpcMethod":method,"chatSessionId":chat,"args":params});
+            let decision = privacy
+                .request("vaultNoteGrant".into(), query.clone())
+                .await;
+            (decision["ok"] == true && decision["granted"] == true)
+                .then(|| {
+                    decision["revision"]
+                        .as_u64()
+                        .map(|revision| (query, revision))
+                })
+                .flatten()
+        } else {
+            None
+        };
+        let review_required =
+            !is_note_write || (mode == PermissionMode::Confirm && remembered.is_none());
         if review_required {
             let review = VaultReview::prepare(app, operation, &params).await?;
             current().await?;
@@ -103,6 +122,15 @@ pub(crate) async fn use_vault(
             review.verify(app, operation, &mut params).await?;
         }
         privacy_current.await?;
+        if let Some((query, revision)) = remembered {
+            let decision = privacy.request("vaultNoteGrant".into(), query).await;
+            if decision["ok"] != true
+                || decision["granted"] != true
+                || decision["revision"].as_u64() != Some(revision)
+            {
+                return Err("The saved Vault note permission changed before the operation".into());
+            }
+        }
         current().await?;
     }
     renderer_request(app, "main", operation, params).await

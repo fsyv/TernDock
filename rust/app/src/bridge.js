@@ -1044,6 +1044,7 @@
     externalMcpGrokGetStatus: () => externalMcpSetup("status", "grok"),
     externalMcpGrokAdd: () => externalMcpSetup("add", "grok"),
     aiMcpSetPermissionMode: (mode) => invoke("external_mcp", { operation: "permissionMode", input: { mode } }),
+    aiMcpSyncPermissionGrants: (grants) => invoke("ai_privacy", { operation: "syncNoteGrants", payload: grants }),
     ...(isWindows ? {
       setExternalMcpApprovalAlertMode: (input) => invoke("external_mcp", { operation: "approvalAlertMode", input }),
     } : {}),

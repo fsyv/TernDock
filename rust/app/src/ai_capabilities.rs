@@ -307,7 +307,7 @@ async fn inspect(
                 }
                 Ok(())
             };
-            use_vault(app, method, params, scope_current, privacy_current).await?
+            use_vault(app, chat, method, params, scope_current, privacy_current).await?
         }
     };
     authorize(window, chat)?;

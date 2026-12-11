@@ -162,6 +162,27 @@ export async function checkAiVaultWrites(evaluate, terminalId, eventually) {
     assert.equal((await review(groups + "delete", { path: group }, group)).ok, true);
     await mode("confirm");
     assert.equal((await review(notes + "delete", { noteId }, title)).ok, true);
+    if (process.argv.includes("--ai-vault-note-grants")) {
+      const savedGrants = await evaluate("JSON.parse(localStorage.getItem('netcatty_ai_permission_grants_v1')) ?? []");
+      const sync = (grants) => invoke(evaluate, "aiMcpSyncPermissionGrants", grants);
+      const grantedTitle = "仅授权这条笔记";
+      const grants = [{ id: "fixture-note-rule", capabilityId: "vault.note.create", sessionPattern: "*",
+        argsPattern: { title: grantedTitle }, createdAt: Date.now() }];
+      try {
+        assert.deepEqual(await sync(grants), { ok: true, count: 1 });
+        await mode("observer");
+        assert.match((await call(notes + "create", { title: grantedTitle, content: "观察模式" })).error, /Observer/);
+        await mode("confirm");
+        assert.match((await review(notes + "create", { title: "授权范围外的笔记", content: "应继续审批" }, "授权范围外的笔记", false)).error, /denied/);
+        const permitted = await call(notes + "create", { title: grantedTitle, content: "已明确授权" });
+        assert.equal(permitted.ok, true, JSON.stringify(permitted));
+        assert.equal((await call(notes + "get", { noteId: permitted.note.id })).note.content, "已明确授权");
+        assert.deepEqual(await sync([]), { ok: true, count: 0 });
+        assert.match((await review(notes + "create", { title: grantedTitle, content: "授权已经撤销" }, "授权已经撤销", false)).error, /denied/);
+      } finally {
+        await sync(savedGrants);
+      }
+    }
     console.log("The built-in AI used the original Vault mutations, note import and approval cards, and honored Observer mode, conflicting edits and chat cancellation.");
   } finally {
     await invoke(evaluate, "aiPrivacyClearSession", chat);

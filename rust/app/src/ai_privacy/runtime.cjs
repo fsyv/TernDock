@@ -5,8 +5,13 @@
 globalThis.Buffer = Object.freeze({ byteLength: __privacyByteLength });
 const { createAiPrivacyService } = require('../../../../electron/shared/aiPrivacyService.cjs');
 const { createRedactionSession, normalizeRedactionConfig } = require('../../../../electron/mcp/externalMcpRedaction.cjs');
+const { evaluatePermissionWithGrants } = require('../../../../electron/capabilities/policy.cjs');
+const { sanitizePermissionGrants } = require('../../../../electron/shared/permissionGrants.cjs');
 const privacy = createAiPrivacyService({ initialized: false });
 let externalPolicy;
+let noteGrants = [];
+let noteGrantRevision = 0;
+const noteWrites = new Set(['vault/notes/create', 'vault/notes/update', 'vault/notes/delete', 'vault/notes/import']);
 
 module.exports = function request(operation, payloadJson) {
   try {
@@ -28,6 +33,28 @@ module.exports = function request(operation, payloadJson) {
       case 'checkSession':
         result = { ok: true, enabled: privacy.checkSession(payload) };
         break;
+      case 'syncNoteGrants': {
+        const next = sanitizePermissionGrants(payload);
+        if (JSON.stringify(next) !== JSON.stringify(noteGrants)) {
+          noteGrants = next;
+          noteGrantRevision++;
+        }
+        result = { ok: true, count: next.length };
+        break;
+      }
+      case 'vaultNoteGrant': {
+        if (!noteWrites.has(payload?.rpcMethod) || typeof payload.chatSessionId !== 'string') {
+          throw new Error('Unknown Vault note permission');
+        }
+        const decision = evaluatePermissionWithGrants({
+          rpcMethod: payload.rpcMethod,
+          surface: 'global',
+          permissionMode: 'confirm',
+          params: { ...payload.args, chatSessionId: payload.chatSessionId },
+        }, noteGrants);
+        result = { ok: true, granted: Boolean(decision.matchedGrantId), revision: noteGrantRevision };
+        break;
+      }
       case 'normalizeExternal':
         result = { ok: true, value: normalizeRedactionConfig(payload) };
         break;
