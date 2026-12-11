@@ -1070,11 +1070,19 @@ windowsChecks: try {
     await checkNativeClipboardSaves({ evaluate }, clipboardFixture);
   }
   if (rdpDrive || rdpClipboard || rdpRecording || rdpCopyWindow || process.argv.includes("--rdp-fixture")) {
+    const externalDesktop = process.argv.includes("--external-mcp-rdp");
+    const inspectScope = (externalDesktop || aiScopedReads) ? async (screenEvaluate, sessionId) => {
+      if (aiScopedReads) await aiScopedReads.checkAiScopedDesktop(screenEvaluate, sessionId);
+      if (externalDesktop) {
+        const harness = await import("./check-external-mcp.mjs");
+        await harness.checkExternalMcpDesktop(screenEvaluate, sessionId);
+      }
+    } : undefined;
     await checkRemoteDesktop({ request, evaluate }, process.env.NETCATTY_RDP_FIXTURE,
       { saveFixture: clipboardSave ? clipboardFixture : undefined, driveProfile: rdpDrive ? profile : undefined,
         recording: rdpRecording ? { profile, acceptWindowsSaveDialog } : undefined,
         openPeer: rdpCopyWindow ? () => connectWebView("#/session-window") : undefined,
-        inspectScope: aiScopedReads?.checkAiScopedDesktop });
+        inspectScope });
   }
   if (vncRecording || process.argv.includes("--vnc-fixture")) {
     await checkVncDesktop({ request, evaluate }, process.env.NETCATTY_VNC_FIXTURE,

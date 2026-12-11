@@ -33,7 +33,7 @@ const vaultWrites = {
 };
 
 const nativeTools = [
-  'get_environment', 'terminal_read_context', 'vault_hosts_list', 'sftp_list', 'sftp_read_file',
+  'get_environment', 'terminal_read_context', 'remote_desktop_read_screen', 'vault_hosts_list', 'sftp_list', 'sftp_read_file',
   'sftp_stat', 'sftp_home', 'sftp_write_file', 'sftp_mkdir', 'sftp_delete', 'sftp_rename', 'sftp_chmod',
   'host_open', 'session_close', 'portforward_rules_list', 'portforward_tunnels_list',
 ];

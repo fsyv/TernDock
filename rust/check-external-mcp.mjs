@@ -9,6 +9,50 @@ import { createInterface } from "node:readline";
 
 const rpc = (id, method, params = {}) => ({ jsonrpc: "2.0", id, method, params });
 
+export async function checkExternalMcpDesktop(evaluate, sessionId) {
+  const invoke = (name, ...args) => evaluate(`window.netcatty.${name}(...${JSON.stringify(args)})`);
+  const probe = createServer();
+  probe.listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const httpPort = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  const setup = await invoke("externalMcpSetConfig", { httpEnabled: true, httpPort,
+    redaction: { enabled: true, redactPrivateIps: true, cidrs: [], patterns: [] } });
+  assert.equal(setup.ok, true, setup.error);
+  await invoke("aiMcpSetPermissionMode", "observer");
+  const status = await invoke("externalMcpSetEnabled", true);
+  assert.equal(status.http.listening, true, status.http.error);
+  const tool = async (args) => {
+    const response = await fetch(status.http.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + status.http.bearerToken },
+      body: JSON.stringify(rpc(41, "tools/call", { name: "remote_desktop_read_screen", arguments: args })),
+      signal: AbortSignal.timeout(20000),
+    });
+    return response.json();
+  };
+  try {
+    const scope = [{ sessionId, protocol: "rdp", connected: true }, { sessionId: "other-tab", protocol: "local", connected: true }];
+    assert.equal((await invoke("aiMcpUpdateSessions", scope, "__external_mcp__")).ok, true);
+    assert.match((await tool({ sessionId: "outside-desktop-scope" })).error.message, /remote desktop session in this scope/);
+    const result = await tool({ quality: "standard" });
+    assert.equal(result.error, undefined, result.error?.message);
+    const [description, image] = result.result.content;
+    assert.equal(description.type, "text");
+    const metadata = JSON.parse(description.text);
+    assert.equal(metadata.sessionId, sessionId);
+    assert.equal(metadata.protocol, "rdp");
+    assert(metadata.width >= 600 && metadata.height >= 350);
+    assert.equal(metadata.base64Data, undefined);
+    assert.equal(image.type, "image");
+    assert.equal(image.mimeType, metadata.mediaType);
+    assert.equal(Buffer.from(image.data, "base64").length, metadata.byteLength);
+    console.log("External MCP returned a real scoped RDP screenshot as separate metadata and image content.");
+  } finally {
+    await invoke("externalMcpSetEnabled", false);
+  }
+}
+
 const clientFixture = String.raw`
 const fs = require("node:fs");
 const path = require("node:path");
@@ -147,7 +191,8 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
     assert.equal((await request(status, rpc(1, "ping"), { Authorization: "Bearer " + "0".repeat(64) })).status, 401);
     assert.equal((await request(status, rpc(1, "ping"), { Origin: "https://example.com" })).status, 403);
     const tools = await request(status, rpc(1, "tools/list"));
-    const generated = JSON.parse(await readFile(new URL("../dist/rust-host/native-mcp-catalog.json", import.meta.url), "utf8"));
+    const catalogFile = process.env.NETCATTY_TEST_MCP_CATALOG ?? new URL("../dist/rust-host/native-mcp-catalog.json", import.meta.url);
+    const generated = JSON.parse(await readFile(catalogFile, "utf8"));
     assert.deepEqual((await tools.json()).result.tools, generated.map((tool) => tool.info));
     child = spawn(path.join(process.env.SystemRoot, "System32", "cmd.exe"),
       ["/d", "/s", "/c", `""${status.launcherPath}""`],

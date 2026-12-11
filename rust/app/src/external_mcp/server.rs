@@ -268,6 +268,12 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Valu
         }
         Some("tools/call") => {
             let arguments = &params["arguments"];
+            if params["name"] == "remote_desktop_read_screen" {
+                return Some(match super::screen::external(app, scope, arguments).await {
+                    Ok(content) => json!({"jsonrpc":"2.0","id":id,"result":{"content":content}}),
+                    Err(error) => rpc_error(id, -32000, &error),
+                });
+            }
             let result = match params["name"].as_str() {
                 Some("get_environment") => scope.environment(app).await,
                 Some("terminal_read_context") => {

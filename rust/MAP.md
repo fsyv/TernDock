@@ -191,6 +191,12 @@ Windows x64 隔离验收版 `1.2.11` 基于原版 `e9d1ac164` 与 Rust 提交 `9
 
 Windows 输入桌面恢复后，`1.2.10` 安装版在真实前台通过全局快捷键注册、隐藏、恢复、从独立设置窗口切回、注册冲突及释放。该次运行的后续通用回归出现 CDP 超时，未据此记录整轮通过。将验收程序的两个专用窗口置前后，同一安装版用真实鼠标将原版 SFTP 面板中的压缩档拖到独立 Explorer 目录，核对了目标内容与源文件字节相同及应用正常退出。
 
+Windows x64 隔离验收版 `1.2.12` 基于原版 `e9d1ac164` 与 Rust 提交 `d578a6df`。NSIS 已实际安装并核对卸载注册项。安装包 SHA-256 为 `AFC430BCB134DB6CC3D60CC7BE38B7388E6400E87EBEAAC942AE68C829C4A4FC`，安装后程序和从 NSIS 提取的程序 SHA-256 均为 `6D894B3031A443B139DAD8C60FD3181A84FBA0B3567C9A711E6596BE273D0F27`。安装版通过前台插件 TCP 与 TLS 确认、证书指纹信任、原连接 TLS 升级、二进制回显和撤销授权，随后通过 PowerShell、SSH、SFTP、Telnet、串口、双栏文件及续传回归并正常退出。
+
+同一安装版另通过 `--external-mcp --ai-scoped-reads --archive-exec --port-forward`。核对了原版工具目录、笔记读取与审批修改、上传归档合并及失败回滚、自动和强制 SCP、原版端口转发界面的启动与停止，以及正常退出。
+
+后续 Windows 调试版合并运行 `--rdp-copy-window --ai-scoped-reads --external-mcp-rdp`。真实 xrdp 的主窗口和复制窗口均返回原版截图。外部 MCP 将图片与脱敏后的元数据分别返回，验证范围外会话被拒绝，并逐一核对图像格式、字节数和截图所属的会话。
+
 同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。

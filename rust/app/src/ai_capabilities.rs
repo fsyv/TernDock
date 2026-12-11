@@ -9,10 +9,8 @@ use tauri::{Manager, WebviewWindow};
 use crate::{
     ai_privacy::AiPrivacy,
     app_lock::AppLock,
-    external_mcp::{Session, renderer::read_terminal},
-    remote_desktop::RemoteDesktops,
+    external_mcp::{Session, renderer::read_terminal, screen},
     ssh::sftp,
-    terminal_popup::handoff::renderer_request,
 };
 
 mod attachments;
@@ -241,15 +239,7 @@ async fn inspect(
                 )
                 .await?
             } else if method == "netcatty/readRemoteScreen" && graphical {
-                let desktops = app.state::<RemoteDesktops>();
-                let owner = desktops
-                    .capability_owner(window.label(), session.id())
-                    .ok_or("The scoped remote desktop is disconnected")?;
-                renderer_request(app, &owner, "remoteDesktop.readScreen", json!({
-                    "sessionId":session.id(), "quality":params["quality"].as_str(),
-                    "cropX":params["cropX"].as_f64(), "cropY":params["cropY"].as_f64(),
-                    "cropWidth":params["cropWidth"].as_f64(), "cropHeight":params["cropHeight"].as_f64(),
-                })).await?
+                screen::capture(app, window.label(), session.id(), params).await?
             } else {
                 return Err("The selected session does not support this read operation".into());
             }

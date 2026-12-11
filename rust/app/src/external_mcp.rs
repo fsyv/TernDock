@@ -4,6 +4,7 @@ mod client_setup;
 mod files;
 mod launcher;
 pub(crate) mod renderer;
+pub(crate) mod screen;
 mod server;
 pub(crate) use launcher::bootstrap;
 
