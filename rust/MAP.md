@@ -99,6 +99,8 @@ Cursor Agent CLI 登录模式的 Observer 对话已接入现有 SDK 桥接。Win
 
 Grok 和 Antigravity 的 ACP Observer 对话接入同一 SDK 桥接。`--acp-chat` 经 Windows 子进程核对了 Grok 登录协商、Antigravity 模型切换、中文输出、思考流、会话续聊、丢弃回放正文、用量、权限拒绝和协议取消。原版 ACP 测试通过 72 项，一项 Antigravity 进程信号回归在 Windows 失败。实际账户、其他运行模式、工具集成和安装版验收仍待完成。
 
+外部 MCP 已接入原版设置桥接、独立令牌、Windows 启动脚本和原生 stdio。Windows `--external-mcp` 从实际启动脚本握手，经 HTTP 核对认证、请求来源校验、可见会话的只读信息、令牌轮换、同一端口重新开启以及关闭后清理。当前工具目录包含 `get_environment`。外部客户端配置、其余工具、审批和安装版验收仍待完成。
+
 Cursor 的 Windows 安装脚本和版本目录已接入原版的启动解析，CLI 探测使用 Windows Job 管理进程。当前源码通过 56 项 Rust 测试及严格 Clippy，覆盖了带空格和中文的 Cursor 安装路径。
 
 已安装的 Windows x64 验收版通过 WebView2 桌面桥接连接了实际 OpenSSH。测试核对普通会话无法读取受保护文件、SFTP sudo 能读取该文件、错误 sudo 密码后可重试、拒绝 SCP sudo、关闭源终端后复用的 SFTP 会话仍可读取。实际同主机目录复制核对了中文文件、包含单引号的路径、空目录、完整字节及已有目标保护。`--sftp-sudo` 使用隔离容器，容器需装有 OpenSSH Server、sudo 和 socat，并运行 `rust/sftp-sudo-test-server.sh`，从 Windows 用 `NETCATTY_SFTP_FIXTURE` 指向容器。

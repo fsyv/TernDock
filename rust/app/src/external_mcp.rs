@@ -1,0 +1,455 @@
+mod launcher;
+mod server;
+pub(crate) use launcher::bootstrap;
+
+use std::{
+    fs,
+    io::Write,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tauri::{AppHandle, Manager, WebviewWindow};
+use tokio::{sync::Mutex as AsyncMutex, time::sleep};
+
+use crate::app_lock::AppLock;
+
+const CHAT_ID: &str = "__external_mcp__";
+const HTTP_PORT: u16 = 47391;
+const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+fn timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+struct Scope {
+    token: Mutex<String>,
+    active: AtomicBool,
+    sessions: Mutex<Vec<Session>>,
+    last_activity: AtomicU64,
+}
+
+impl Scope {
+    fn record_activity(&self) {
+        self.last_activity.store(timestamp(), Ordering::Relaxed);
+    }
+
+    fn environment(&self) -> Value {
+        json!({"chatSessionId":CHAT_ID,"permissionMode":"observer","sessions":*self.sessions.lock().unwrap()})
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Session {
+    session_id: String,
+    #[serde(default)]
+    protocol: Option<String>,
+    #[serde(default)]
+    os: Option<String>,
+    connected: bool,
+}
+
+#[derive(Clone)]
+struct Settings {
+    persistent: bool,
+    idle_minutes: u32,
+    session_idle_minutes: u32,
+    http: bool,
+    http_port: u16,
+    custom_bind: bool,
+    listen_address: IpAddr,
+    client_host: Option<IpAddr>,
+    redaction: Value,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            persistent: false,
+            idle_minutes: 10,
+            session_idle_minutes: 10,
+            http: false,
+            http_port: HTTP_PORT,
+            custom_bind: false,
+            listen_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            client_host: None,
+            redaction: json!({"enabled":false,"redactPrivateIps":false,"cidrs":[],"patterns":[]}),
+        }
+    }
+}
+
+impl Settings {
+    fn updated(&self, patch: &Value) -> Result<Self, String> {
+        let mut next = self.clone();
+        if let Some(mode) = patch["mode"].as_str() {
+            next.persistent = mode == "persistent";
+        }
+        for (key, minutes) in [
+            ("idleTimeoutMinutes", &mut next.idle_minutes),
+            ("sessionIdleTimeoutMinutes", &mut next.session_idle_minutes),
+        ] {
+            if let Some(value) = patch[key].as_f64().filter(|value| value.is_finite()) {
+                *minutes = value.round().clamp(1.0, 1440.0) as u32;
+            }
+        }
+        if let Some(enabled) = patch["httpEnabled"].as_bool() {
+            next.http = enabled;
+        }
+        if let Some(port) = patch["httpPort"]
+            .as_u64()
+            .filter(|port| (1024..=65535).contains(port))
+        {
+            next.http_port = port as u16;
+        }
+        if let Some(custom) = patch["httpAllowCustomBind"].as_bool() {
+            next.custom_bind = custom;
+        }
+        if let Some(address) = patch["httpListenAddress"].as_str() {
+            next.listen_address = address
+                .trim()
+                .parse()
+                .map_err(|_| "Listen address must be an IP address")?;
+        }
+        if let Some(address) = patch["httpClientHost"].as_str() {
+            next.client_host = if address.trim().is_empty() {
+                None
+            } else {
+                let ip: IpAddr = address
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Client address must be a reachable IP")?;
+                if ip.is_unspecified() {
+                    return Err("Client address must be a reachable IP".into());
+                }
+                Some(ip)
+            };
+        }
+        if let Some(redaction) = patch
+            .get("redaction")
+            .filter(|redaction| redaction.is_object())
+        {
+            next.redaction = redaction.clone();
+        }
+        Ok(next)
+    }
+
+    fn address(&self) -> SocketAddr {
+        SocketAddr::new(
+            if self.custom_bind {
+                self.listen_address
+            } else {
+                LOOPBACK
+            },
+            self.http_port,
+        )
+    }
+
+    fn url(&self) -> Option<String> {
+        let address = self.address();
+        let host = if address.ip().is_unspecified() {
+            self.client_host?
+        } else {
+            address.ip()
+        };
+        Some(format!(
+            "http://{}{}",
+            SocketAddr::new(host, address.port()),
+            server::PATH
+        ))
+    }
+}
+
+struct Running {
+    scope: Arc<Scope>,
+    internal: server::Listener,
+    http: Option<server::Listener>,
+    discovery: PathBuf,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.scope.active.store(false, Ordering::Release);
+        let _ = fs::remove_file(&self.discovery);
+    }
+}
+
+impl Running {
+    async fn stop(&mut self) {
+        self.scope.active.store(false, Ordering::Release);
+        if let Some(http) = &mut self.http {
+            http.stop().await;
+        }
+        self.internal.stop().await;
+    }
+}
+
+#[derive(Default)]
+struct State {
+    settings: Settings,
+    running: Option<Running>,
+    http_error: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct ExternalMcp(AsyncMutex<State>);
+
+fn files(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
+    let root = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?
+        .join("external-mcp");
+    Ok((
+        root.join("discovery.json"),
+        root.join("netcatty-external-mcp.cmd"),
+    ))
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or("External MCP state directory is missing")?;
+    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
+    temp.write_all(bytes).map_err(|error| error.to_string())?;
+    temp.persist(path)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+fn discovery(running: &Running, settings: &Settings) -> Result<(), String> {
+    let data = json!({"version":1,"host":"127.0.0.1","port":running.internal.address().port(),
+        "token":*running.scope.token.lock().unwrap(),"pid":std::process::id(),"permissionMode":"observer",
+        "chatSessionId":CHAT_ID,"redaction":settings.redaction});
+    let bytes = serde_json::to_vec(&data).map_err(|error| error.to_string())?;
+    write_file(&running.discovery, &bytes)
+}
+
+fn mint_token() -> Result<String, String> {
+    let mut random = [0u8; 32];
+    SystemRandom::new()
+        .fill(&mut random)
+        .map_err(|_| "Could not create MCP credentials")?;
+    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+impl State {
+    fn status(&self, app: &AppHandle) -> Value {
+        let running = self.running.as_ref();
+        let settings = &self.settings;
+        let url = settings.url();
+        let (discovery, launcher) = files(app)
+            .map(|(a, b)| (Some(a), Some(b)))
+            .unwrap_or_default();
+        let last = running.map(|runtime| runtime.scope.last_activity.load(Ordering::Relaxed));
+        let count = running.map_or(0, |runtime| runtime.scope.sessions.lock().unwrap().len());
+        let listening = running.is_some_and(|runtime| runtime.http.is_some());
+        let missing_host = settings.address().ip().is_unspecified() && url.is_none();
+        json!({
+            "ok":true,"enabled":running.is_some(),"state":if running.is_some(){"running"}else{"disabled"},
+            "host":"127.0.0.1","port":running.map(|runtime| runtime.internal.address().port()),
+            "discoveryPath":discovery,"launcherPath":launcher,"chatSessionId":CHAT_ID,
+            "exposedSessionCount":count,"mode":if settings.persistent{"persistent"}else{"temporary"},
+            "idleTimeoutMinutes":settings.idle_minutes,"sessionIdleTimeoutMinutes":settings.session_idle_minutes,
+            "lastActivityAt":last,"idleExpiresAt":last.filter(|_| !settings.persistent)
+                .map(|last|last+u64::from(settings.idle_minutes)*60_000),
+            "permissionMode":"observer","hostRunning":running.is_some(),"error":null,"redaction":settings.redaction,
+            "http":{"enabled":settings.http,"listening":listening,"port":settings.http_port,
+                "listenAddress":settings.address().ip().to_string(),"allowCustomBind":settings.custom_bind,
+                "clientHost":settings.client_host.map(|host|host.to_string()).unwrap_or_default(),"url":url,
+                "bearerToken":running.filter(|_| listening).map(|runtime| runtime.scope.token.lock().unwrap().clone()),
+                "state":if self.http_error.is_some(){"error"}else if listening{"running"}else{"disabled"},
+                "error":self.http_error,"errorCode":if missing_host{Some("client_host_required")}else{None}}
+        })
+    }
+
+    async fn apply_http(&mut self, app: &AppHandle) {
+        self.http_error = None;
+        let Some(runtime) = self.running.as_mut() else {
+            return;
+        };
+        let desired = self.settings.address();
+        if self.settings.http
+            && runtime
+                .http
+                .as_ref()
+                .is_some_and(|http| http.address() == desired)
+        {
+            return;
+        }
+        if let Some(mut previous) = runtime.http.take() {
+            previous.stop().await;
+        }
+        if self.settings.http {
+            match server::Listener::start(app.clone(), desired, runtime.scope.clone()).await {
+                Ok(listener) => runtime.http = Some(listener),
+                Err(error) => self.http_error = Some(error),
+            }
+        }
+    }
+
+    async fn enable(&mut self, app: &AppHandle) -> Result<bool, String> {
+        if self.running.is_some() {
+            return Ok(false);
+        }
+        let (file, command) = files(app)?;
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        launcher::write_command(&command, &executable, &file)?;
+        let scope = Arc::new(Scope {
+            token: Mutex::new(mint_token()?),
+            active: AtomicBool::new(true),
+            sessions: Mutex::default(),
+            last_activity: AtomicU64::new(timestamp()),
+        });
+        let internal =
+            server::Listener::start(app.clone(), SocketAddr::new(LOOPBACK, 0), scope.clone())
+                .await?;
+        let running = Running {
+            scope,
+            internal,
+            http: None,
+            discovery: file,
+        };
+        discovery(&running, &self.settings)?;
+        self.running = Some(running);
+        self.apply_http(app).await;
+        Ok(true)
+    }
+}
+
+impl ExternalMcp {
+    pub(crate) fn stop(&self) {
+        if let Ok(mut state) = self.0.try_lock() {
+            state.running.take();
+        }
+    }
+}
+
+async fn watch_idle(app: AppHandle, scope: Arc<Scope>) {
+    loop {
+        sleep(Duration::from_secs(1)).await;
+        let mut state = app.state::<ExternalMcp>().inner().0.lock().await;
+        if !state
+            .running
+            .as_ref()
+            .is_some_and(|running| Arc::ptr_eq(&running.scope, &scope))
+        {
+            break;
+        }
+        if !state.settings.persistent
+            && timestamp().saturating_sub(scope.last_activity.load(Ordering::Relaxed))
+                >= u64::from(state.settings.idle_minutes) * 60_000
+        {
+            if let Some(mut running) = state.running.take() {
+                running.stop().await;
+            }
+            break;
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn external_mcp(window: WebviewWindow, operation: String, input: Value) -> Value {
+    if !matches!(window.label(), "main" | "settings")
+        || window.state::<AppLock>().require_unlocked().is_err()
+    {
+        return json!({"ok":false,"error":"Unauthorized IPC sender"});
+    }
+    let app = window.app_handle();
+    let managed = window.state::<ExternalMcp>();
+    let mut state = managed.0.lock().await;
+    if window.state::<AppLock>().require_unlocked().is_err() {
+        return json!({"ok":false,"error":"Unauthorized IPC sender"});
+    }
+    let outcome = match operation.as_str() {
+        "status" => Ok(()),
+        "enabled" if input["enabled"] == true => match state.enable(app).await {
+            Ok(started) => {
+                if started && let Some(running) = &state.running {
+                    tokio::spawn(watch_idle(app.clone(), running.scope.clone()));
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
+        },
+        "enabled" => {
+            if let Some(mut running) = state.running.take() {
+                running.stop().await;
+            }
+            state.http_error = None;
+            Ok(())
+        }
+        "configure" => match state.settings.updated(&input) {
+            Ok(next) => {
+                if let Some(runtime) = &state.running {
+                    let mut previous = None;
+                    if input["rotateHttpToken"] == true {
+                        let token = match mint_token() {
+                            Ok(token) => token,
+                            Err(error) => return json!({"ok":false,"error":error}),
+                        };
+                        previous = Some(std::mem::replace(
+                            &mut *runtime.scope.token.lock().unwrap(),
+                            token,
+                        ));
+                    }
+                    if let Err(error) = discovery(runtime, &next) {
+                        if let Some(previous) = previous {
+                            *runtime.scope.token.lock().unwrap() = previous;
+                        }
+                        return json!({"ok":false,"error":error});
+                    }
+                }
+                if (next.persistent != state.settings.persistent
+                    || next.idle_minutes != state.settings.idle_minutes)
+                    && let Some(runtime) = &state.running
+                {
+                    runtime.scope.record_activity();
+                }
+                state.settings = next;
+                state.apply_http(app).await;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        },
+        "sessions" if window.label() == "main" && input["chatSessionId"] == CHAT_ID => {
+            match serde_json::from_value::<Vec<Session>>(input["sessions"].clone()) {
+                Ok(mut sessions) if sessions.len() <= 400 => {
+                    sessions.retain(|session| {
+                        session.connected
+                            && !session.session_id.is_empty()
+                            && session.session_id.len() <= 256
+                            && !session.session_id.chars().any(char::is_control)
+                            && session
+                                .protocol
+                                .as_ref()
+                                .is_none_or(|protocol| protocol.len() <= 32)
+                            && session.os.as_ref().is_none_or(|os| os.len() <= 32)
+                    });
+                    if let Some(runtime) = &state.running {
+                        *runtime.scope.sessions.lock().unwrap() = sessions;
+                    }
+                    return json!({"ok":true});
+                }
+                _ => Err("Invalid external MCP session list".into()),
+            }
+        }
+        _ => Err("External MCP operation unavailable".into()),
+    };
+    if let Err(error) = outcome {
+        return json!({"ok":false,"error":error});
+    }
+    state.status(app)
+}

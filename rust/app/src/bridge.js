@@ -1022,6 +1022,11 @@
     setHttpNetworkProxy: (settings) => invokeWithError("set_http_network_proxy", { settings: settings ?? null }),
     aiSyncProviders: (providers) => invoke("ai_sync_providers", { providers }),
     aiSyncWebSearch: (apiHost, apiKey) => invoke("ai_sync_web_search", { apiHost: apiHost ?? null, apiKey: apiKey ?? null }),
+    externalMcpGetStatus: () => invoke("external_mcp", { operation: "status", input: null }),
+    externalMcpSetEnabled: (enabled) => invoke("external_mcp", { operation: "enabled", input: { enabled } }),
+    externalMcpSetConfig: (input) => invoke("external_mcp", { operation: "configure", input: input ?? {} }),
+    aiMcpUpdateSessions: (sessions, chatSessionId) => chatSessionId === "__external_mcp__"
+      ? invoke("external_mcp", { operation: "sessions", input: { sessions, chatSessionId } }) : undefined,
     aiAllowlistAddHost: (baseURL) => invoke("ai_allowlist_add_host", { baseUrl: baseURL }),
     aiFetch: (url, method, headers, body, providerId, publicUrl, followRedirects, skipTLSVerify, requestId) =>
       invoke("ai_fetch", { request: { url, method, headers, body, providerId, publicUrl: Boolean(publicUrl), followRedirects: Boolean(followRedirects), skipTLSVerify: Boolean(skipTLSVerify), requestId } }),

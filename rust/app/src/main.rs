@@ -26,6 +26,8 @@ mod desktop_zoom;
 mod dialogs;
 mod directory_completion;
 mod editor_window;
+#[cfg(windows)]
+mod external_mcp;
 mod external_links;
 #[cfg(windows)]
 mod remote_editor;
@@ -259,6 +261,10 @@ fn release_window_services(app: &tauri::AppHandle, label: &str) {
 
 fn main() {
     #[cfg(windows)]
+    if let Some(code) = external_mcp::bootstrap() {
+        std::process::exit(code);
+    }
+    #[cfg(windows)]
     if let Some(code) = remote_editor::proxy::bootstrap() {
         std::process::exit(code);
     }
@@ -448,6 +454,8 @@ fn main() {
                 ai_provider::ai_sync_web_search,
                 ai_provider::ai_allowlist_add_host,
                 ai_provider::ai_fetch,
+                #[cfg(windows)]
+                external_mcp::external_mcp,
                 ai_provider::ai_chat_stream,
                 ai_provider::ai_chat_cancel,
                 ai_privacy::ai_privacy,
@@ -728,6 +736,7 @@ fn main() {
             {
                 app.manage(ai_cli_discovery::codex_login::Logins::default());
                 app.manage(ai_cli_discovery::turns::Turns::default());
+                app.manage(external_mcp::ExternalMcp::default());
                 app.manage(deep_links::LaunchIntents::load(app.handle())?);
                 match plugin_guest::Plugins::load(app.handle()) {
                     Ok(host) => {
@@ -793,6 +802,8 @@ fn main() {
                 app.state::<ai_cli_discovery::codex_login::Logins>().cancel_all();
                 #[cfg(windows)]
                 app.state::<ai_cli_discovery::turns::Turns>().cancel(None, None);
+                #[cfg(windows)]
+                app.state::<external_mcp::ExternalMcp>().stop();
                 app.state::<oauth_callback::OAuthCallback>().shutdown();
                 app.state::<remote_desktop::recordings::Recordings>()
                     .shutdown();
