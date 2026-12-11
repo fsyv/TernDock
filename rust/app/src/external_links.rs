@@ -114,7 +114,7 @@ fn authorization_popup(
         &label,
         WebviewUrl::External("about:blank".parse().unwrap()),
     )
-    .title("Netcatty Authorization")
+    .title("TernDock Authorization")
     .inner_size(600.0, 700.0)
     .min_inner_size(420.0, 560.0)
     .window_features(features)
@@ -232,7 +232,7 @@ fn create_browser(
     let builder = builder.data_directory(profile);
     #[cfg(target_os = "macos")]
     let builder = if persistent_webkit_profile() {
-        builder.profile_identifier(*b"NetcattyBrowser!")
+        builder.profile_identifier(*b"TernDockBrowser!")
     } else {
         builder.incognito(true)
     };

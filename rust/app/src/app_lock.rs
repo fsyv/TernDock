@@ -183,7 +183,7 @@ impl AppLock {
     pub fn require_unlocked(&self) -> Result<(), String> {
         let state = self.state.lock().map_err(|error| error.to_string())?;
         if state.runtime.locked {
-            return Err("Netcatty is locked".into());
+            return Err("TernDock is locked".into());
         }
         Ok(())
     }

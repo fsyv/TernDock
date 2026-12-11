@@ -89,7 +89,7 @@ impl SessionCredential {
         }
         let credential = Self {
             target: wide(termsrv_target)?,
-            marker: wide(&format!("Netcatty RDP {launch_id}"))?,
+            marker: wide(&format!("TernDock RDP {launch_id}"))?,
         };
         // Release the lock before a failed or unused lease is dropped.
         let wrote = {

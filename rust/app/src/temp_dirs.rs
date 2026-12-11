@@ -184,10 +184,10 @@ fn validate(path: &Path) -> io::Result<PathBuf> {
     {
         return Err(io::Error::other("Please enter an absolute directory path."));
     }
-    let directory = if path.file_name().is_some_and(|name| name == "Netcatty") {
+    let directory = if path.file_name().is_some_and(|name| name == "TernDock") {
         path.to_path_buf()
     } else {
-        path.join("Netcatty")
+        path.join("TernDock")
     };
     for ancestor in directory.ancestors() {
         match fs::symlink_metadata(ancestor) {
@@ -215,7 +215,7 @@ fn validate(path: &Path) -> io::Result<PathBuf> {
         }
         _ => {
             return Err(io::Error::other(
-                "Existing Netcatty directory is not empty and is not managed by Netcatty.",
+                "Existing TernDock directory is not empty and is not managed by TernDock.",
             ));
         }
     }

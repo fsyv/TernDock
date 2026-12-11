@@ -242,7 +242,7 @@ async fn prepare(
             .to_ascii_lowercase()
             .ends_with(".ncpkg")
     });
-    let asset = assets.next().ok_or("Release has no .ncpkg asset. Ask the author to build and attach one; source repositories cannot be built by Netcatty")?;
+    let asset = assets.next().ok_or("Release has no .ncpkg asset. Ask the author to build and attach one; source repositories cannot be built by TernDock")?;
     if assets.next().is_some() {
         return Err(
             "Release contains multiple .ncpkg assets. Import the intended package locally".into(),
@@ -365,7 +365,7 @@ async fn response(
         git_url(url.as_str(), api)?;
         let response = client
             .get(url.clone())
-            .header(header::USER_AGENT, "Netcatty-Plugin-Installer")
+            .header(header::USER_AGENT, "TernDock-Plugin-Installer")
             .header(
                 header::ACCEPT,
                 if api {

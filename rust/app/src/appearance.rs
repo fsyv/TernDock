@@ -391,7 +391,7 @@ fn notify(window: WebviewWindow, request: NotificationRequest) -> Value {
     }
     let title = sanitize_notification(request.title.as_deref().unwrap_or_default(), 120);
     let body = sanitize_notification(request.body.as_deref().unwrap_or_default(), 500);
-    let title = if title.is_empty() { "Netcatty" } else { &title };
+    let title = if title.is_empty() { "TernDock" } else { &title };
     let id = &app.config().identifier;
     let target = window.clone();
     let session = request.session_id.filter(|session| !session.is_empty());

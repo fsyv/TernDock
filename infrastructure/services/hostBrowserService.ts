@@ -6,7 +6,7 @@ import { netcattyBridge } from './netcattyBridge';
 export function hostBrowserClient(browserId: string) {
   const bridge = netcattyBridge.require();
   if (!bridge.getHostBrowserPanelState || !bridge.commandHostBrowserPanel) {
-    throw new Error('Restart Netcatty to load the updated browser controls');
+    throw new Error('Restart TernDock to load the updated browser controls');
   }
   return {
     state: () => bridge.getHostBrowserPanelState!(browserId),

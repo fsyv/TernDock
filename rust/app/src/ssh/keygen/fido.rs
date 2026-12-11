@@ -459,7 +459,7 @@ pub(super) async fn generate(
         .state::<TempDirs>()
         .workspace("fido-keygen")
         .map_err(|error| {
-            format!("FIDO2 key generation requires Netcatty temp directory: {error}")
+            format!("FIDO2 key generation requires TernDock temp directory: {error}")
         })?;
     let helper = workspace.path().join(HELPER);
     put_helper(&helper).map_err(|error| keygen_error(error.to_string()))?;

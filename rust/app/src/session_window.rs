@@ -43,7 +43,7 @@ async fn open(window: &WebviewWindow, mut payload: SessionWindowPayload) -> Resu
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .unwrap_or("Netcatty")
+        .unwrap_or("TernDock")
         .to_owned();
     payload.title = Some(title.clone());
     let app = window.app_handle();

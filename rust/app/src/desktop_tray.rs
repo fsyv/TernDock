@@ -104,7 +104,7 @@ fn create_icon(app: &AppHandle) -> tauri::Result<()> {
     let icon = tauri::image::Image::from_bytes(png)?;
     let builder = TrayIconBuilder::with_id(TRAY)
         .icon_templated(icon)
-        .tooltip("Netcatty")
+        .tooltip("TernDock")
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -195,7 +195,7 @@ pub fn toggle_main(app: &AppHandle) -> tauri::Result<()> {
 
 pub fn pin_for_hidden_start(app: &AppHandle) -> bool {
     if let Err(error) = create_icon(app) {
-        eprintln!("Could not start Netcatty in the tray: {error}");
+        eprintln!("Could not start TernDock in the tray: {error}");
         return false;
     }
     app.state::<DesktopTray>()
@@ -403,7 +403,7 @@ fn toggle_panel(app: &AppHandle, cursor: PhysicalPosition<f64>, rect: Rect) -> t
     } else {
         let locked = app.state::<DesktopTray>().0.lock().unwrap().locked;
         let panel = crate::desktop_window(app, PANEL, "index.html#/tray")
-            .title("Netcatty Tray")
+            .title("TernDock Tray")
             .inner_size(360.0, 520.0)
             .visible(false)
             .decorations(false)

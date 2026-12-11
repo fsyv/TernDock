@@ -43,7 +43,7 @@ function windowsKey(key) {
 }
 
 export async function seedHostBrowserDownloads(profile) {
-  const stateDirectory = join(profile, "app.netcatty.rust");
+  const stateDirectory = join(profile, "app.terndock.dev");
   const present = join(profile, "retained.txt");
   await mkdir(stateDirectory, { recursive: true });
   await writeFile(present, "Previous download");

@@ -66,7 +66,7 @@ pub fn verify(owner: NonZeroUsize) -> Result<(), &'static str> {
     let _apartment = Apartment::enter().map_err(|_| "failed")?;
     let verifier: IUserConsentVerifierInterop =
         factory::<UserConsentVerifier, _>().map_err(|_| "failed")?;
-    let message = HSTRING::from("Unlock Netcatty");
+    let message = HSTRING::from("Unlock TernDock");
     // SAFETY: The handle comes from an app window. Windows validates it, and the
     // generated interface derives the result type's IID from the typed operation.
     let operation: IAsyncOperation<Verification> = unsafe {

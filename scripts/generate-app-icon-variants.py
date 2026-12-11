@@ -1,245 +1,72 @@
 #!/usr/bin/env python3
-"""Generate runtime app icon variants from public/icon.svg.
-
-Outputs desktop PNGs under public/icons/variants/ and HIG-sized macOS PNGs
-under public/icons/variants/macos/ for Electron dock/taskbar switching.
-Run: python3 scripts/generate-app-icon-variants.py
-Requires: rsvg-convert (librsvg)
-"""
-from __future__ import annotations
-
-import re
-import subprocess
+"""Compile TernDock's SVG artwork into the desktop icon sizes with ImageMagick 7."""
 from pathlib import Path
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_SVG = ROOT / "public" / "icon.svg"
-OUT_DIR = ROOT / "public" / "icons" / "variants"
-MACOS_OUT_DIR = OUT_DIR / "macos"
-MACOS_RUNTIME_VIEWBOX = "0 0 1024 1024"
+PUBLIC = ROOT / "public"
+VARIANTS = PUBLIC / "icons" / "variants"
+SOURCE = (PUBLIC / "icon.svg").read_text(encoding="utf-8")
 
-DETAIL_COLORS = [
-    "#1f2657",
-    "#18214c",
-    "#0c1943",
-    "#505c83",
-    "#919ab0",
-    "#022551",
-    "#032551",
-    "#0c1a4d",
-    "#98a2bf",
-    "#9ea6be",
-    "#132152",
-    "#6c7794",
-    "#6f7b97",
-    "#a8aec5",
-    "#677393",
-    "#01103f",
-    "#7581a0",
-    "#a7aec3",
-    "#adb2c9",
-    "#bec4d7",
-    "#9ba0b8",
-    "#9aa5bc",
-    "#adb1c6",
-    "#c9d0dc",
-    "#b5bfcb",
-    "#8193aa",
-]
-
-RAINBOW_GRADIENT = """
-    <linearGradient id="netcatty-rainbow" x1="180" y1="1020" x2="1080" y2="260" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#EF4444"/>
-      <stop offset="16%" stop-color="#F97316"/>
-      <stop offset="33%" stop-color="#EAB308"/>
-      <stop offset="50%" stop-color="#22C55E"/>
-      <stop offset="66%" stop-color="#06B6D4"/>
-      <stop offset="83%" stop-color="#3B82F6"/>
-      <stop offset="100%" stop-color="#A855F7"/>
-    </linearGradient>
-"""
-
-WHITE_BG = {
-    "bg": "#FFFFFF",
-    "border_color": "#CBD5E1",
-    "border_opacity": "0.85",
+# Tile, bird, folded wing and beak. The variant IDs are saved in user settings.
+COLORS = {
+    "original":      ("#042e3b", "#fff0da", "#00aaa9", "#ffae18"),
+    "bright":        ("#0879be", "#ffffff", "#83e1ff", "#ffd164"),
+    "dark":          ("#111827", "#e6eef4", "#629cb3", "#eda74f"),
+    "colorful":      ("#bd4931", "#fff1df", "#55e0ce", "#ffd555"),
+    "high-contrast": ("#000000", "#ffff37", "#ffffff", "#ffd000"),
+    "white-navy":    ("#f5f7fa", "#193a61", "#5884ab", "#b86e16"),
+    "white-sky":     ("#f6faff", "#0b6895", "#4fb1d1", "#bd6b14"),
+    "white-rose":    ("#fff7f8", "#a71b48", "#e580a2", "#a65c1f"),
+    "white-emerald": ("#f5fbf8", "#096750", "#42a994", "#ae6815"),
+    "white-amber":   ("#fffbf4", "#9c5615", "#dd9930", "#804113"),
+    "white-violet":  ("#faf7ff", "#6342a3", "#a389d5", "#b26c1e"),
+    "rainbow":       ("#f8f8fa", "url(#spectrum)", "#166d96", "#cb701d"),
 }
-
-WHITE_CAT_FACE = "#FFFFFF"
-
-VARIANTS: dict[str, dict[str, str] | None] = {
-    "original": None,
-    "bright": {
-        "bg": "#0EA5E9",
-        "cat": "#FFFFFF",
-        "cat_alt": "#F0F9FF",
-        "detail": "#0369A1",
-        "border_color": "#ffffff",
-        "border_opacity": "0.55",
-    },
-    "dark": {
-        "bg": "#0F172A",
-        "cat": "#F8FAFC",
-        "cat_alt": "#E2E8F0",
-        "detail": "#334155",
-        "border_color": "#ffffff",
-        "border_opacity": "0.35",
-    },
-    "colorful": {
-        "bg": "#EA580C",
-        "cat": "#FFFFFF",
-        "cat_alt": "#FFF7ED",
-        "detail": "#C2410C",
-        "border_color": "#ffffff",
-        "border_opacity": "0.5",
-    },
-    "high-contrast": {
-        "bg": "#000000",
-        "cat": "#FACC15",
-        "cat_alt": "#FDE047",
-        "detail": "#A16207",
-        "border_color": "#ffffff",
-        "border_opacity": "0.9",
-    },
-    "white-navy": {
-        **WHITE_BG,
-        "cat": "#002551",
-        "cat_alt": "#0B3D78",
-        "detail": WHITE_CAT_FACE,
-    },
-    "white-sky": {
-        **WHITE_BG,
-        "cat": "#0284C7",
-        "cat_alt": "#38BDF8",
-        "detail": WHITE_CAT_FACE,
-    },
-    "white-rose": {
-        **WHITE_BG,
-        "cat": "#E11D48",
-        "cat_alt": "#FB7185",
-        "detail": WHITE_CAT_FACE,
-    },
-    "white-emerald": {
-        **WHITE_BG,
-        "cat": "#059669",
-        "cat_alt": "#34D399",
-        "detail": WHITE_CAT_FACE,
-    },
-    "white-amber": {
-        **WHITE_BG,
-        "cat": "#D97706",
-        "cat_alt": "#FBBF24",
-        "detail": WHITE_CAT_FACE,
-    },
-    "white-violet": {
-        **WHITE_BG,
-        "cat": "#7C3AED",
-        "cat_alt": "#A78BFA",
-        "detail": WHITE_CAT_FACE,
-    },
-    "rainbow": {
-        **WHITE_BG,
-        "mode": "rainbow",
-        "detail": WHITE_CAT_FACE,
-    },
-}
+SPECTRUM = """<defs><linearGradient id="spectrum" x1="0" y1="0" x2="1" y2="1">
+<stop stop-color="#e45655"/><stop offset=".23" stop-color="#e89124"/>
+<stop offset=".45" stop-color="#3d9a69"/><stop offset=".66" stop-color="#198fa9"/>
+<stop offset=".82" stop-color="#506abe"/><stop offset="1" stop-color="#8e4aa2"/>
+</linearGradient></defs>"""
 
 
-def load_template() -> str:
-    if not SOURCE_SVG.exists():
-        raise SystemExit(f"source svg not found: {SOURCE_SVG}")
-    return SOURCE_SVG.read_text(encoding="utf-8")
-
-
-def set_viewbox(svg: str, viewbox: str) -> str:
-    out, count = re.subn(r'viewBox="[^"]+"', f'viewBox="{viewbox}"', svg, count=1)
-    if count != 1:
-        raise SystemExit("source svg is missing a root viewBox")
-    return out
-
-
-def inject_rainbow_gradient(svg: str) -> str:
-    if "id=\"netcatty-rainbow\"" in svg:
-        return svg
-    return svg.replace("<defs>", f"<defs>{RAINBOW_GRADIENT}", 1)
-
-
-def apply_solid_variant(svg: str, spec: dict[str, str]) -> str:
-    out = svg
-    out = out.replace('fill="#002551"', f'fill="{spec["bg"]}"', 1)
-    out = out.replace('fill="#f9f9f9"', f'fill="{spec["cat"]}"')
-    out = out.replace('fill="#f8f8f9"', f'fill="{spec["cat_alt"]}"')
-    for color in DETAIL_COLORS:
-        out = out.replace(f'fill="{color}"', f'fill="{spec["detail"]}"')
-    border_color = spec.get("border_color", "#ffffff")
-    border_opacity = spec.get("border_opacity", "0.4")
-    out = re.sub(
-        r'stroke="#ffffff" stroke-opacity="[^"]+"',
-        f'stroke="{border_color}" stroke-opacity="{border_opacity}"',
-        out,
-        count=1,
-    )
-    return out
-
-
-def apply_rainbow_variant(svg: str, spec: dict[str, str]) -> str:
-    out = inject_rainbow_gradient(svg)
-    out = out.replace('fill="#002551"', f'fill="{spec["bg"]}"', 1)
-    rainbow_fill = 'fill="url(#netcatty-rainbow)"'
-    out = out.replace('fill="#f9f9f9"', rainbow_fill)
-    out = out.replace('fill="#f8f8f9"', rainbow_fill)
-    face_color = spec.get("detail", WHITE_CAT_FACE)
-    for color in DETAIL_COLORS:
-        out = out.replace(f'fill="{color}"', f'fill="{face_color}"')
-    border_color = spec.get("border_color", "#CBD5E1")
-    border_opacity = spec.get("border_opacity", "0.85")
-    out = re.sub(
-        r'stroke="#ffffff" stroke-opacity="[^"]+"',
-        f'stroke="{border_color}" stroke-opacity="{border_opacity}"',
-        out,
-        count=1,
-    )
-    return out
-
-
-def apply_variant(svg: str, spec: dict[str, str]) -> str:
-    if spec.get("mode") == "rainbow":
-        return apply_rainbow_variant(svg, spec)
-    return apply_solid_variant(svg, spec)
-
-
-def render_png(svg_content: str, target: Path) -> None:
+def render(svg: str, target: Path, size: int, inset: int = 0) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
+    artwork = size - inset * 2
     subprocess.run(
-        ["rsvg-convert", "-w", "1024", "-h", "1024", "-o", str(target)],
-        input=svg_content.encode("utf-8"),
-        check=True,
+        ["magick", "-background", "none", "svg:-", "-filter", "Lanczos",
+         "-resize", f"{artwork}x{artwork}!", "-gravity", "center", "-extent",
+         f"{size}x{size}", "-depth", "8", "-strip", f"PNG32:{target}"],
+        input=svg.encode("utf-8"), check=True,
     )
 
 
 def main() -> None:
-    desktop_template = load_template()
-    macos_template = set_viewbox(desktop_template, MACOS_RUNTIME_VIEWBOX)
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    MACOS_OUT_DIR.mkdir(parents=True, exist_ok=True)
+    for name, palette in COLORS.items():
+        svg = SOURCE
+        for base, color in zip(COLORS["original"], palette):
+            svg = svg.replace(f'fill="{base}"', f'fill="{color}"')
+        if name == "rainbow":
+            svg = svg.replace("<title>", SPECTRUM + "<title>", 1)
+        render(svg, VARIANTS / f"{name}.png", 1024, inset=61)
+        render(svg, VARIANTS / "macos" / f"{name}.png", 1024, inset=100)
 
-    for variant_id, spec in VARIANTS.items():
-        if spec is None:
-            desktop_path = OUT_DIR / f"{variant_id}.png"
-            render_png(desktop_template, desktop_path)
-            print(f"wrote {desktop_path.relative_to(ROOT)}")
-
-            macos_path = MACOS_OUT_DIR / f"{variant_id}.png"
-            render_png(macos_template, macos_path)
-            print(f"wrote {macos_path.relative_to(ROOT)}")
-            continue
-        desktop_path = OUT_DIR / f"{variant_id}.png"
-        render_png(apply_variant(desktop_template, spec), desktop_path)
-        print(f"wrote {desktop_path.relative_to(ROOT)}")
-
-        macos_path = MACOS_OUT_DIR / f"{variant_id}.png"
-        render_png(apply_variant(macos_template, spec), macos_path)
-        print(f"wrote {macos_path.relative_to(ROOT)}")
+    render(SOURCE, PUBLIC / "icon-win.png", 1024)
+    (PUBLIC / "icon.png").write_bytes((VARIANTS / "original.png").read_bytes())
+    (PUBLIC / "logo.svg").write_text(SOURCE, encoding="utf-8")
+    for size in (16, 32, 48, 64, 128, 256, 512):
+        render(SOURCE, ROOT / "build" / "icons" / f"{size}x{size}.png", size)
+    for name, size in (("tray-icon", 16), ("tray-icon@2x", 32)):
+        render(SOURCE, PUBLIC / f"{name}.png", size)
+    template = (PUBLIC / "tray-iconTemplate.svg").read_text(encoding="utf-8")
+    for name, size in (("tray-iconTemplate", 22), ("tray-iconTemplate@2x", 44)):
+        render(template, PUBLIC / f"{name}.png", size)
+    for target, sizes in [
+        (ROOT / "build" / "icon.ico", "256,128,96,64,48,40,32,24,20,16"),
+        (PUBLIC / "tray-icon.ico", "64,48,40,32,24,20,16"),
+    ]:
+        subprocess.run(["magick", str(PUBLIC / "icon-win.png"), "-define",
+                        f"icon:auto-resize={sizes}", str(target)], check=True)
 
 
 if __name__ == "__main__":

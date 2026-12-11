@@ -118,6 +118,15 @@ export async function checkOAuthCallback(evaluate) {
   try {
     const originalResult = await checkBridge(baseline);
     const nativeResult = await checkBridge(native);
+    for (const page of ['noise', 'success', 'stateMismatch', 'providerError', 'noCodePage']) {
+      const actual = nativeResult[page].page;
+      const upstream = originalResult[page].page;
+      assert.match(actual, /<div class="brand">TernDock<\/div>/);
+      assert.match(actual, /<svg class="logo"[^>]*>[\s\S]*?<title>TernDock<\/title>/);
+      const upstreamLogo = upstream.match(/<svg class="logo"[\s\S]*?<\/svg>/)[0];
+      originalResult[page].page = upstream.replace(upstreamLogo, '<!-- project icon -->').replaceAll('Netcatty', 'TernDock');
+      nativeResult[page].page = actual.replace(/<svg class="logo"[\s\S]*?<\/svg>/, '<!-- project icon -->');
+    }
     assert.deepEqual(nativeResult, originalResult);
   } finally {
     await native.cancel();

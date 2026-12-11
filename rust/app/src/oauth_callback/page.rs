@@ -32,7 +32,7 @@ impl Page<'_> {
         let (title, message) = match self {
             Self::NotReady => (
                 "Authorization Not Ready",
-                "This sign-in request is not active yet. Return to Netcatty and try again.",
+                "This sign-in request is not active yet. Return to TernDock and try again.",
             ),
             Self::ProviderError(_) => (
                 "Authorization Failed",
@@ -66,6 +66,14 @@ impl Page<'_> {
                 "safeMessage" => escape_into(&mut output, message),
                 "accent" => output.push_str(accent),
                 "titleIcon" => output.push_str(icon),
+                "brandIcon" => {
+                    let icon = include_str!("../../../../public/logo.svg").replacen(
+                        "<svg ",
+                        r#"<svg class="logo" aria-hidden="true" "#,
+                        1,
+                    );
+                    output.push_str(icon.trim_end());
+                }
                 "detailBlock" => {
                     if let Self::ProviderError(detail) = self {
                         output.push_str(r#"<div class="detail">"#);

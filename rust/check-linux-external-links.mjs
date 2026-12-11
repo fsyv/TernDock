@@ -278,7 +278,7 @@ try {
     assert.equal(await evaluate(`window.netcatty.credentialsEncrypt('credential-fixture-no-keyring')`), 'credential-fixture-no-keyring');
     await evaluate(`window.netcatty.cloudSyncSetSessionPassword('master-fixture-no-keyring')`);
     assert.equal(await evaluate('window.netcatty.cloudSyncGetSessionPassword()'), 'master-fixture-no-keyring');
-    await assert.rejects(readFile(join(profile, 'app.netcatty.rust', 'netcatty_cloud_sync_master_password_v1')), { code: 'ENOENT' });
+    await assert.rejects(readFile(join(profile, 'app.terndock.dev', 'netcatty_cloud_sync_master_password_v1')), { code: 'ENOENT' });
     await evaluate('window.netcatty.cloudSyncClearSessionPassword()');
     console.log('Without a system keyring, field handling matched the original and the master password stayed in memory.');
   }
@@ -333,7 +333,7 @@ try {
   try {
     await delay(120);
     await clickExternalLink(popupUrl);
-    const authorization = await wait(() => search('Netcatty Authorization'), 'The active callback did not open a native authorization window');
+    const authorization = await wait(() => search('TernDock Authorization'), 'The active callback did not open a native authorization window');
     assert.deepEqual(await evaluate('window.oauthFixtureResult'), { value: { code: 'popup-code', state: 'popup-state' } });
     input('windowactivate', '--sync', authorization, 'key', 'alt+F4');
   } finally {
@@ -535,7 +535,7 @@ try {
     const savedSecret = await wait(() => evaluate(credentialExpression), 'The provider credential was not persisted');
     assert.match(savedSecret, /^enc:v1:/);
     console.log(`The original Cloud Sync settings connected ${providerName} and uploaded an encrypted vault.`);
-    const passwordFile = join(profile, 'app.netcatty.rust', 'netcatty_cloud_sync_master_password_v1');
+    const passwordFile = join(profile, 'app.terndock.dev', 'netcatty_cloud_sync_master_password_v1');
     const protectedPassword = await wait(() => readFile(passwordFile, 'utf8').catch(() => ''), 'The cloud sync master password was not persisted');
     assert.equal(Buffer.from(protectedPassword, 'base64').subarray(0, 4).toString('ascii'), 'NCR1');
     await command(session + '/window', 'POST', { handle: main });
@@ -553,7 +553,7 @@ try {
     await evaluate(`window.netcatty.requestAppLockPasswordChange({ nextPassword: 'fixture-app-lock-2026' })`);
     assert.equal((await evaluate(`window.netcatty.setAppLockRuntimeLocked('manual')`)).locked, true);
     assert.equal(await evaluate('window.netcatty.cloudSyncGetSessionPassword()'), null);
-    assert.match(await evaluate(`window.netcatty.credentialsDecrypt(${JSON.stringify(savedSecret)}).then(() => '', error => String(error))`), /Netcatty is locked/);
+    assert.match(await evaluate(`window.netcatty.credentialsDecrypt(${JSON.stringify(savedSecret)}).then(() => '', error => String(error))`), /TernDock is locked/);
     assert.deepEqual(await evaluate(`window.netcatty.requestAppLockUnlock('fixture-app-lock-2026')`), { ok: true });
     await evaluate('window.netcatty.cloudSyncClearSessionPassword()');
     assert.equal(await evaluate('window.netcatty.cloudSyncGetSessionPassword()'), null);

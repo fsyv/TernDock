@@ -1,5 +1,5 @@
-!macro NetcattyRemoveOwnedShellEntry ROOT ENTRY COMMAND EXPECTED
-  ReadRegStr $R0 HKCU "${ROOT}\${ENTRY}" "NetcattyRustOwner"
+!macro TernDockRemoveOwnedShellEntry ROOT ENTRY COMMAND EXPECTED
+  ReadRegStr $R0 HKCU "${ROOT}\${ENTRY}" "TernDockOwner"
   ${If} $R0 == "${BUNDLEID}"
     ReadRegStr $R0 HKCU "${ROOT}\${ENTRY}\${COMMAND}" ""
     ${If} $R0 == '${EXPECTED}'
@@ -8,14 +8,12 @@
   ${EndIf}
 !macroend
 
-!macro NetcattyRemoveShellEntries ROOT
-  !insertmacro NetcattyRemoveOwnedShellEntry "${ROOT}" "ssh" "shell\open\command" '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --netcatty-shell-url=ssh $\"%1$\"'
-  !insertmacro NetcattyRemoveOwnedShellEntry "${ROOT}" "telnet" "shell\open\command" '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --netcatty-shell-url=telnet $\"%1$\"'
-  !insertmacro NetcattyRemoveOwnedShellEntry "${ROOT}" "jms" "shell\open\command" '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --netcatty-shell-url=jms $\"%1$\"'
-  !insertmacro NetcattyRemoveOwnedShellEntry "${ROOT}" "Directory\shell\Netcatty" "command" '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" -- --open-terminal-path=$\"%1.$\"'
-  !insertmacro NetcattyRemoveOwnedShellEntry "${ROOT}" "Directory\Background\shell\Netcatty" "command" '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" -- --open-terminal-path=$\"%V.$\"'
-  !insertmacro NetcattyRemoveOwnedShellEntry "${ROOT}" "Directory\shell\NetcattyRust" "command" '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" -- --open-terminal-path=$\"%1.$\"'
-  !insertmacro NetcattyRemoveOwnedShellEntry "${ROOT}" "Directory\Background\shell\NetcattyRust" "command" '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" -- --open-terminal-path=$\"%V.$\"'
+!macro TernDockRemoveShellEntries ROOT
+  !insertmacro TernDockRemoveOwnedShellEntry "${ROOT}" "ssh" "shell\open\command" '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --netcatty-shell-url=ssh $\"%1$\"'
+  !insertmacro TernDockRemoveOwnedShellEntry "${ROOT}" "telnet" "shell\open\command" '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --netcatty-shell-url=telnet $\"%1$\"'
+  !insertmacro TernDockRemoveOwnedShellEntry "${ROOT}" "jms" "shell\open\command" '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --netcatty-shell-url=jms $\"%1$\"'
+  !insertmacro TernDockRemoveOwnedShellEntry "${ROOT}" "Directory\shell\TernDock" "command" '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" -- --open-terminal-path=$\"%1.$\"'
+  !insertmacro TernDockRemoveOwnedShellEntry "${ROOT}" "Directory\Background\shell\TernDock" "command" '$\"$INSTDIR\${MAINBINARYNAME}.exe$\" -- --open-terminal-path=$\"%V.$\"'
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
@@ -26,8 +24,8 @@
       DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${BUNDLEID}"
       DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${BUNDLEID}"
     ${EndIf}
-    !insertmacro NetcattyRemoveShellEntries "Software\Classes"
-    !insertmacro NetcattyRemoveShellEntries "Software\${BUNDLEID}\ShellClasses"
+    !insertmacro TernDockRemoveShellEntries "Software\Classes"
+    !insertmacro TernDockRemoveShellEntries "Software\${BUNDLEID}\ShellClasses"
     Pop $R0
     ClearErrors
   ${EndIf}

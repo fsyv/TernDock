@@ -27,3 +27,11 @@ Windows 交付按全新安装验收，升级后允许从空配置开始。用这
 Windows x64 安装包使用 [`tauri.release.windows.json`](app/tauri.release.windows.json)。安装名为 `Netcatty Rust`，以当前 Windows 用户安装，并采用独立的应用标识 `app.netcatty.rust.desktop`。更新原版时按发布基准更新该配置的版本，再生成前端和 Rust 安装包。
 
 打包前在构建目录准备 Windows x64 的 Mosh 和 Eternal Terminal 实际文件。NSIS 资源遍历会跳过指向这些目录的 Windows 目录联接。安装后核对客户端文件和随包 ConPTY 资源，并用安装得到的程序验收。
+
+## TernDock Windows 品牌
+
+Windows 发行包使用产品名 `TernDock`、应用标识 `app.terndock.desktop` 和可执行文件 `terndock.exe`。资源管理器菜单使用 TernDock 独立的注册表项。第三方插件、Vault 和终端协议沿用上游格式。
+
+`npm run pack:rust:windows` 准备 Windows 的 Mosh 和 Eternal Terminal 资源并构建 NSIS 安装包。项目仓库确定后，前端构建可通过 `VITE_TERNDOCK_REPOSITORY` 指定仓库的 HTTPS 地址，用于设置页上的源码、讨论、问题反馈与发行记录链接。
+
+[图标原稿与 Windows 资源](../docs/assets/brand/README.md)

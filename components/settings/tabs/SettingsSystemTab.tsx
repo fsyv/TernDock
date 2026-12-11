@@ -1578,7 +1578,7 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
                       {
                         value: 'builtin' as const,
                         label: t('settings.jmsDeepLink.rdpLaunchMode.builtin'),
-                        hint: 'IronRDP tab inside Netcatty',
+                        hint: 'IronRDP tab inside TernDock',
                         icon: <RdpProtocolIcon size={18} />,
                         activeTint: 'bg-blue-500 text-white shadow-sm',
                         idleTint: 'bg-blue-500/12 text-blue-600 dark:text-blue-400',

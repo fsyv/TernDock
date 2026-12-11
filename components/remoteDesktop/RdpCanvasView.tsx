@@ -1231,7 +1231,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
               negotiatedSecurityInfo = info;
             }),
           )
-          .extension(new mod.Extension('client_name', 'Netcatty'));
+          .extension(new mod.Extension('client_name', 'TernDock'));
 
         // RDPDR sandboxed local drive redirection (always attach callback so live hotplug works)
         if (bridgeForRdpdr?.rdpdrOp && rdpdrSessionId) {

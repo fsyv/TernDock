@@ -232,7 +232,7 @@ async fn settings_window(app: tauri::AppHandle, open: bool) -> Result<(), String
         app.state::<app_lock::AppLock>().require_unlocked()?;
         desktop_window(&app, "settings", "index.html#/settings")
             .center()
-            .title("Netcatty Settings")
+            .title("TernDock Settings")
             .inner_size(980.0, 720.0)
             .min_inner_size(820.0, 600.0)
             .build()
@@ -739,7 +739,7 @@ fn main() {
             let locked = lock.require_unlocked().is_err();
             app.manage(lock);
             app.manage(temp_dirs::TempDirs::load(
-                app.path().app_cache_dir()?.join("Netcatty"),
+                app.path().app_cache_dir()?.join("TernDock"),
                 app.path().app_data_dir()?.join("temp-dir-pref.json"),
             ));
             tool_outputs::cleanup_later(app.handle().clone());
@@ -792,7 +792,7 @@ fn main() {
             }
             let window = desktop_window(app.handle(), "main", "index.html")
                 .center()
-                .title("Netcatty")
+                .title("TernDock")
                 .inner_size(1400.0, 900.0)
                 .min_inner_size(960.0, 540.0)
                 .visible(!start_hidden)
@@ -827,7 +827,7 @@ fn main() {
             Ok(())
         })
         .build(context)
-        .expect("could not start the Netcatty desktop host")
+        .expect("could not start the TernDock desktop host")
         .run(|app, event| {
             #[cfg(target_os = "macos")]
             if matches!(event, tauri::RunEvent::Reopen { .. }) {

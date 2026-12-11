@@ -112,7 +112,7 @@ fn resolve(target: &str, script: PCWSTR, discover: bool) -> Option<Route> {
             // SAFETY: The name is a terminated literal and both proxy strings may be null.
             let raw = unsafe {
                 WinHttpOpen(
-                    w!("Netcatty"),
+                    w!("TernDock"),
                     WINHTTP_ACCESS_TYPE_NO_PROXY,
                     PCWSTR::null(),
                     PCWSTR::null(),

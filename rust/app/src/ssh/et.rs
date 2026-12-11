@@ -264,7 +264,7 @@ pub async fn start_et(
     let destination_port = port(options.et_port);
     let dimensions = terminal::size(ssh.cols.unwrap_or(80), ssh.rows.unwrap_or(24))?;
     if ssh.jump_hosts.len() > 1 {
-        return Err("EternalTerminal currently supports at most one jump host in Netcatty.".into());
+        return Err("EternalTerminal currently supports at most one jump host in TernDock.".into());
     }
     let jump = ssh
         .jump_hosts

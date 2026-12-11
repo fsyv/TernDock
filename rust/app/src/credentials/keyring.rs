@@ -12,7 +12,7 @@ use super::{MIN_NATIVE_CIPHERTEXT, NATIVE_HEADER};
 
 type Key = Zeroizing<[u8; 32]>;
 
-const SERVICE: &str = "app.netcatty.rust.credentials";
+const SERVICE: &str = "app.terndock.credentials";
 static KEY: Mutex<Option<Key>> = Mutex::new(None);
 
 fn new_key() -> Result<Key, String> {
@@ -104,7 +104,7 @@ fn load_or_create_key(profile: &str) -> Result<Option<Key>, String> {
     let key = new_key()?;
     collection
         .create_item(
-            "Netcatty credential storage key",
+            "TernDock credential storage key",
             attributes,
             &*key,
             false,

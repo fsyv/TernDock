@@ -113,6 +113,7 @@ coverage
 # Root / packaging outputs (also blocked by Layer 1; kept for nested paths)
 /build/*
 !/build/icons
+!/build/icon.ico
 !/build/installer.nsh
 /electron/native/**/build
 /electron/bridges/windowsHelloHelper/build/

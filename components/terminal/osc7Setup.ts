@@ -192,19 +192,19 @@ if [ -n "$active_shell_pid" ]; then
   if [ -n "$active_uid" ] && [ -n "$self_uid" ] && [ "$active_uid" != "$self_uid" ]; then
     other_shell=$(cat "/proc/$active_shell_pid/comm" 2>/dev/null | sed "s/^-//" | tr -d "[:space:]" || true)
     printf '%s%s\n' '${OSC7_SETUP_OTHER_USER_MARKER}' "${DOLLAR}{other_shell:-unknown}"
-    printf "Netcatty OSC 7 setup: the active terminal shell belongs to another user\n" >&2
+    printf "TernDock OSC 7 setup: the active terminal shell belongs to another user\n" >&2
     exit 5
   fi
 fi
 
 if [ -d /proc ] && [ -n "$expected_cwd" ]; then
   if [ -z "$active_shell_pid" ]; then
-    printf "Netcatty OSC 7 setup: could not identify the active terminal shell\n" >&2
+    printf "TernDock OSC 7 setup: could not identify the active terminal shell\n" >&2
     exit 4
   fi
   active_cwd=$(readlink "/proc/$active_shell_pid/cwd" 2>/dev/null || true)
   if [ "$active_cwd" != "$expected_cwd" ]; then
-    printf "Netcatty OSC 7 setup: active terminal shell did not match the current tab\n" >&2
+    printf "TernDock OSC 7 setup: active terminal shell did not match the current tab\n" >&2
     exit 4
   fi
 fi
@@ -223,7 +223,7 @@ if [ -n "$active_shell_pid" ]; then
     active_zdotdir=$(read_proc_env_value "$active_env_file" ZDOTDIR || true)
     active_xdg_config_home=$(read_proc_env_value "$active_env_file" XDG_CONFIG_HOME || true)
   elif [ "$active_shell_pid" != "$login_shell_pid" ]; then
-    printf "Netcatty OSC 7 setup: cannot silently configure an active shell owned by another user\n" >&2
+    printf "TernDock OSC 7 setup: cannot silently configure an active shell owned by another user\n" >&2
     exit 3
   fi
 fi
@@ -250,7 +250,7 @@ case "$shell_name" in
   zsh) config="$zdotdir/.zshrc" ;;
   fish) config="$xdg_config_home/fish/config.fish" ;;
   *)
-    printf "Netcatty OSC 7 setup: unsupported shell %s\n" "$shell_name" >&2
+    printf "TernDock OSC 7 setup: unsupported shell %s\n" "$shell_name" >&2
     printf "Supported shells: bash, zsh, fish\n" >&2
     exit 2
     ;;
@@ -648,7 +648,7 @@ const buildVerifiedStagedRunner = (contentSha256: string): string =>
   + `[ -n "$h" ] || h=$(printf "%s\\n" "$c" | shasum -a 256 2>/dev/null | cut -d" " -f1); `
   + `[ -n "$h" ] || h=$(printf "%s\\n" "$c" | openssl dgst -sha256 2>/dev/null | sed "s/^.* //"); `
   + `if [ "x$h" = "x${contentSha256}" ]; then printf "%s\\n" "$c" | sh; `
-  + `else printf "%s\\n" "Netcatty OSC 7 setup: staged script verification failed" >&2; fi`;
+  + `else printf "%s\\n" "TernDock OSC 7 setup: staged script verification failed" >&2; fi`;
 
 /**
  * Setup command typed into the interactive terminal itself. Used when the
@@ -886,8 +886,8 @@ export const runOsc7SetupAction = async ({
   // Only this confirmed action may use foreground setup on exec identity
   // failures (#4052). Keep the OTHER_USER staged transport above unchanged.
   const identityErrors = [
-    "Netcatty OSC 7 setup: could not identify the active terminal shell",
-    "Netcatty OSC 7 setup: active terminal shell did not match the current tab",
+    "TernDock OSC 7 setup: could not identify the active terminal shell",
+    "TernDock OSC 7 setup: active terminal shell did not match the current tab",
   ];
   if (result.code === 4 || identityErrors.includes(result.stderr?.trim() || "")) {
     const idleError = "Configure directory tracking needs an idle bash/zsh prompt with empty input. Clear pending input and try again, or configure OSC 7 manually.";

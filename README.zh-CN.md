@@ -1,8 +1,19 @@
-<p align="center">
-  <img src="public/icon.png" alt="Netcatty" width="128" height="128">
-</p>
+<p align="center"><img src="docs/assets/brand/terndock.png" alt="TernDock" width="112" height="112"></p>
 
-<h1 align="center">Netcatty</h1>
+<h1 align="center">TernDock</h1>
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja-JP.md)
+
+TernDock 是一个 Windows 远程连接工作台，基于 Rust、Tauri 和 WebView2。你可以在同一个窗口管理 SSH 会话、用 SFTP 传输文件，或通过 RDP 和 VNC 连接远程桌面。
+
+TernDock 源自 [Netcatty](https://github.com/binaricat/Netcatty)，沿用原版界面和插件格式。
+
+[Windows 构建配置](rust/app/tauri.release.windows.json) · [图标源文件](docs/assets/brand/README.md) · [GPL-3.0](LICENSE)
+
+安装项目依赖、Rust MSVC 和 Windows C++ 构建工具后，运行 `npm run pack:rust:windows` 可生成 Windows x64 安装包。
+
+<details>
+<summary>上游 Netcatty 的文档、截图与致谢</summary>
 
 <p align="center">
   <strong>🔥 AI 驱动的 SSH 客户端、SFTP 浏览器 & 终端管理器 🚀</strong><br/>
@@ -446,3 +457,5 @@ npm run pack:linux   # Linux (AppImage + DEB + RPM)
 <p align="center">
   用 ❤️ 制作，作者 <a href="https://ko-fi.com/binaricat">binaricat</a>
 </p>
+
+</details>

@@ -173,9 +173,9 @@ test("runOsc7SetupAction stages the script and types a short runner for user-swi
         return {
           success: false,
           stdout: `${OSC7_SETUP_OTHER_USER_MARKER}bash\n`,
-          stderr: "Netcatty OSC 7 setup: the active terminal shell belongs to another user\n",
+          stderr: "TernDock OSC 7 setup: the active terminal shell belongs to another user\n",
           code: 5,
-          error: "Netcatty OSC 7 setup: the active terminal shell belongs to another user",
+          error: "TernDock OSC 7 setup: the active terminal shell belongs to another user",
         };
       }
       return {
@@ -282,8 +282,8 @@ test("exit 4 probes the foreground shell and waits for chunked installation DONE
 
 test("exit-4 stderr messages also select the dedicated PTY path", async () => {
   for (const stderr of [
-    "Netcatty OSC 7 setup: could not identify the active terminal shell",
-    "Netcatty OSC 7 setup: active terminal shell did not match the current tab",
+    "TernDock OSC 7 setup: could not identify the active terminal shell",
+    "TernDock OSC 7 setup: active terminal shell did not match the current tab",
   ]) {
     const h = createExit4PtyHarness();
     h.options.setupOsc7Tracking = async () => ({ success: false, stderr: `${stderr}\n` });

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import ssh2 from "ssh2";
 import { checkWindowsClipboardFiles } from "./check-windows-clipboard-files.mjs";
@@ -44,6 +46,10 @@ export async function checkCleanInstall({ evaluate, connectWebView, eventually, 
   fixture.listen(0, "127.0.0.1");
   await once(fixture, "listening");
   try {
+    assert.equal((await evaluate("netcatty.getAppInfo()")).name, "TernDock");
+    await eventually(() => evaluate(`[...document.images].some(img =>
+      img.getAttribute("src") === "/logo.svg" && img.complete && img.naturalWidth && img.getClientRects().length)`),
+      Boolean, "the TernDock bird on the empty Vault");
     const hosts = "JSON.parse(localStorage.getItem('netcatty_hosts_v1')) ?? []";
     assert.deepEqual(await evaluate(hosts), [], "first launch starts with an empty Vault");
     const hello = await evaluate("netcatty.getAppLockSystemUnlockStatus()");
@@ -79,10 +85,36 @@ export async function checkCleanInstall({ evaluate, connectWebView, eventually, 
     const settings = await connectWebView("#/settings");
     try {
       await eventually(() => settings.evaluate(`(() => {
+        const tab = document.querySelector('[role="tab"][id$="-trigger-application"]');
+        tab?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+        return Boolean(document.querySelector('svg[aria-label="TernDock"]')?.getClientRects().length);
+      })()`), Boolean, "the TernDock wordmark in application settings");
+      await eventually(() => settings.evaluate(`(() => {
         const tab = document.querySelector('[role="tab"][id$="-trigger-appearance"]');
         tab?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
         return Boolean(tab);
       })()`), Boolean, "the original Appearance tab");
+      const icons = await eventually(() => settings.evaluate(`(() => {
+        const imgs = [...document.querySelectorAll('[data-settings-anchor="appearance-app-icon"] img')];
+        return imgs.length === 12 && imgs.every(img => img.complete && img.naturalWidth)
+          ? imgs.map(img => new URL(img.src).pathname) : [];
+      })()`), values => values.length === 12, "all twelve installed icon previews");
+      assert.equal(new Set(icons).size, 12);
+      for (const icon of icons) {
+        assert.match(icon, /^\/icons\/variants\/[a-z-]+\.png$/);
+        const expected = createHash("sha256").update(await readFile(new URL("../public" + icon, import.meta.url))).digest("hex");
+        const variant = icon.split("/").at(-1).slice(0, -4);
+        const actual = await settings.evaluate(`(async () => {
+          const data = await (await fetch(${encode(icon)})).arrayBuffer();
+          const digest = await crypto.subtle.digest("SHA-256", data);
+          return {
+            hash: Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join(""),
+            applied: await netcatty.setAppIconVariant(${encode(variant)}),
+          };
+        })()`);
+        assert.deepEqual(actual, { hash: expected, applied: true }, "installed icon " + variant);
+      }
+      assert.equal(await settings.evaluate("netcatty.setAppIconVariant('original')"), true);
       await eventually(() => click(settings.evaluate, '[data-settings-anchor="appearance-theme"] button', "^(Dark|深色)$"),
         Boolean, "the original dark theme choice");
       await eventually(() => evaluate("document.documentElement.classList.contains('dark')"), Boolean, "theme propagated to Vault");

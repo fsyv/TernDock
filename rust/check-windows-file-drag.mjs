@@ -44,7 +44,7 @@ async function openLocalPane(evaluate, directory) {
 
 export async function checkWindowsFileDrag({ evaluate }, appPid, profile) {
   const product = process.env.NETCATTY_TEST_PRODUCT_NAME;
-  assert.match(product, /^(?:Netcatty Rust|Netcatty Windows (?:Acceptance|Verification) [a-z0-9-]+)$/i);
+  assert.match(product, /^(?:TernDock|(?:TernDock|Netcatty) Windows (?:Acceptance|Verification) [a-z0-9-]+)$/i);
   assert.equal((await evaluate("window.netcatty.getAppInfo()")).name, product);
   const name = "panel-fixture.tgz";
   const source = path.join(profile, name);

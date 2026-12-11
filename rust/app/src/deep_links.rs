@@ -97,7 +97,7 @@ impl LaunchIntents {
             if let Err(error) = registration.apply(kind, enabled)
                 && error.kind() != io::ErrorKind::AlreadyExists
             {
-                eprintln!("Could not apply a Netcatty launch preference: {error}");
+                eprintln!("Could not apply a TernDock launch preference: {error}");
             }
             enabled
         };
@@ -185,13 +185,13 @@ pub(crate) fn launch_preferences(
                 if launch.registration.apply(kind, current).is_err() {
                     next = enabled;
                 }
-                eprintln!("Could not save a Netcatty launch preference: {error}");
+                eprintln!("Could not save a TernDock launch preference: {error}");
                 false
             }
         },
         Err(error) => {
             if error.kind() != io::ErrorKind::AlreadyExists {
-                eprintln!("Could not update a Netcatty launch preference: {error}");
+                eprintln!("Could not update a TernDock launch preference: {error}");
             }
             false
         }

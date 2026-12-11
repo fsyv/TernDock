@@ -38,7 +38,7 @@ pub(super) struct Reply {
 pub(super) fn valid_bridge_host(host: &str) -> bool {
     static BRIDGE_HOST: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.netcatty$")
-            .expect("Netcatty bridge hostname pattern")
+            .expect("TernDock bridge hostname pattern")
     });
     BRIDGE_HOST.is_match(host)
 }
@@ -51,7 +51,7 @@ async fn connect_pipe(endpoint: &str) -> io::Result<NamedPipeClient> {
                 .bytes()
                 .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
     }) {
-        return Err(io::Error::other("Invalid Netcatty SSH bridge endpoint"));
+        return Err(io::Error::other("Invalid TernDock SSH bridge endpoint"));
     }
     let start = Instant::now();
     loop {
@@ -70,7 +70,7 @@ async fn connect_pipe(endpoint: &str) -> io::Result<NamedPipeClient> {
 async fn run(host: &str, discovery_path: &Path) -> io::Result<()> {
     let host = host.trim().to_ascii_lowercase();
     if !valid_bridge_host(&host) {
-        return Err(io::Error::other("Invalid Netcatty bridge host"));
+        return Err(io::Error::other("Invalid TernDock bridge host"));
     }
     let mut discovery = Vec::new();
     tokio::fs::File::open(discovery_path)
@@ -80,14 +80,14 @@ async fn run(host: &str, discovery_path: &Path) -> io::Result<()> {
         .await?;
     if discovery.len() > 8192 {
         return Err(io::Error::other(
-            "Netcatty SSH bridge discovery file is too large",
+            "TernDock SSH bridge discovery file is too large",
         ));
     }
     let discovery: Discovery = serde_json::from_slice(&discovery)?;
     if discovery.token.len() != 64 || !discovery.token.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
         return Err(io::Error::other(
-            "Netcatty SSH bridge discovery file is incomplete",
+            "TernDock SSH bridge discovery file is incomplete",
         ));
     }
     let mut pipe = BufReader::new(connect_pipe(&discovery.endpoint).await?);
@@ -103,7 +103,7 @@ async fn run(host: &str, discovery_path: &Path) -> io::Result<()> {
     .await??;
     if !reply.ok {
         return Err(io::Error::other(reply.error.unwrap_or_else(|| {
-            "Netcatty SSH bridge rejected connection".into()
+            "TernDock SSH bridge rejected connection".into()
         })));
     }
 
@@ -141,7 +141,7 @@ pub(super) async fn read_frame<T: serde::de::DeserializeOwned>(
         .read_until(b'\n', &mut frame)
         .await?;
     if frame.last() != Some(&b'\n') || frame.len() > FRAME_LIMIT {
-        return Err(io::Error::other("Invalid Netcatty SSH bridge handshake"));
+        return Err(io::Error::other("Invalid TernDock SSH bridge handshake"));
     }
     Ok(serde_json::from_slice(&frame)?)
 }
@@ -164,7 +164,7 @@ pub(crate) fn bootstrap() -> Option<i32> {
     let outcome = match (args.next(), args.next(), args.next()) {
         (Some(host), Some(path), None) => run_helper(&host, Path::new(&path)),
         _ => Err(io::Error::other(
-            "Expected a Netcatty bridge host and discovery file",
+            "Expected a TernDock bridge host and discovery file",
         )),
     };
     Some(match outcome {

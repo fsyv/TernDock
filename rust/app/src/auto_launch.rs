@@ -48,7 +48,7 @@ pub fn auto_launch(window: WebviewWindow, enabled: Option<bool>) -> Result<Launc
     }
     let current = status(&window, enabled);
     if let Err(error) = &current {
-        eprintln!("Could not read the Netcatty login item: {error}");
+        eprintln!("Could not read the TernDock login item: {error}");
     }
     Ok(LaunchStatus {
         success: current.is_ok(),
@@ -66,7 +66,7 @@ fn status(window: &WebviewWindow, enabled: Option<bool>) -> Result<bool, String>
     if let Some(enabled) = enabled
         && let Err(error) = launch.set_enabled(enabled)
     {
-        eprintln!("Could not update the Netcatty login item: {error}");
+        eprintln!("Could not update the TernDock login item: {error}");
     }
     launch.enabled().map_err(|error| error.to_string())
 }
@@ -76,7 +76,7 @@ fn status(_: &WebviewWindow, enabled: Option<bool>) -> Result<bool, String> {
     if let Some(enabled) = enabled
         && let Err(error) = netcatty_macos_login::set_enabled(enabled)
     {
-        eprintln!("Could not update the Netcatty login item: {error}");
+        eprintln!("Could not update the TernDock login item: {error}");
     }
     netcatty_macos_login::enabled()
 }

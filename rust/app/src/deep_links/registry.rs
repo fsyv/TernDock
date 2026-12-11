@@ -8,7 +8,7 @@ use winreg::enums::{
 
 use super::{Preference, arguments::SHELL_URL_ARG};
 
-const OWNER: &str = "NetcattyRustOwner";
+const OWNER: &str = "TernDockOwner";
 
 const ENTRIES: &[Entry] = &[
     Entry::Protocol {
@@ -24,11 +24,11 @@ const ENTRIES: &[Entry] = &[
         description: "URL:JumpServer Protocol",
     },
     Entry::Directory {
-        path: r"Directory\shell\NetcattyRust",
+        path: r"Directory\shell\TernDock",
         placeholder: "%1",
     },
     Entry::Directory {
-        path: r"Directory\Background\shell\NetcattyRust",
+        path: r"Directory\Background\shell\TernDock",
         placeholder: "%V",
     },
 ];
@@ -70,7 +70,7 @@ pub(super) struct Registration {
 impl Registration {
     pub(super) fn new(identifier: String, executable: PathBuf) -> Self {
         let classes = if cfg!(any(test, debug_assertions))
-            || identifier.starts_with("app.netcatty.rust.acceptance.")
+            || identifier.starts_with("app.terndock.acceptance.")
         {
             format!(r"Software\{identifier}\ShellClasses")
         } else {
@@ -223,15 +223,7 @@ impl Registration {
                     key.set_value("URL Protocol", &"")?;
                 }
                 Entry::Directory { .. } => {
-                    let original_installed = RegKey::predef(HKEY_CLASSES_ROOT)
-                        .open_subkey(r"Directory\shell\Netcatty\command")
-                        .is_ok();
-                    let label = if original_installed {
-                        "Open in Netcatty Rust"
-                    } else {
-                        "Open in Netcatty"
-                    };
-                    key.set_value("MUIVerb", &label)?;
+                    key.set_value("MUIVerb", &"Open in TernDock")?;
                     key.set_value("Icon", &format!("{},0", self.executable.display()))?;
                 }
             }
@@ -252,7 +244,7 @@ mod tests {
 
     #[test]
     fn native_registry_preserves_other_handlers_and_only_removes_owned_commands() {
-        let identifier = format!("app.netcatty.rust.acceptance.{}", uuid::Uuid::new_v4());
+        let identifier = format!("app.terndock.acceptance.{}", uuid::Uuid::new_v4());
         let user = RegKey::predef(HKEY_CURRENT_USER);
         let key = format!(r"Software\{identifier}");
         let registration =

@@ -144,7 +144,7 @@ impl SystemClients {
     fn keep_file(&self, temp: TempDir) -> Result<(), String> {
         let mut resources = self.0.lock().map_err(display)?;
         if resources.closed {
-            return Err("Netcatty is closing".into());
+            return Err("TernDock is closing".into());
         }
         resources.files.push(temp);
         Ok(())
@@ -153,7 +153,7 @@ impl SystemClients {
     fn keep_tunnel(&self, owner: &str, id: &str) -> Result<(), String> {
         let mut resources = self.0.lock().map_err(display)?;
         if resources.closed {
-            return Err("Netcatty is closing".into());
+            return Err("TernDock is closing".into());
         }
         resources.tunnels.insert(id.into(), owner.into());
         Ok(())

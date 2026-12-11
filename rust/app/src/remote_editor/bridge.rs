@@ -267,7 +267,7 @@ impl Bridge {
             .trim()
             .to_ascii_lowercase();
         if !proxy::valid_bridge_host(&alias) {
-            return Err(format!("Invalid Netcatty SSH bridge host: {alias}"));
+            return Err(format!("Invalid TernDock SSH bridge host: {alias}"));
         }
         let target: Target = serde_json::from_value(payload.clone()).map_err(message)?;
         let (alias, target) = target
@@ -294,7 +294,7 @@ impl Bridge {
         }
         let running = running
             .as_ref()
-            .ok_or("Could not start Netcatty SSH bridge")?;
+            .ok_or("Could not start TernDock SSH bridge")?;
         let mut targets = running.targets.lock().map_err(message)?;
         targets.insert(alias.clone(), target);
         Ok(alias)
@@ -357,7 +357,7 @@ async fn accept(
     let reply = Reply {
         ok: connection.is_some(),
         error: connection.is_none().then(|| {
-            "No authorized active Netcatty SSH connection is available for this host".into()
+            "No authorized active TernDock SSH connection is available for this host".into()
         }),
     };
     let mut frame = serde_json::to_vec(&reply)?;

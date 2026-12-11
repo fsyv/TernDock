@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const require = createRequire(import.meta.url);
 const { createBookmarkStore, normalizeBookmark } = require("../electron/hostBrowser/bookmarkStore.cjs");
-const appId = "app.netcatty.rust";
+const appId = "app.terndock.dev";
 const rasterIcon = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLytQAAAABJRU5ErkJggg==";
 const seed = {
   id: "legacy-host-bookmark", title: "  控制面板  ", url: "http://[::1]:8080/文件?q=保留",

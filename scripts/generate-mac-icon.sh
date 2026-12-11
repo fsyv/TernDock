@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Generate build/icon.icns from the macOS app artwork using Apple's native
-# iconutil pipeline. Keep hand-tuned 16px/32px 1x artwork: shrinking the
-# large macOS artwork turns its subtle highlight into a bright one-pixel frame.
+# iconutil pipeline. Use the vector bird at small sizes.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -10,7 +9,6 @@ VECTOR_SOURCE="$ROOT/public/icon.svg"
 OUTPUT="$ROOT/build/icon.icns"
 TEMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/netcatty-mac-icon.XXXXXX")"
 ICONSET="$TEMP_ROOT/icon.iconset"
-SMALL_VECTOR="$TEMP_ROOT/icon-small.svg"
 SMALL_RASTER="$TEMP_ROOT/icon-small.png"
 
 cleanup() {
@@ -31,15 +29,7 @@ for source in "$SOURCE" "$VECTOR_SOURCE"; do
 done
 
 mkdir -p "$ICONSET"
-# The large artwork has a subtle outer highlight. At 1x it collapses into a
-# bright one-pixel frame, so omit only that final SVG rect for 16px/32px.
-awk '
-  BEGIN { skip = 0 }
-  /<rect x="104\.0" y="104\.0"/ { skip = 1 }
-  !skip { print }
-  skip && /\/>/ { skip = 0 }
-' "$VECTOR_SOURCE" > "$SMALL_VECTOR"
-sips -s format png "$SMALL_VECTOR" --out "$SMALL_RASTER" >/dev/null
+sips -s format png "$VECTOR_SOURCE" --out "$SMALL_RASTER" >/dev/null
 
 for size in 16 32 128 256 512; do
   retina_size=$((size * 2))

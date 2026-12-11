@@ -277,7 +277,7 @@ impl Plugins {
             "main",
             plugin,
             "ai.invoke",
-            "Use the model selected in Netcatty without tools",
+            "Use the model selected in TernDock without tools",
             None,
         )
         .await?;

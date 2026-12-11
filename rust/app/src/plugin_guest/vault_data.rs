@@ -230,13 +230,13 @@ impl Plugins {
                 "workspace.tabs",
                 "workspace.read",
                 None,
-                "List open Netcatty tabs",
+                "List open TernDock tabs",
             ),
             "workspace.focusTab" => (
                 "workspace.tabs",
                 "workspace.navigate",
                 Some("WorkspaceFocusTabParams"),
-                "Switch focus to an open Netcatty tab",
+                "Switch focus to an open TernDock tab",
             ),
             _ => return Err("Unsupported Vault data operation".into()),
         };

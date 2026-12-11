@@ -9,13 +9,13 @@ import { setTimeout as delay } from "node:timers/promises";
 assert.equal(process.platform, "win32");
 const binary = path.resolve(process.env.NETCATTY_TEST_EXECUTABLE);
 const product = process.env.NETCATTY_TEST_PRODUCT_NAME;
-if (product === "Netcatty Rust") {
+if (product === "TernDock") {
   const token = process.env.NETCATTY_TEST_CLEAN_PROFILE_TOKEN;
   assert.match(token, /^[a-f\d-]{36}$/i);
-  const profile = path.join(process.env.APPDATA, "app.netcatty.rust.desktop", ".acceptance-profile");
+  const profile = path.join(process.env.APPDATA, "app.terndock.desktop", ".acceptance-profile");
   assert.equal(await readFile(profile, "utf8"), token);
 } else {
-  assert.match(product, /^Netcatty Windows (?:Acceptance|Verification) [a-z0-9-]+$/i, "Use a Windows build with its own Tauri app identifier");
+  assert.match(product, /^(?:TernDock|Netcatty) Windows (?:Acceptance|Verification) [a-z0-9-]+$/i, "Use a Windows build with its own Tauri app identifier");
 }
 const profile = await mkdtemp(path.join(tmpdir(), "netcatty-rust-deep-link-check-"));
 const directory = path.join(profile, "终端 目录");
@@ -35,9 +35,9 @@ function closed(process) {
   });
 }
 
-function shellCommand(entry) {
+function shellCommand(entry, value) {
   try {
-    const result = execFileSync("reg.exe", ["query", entry, "/ve"], {
+    const result = execFileSync("reg.exe", ["query", entry, ...(value ? ["/v", value] : ["/ve"])], {
       timeout: 4000, windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
     });
     return /REG_SZ\s+([^\r\n]+)/.exec(result)?.[1].trim();
@@ -192,13 +192,18 @@ try {
   assert.deepEqual(await evaluate("launchEvents.at(-1)"), { kind: "jms", url: jmsUrl });
 
   const originalVerb = "HKCR\\Directory\\shell\\Netcatty\\command";
-  const originalCommand = product === "Netcatty Rust" ? shellCommand(originalVerb) : undefined;
+  const originalCommand = product === "TernDock" ? shellCommand(originalVerb) : undefined;
   assert.deepEqual(await evaluate("netcatty.setExplorerContextMenuEnabled(true)"), { enabled: true, supported: true, success: true });
-  if (product === "Netcatty Rust") {
+  if (product === "TernDock") {
     assert.equal(shellCommand(originalVerb), originalCommand);
-    assert.equal(shellCommand("HKCU\\Software\\Classes\\Directory\\shell\\NetcattyRust\\command"),
+    for (const entry of ["Directory", "Directory\\Background"]) {
+      const verb = "HKCU\\Software\\Classes\\" + entry + "\\shell\\TernDock";
+      assert.equal(shellCommand(verb, "MUIVerb"), "Open in TernDock");
+      assert.equal(shellCommand(verb, "Icon"), binary + ",0");
+    }
+    assert.equal(shellCommand("HKCU\\Software\\Classes\\Directory\\shell\\TernDock\\command"),
       `"${binary}" -- --open-terminal-path="%1."`);
-    assert.equal(shellCommand("HKCU\\Software\\Classes\\Directory\\Background\\shell\\NetcattyRust\\command"),
+    assert.equal(shellCommand("HKCU\\Software\\Classes\\Directory\\Background\\shell\\TernDock\\command"),
       `"${binary}" -- --open-terminal-path="%V."`);
   }
   await launchAgain("--", `--open-terminal-path=${directory}.`);

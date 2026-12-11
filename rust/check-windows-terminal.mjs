@@ -365,7 +365,7 @@ if (codebuddySettings) await codebuddySettings.prepareCodebuddySettings(codebudd
 const vaultRestore = process.argv.includes("--vault-restore");
 const cleanInstall = process.argv.includes("--clean-install");
 const installedProfile = process.env.NETCATTY_TEST_CLEAN_PROFILE_TOKEN
-  ? path.join(process.env.APPDATA, "app.netcatty.rust.desktop")
+  ? path.join(process.env.APPDATA, "app.terndock.desktop")
   : null;
 if (installedProfile) {
   const token = process.env.NETCATTY_TEST_CLEAN_PROFILE_TOKEN;
@@ -459,7 +459,7 @@ async function closeAuthorizationPopup() {
     $type = [System.Windows.Automation.AutomationElement]
     $root = $type::RootElement
     $process = [System.Windows.Automation.PropertyCondition]::new($type::ProcessIdProperty, ${app.pid})
-    $title = [System.Windows.Automation.PropertyCondition]::new($type::NameProperty, 'Netcatty Authorization')
+    $title = [System.Windows.Automation.PropertyCondition]::new($type::NameProperty, 'TernDock Authorization')
     $match = [System.Windows.Automation.AndCondition]::new($process, $title)
     $scope = [System.Windows.Automation.TreeScope]::Children
     $window = $root.FindFirst($scope, $match)
@@ -911,7 +911,7 @@ windowsChecks: try {
     "original React interface",
   ), true);
   const info = await evaluate("window.netcatty.getAppInfo()");
-  assert.equal(info.name, process.env.NETCATTY_TEST_PRODUCT_NAME || "Netcatty");
+  assert.equal(info.name, process.env.NETCATTY_TEST_PRODUCT_NAME || "TernDock");
   assert.match(info.version, /^\d+\.\d+\.\d+/);
   assert.equal(info.platform, "win32");
   if (cleanInstall) {
@@ -1579,9 +1579,9 @@ windowsChecks: try {
       if (remoteEditor) await checkRemoteEditorSettings(settings.evaluate, eventually, remoteEditor);
       if (vaultRestore) {
         const { checkVaultRestore } = await import("./check-vault-restore.mjs");
-        const verification = /^Netcatty Windows Verification ([a-f\d]{8})$/i.exec(info.name);
+        const verification = /^(?:TernDock|Netcatty) Windows Verification ([a-f\d]{8})$/i.exec(info.name);
         assert(nativeData || verification || installedProfile, "Vault restore needs an isolated Windows profile");
-        const directory = nativeData || installedProfile || path.join(process.env.APPDATA, `app.netcatty.rust.acceptance.win-${verification[1]}`);
+        const directory = nativeData || installedProfile || path.join(process.env.APPDATA, `app.terndock.acceptance.win-${verification[1]}`);
         await checkVaultRestore(evaluate, settings.evaluate, eventually, directory);
       }
     } finally {
@@ -2723,7 +2723,7 @@ windowsChecks: try {
     const updated = Buffer.from("外部编辑器原子保存\r\n");
     const customRoot = path.join(profile, "external-edits");
     const custom = await call("setCustomTempDir", customRoot);
-    assert.deepEqual(custom, { ok: true, path: path.join(customRoot, "Netcatty") });
+    assert.deepEqual(custom, { ok: true, path: path.join(customRoot, "TernDock") });
     assert.equal((await call("getTempDirInfo")).isCustom, true);
     const session = await call("openSftp", {
       ...sshOptions, authMethod: "key", password: undefined, privateKey: fixtureIdentity.private,

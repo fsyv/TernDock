@@ -102,7 +102,7 @@ function readRgbaPngAlphaBounds(file) {
   };
 }
 
-function readIcnsEntry(file, expectedType) {
+function findIcnsEntry(file, expectedType) {
   const icns = fs.readFileSync(file);
   assert.equal(icns.subarray(0, 4).toString("ascii"), "icns", `${file} must be ICNS`);
   assert.equal(icns.readUInt32BE(4), icns.length, `${file} has an invalid ICNS length`);
@@ -114,7 +114,13 @@ function readIcnsEntry(file, expectedType) {
     if (type === expectedType) return icns.subarray(offset + 8, offset + length);
     offset += length;
   }
-  assert.fail(`${file} is missing the ${expectedType} representation`);
+  return undefined;
+}
+
+function readIcnsEntry(file, expectedType) {
+  const entry = findIcnsEntry(file, expectedType);
+  assert.ok(entry, file + " is missing the " + expectedType + " representation");
+  return entry;
 }
 
 function assertSmallIcnsRepresentation(file, type, expectedPixels) {
@@ -157,20 +163,19 @@ test("macOS packages a native ICNS and sizes runtime Dock icons separately", () 
   const config = require("../electron-builder.config.cjs");
   assert.equal(config.mac?.icon ?? config.icon, "build/icon.icns");
   const packagedIcon = path.join(projectRoot, "build/icon.icns");
-  assert.ok(readIcnsEntry(packagedIcon, "ic04").length > 0);
-  assert.ok(readIcnsEntry(packagedIcon, "ic05").length > 0);
+  // iconutil writes ARGB records. Tauri uses RGB records with a separate alpha mask.
+  for (const [argb, rgb, alpha, pixels] of [["ic04", "is32", "s8mk", 16], ["ic05", "il32", "l8mk", 32]]) {
+    if (!findIcnsEntry(packagedIcon, argb)?.length) {
+      assert.ok(readIcnsEntry(packagedIcon, rgb).length > 0);
+      assert.equal(readIcnsEntry(packagedIcon, alpha).length, pixels * pixels);
+    }
+  }
   assertSmallIcnsRepresentation(packagedIcon, "ic11", 32);
   assertSmallIcnsRepresentation(packagedIcon, "ic12", 64);
-  const generator = fs.readFileSync(
-    path.join(projectRoot, "scripts/generate-mac-icon.sh"),
-    "utf8",
-  );
-  assert.match(generator, /SMALL_VECTOR/);
-  assert.match(generator, /x="104\\\.0" y="104\\\.0"/);
   assert.deepEqual(
     readRgbaPngAlphaBounds(path.join(projectRoot, "public/icon.png")),
     { minX: 61, minY: 61, maxX: 962, maxY: 962 },
-    "The packaged icon already looks correct when Netcatty is not running",
+    "The packaged icon already looks correct when TernDock is not running",
   );
 
   for (const variant of APP_ICON_VARIANTS) {

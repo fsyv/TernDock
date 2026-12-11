@@ -55,7 +55,7 @@
       aiPendingStarts.delete(requestId);
     }
   }
-  const report = (error) => console.error("[Netcatty desktop]", error);
+  const report = (error) => console.error("[TernDock desktop]", error);
   const send = (command, args) => void invoke(command, args).catch(report);
   const encoder = new TextEncoder();
   const sessions = new Map();
