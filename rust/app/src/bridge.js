@@ -1547,6 +1547,7 @@
     unregisterGlobalHotkey: () => setWindowShortcut(),
     getGlobalHotkeyStatus: () => shortcutUpdate.then(() => invoke("window_shortcut_status")),
     onWindowShown: (callback) => subscribe("netcatty:window:shown", callback),
+    onWindowCommandCloseRequested: (callback) => subscribe("netcatty:window:command-close", () => callback(), undefined, ownWindowEvent()),
     onWindowWillHide: (callback) => subscribe("netcatty:window:will-hide", callback),
     onWindowFocusRequested: (callback) => subscribe("netcatty:window:focus-requested", callback),
     getAutoLaunch: () => invoke("auto_launch"),
@@ -1858,6 +1859,7 @@
       writePluginConnection: (sessionId, data) => invoke("write_plugin_connection", { sessionId, bytes: Array.from(data) }),
       controlPluginConnection: (sessionId, operation, payload) => invoke("control_plugin_connection", { sessionId, operation, payload: payload ?? {} }),
       onPluginConnectionClosed: (callback) => subscribe("netcatty:plugins:connection-closed", callback, undefined, ownWindowEvent()),
+      onPluginConnectionData: (callback) => subscribe("netcatty:plugins:connection-data", callback, undefined, ownWindowEvent()),
       async selectPluginImporterFile() {
         const selection = await plugins("importerSelect");
         return selection && { ...selection, sample: Uint8Array.from(atob(selection.sample), (byte) => byte.charCodeAt(0)) };

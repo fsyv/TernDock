@@ -13,6 +13,7 @@ import cleanPath from "../electron/bridges/rdpCleanPathProxy.cjs";
 import originalProbe from "../electron/bridges/remoteDesktopProbe.cjs";
 import originalCredentials from "../electron/bridges/windowsCredentialManager.cjs";
 import { checkLiveRecording, checkRecordingLogView } from "./check-recordings.mjs";
+import { checkPresentedRdpChain } from "./check-rdp-certificate-chain.mjs";
 
 const run = promisify(execFile);
 const loopback = "127.0.0.1";
@@ -232,6 +233,7 @@ export async function checkRemoteDesktop(view, container, { saveFixture, drivePr
       socket.close();
     }
     console.log("The Rust RDP proxy negotiated TLS with xrdp and verified probe cancellation, reuse of the companion SSH transport, one-time WebSocket access, scope-bound targets, certificate decisions, and telemetry.");
+    if (process.platform === "win32") await checkPresentedRdpChain({ start, open });
 
     const password = "netcattyfixture426";
     const host = { id: "rdp-ui-fixture", label: "Netcatty RDP Fixture", hostname: loopback,

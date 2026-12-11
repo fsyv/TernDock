@@ -4,33 +4,47 @@ use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 use serde_json::{Value, json};
 use tauri::{Manager, WebviewWindow, ipc::Response};
 
-fn clipboard_files(clipboard: &mut arboard::Clipboard) -> Vec<Value> {
-    fn describe(paths: impl IntoIterator<Item = PathBuf>) -> Vec<Value> {
-        let mut seen = HashSet::new();
-        paths
-            .into_iter()
-            .filter_map(|path| {
-                if !path.is_absolute() || !seen.insert(path.clone()) {
-                    return None;
-                }
-                let metadata = fs::metadata(&path).ok()?;
-                if !metadata.is_file() && !metadata.is_dir() {
-                    return None;
-                }
-                Some(json!({
-                    "path": path,
-                    "name": path.file_name().unwrap_or_default().to_string_lossy(),
-                    "isDirectory": metadata.is_dir(),
-                    "size": if metadata.is_dir() { 0 } else { metadata.len() },
-                }))
-            })
-            .collect()
-    }
+#[cfg(windows)]
+mod windows;
+
+fn describe(paths: impl IntoIterator<Item = PathBuf>) -> Vec<Value> {
+    let mut seen = HashSet::new();
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            if !path.is_absolute() || !seen.insert(path.clone()) {
+                return None;
+            }
+            let metadata = fs::metadata(&path).ok()?;
+            if !metadata.is_file() && !metadata.is_dir() {
+                return None;
+            }
+            Some(json!({
+                "path": path,
+                "name": path.file_name().unwrap_or_default().to_string_lossy(),
+                "isDirectory": metadata.is_dir(),
+                "size": if metadata.is_dir() { 0 } else { metadata.len() },
+            }))
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn clipboard_files() -> Vec<Value> {
+    let Ok(mut clipboard) = arboard::Clipboard::new() else {
+        return Vec::new();
+    };
     let files = describe(clipboard.get().file_list().unwrap_or_default());
     if !files.is_empty() {
         return files;
     }
-    let text = clipboard.get_text().unwrap_or_default();
+    uri_files(&clipboard.get_text().unwrap_or_default())
+}
+
+#[cfg(windows)]
+use windows::clipboard_files;
+
+fn uri_files(text: &str) -> Vec<Value> {
     describe(
         text.lines()
             .map(str::trim)
@@ -60,12 +74,11 @@ fn png(clipboard: &mut arboard::Clipboard) -> Option<Vec<u8>> {
 pub async fn clipboard_data(window: WebviewWindow, operation: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         window.state::<crate::app_lock::AppLock>().require_unlocked()?;
-        let clipboard = arboard::Clipboard::new().ok();
         match operation.as_str() {
-            "files" => Ok(json!(clipboard.map(|mut clipboard| clipboard_files(&mut clipboard)).unwrap_or_default())),
-            "hasImage" => Ok(json!(clipboard.and_then(|mut clipboard| clipboard.get_image().ok())
+            "files" => Ok(json!(clipboard_files())),
+            "hasImage" => Ok(json!(arboard::Clipboard::new().ok().and_then(|mut clipboard| clipboard.get_image().ok())
                 .is_some_and(|image| image.width > 0 && image.height > 0))),
-            "image" => Ok(clipboard.and_then(|mut clipboard| {
+            "image" => Ok(arboard::Clipboard::new().ok().and_then(|mut clipboard| {
                 let bytes = png(&mut clipboard)?;
                 let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
                 let name = format!("netcatty-paste-{timestamp}.png");

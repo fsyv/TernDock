@@ -100,7 +100,7 @@ pub(super) async fn tls<S: Stream>(
     stream: S,
     hostname: &str,
     legacy: bool,
-) -> Result<(tokio_native_tls::TlsStream<S>, Vec<u8>), String> {
+) -> Result<(tokio_native_tls::TlsStream<S>, native_tls::Certificate), String> {
     let hostname = hostname.trim_start_matches('[').trim_end_matches(']');
     let mut builder = native_tls::TlsConnector::builder();
     builder
@@ -120,20 +120,19 @@ pub(super) async fn tls<S: Stream>(
         .get_ref()
         .peer_certificate()
         .map_err(display)?
-        .ok_or("RDP server did not present an X.509 certificate")?
-        .to_der()
-        .map_err(display)?;
+        .ok_or("RDP server did not present an X.509 certificate")?;
     Ok((tls, certificate))
 }
 
-pub(super) fn certificate_info(der: &[u8]) -> Result<Value, String> {
-    let fingerprint = digest(&SHA256, der)
+pub(super) fn certificate_info(leaf: &native_tls::Certificate) -> Result<Value, String> {
+    let der = leaf.to_der().map_err(display)?;
+    let fingerprint = digest(&SHA256, &der)
         .as_ref()
         .iter()
         .map(|byte| format!("{byte:02X}"))
         .collect::<Vec<_>>()
         .join(":");
-    let (_, certificate) = parse_x509_certificate(der).map_err(display)?;
+    let (_, certificate) = parse_x509_certificate(&der).map_err(display)?;
     let timestamp = |value| {
         chrono::DateTime::from_timestamp(value, 0)
             .map(|time| time.format("%b %e %H:%M:%S %Y GMT").to_string())
@@ -324,7 +323,9 @@ pub(super) async fn run(ws: &mut Socket, session: &Session) -> Result<(), String
         if let Err(error) = trust {
             return Err(fail(ws, TLS_HANDSHAKE_FAILED_ERROR_CODE, Some(42), error).await);
         }
-        chain.push(leaf);
+        chain.push(leaf.to_der().map_err(display)?);
+        #[cfg(windows)]
+        chain.extend(leaf.peer_issuers_der(15));
         Box::new(stream)
     };
     let response = if let Some(reply) = reply {

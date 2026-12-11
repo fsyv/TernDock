@@ -83,6 +83,7 @@ zmodem2 = "0.7.3"
 zstd = "0.14"
 
 [target.'cfg(windows)'.dependencies]
+clipboard-win = "5.5"
 quircs = "0.10.3"
 netcatty-windows-credentials = { path = "../windows-credentials" }
 netcatty-windows-webview = { path = "../windows-webview" }
@@ -105,6 +106,7 @@ security-framework = "3.7"
 unsafe_code = "forbid"
 
 [patch.crates-io]
+native-tls = { path = "../vendor/native-tls" }
 portable-pty = { path = "../vendor/portable-pty" }
 russh = { path = "../vendor/russh" }
 tauri = { path = "../vendor/tauri" }

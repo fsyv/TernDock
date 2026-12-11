@@ -38,8 +38,11 @@ fn x224(mode: Option<&str>, routing: Option<&str>) -> Result<Vec<u8>, String> {
     Ok(packet)
 }
 
-fn certificate(der: &[u8], config: &Config) -> Result<Value, String> {
-    let mut info = rdp::certificate_info(der)?;
+fn certificate(
+    leaf: &tokio_native_tls::native_tls::Certificate,
+    config: &Config,
+) -> Result<Value, String> {
+    let mut info = rdp::certificate_info(leaf)?;
     let fingerprint = info["fingerprintSha256"].as_str().unwrap_or_default();
     let status = if config.known_cert_fingerprints.is_empty() {
         "first-seen"
@@ -100,8 +103,8 @@ async fn probe_rdp(
         emit("tls-handshake", None);
         let legacy = config.allow_legacy_tls == Some(true)
             || config.security_mode.as_deref() == Some("tls-legacy");
-        let (_, der) = rdp::tls(stream, &config.hostname, legacy).await?;
-        report["cert"] = certificate(&der, config)?;
+        let (_, leaf) = rdp::tls(stream, &config.hostname, legacy).await?;
+        report["cert"] = certificate(&leaf, config)?;
     }
     Ok(())
 }
@@ -173,8 +176,8 @@ async fn probe_vencrypt(
         stream.write_u32(subtype).await.map_err(display)?;
         if stream.read_u8().await.map_err(display)? == 1 {
             emit("tls-handshake", None);
-            let (_, der) = rdp::tls(stream, &config.hostname, false).await?;
-            report["cert"] = certificate(&der, config)?;
+            let (_, leaf) = rdp::tls(stream, &config.hostname, false).await?;
+            report["cert"] = certificate(&leaf, config)?;
         }
     }
     Ok(())
