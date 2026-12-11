@@ -29,7 +29,7 @@ import {
   resolveKeyToRdpScancode,
   type RemoteDesktopAction,
 } from '../../domain/remoteDesktopActionCodec';
-import { buildRdpFileContentsResponse } from '../../infrastructure/remoteDesktop/rdpFileContents';
+import { buildRdpFileContentsRequest, buildRdpFileContentsResponse } from '../../infrastructure/remoteDesktop/rdpFileContents';
 import type { RemoteDesktopSharedFolder } from '../../infrastructure/remoteDesktop/remoteDesktopSharedFolders';
 import {
   captureFrameFromCanvas,
@@ -274,6 +274,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     const lastSentPointerRef = useRef<{ x: number; y: number } | null>(null);
     const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
     const sessionRef = useRef<IronSession | null>(null);
+    const announcedClipboardSessions = useRef(new WeakSet<IronSession>());
     const modRef = useRef<IronRdpModule | null>(null);
     const [lockKeySync] = useState(createRdpLockKeySynchronizer);
     const audioPlayerRef = useRef<RdpAudioPlayer | null>(null);
@@ -559,7 +560,8 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       const mod = modRef.current;
       const bridge = getRemoteDesktopBridge();
       if (!session || !mod || !bridge) return;
-      const file = remoteFilesRef.current.files.find((f) => f.index === fileIndex);
+      const clipboard = remoteFilesRef.current;
+      const file = clipboard.files.find((f) => f.index === fileIndex);
       if (!file || file.isDirectory) return;
 
       const beginRes = await bridge.saveClipboardFile({
@@ -569,7 +571,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       if (!beginRes?.ok || beginRes.canceled || !beginRes.streamId) {
         return;
       }
-      if (sessionRef.current !== session) {
+      if (sessionRef.current !== session || (clipboard.clipDataId === undefined && remoteFilesRef.current !== clipboard)) {
         void bridge.saveClipboardFile({ action: 'abort', streamId: beginRes.streamId }).catch(() => {});
         return;
       }
@@ -577,7 +579,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       const streamId = nextStreamIdRef.current++;
       const transferId = `clip-down-${Date.now()}-${streamId}`;
       const totalSize = file.size > 0 ? file.size : 0;
-      const clipDataId = remoteFilesRef.current.clipDataId;
+      const clipDataId = clipboard.clipDataId;
       const initialStage: 'size' | 'range' = totalSize > 0 ? 'range' : 'size';
       pendingDownloadsRef.current.set(streamId, {
         transferId,
@@ -604,14 +606,14 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
 
       try {
         session.invokeExtension(
-          new mod.Extension('request_file_contents', {
+          new mod.Extension('request_file_contents', buildRdpFileContentsRequest({
             streamId,
-            index: fileIndex,
+            fileIndex,
             flags: initialStage === 'size' ? FILE_CONTENTS_FLAG_SIZE : FILE_CONTENTS_FLAG_RANGE,
             position: 0,
             size: initialStage === 'size' ? 8 : Math.min(FILE_CHUNK_SIZE, totalSize),
-            ...(clipDataId !== undefined ? { dataId: clipDataId } : {}),
-          }),
+            clipDataId,
+          })),
         );
       } catch (err) {
         pendingDownloadsRef.current.delete(streamId);
@@ -647,7 +649,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       const metadata = files.map((file) => ({
         name: file.name,
         size: file.size,
-        lastModified: Math.floor((file.lastModified || Date.now()) / 1000),
+        lastModified: file.lastModified,
       }));
       try {
         session.invokeExtension(new mod.Extension('initiate_file_copy', metadata));
@@ -729,6 +731,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           if (pngBytes) data.addBinary('image/png', pngBytes);
           if (force) clearLocalClipboardFiles();
           await session.onClipboardPaste(data);
+          announcedClipboardSessions.current.add(session);
           lastClipboardGuardStateRef.current = nextRdpClipboardGuardState({ text, pngBytes });
         } finally {
           try { data.free(); } catch { /* ignore */ }
@@ -1304,7 +1307,13 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
                 pngBytes = val;
               }
             }
-            if (plainText !== null || pngBytes !== null) clearLocalClipboardFiles();
+            if (plainText !== null || pngBytes !== null) {
+              clearLocalClipboardFiles();
+              if (remoteFilesRef.current.files.length > 0) {
+                remoteFilesRef.current = { files: [] };
+                callbacksRef.current.onRemoteClipboardFilesChange?.([]);
+              }
+            }
             if (!propsRef.current.clipboardSyncEnabled) return;
             lastClipboardGuardStateRef.current = nextRdpClipboardGuardState({ text: plainText, pngBytes });
             if (pngBytes && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
@@ -1327,8 +1336,25 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           }
         });
 
-        builder.forceClipboardUpdateCallback(() => {
-          if (!disposed) void syncLocalClipboardToRdp();
+        builder.forceClipboardUpdateCallback(async () => {
+          if (disposed) return;
+          const activeSession = sessionRef.current;
+          const announced = announcedClipboardSessions.current;
+          if (activeSession && !announced.has(activeSession)
+            && (rdpConfig.clipboardFilesEnabled || propsRef.current.clipboardSyncEnabled)
+            && uploadedFilesRef.current.length === 0) {
+            // IronRDP sends the clipboard capabilities with its first local format list.
+            const empty = new mod.ClipboardData();
+            announced.add(activeSession);
+            try {
+              await activeSession.onClipboardPaste(empty);
+            } catch {
+              announced.delete(activeSession);
+            } finally {
+              empty.free();
+            }
+          }
+          if (!disposed && sessionRef.current === activeSession) await syncLocalClipboardToRdp();
         });
 
         // CLIPRDR bidirectional file transfer
@@ -1547,6 +1573,10 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
                   void abortDownload(`Failed to download ${state.file.name}`);
                   return;
                 }
+                if (state.clipDataId === undefined && remoteFilesRef.current.files[state.fileIndex] !== state.file) {
+                  void abortDownload(`Remote clipboard changed while receiving ${state.file.name}`);
+                  return;
+                }
 
                 const bytes = res.data instanceof Uint8Array ? res.data : new Uint8Array(0);
                 if (state.stage === 'size') {
@@ -1589,14 +1619,14 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
                   });
                   try {
                     session.invokeExtension(
-                      new mod.Extension('request_file_contents', {
+                      new mod.Extension('request_file_contents', buildRdpFileContentsRequest({
                         streamId: nextStreamId,
-                        index: state.fileIndex,
+                        fileIndex: state.fileIndex,
                         flags: FILE_CONTENTS_FLAG_RANGE,
                         position: 0,
                         size: Math.min(FILE_CHUNK_SIZE, totalSize),
-                        ...(state.clipDataId !== undefined ? { dataId: state.clipDataId } : {}),
-                      }),
+                        clipDataId: state.clipDataId,
+                      })),
                     );
                   } catch {
                     pendingDownloadsRef.current.delete(nextStreamId);
@@ -1656,14 +1686,14 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
                   });
                   try {
                     session.invokeExtension(
-                      new mod.Extension('request_file_contents', {
+                      new mod.Extension('request_file_contents', buildRdpFileContentsRequest({
                         streamId: nextStreamId,
-                        index: state.fileIndex,
+                        fileIndex: state.fileIndex,
                         flags: FILE_CONTENTS_FLAG_RANGE,
                         position: nextOffset,
                         size: Math.min(FILE_CHUNK_SIZE, state.totalSize - nextOffset),
-                        ...(state.clipDataId !== undefined ? { dataId: state.clipDataId } : {}),
-                      }),
+                        clipDataId: state.clipDataId,
+                      })),
                     );
                   } catch {
                     pendingDownloadsRef.current.delete(nextStreamId);

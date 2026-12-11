@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -375,10 +375,7 @@ const clipboardMenu = `[...document.querySelectorAll("button[title]")].find(
 )`;
 
 async function checkRdpScreenshot(view, { acceptSaveDialog, profile }, dimensions) {
-  const directories = [...new Set([profile, process.cwd()])];
-  const before = new Set((await Promise.all(directories.map(async directory =>
-    (await readdir(directory)).map(file => path.join(directory, file)),
-  ))).flat());
+  const screenshot = path.join(profile, "rdp-fixture-screenshot.png");
   await until(() => view.evaluate(`(() => {
     const button = [...document.querySelectorAll("button[title]")].find(
       button => /^(Screenshot|截屏|擷取畫面)$/.test(button.title) && button.getBoundingClientRect().width > 0
@@ -394,19 +391,8 @@ async function checkRdpScreenshot(view, { acceptSaveDialog, profile }, dimension
     item?.click();
     return Boolean(item);
   })()`), "original RDP Save PNG Screenshot action");
-  await acceptSaveDialog();
-  const screenshot = await until(async () => {
-    for (const directory of directories) {
-      for (const file of await readdir(directory)) {
-        if (!/^Netcatty_RDP_Fixture-rdp-\d+\.png$/.test(file)) continue;
-        const target = path.join(directory, file);
-        if (!before.has(target)) return target;
-      }
-    }
-    return null;
-  }, "the RDP screenshot saved by the native dialog");
-  const png = await readFile(screenshot);
-  if (path.dirname(screenshot) !== profile) await unlink(screenshot);
+  await acceptSaveDialog(screenshot, profile);
+  const png = await until(() => readFile(screenshot).catch(() => null), "the RDP screenshot saved by the native dialog");
   assert.deepEqual(png.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
   assert.equal(png.subarray(12, 16).toString("ascii"), "IHDR");
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], dimensions);
@@ -464,11 +450,17 @@ async function checkRemoteClipboard(view, container, { acceptSaveDialog, profile
       throw new Error(error.message + "\nClipboard menu: " + panel, { cause: error });
     });
     const target = path.join(profile, downloadName);
-    await acceptSaveDialog();
+    await acceptSaveDialog(target, profile);
     const saved = await until(() => readFile(target).catch(() => null),
-      "the remote clipboard file written through the real Save File dialog");
+      "the remote clipboard file written through the real Save File dialog").catch(async error => {
+      const status = await evaluate(`document.body.innerText.split("\\n").filter(line => line.includes(${json(downloadName)})).join("\\n")`);
+      throw new Error(error.message + (status ? "\nClipboard status: " + status : ""), { cause: error });
+    });
     assert.deepEqual(saved, download);
 
+    await docker(["-u", remoteUser], { command: ["mountpoint", "-q", clipboardDisk + "thinclient_drives"] }).catch(error => {
+      throw new Error("The xrdp fixture requires a mounted FUSE clipboard drive to receive files", { cause: error });
+    });
     await writeFile(localFile, upload);
     await openClipboardMenu(evaluate);
     const dom = await request("DOM.getDocument", { depth: 1 });
@@ -483,17 +475,21 @@ async function checkRemoteClipboard(view, container, { acceptSaveDialog, profile
     await request("DOM.setFileInputFiles", { nodeId, files: [localFile] });
     await until(() => evaluate('document.body.innerText.includes("Ready to paste 1 file")'),
       "the original clipboard menu reports the local file is staged");
+    let remoteClipboard;
     const location = await until(async () => {
       const result = await docker(["-u", remoteUser], { command: ["timeout", "3", ...clipboardCommand, "-o"] }).catch(() => null);
       if (!result) return false;
-      const uri = result.stdout.trim().split(/\r?\n/).find(uri => uri.startsWith("file:") && uri.endsWith(uploadName));
+      remoteClipboard = result.stdout;
+      const uri = remoteClipboard.trim().split(/\r?\n/).find(uri => uri.startsWith("file:") && uri.endsWith(uploadName));
       return uri && decodeURIComponent(new URL(uri).pathname);
-    }, "xrdp published the local file on the remote Linux clipboard");
+    }, "xrdp published the local file on the remote Linux clipboard").catch(error => {
+      throw new Error(error.message + "\nRemote clipboard: " + json(remoteClipboard), { cause: error });
+    });
     assert(location.startsWith(clipboardDisk) && location.endsWith("/" + uploadName));
-    const received = await docker(["-u", remoteUser], { command: ["cat", "--", location], exec: { encoding: "buffer" } });
-    assert.deepEqual(received.stdout, upload);
+    const received = await docker(["-u", remoteUser], { command: ["timeout", "12", "sha256sum", "--", location], exec: { timeout: 15000 } });
+    assert.equal(received.stdout.split(/\s/)[0], createHash("sha256").update(upload).digest("hex"));
 
-    console.log("The original RDP clipboard menu sent and received a multi-chunk binary file against xrdp, with exact byte comparisons across the native save dialog and WebView file picker.");
+    console.log(`The original RDP clipboard menu received ${download.length} bytes and sent ${upload.length} bytes against xrdp. The saved file and remote SHA-256 matched the source files.`);
   } finally {
     await docker(["-u", remoteUser], { command: ["rm", "-f", "--", remoteFile] }).catch(() => {});
   }

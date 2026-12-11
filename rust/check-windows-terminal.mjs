@@ -323,6 +323,7 @@ const openCodeModels = process.argv.includes("--opencode-models");
 const copilotModels = process.argv.includes("--copilot-models");
 const copilotChat = process.argv.includes("--copilot-chat");
 const providerChat = process.argv.includes("--provider-chat");
+const rdpClipboard = process.argv.includes("--rdp-clipboard-fixture");
 const codebuddyAccount = process.argv.includes("--codebuddy-account");
 const vaultRestore = process.argv.includes("--vault-restore");
 const sftpRelay = process.argv.includes("--sftp-relay");
@@ -350,7 +351,7 @@ const rdpRecording = process.argv.includes("--rdp-recording-fixture");
 const vncRecording = process.argv.includes("--vnc-recording-fixture");
 const networkPac = process.argv.includes("--network-pac") ? await startPacFixture() : null;
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
-const nativeData = (recordingBridge || networkPac || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || providerChat || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
+const nativeData = (recordingBridge || networkPac || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || providerChat || rdpClipboard || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(profile, "native-data")
   : null;
 const appLaunch = {
@@ -470,8 +471,10 @@ function acceptWindowsSaveDialog(destination = "", directory = "") {
         var text = new StringBuilder(1024);
         if (ReadText(name, 0x000D, new IntPtr(text.Capacity), text, 2, 1000, out result) == IntPtr.Zero || result == IntPtr.Zero)
           return false;
-        if (!String.IsNullOrEmpty(directory))
-          destination = System.IO.Path.Combine(directory, System.IO.Path.GetFileName(text.ToString()));
+        if (!String.IsNullOrEmpty(directory)) {
+          string fileName = String.IsNullOrEmpty(destination) ? System.IO.Path.GetFileName(text.ToString()) : destination;
+          destination = System.IO.Path.Combine(directory, fileName);
+        }
         if (String.IsNullOrEmpty(destination)) {
           if (SetText(name, 0x000C, IntPtr.Zero, text.ToString(), 2, 1000, out result) == IntPtr.Zero)
             return false;
@@ -966,9 +969,8 @@ windowsChecks: try {
   const rdpCopyWindow = process.argv.includes("--rdp-copy-window");
   if (rdpDrive || process.argv.includes("--rdpdr")) await checkRedirectedDrives({ evaluate }, profile);
   if (recordingBridge) await checkRecordingBridge({ evaluate }, nativeData);
-  const rdpClipboard = process.argv.includes("--rdp-clipboard-fixture");
-  const clipboardFixture = { acceptSaveDialog: acceptWindowsSaveDialog, profile, transferFiles: rdpClipboard };
   const clipboardSave = rdpClipboard || process.argv.includes("--rdp-clipboard-save");
+  const clipboardFixture = { acceptSaveDialog: acceptWindowsSaveDialog, profile, transferFiles: rdpClipboard };
   if (clipboardSave) {
     await checkNativeClipboardSaves({ evaluate }, clipboardFixture);
   }

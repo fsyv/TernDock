@@ -1,0 +1,74 @@
+diff --git a/crates/ironrdp-cliprdr/src/lib.rs b/crates/ironrdp-cliprdr/src/lib.rs
+index 083ace4..2b3e21d 100644
+--- a/crates/ironrdp-cliprdr/src/lib.rs
++++ b/crates/ironrdp-cliprdr/src/lib.rs
+@@ -1993,7 +1993,7 @@ impl<R: Role> SvcProcessor for Cliprdr<R> {
+                     Ok(Vec::new())
+                 }
+             }
+-            ClipboardPdu::FileContentsRequest(request) => {
++            ClipboardPdu::FileContentsRequest(mut request) => {
+                 // [MS-RDPECLIP] 2.2.2.1.1.1 - CB_STREAM_FILECLIP_ENABLED must be negotiated
+                 if !self
+                     .capabilities
+@@ -2009,6 +2009,16 @@ impl<R: Role> SvcProcessor for Cliprdr<R> {
+                     return Ok(vec![into_cliprdr_message(pdu)]);
+                 }
+
++                // xrdp sends a zero clipDataId even when clipboard locking was not negotiated.
++                if request.data_id == Some(0)
++                    && !self
++                        .capabilities
++                        .flags()
++                        .contains(ClipboardGeneralCapabilityFlags::CAN_LOCK_CLIPDATA)
++                {
++                    request.data_id = None;
++                }
++
+                 // [MS-RDPECLIP] 3.1.5.4.6 - Processing a File Contents Request PDU
+                 // Per MS-RDPECLIP 3.1.5.4.6: "If the clipDataId field is present, then the locked
+                 // File Stream data associated with the ID MUST be used to service the request."
+diff --git a/crates/ironrdp-testsuite-core/tests/clipboard/upload_and_cleanup.rs b/crates/ironrdp-testsuite-core/tests/clipboard/upload_and_cleanup.rs
+index b989d82..18c97b1 100644
+--- a/crates/ironrdp-testsuite-core/tests/clipboard/upload_and_cleanup.rs
++++ b/crates/ironrdp-testsuite-core/tests/clipboard/upload_and_cleanup.rs
+@@ -618,6 +618,39 @@ fn request_naming_a_released_lock_fails() {
+     assert!(timed_backend(&cliprdr).file_requests.is_empty());
+ }
+
++#[test]
++fn zero_clip_data_id_uses_current_file_only_without_negotiated_locking() {
++    let mut cliprdr = locked_file_copy_client();
++    let request = FileContentsRequest {
++        stream_id: 9,
++        index: 0,
++        flags: FileContentsFlags::RANGE,
++        position: 0,
++        requested_size: 30,
++        data_id: Some(0),
++    };
++    let encoded = encode_vec(&ClipboardPdu::FileContentsRequest(request.clone())).unwrap();
++
++    let messages = cliprdr.process(&encoded).unwrap();
++    assert_eq!(messages.len(), 1);
++    decode_pdu!(messages[0] => _bytes, response);
++    assert!(matches!(response, ClipboardPdu::FileContentsResponse(response) if response.is_error()));
++    assert!(timed_backend(&cliprdr).file_requests.is_empty());
++
++    *cliprdr.__test_capabilities_mut() = Capabilities::new(
++        ClipboardProtocolVersion::V2,
++        ClipboardGeneralCapabilityFlags::STREAM_FILECLIP_ENABLED,
++    );
++    assert!(cliprdr.process(&encoded).unwrap().is_empty());
++    assert_eq!(
++        timed_backend(&cliprdr).file_requests,
++        [FileContentsRequest {
++            data_id: None,
++            ..request
++        }]
++    );
++}
++
+ // oracle: spec MS-RDPECLIP §3.1.5.4.6
+ #[test]
+ fn request_naming_an_unknown_lock_fails() {
