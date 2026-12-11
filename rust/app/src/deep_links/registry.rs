@@ -24,11 +24,11 @@ const ENTRIES: &[Entry] = &[
         description: "URL:JumpServer Protocol",
     },
     Entry::Directory {
-        path: r"Directory\shell\Netcatty",
+        path: r"Directory\shell\NetcattyRust",
         placeholder: "%1",
     },
     Entry::Directory {
-        path: r"Directory\Background\shell\Netcatty",
+        path: r"Directory\Background\shell\NetcattyRust",
         placeholder: "%V",
     },
 ];
@@ -223,7 +223,15 @@ impl Registration {
                     key.set_value("URL Protocol", &"")?;
                 }
                 Entry::Directory { .. } => {
-                    key.set_value("MUIVerb", &"Open in Netcatty")?;
+                    let original_installed = RegKey::predef(HKEY_CLASSES_ROOT)
+                        .open_subkey(r"Directory\shell\Netcatty\command")
+                        .is_ok();
+                    let label = if original_installed {
+                        "Open in Netcatty Rust"
+                    } else {
+                        "Open in Netcatty"
+                    };
+                    key.set_value("MUIVerb", &label)?;
                     key.set_value("Icon", &format!("{},0", self.executable.display()))?;
                 }
             }
@@ -266,7 +274,14 @@ mod tests {
         user.delete_subkey_all(scoped).unwrap();
         registration.apply(Preference::Ssh, true).unwrap();
         registration.apply(Preference::Jms, true).unwrap();
+        let legacy = format!(r"{}\Directory\shell\Netcatty\command", registration.classes);
+        let (original, _) = user.create_subkey(legacy).unwrap();
+        original.set_value("", &"original terminal").unwrap();
         registration.apply(Preference::Explorer, true).unwrap();
+        assert_eq!(
+            original.get_value::<String, _>("").unwrap(),
+            "original terminal"
+        );
         assert!(registration.enabled(Preference::Ssh));
         assert!(registration.enabled(Preference::Jms));
         assert!(registration.enabled(Preference::Explorer));
@@ -274,6 +289,7 @@ mod tests {
         assert!(!registration.enabled(Preference::Ssh));
         assert!(registration.enabled(Preference::Jms));
         assert!(registration.enabled(Preference::Explorer));
+        drop(original);
         user.delete_subkey_all(key).unwrap();
     }
 }
