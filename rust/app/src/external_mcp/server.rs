@@ -263,53 +263,9 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Valu
                 "capabilities":{"tools":{"listChanged":false}}})
         }
         Some("ping") => json!({}),
-        Some("tools/list") => json!({"tools":[
-            {"name":"get_environment",
-                "description":"List scoped terminal sessions available to the agent.",
-                "inputSchema":{"type":"object","properties":{}}},
-            {"name":"terminal_read_context",
-                "description":"Read a bounded slice of the current terminal screen or scrollback from the active AI scope.",
-                "inputSchema":{"type":"object","properties":{
-                    "sessionId":{"type":"string","description":"Required when the scope contains more than one terminal."},
-                    "range":{"type":"string","enum":["viewport","tail","head","lines"]},
-                    "startLine":{"type":"number","description":"Zero-based line for the lines range."},
-                    "maxLines":{"type":"number","description":"Default 80, capped at 300."}
-                }}},
-            {"name":"vault_hosts_list",
-                "description":"List saved hosts in the vault (metadata only).",
-                "inputSchema":{"type":"object","properties":{
-                    "query":{"type":"string","description":"Case-insensitive search by label, hostname, username or tags."},
-                    "group":{"type":"string","description":"Case-sensitive group path including subgroups."}
-                }}},
-            {"name":"sftp_list","description":"List a directory through a scoped SFTP connection.",
-                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"}},"required":["sessionId"]}},
-            {"name":"sftp_read_file","description":"Read a text file through a scoped SFTP connection.",
-                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"}},"required":["sessionId","path"]}},
-            {"name":"sftp_stat","description":"Read metadata for a scoped SFTP path.",
-                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"}},"required":["sessionId","path"]}},
-            {"name":"sftp_home","description":"Read the home directory of a scoped SFTP connection.",
-                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"}},"required":["sessionId"]}},
-            {"name":"sftp_write_file","description":"Write a UTF-8 text file through the scoped SFTP connection with user approval.",
-                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"},"content":{"type":"string"}},"required":["sessionId","path","content"]}},
-            {"name":"sftp_mkdir","description":"Create a directory through the scoped SFTP connection with user approval.",
-                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"}},"required":["sessionId","path"]}},
-            {"name":"sftp_delete","description":"Remove a file or empty directory through the scoped SFTP connection with user approval.",
-                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"}},"required":["sessionId","path"]}},
-            {"name":"sftp_rename","description":"Rename a remote path through the scoped SFTP connection with user approval.",
-                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"oldPath":{"type":"string"},"newPath":{"type":"string"}},"required":["sessionId","oldPath","newPath"]}},
-            {"name":"sftp_chmod","description":"Set a remote path's octal permissions through the scoped SFTP connection with user approval.",
-                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"},"mode":{"type":"string"}},"required":["sessionId","path","mode"]}},
-            {"name":"host_open","description":"Open a saved terminal host or reuse its existing session.",
-                "inputSchema":{"type":"object","properties":{
-                    "hostId":{"type":"string"},"workspaceId":{"type":"string"},
-                    "newTab":{"type":"string","enum":["true","false"]}},"required":["hostId"]}},
-            {"name":"session_close","description":"Close a terminal session in the current scope.",
-                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"}},"required":["sessionId"]}},
-            {"name":"portforward_rules_list","description":"List persisted port forwarding rules.",
-                "inputSchema":{"type":"object","properties":{}}},
-            {"name":"portforward_tunnels_list","description":"List active port forwarding tunnels.",
-                "inputSchema":{"type":"object","properties":{}}}
-        ]}),
+        Some("tools/list") => {
+            json!({"tools":super::catalog::TOOLS.iter().map(|tool| &tool.info).collect::<Vec<_>>()})
+        }
         Some("tools/call") => {
             let arguments = &params["arguments"];
             let result = match params["name"].as_str() {
@@ -330,7 +286,11 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Valu
                     tool @ ("sftp_write_file" | "sftp_mkdir" | "sftp_delete" | "sftp_rename"
                     | "sftp_chmod"),
                 ) => files::sftp_write(app, scope, tool, arguments).await,
-                _ => return Some(rpc_error(id, -32602, "Unknown tool")),
+                Some(name) => match super::catalog::vault_tool(name) {
+                    Some(tool) => tool.run_vault(app, scope, arguments).await,
+                    None => return Some(rpc_error(id, -32602, "Unknown tool")),
+                },
+                None => return Some(rpc_error(id, -32602, "Unknown tool")),
             };
             match result {
                 Ok(content) => json!({"content":[{"type":"text","text":content.to_string()}]}),

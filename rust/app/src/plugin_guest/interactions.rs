@@ -378,7 +378,7 @@ impl Interactions {
         }
         event["actionToken"] = json!(token);
         window
-            .emit_to(EventTarget::webview(window.label()), EVENT, event)
+            .emit_to(EventTarget::webview_window(window.label()), EVENT, event)
             .map_err(|error| error.to_string())
     }
 }
@@ -496,7 +496,7 @@ impl Drop for RequestGuard<'_> {
         }
         drop(state);
         let _ = self.window.emit_to(
-            EventTarget::webview(self.window.label()),
+            EventTarget::webview_window(self.window.label()),
             EVENT,
             json!({"requestId": self.id, "closed": true}),
         );

@@ -266,7 +266,7 @@ async fn read_records(
         validate("ImporterRecord", &row)?;
         if row["type"] == "progress" {
             let _ = window.emit_to(
-                EventTarget::webview(window.label()),
+                EventTarget::webview_window(window.label()),
                 "netcatty:plugins:importer-progress",
                 json!({"requestId": request_id, "providerId": provider_id, "progress": row}),
             );

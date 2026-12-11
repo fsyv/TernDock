@@ -3155,6 +3155,20 @@ windowsChecks: try {
         assert.equal(result.entries[0].name, path.posix.basename(scp.read));
         assert.equal(result.attrs.size, archiveContents.length);
         assert.deepEqual(Buffer.from(result.bytes), archiveContents);
+        if (aiScopedReads) {
+          const chat = "catty-scoped-scp-fixture";
+          const scope = [{ sessionId: forced, protocol: "sftp", connected: true }];
+          try {
+            assert.equal((await evaluate(`netcatty.aiMcpUpdateSessions(${JSON.stringify(scope)}, ${JSON.stringify(chat)})`)).ok, true);
+            const call = (name, params) => evaluate(`netcatty.aiCapability(${JSON.stringify("netcatty/sftp/" + name)},
+              ${JSON.stringify({ sessionId: forced, ...params })}, ${JSON.stringify(chat)})`);
+            assert.deepEqual(await call("home"), { ok: true, homeDir: scp.remote });
+            assert.equal((await call("stat", { path: scp.read })).stat.size, archiveContents.length);
+            assert.equal(scp.sftpRequests, denied + 1, "the scoped operation honored the selected SCP backend");
+          } finally {
+            await evaluate(`netcatty.aiPrivacyClearSession(${JSON.stringify(chat)})`);
+          }
+        }
       } finally {
         await evaluate(`window.netcatty.closeSftp(${JSON.stringify(forced)})`);
       }

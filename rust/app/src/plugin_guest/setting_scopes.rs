@@ -90,7 +90,7 @@ impl ScopeCatalogs {
         for label in app.webview_windows().keys().filter(|label| {
             matches!(label.as_str(), "main" | "settings") || label.starts_with("session-window-")
         }) {
-            let _ = app.emit_to(EventTarget::webview(label), EVENT, &current);
+            let _ = app.emit_to(EventTarget::webview_window(label), EVENT, &current);
         }
     }
 }

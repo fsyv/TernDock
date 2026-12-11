@@ -139,7 +139,7 @@ impl VaultData {
             }
         }
         app.emit_to(
-            EventTarget::webview("main"),
+            EventTarget::webview_window("main"),
             if self.1 { AI_EVENT } else { EVENT },
             request,
         )
@@ -157,7 +157,7 @@ impl VaultData {
         let request = json!({"requestId":Uuid::new_v4(),"actionToken":URL_SAFE_NO_PAD.encode([0;24]),
             "runtimeId":runtime,"kind":kind,"payload":payload});
         if validate("PluginAIHostRequest", &request).is_ok() {
-            let _ = app.emit_to(EventTarget::webview("main"), AI_EVENT, request);
+            let _ = app.emit_to(EventTarget::webview_window("main"), AI_EVENT, request);
         }
     }
 }

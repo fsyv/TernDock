@@ -256,7 +256,7 @@ async fn start(
             reason,
         });
         let _ = app.emit_to(
-            EventTarget::webview(&key.0),
+            EventTarget::webview_window(&key.0),
             "netcatty:plugins:connection-closed",
             json!({"sessionId": key.1, "reason": reason}),
         );

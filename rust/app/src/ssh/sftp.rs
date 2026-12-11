@@ -217,25 +217,8 @@ async fn register(
     protocol: FileProtocol,
     sudo_password: Option<&str>,
 ) -> Result<String, String> {
-    check_sudo_protocol(sudo_password.is_some(), protocol)?;
     let owner = window.label().to_owned();
-    let sftp = if let Some(password) = sudo_password {
-        Some(sudo::open(&ssh, password).await?)
-    } else if protocol == FileProtocol::Scp {
-        scp::probe(&ssh).await?;
-        None
-    } else {
-        match open_subsystem(&ssh).await {
-            Ok(sftp) => Some(sftp),
-            Err(error) if protocol == FileProtocol::Auto && !ssh.single_channel => {
-                scp::probe(&ssh).await.map_err(|scp| {
-                    format!("SFTP unavailable ({error}); SCP fallback failed ({scp})")
-                })?;
-                None
-            }
-            Err(error) => return Err(error),
-        }
-    };
+    let sftp = open_file_backend(&ssh, protocol, sudo_password).await?;
     let id = uuid::Uuid::new_v4().to_string();
     let connection = SftpConnection {
         owner,
@@ -258,6 +241,31 @@ async fn register(
             },
         );
     Ok(id)
+}
+
+async fn open_file_backend(
+    ssh: &Transport,
+    protocol: FileProtocol,
+    sudo_password: Option<&str>,
+) -> Result<Option<SftpSession>, String> {
+    check_sudo_protocol(sudo_password.is_some(), protocol)?;
+    if let Some(password) = sudo_password {
+        return sudo::open(ssh, password).await.map(Some);
+    }
+    if protocol == FileProtocol::Scp {
+        scp::probe(ssh).await?;
+        return Ok(None);
+    }
+    match open_subsystem(ssh).await {
+        Ok(sftp) => Ok(Some(sftp)),
+        Err(error) if protocol == FileProtocol::Auto && !ssh.single_channel => {
+            scp::probe(ssh).await.map_err(|scp| {
+                format!("SFTP unavailable ({error}); SCP fallback failed ({scp})")
+            })?;
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 async fn open_subsystem(ssh: &Transport) -> Result<SftpSession, String> {
@@ -574,12 +582,15 @@ pub(crate) async fn scoped_read(
 pub(crate) struct ScopedTransport {
     owner: String,
     transport: Arc<Transport>,
+    protocol: FileProtocol,
 }
 
 #[cfg(windows)]
 impl ScopedTransport {
     pub(crate) fn matches(&self, other: &Self) -> bool {
-        self.owner == other.owner && Arc::ptr_eq(&self.transport, &other.transport)
+        self.owner == other.owner
+            && self.protocol == other.protocol
+            && Arc::ptr_eq(&self.transport, &other.transport)
     }
 }
 
@@ -600,33 +611,46 @@ pub(crate) fn scoped_transport(
                 .map(String::as_str),
         )
         .find_map(|owner| {
-            let transport = ssh
+            let (transport, protocol) = ssh
                 .get(owner, id)
                 .and_then(|session| {
                     session
                         .transport
                         .get()
                         .filter(|_| !*session.stop.borrow())
-                        .cloned()
+                        .map(|transport| (transport.clone(), transport.file_protocol))
                 })
                 .or_else(|| {
                     let sessions = sftp.0.lock().ok()?;
-                    sessions.get(id)
+                    sessions
+                        .get(id)
                         .filter(|entry| !entry.closing && entry.connection.owner == owner)
-                        .map(|entry| entry.connection.ssh.clone())
+                        .map(|entry| {
+                            let connection = &entry.connection;
+                            let protocol = if connection.is_scp() {
+                                FileProtocol::Scp
+                            } else {
+                                FileProtocol::Sftp
+                            };
+                            (connection.ssh.clone(), protocol)
+                        })
                 })?;
-            Some(ScopedTransport { owner: owner.into(), transport })
+            Some(ScopedTransport {
+                owner: owner.into(),
+                transport,
+                protocol,
+            })
         })
         .ok_or_else(|| "The requested SFTP transport is unavailable".into())
 }
 
 #[cfg(windows)]
 async fn scoped_connection(target: &ScopedTransport) -> Result<SftpConnection, String> {
-    let sftp = open_subsystem(&target.transport).await?;
+    let sftp = open_file_backend(&target.transport, target.protocol, None).await?;
     Ok(SftpConnection {
         owner: target.owner.clone(),
         ssh: target.transport.clone(),
-        sftp: Some(sftp),
+        sftp,
         sudo: false,
         gb18030: AtomicBool::new(target.transport.agent_sftp_gb18030.load(Ordering::Acquire)),
     })
@@ -651,10 +675,13 @@ pub(crate) async fn scoped_mutate(
             }
             operate_connection(&connection, operation, FilenameEncoding::Auto).await?;
             Ok(())
-        }.await;
+        }
+        .await;
         connection.close().await;
         result
-    }).await.map_err(|_| "The SFTP operation timed out")?
+    })
+    .await
+    .map_err(|_| "The SFTP operation timed out")?
 }
 
 #[cfg(windows)]
@@ -667,18 +694,22 @@ async fn read_scoped_transport(
     let target = scoped_transport(app, origin, id)?;
     app.state::<crate::app_lock::AppLock>().require_unlocked()?;
     let connection = scoped_connection(&target).await?;
-    let gb18030 = connection.gb18030.load(Ordering::Acquire);
     let result = match operation {
         ScopedRead::List(path) => {
             operate_connection(&connection, Operation::List { path }, FilenameEncoding::Auto)
                 .await
                 .map(|entries| json!({"ok":true,"entries":entries}))
         }
-        ScopedRead::Read(path) => {
-            read_file(connection.sftp()?, path_bytes(&path, gb18030), false, 1024 * 1024)
-                .await
-                .map(|content| json!({"ok":true,"path":path,"content":content}))
-        }
+        ScopedRead::Read(path) => operate_connection(
+            &connection,
+            Operation::Read {
+                path: path.clone(),
+                binary: false,
+            },
+            FilenameEncoding::Auto,
+        )
+        .await
+        .map(|content| json!({"ok":true,"path":path,"content":content})),
         ScopedRead::Stat(path) => operate_connection(
             &connection,
             Operation::Stat { path, follow: true },

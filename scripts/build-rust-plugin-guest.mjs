@@ -1,7 +1,9 @@
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
+import { writeRustMcpCatalog } from "./build-rust-mcp-catalog.cjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+writeRustMcpCatalog(fileURLToPath(new URL("../dist/rust-host/native-mcp-catalog.json", import.meta.url)));
 await build({
   absWorkingDir: root,
   entryPoints: {

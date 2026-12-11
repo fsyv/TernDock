@@ -65,7 +65,7 @@ pub fn settings_changed(window: WebviewWindow, payload: Value) -> Result<(), Str
                         || label.starts_with("editor-window-")))
         {
             let _ = app.emit_to(
-                EventTarget::webview(label),
+                EventTarget::webview_window(label),
                 "netcatty:settings:changed",
                 &payload,
             );

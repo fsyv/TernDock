@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { createServer } from "node:net";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -83,10 +84,22 @@ async function checkClientSetup(invoke, status, clients) {
 
 export async function checkExternalMcp(evaluate, eventually, terminalId, clients) {
   const invoke = (name, ...args) => evaluate(`window.netcatty.${name}(...${JSON.stringify(args)})`);
-  const request = (status, message, override = {}) => fetch(status.http.url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: "Bearer " + status.http.bearerToken, ...override },
-    body: JSON.stringify(message),
+  const request = (status, message, override = {}) => new Promise((resolve, reject) => {
+    const body = Buffer.from(JSON.stringify(message));
+    const pending = httpRequest(status.http.url, {
+      agent: false,
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Content-Length": body.length,
+        Authorization: "Bearer " + status.http.bearerToken, ...override },
+    }, (reply) => {
+      const chunks = [];
+      reply.on("data", (chunk) => chunks.push(chunk));
+      reply.on("error", reject);
+      reply.on("end", () => resolve({ status: reply.statusCode, json: () => JSON.parse(Buffer.concat(chunks)) }));
+    });
+    pending.on("error", reject);
+    pending.setTimeout(25000, () => pending.destroy(new Error("External MCP fixture request timed out")));
+    pending.end(body);
   });
   const call = async (status, name, args) => {
     const reply = await request(status, rpc(6, "tools/call", { name, arguments: args }));
@@ -94,16 +107,21 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
     const body = await reply.json();
     return body.error ? { error: body.error.message } : JSON.parse(body.result.content[0].text);
   };
-  const setHosts = (value) => evaluate(`((newValue) => {
-    const key = 'netcatty_hosts_v1';
+  const setVaultStorage = (key, value) => evaluate(`((key, newValue) => {
     const oldValue = localStorage.getItem(key);
     if (newValue === null) localStorage.removeItem(key);
     else localStorage.setItem(key, newValue);
     window.dispatchEvent(new StorageEvent('storage', {key, oldValue, newValue, storageArea: localStorage}));
-  })(${JSON.stringify(value)})`);
+  })(${JSON.stringify(key)}, ${JSON.stringify(value)})`);
+  const setHosts = (value) => setVaultStorage('netcatty_hosts_v1', value);
+  const setNotes = (value) => setVaultStorage('netcatty_notes_v1', value);
   const previousHosts = await evaluate("localStorage.getItem('netcatty_hosts_v1')");
+  const previousNotes = await evaluate("localStorage.getItem('netcatty_notes_v1')");
   const fixtureHost = { id: "mcp-vault-host", label: "fixture-label", hostname: "192.168.0.17",
-    port: 22, username: "mcp-user", protocol: "ssh", group: "fixture/child", password: "synthetic-secret" };
+    port: 22, username: "mcp-user", protocol: "ssh", group: "fixture/child", password: "synthetic-secret", notes: "主机说明" };
+  const now = Date.now();
+  const fixtureNote = { id: "mcp-note-fixture", title: "外部笔记 fixture-label", content: "设🟢定 fixture-label\n",
+    linkedHostIds: [fixtureHost.id], createdAt: now, updatedAt: now };
   const portProbe = createServer();
   portProbe.listen(0, "127.0.0.1");
   await once(portProbe, "listening");
@@ -129,10 +147,8 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
     assert.equal((await request(status, rpc(1, "ping"), { Authorization: "Bearer " + "0".repeat(64) })).status, 401);
     assert.equal((await request(status, rpc(1, "ping"), { Origin: "https://example.com" })).status, 403);
     const tools = await request(status, rpc(1, "tools/list"));
-    assert.deepEqual((await tools.json()).result.tools.map((tool) => tool.name),
-      ["get_environment", "terminal_read_context", "vault_hosts_list", "sftp_list", "sftp_read_file", "sftp_stat", "sftp_home",
-        "sftp_write_file", "sftp_mkdir", "sftp_delete", "sftp_rename", "sftp_chmod", "host_open",
-        "session_close", "portforward_rules_list", "portforward_tunnels_list"]);
+    const generated = JSON.parse(await readFile(new URL("../dist/rust-host/native-mcp-catalog.json", import.meta.url), "utf8"));
+    assert.deepEqual((await tools.json()).result.tools, generated.map((tool) => tool.info));
     child = spawn(path.join(process.env.SystemRoot, "System32", "cmd.exe"),
       ["/d", "/s", "/c", `""${status.launcherPath}""`],
       { windowsHide: true, windowsVerbatimArguments: true, stdio: ["pipe", "pipe", "inherit"] });
@@ -166,6 +182,49 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
       (result) => result.hosts?.some((host) => host.id === fixtureHost.id), "the original vault to publish the saved host");
     assert.equal(listed.hosts.find((host) => host.id === fixtureHost.id).hostname, fixtureHost.hostname);
     assert(!JSON.stringify(listed).includes("synthetic-secret"));
+    const hostDetails = await call(status, "host_get", { hostId: fixtureHost.id });
+    assert.equal(hostDetails.host.hostname, fixtureHost.hostname);
+    assert(!JSON.stringify(hostDetails).includes("synthetic-secret"));
+    assert.equal((await call(status, "host_notes_get", { hostId: fixtureHost.id })).notes, fixtureHost.notes);
+    await setNotes(JSON.stringify([...(JSON.parse(previousNotes) ?? []), fixtureNote]));
+    const notes = await eventually(() => call(status, "vault_notes_list"),
+      (result) => result.notes?.some((note) => note.id === fixtureNote.id), "the original vault to publish the note");
+    const summary = notes.notes.find((note) => note.id === fixtureNote.id);
+    assert.equal(summary.contentLength, fixtureNote.content.length);
+    assert.equal(summary.content, undefined);
+    const preview = await call(status, "vault_notes_get", { noteId: fixtureNote.id, maxChars: 2 });
+    assert.equal(preview.note.content, "设");
+    const continued = await call(status, "vault_notes_get", { noteId: fixtureNote.id, offset: preview.nextOffset,
+      maxChars: 2, expectedUpdatedAt: preview.note.updatedAt });
+    assert.equal(continued.note.content, "🟢");
+    const stale = await call(status, "vault_notes_get", { noteId: fixtureNote.id, expectedUpdatedAt: 1 });
+    assert.match(stale.error, /The note changed/);
+    const draft = { title: "验收笔记", content: "从原版审批卡保存" };
+    assert.match((await call(status, "vault_notes_create", draft)).error, /Observer/);
+    await invoke("aiMcpSetPermissionMode", "confirm");
+    const approveNote = async (name, args, allow = true) => {
+      const pending = call(status, name, args);
+      pending.catch(() => {});
+      const labels = allow ? ["Once", "允许", "允許"] : ["Reject", "拒绝", "拒絕"];
+      await eventually(() => evaluate(`(() => {
+        const card = document.querySelector('[data-testid="external-mcp-approvals-host"]');
+        const button = [...card?.querySelectorAll('button') ?? []].find(element => ${JSON.stringify(labels)}.includes(element.textContent.trim()));
+        button?.click();
+        return Boolean(button);
+      })()`), Boolean, "the original approval card for a Vault note");
+      return pending;
+    };
+    const created = await approveNote("vault_notes_create", draft);
+    assert.equal(created.ok, true, created.error);
+    const noteId = created.note.id;
+    const updated = await approveNote("vault_notes_update", { noteId, content: "保留的改动" });
+    assert.equal(updated.ok, true, updated.error);
+    assert.equal((await call(status, "vault_notes_get", { noteId })).note.content, "保留的改动");
+    assert.match((await approveNote("vault_notes_delete", { noteId }, false)).error, /denied/);
+    assert.equal((await call(status, "vault_notes_get", { noteId })).ok, true);
+    assert.equal((await approveNote("vault_notes_delete", { noteId })).ok, true);
+    assert.equal((await call(status, "vault_notes_get", { noteId })).ok, false);
+    await invoke("aiMcpSetPermissionMode", "observer");
     const protectedState = await invoke("externalMcpSetConfig", {
       redaction: { enabled: true, redactPrivateIps: true, cidrs: [], patterns: ["fixture-label", "界面输入成功"] },
     });
@@ -183,6 +242,9 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
     assert(!JSON.stringify(privateVault).includes("fixture-label"));
     const matchingAlias = await call(protectedState, "vault_hosts_list", { query: privateVault.hosts[0].label });
     assert.equal(matchingAlias.hosts[0].id, fixtureHost.id);
+    const privateNote = await call(protectedState, "vault_notes_get", { noteId: fixtureNote.id });
+    assert.equal(privateNote.ok, true, privateNote.error);
+    assert(!JSON.stringify(privateNote).includes("fixture-label"));
 
     const exited = once(child, "exit");
     child.stdin.end();
@@ -203,6 +265,7 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
     if (child?.exitCode === null) child.kill();
     await invoke("externalMcpSetEnabled", false);
     await setHosts(previousHosts);
+    await setNotes(previousNotes);
   }
   await assert.rejects(access(status.discoveryPath), { code: "ENOENT" });
   await eventually(() => request(status, rpc(5, "ping")).then(() => false, () => true), Boolean,

@@ -80,7 +80,7 @@ impl Authentication {
         };
         window
             .emit_to(
-                EventTarget::webview(window.label()),
+                EventTarget::webview_window(window.label()),
                 EVENT,
                 json!({"requestId": request, "challengeRequestId": token, "challenge": challenge}),
             )
@@ -103,7 +103,7 @@ struct Pending<'a> {
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
         if self.owner.0.lock().unwrap().remove(self.token).is_some() {
-            let _ = self.window.emit_to(EventTarget::webview(self.window.label()), EVENT,
+            let _ = self.window.emit_to(EventTarget::webview_window(self.window.label()), EVENT,
                 json!({"requestId": self.request, "challengeRequestId": self.token, "challengeId": self.id, "cancelled": true}));
         }
     }

@@ -18,7 +18,7 @@ pub fn release(window: &WebviewWindow) {
         let _ =
             netcatty_windows_webview::appearance::set_keyboard_grab(&view.controller(), 0, false);
         let _ = window_reply.emit_to(
-            EventTarget::webview(window_reply.label()),
+            EventTarget::webview_window(window_reply.label()),
             GRAB_CHANGED,
             json!({ "active": false }),
         );

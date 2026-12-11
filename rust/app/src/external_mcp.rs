@@ -1,4 +1,5 @@
 mod approval;
+mod catalog;
 mod client_setup;
 mod files;
 mod launcher;

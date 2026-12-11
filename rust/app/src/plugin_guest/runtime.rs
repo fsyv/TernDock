@@ -94,6 +94,8 @@ impl Guest {
         let allowed_page = page.clone();
         let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External("about:blank".parse().unwrap()))
             .visible(false)
+            .focused(false)
+            .focusable(false)
             .skip_taskbar(true)
             .devtools(false)
             .disable_drag_drop_handler()

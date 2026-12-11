@@ -55,7 +55,7 @@ export async function checkWindowsByteStreams(evaluate, eventually, profile, con
     const selected = await evaluate(`(() => {
       const dialog = ${selector};
       if (${remember}) dialog.querySelector('input[type=checkbox]').click();
-      const buttons = dialog.querySelectorAll('button');
+      const buttons = dialog.querySelectorAll('button:not([data-dialog-close]):not([disabled])');
       buttons[buttons.length - 1].click();
       return true;
     })()`);
@@ -69,9 +69,14 @@ export async function checkWindowsByteStreams(evaluate, eventually, profile, con
   }
 
   async function review(result, title, remember = false) {
-    await Promise.race([approve(title, remember), result.then(() => {
-      throw new Error(`Connection completed before ${title}`);
-    })]);
+    try {
+      await Promise.race([approve(title, remember), result.then(() => {
+        throw new Error(`Connection completed before ${title}`);
+      })]);
+    } catch (error) {
+      const focused = await evaluate("document.hasFocus()").catch(() => null);
+      throw new Error(`${title} failed (main WebView focus: ${focused}): ${error.message}`, { cause: error });
+    }
   }
 
   try {
@@ -129,6 +134,8 @@ export async function checkWindowsByteStreams(evaluate, eventually, profile, con
     const archive = join(profile, "stream-plugin.ncpkg");
     await buildPluginPackage(targetDir, archive);
     assert.equal((await invoke("installPluginPackage", archive, { enable: true })).id, plugin);
+    await invoke("openMainWindow");
+    await eventually(() => evaluate("document.hasFocus()"), Boolean, "the native plugin approval window to receive focus");
 
     const tcp = { endpoint: `tcp://127.0.0.1:${plainPort}`, allowLocal: true };
     const first = exchange(tcp);

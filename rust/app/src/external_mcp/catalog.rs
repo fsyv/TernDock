@@ -1,0 +1,125 @@
+use std::sync::{LazyLock, atomic::Ordering};
+
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use tauri::{AppHandle, Manager};
+
+use super::{PermissionMode, Scope};
+use crate::{app_lock::AppLock, terminal_popup::handoff::renderer_request};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Tool {
+    pub(super) info: Value,
+    vault_operation: Option<String>,
+    #[serde(default)]
+    vault_write: bool,
+}
+
+pub(super) static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../dist/rust-host/native-mcp-catalog.json"
+    ))
+    .expect("valid generated original MCP tool catalog")
+});
+
+pub(super) fn vault_tool(name: &str) -> Option<&'static Tool> {
+    TOOLS
+        .iter()
+        .find(|tool| tool.info["name"] == name && tool.vault_operation.is_some())
+}
+
+impl Tool {
+    pub(super) async fn run_vault(
+        &self,
+        app: &AppHandle,
+        scope: &Scope,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let revision = scope.privacy_revision();
+        let current = || {
+            if scope.active.load(Ordering::Acquire) && scope.privacy_revision() == revision {
+                app.state::<AppLock>().require_unlocked()
+            } else {
+                Err("External MCP scope changed during the request".into())
+            }
+        };
+        let operation = self
+            .vault_operation
+            .as_deref()
+            .ok_or("Unknown vault tool")?;
+        if self.vault_write && scope.permission_mode() == PermissionMode::Observer {
+            return Err("Vault changes are unavailable in Observer mode".into());
+        }
+        let schema = &self.info["inputSchema"];
+        let mut params = Map::new();
+        if let Some(properties) = schema["properties"].as_object() {
+            for (key, field) in properties {
+                if let Some(value) = args.get(key) {
+                    let valid = match field["type"].as_str() {
+                        Some("string") => value.is_string(),
+                        Some("integer") => value
+                            .as_u64()
+                            .is_some_and(|number| number <= 9_007_199_254_740_991),
+                        _ => false,
+                    };
+                    if !valid {
+                        return Err(format!("Invalid {key}"));
+                    }
+                    params.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        if let Some(required) = schema["required"].as_array() {
+            for key in required.iter().filter_map(Value::as_str) {
+                if !params.contains_key(key) {
+                    return Err(format!("{key} is required"));
+                }
+            }
+        }
+        let params = scope.restore(app, Value::Object(params)).await?;
+        current()?;
+        if self.vault_write {
+            let tool = self.info["name"].as_str().ok_or("Unknown vault tool")?;
+            let selected = review_target(app, operation, &params).await?;
+            let label = selected["label"]
+                .as_str()
+                .or_else(|| selected["title"].as_str())
+                .unwrap_or("Vault");
+            let target = json!({"hostId":"","sessionId":"","label":label,"hostname":selected["hostname"].as_str().unwrap_or("")});
+            current()?;
+            scope.approvals.confirm(app, tool, &params, target).await?;
+            if selected != review_target(app, operation, &params).await? {
+                return Err("The approved Vault entry changed during review".into());
+            }
+            current()?;
+        }
+        let result = renderer_request(app, "main", operation, params).await?;
+        let result = scope.redact(app, result).await?;
+        current()?;
+        Ok(result)
+    }
+}
+
+async fn review_target(app: &AppHandle, operation: &str, params: &Value) -> Result<Value, String> {
+    match operation {
+        "host.delete" | "host.notes.set" => {
+            let result =
+                renderer_request(app, "main", "host.get", json!({"hostId":params["hostId"]}))
+                    .await?;
+            result
+                .get("host")
+                .cloned()
+                .ok_or_else(|| "Vault host was not found".into())
+        }
+        "note.update" | "note.delete" => {
+            let result = renderer_request(app, "main", "note.list", json!({})).await?;
+            result["notes"]
+                .as_array()
+                .and_then(|notes| notes.iter().find(|note| note["id"] == params["noteId"]))
+                .cloned()
+                .ok_or_else(|| "Vault note was not found".into())
+        }
+        _ => Ok(Value::Null),
+    }
+}

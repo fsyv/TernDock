@@ -29,6 +29,7 @@ $folder = $env:NETCATTY_TEST_EXPLORER_TARGET
 $shell = New-Object -ComObject Shell.Application
 $previous = @($shell.Windows() | ForEach-Object { $_.HWND })
 $explorer = $null
+$elevatedFixtureZOrder = $false
 $pressed = $false
 $control = $false
 try {
@@ -54,8 +55,12 @@ try {
   $targetWidth = [Math]::Min(750, [int]($width * .49))
   [void][NetcattyDragAcceptance]::ShowWindow($source, 9)
   [void][NetcattyDragAcceptance]::ShowWindow($target, 9)
-  [void][NetcattyDragAcceptance]::SetWindowPos($source, [IntPtr]::Zero, 5, 5, $sourceWidth, [int]($height * .84), 16)
-  [void][NetcattyDragAcceptance]::SetWindowPos($target, [IntPtr]::Zero, $width - $targetWidth - 8, 40, $targetWidth, [int]($height * .75), 16)
+  $elevatedFixtureZOrder = $true
+  $topmost = [IntPtr](-1)
+  if (![NetcattyDragAcceptance]::SetWindowPos($source, $topmost, 5, 5, $sourceWidth, [int]($height * .84), 16) -or
+      ![NetcattyDragAcceptance]::SetWindowPos($target, $topmost, $width - $targetWidth - 8, 40, $targetWidth, [int]($height * .75), 16)) {
+    throw 'Could not position the two dedicated fixture windows'
+  }
   Start-Sleep -Milliseconds 250
   $origin = [NetcattyDragAcceptance+Point]::new()
   $client = [NetcattyDragAcceptance+Rect]::new()
@@ -79,7 +84,9 @@ try {
   $targetPoint.Y = $dropY
   $sourceWindow = [NetcattyDragAcceptance]::GetAncestor([NetcattyDragAcceptance]::WindowFromPoint($sourcePoint), 2)
   $targetWindow = [NetcattyDragAcceptance]::GetAncestor([NetcattyDragAcceptance]::WindowFromPoint($targetPoint), 2)
-  if ($sourceWindow -ne $source -or $targetWindow -ne $target) { throw 'The fixture windows are obscured' }
+  if ($sourceWindow -ne $source -or $targetWindow -ne $target) {
+    throw "The fixture windows are obscured (source matched: $($sourceWindow -eq $source), Explorer matched: $($targetWindow -eq $target))"
+  }
   [void][NetcattyDragAcceptance]::SetCursorPos($cursor.x, $cursor.y)
   [NetcattyDragAcceptance]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
   $pressed = $true
@@ -98,5 +105,8 @@ try {
 } finally {
   if ($pressed) { [NetcattyDragAcceptance]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
   if ($control) { [NetcattyDragAcceptance]::keybd_event(17, 0, 2, [UIntPtr]::Zero) }
+  if ($elevatedFixtureZOrder) {
+    [void][NetcattyDragAcceptance]::SetWindowPos($source, [IntPtr](-2), 0, 0, 0, 0, 19)
+  }
   if ($explorer) { $explorer.Quit() }
 }
