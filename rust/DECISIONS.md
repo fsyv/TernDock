@@ -14,7 +14,9 @@
 
 ## 最终验收
 
-先交付完整验收的 Windows x64 安装包。源代码按原版功能、界面和操作方式移植。可独立调用且行为有变化的移植单元使用 `rust-anything` 比对。Windows 桌面入口和系统集成在同一份发布安装包上集中验收。macOS 和 Linux 在 Windows 交付后继续。
+本次交付 Windows x64 的非 AI 功能，沿用原版界面和操作方式。AI、应用内检查更新、macOS 和 Linux 进入后续工作。可独立调用且行为有变化的移植单元对照原版记录行为。Windows 桌面入口和系统集成在同一份发布安装包上集中验收。
+
+Windows 交付按全新安装验收，升级后允许从空配置开始。用这次安装中新建的主机和设置核对正常退出再打开的保存行为。用户主动导入备份沿用原版入口。
 
 ## 同步原版
 
@@ -23,3 +25,5 @@
 生成候选安装包前确认这次使用的原版提交和 Rust 提交。安装验收通过后记录包的哈希及对应提交。原版目录继续独立跟踪上游。
 
 Windows x64 安装包使用 [`tauri.release.windows.json`](app/tauri.release.windows.json)。安装名为 `Netcatty Rust`，以当前 Windows 用户安装，并采用独立的应用标识 `app.netcatty.rust.desktop`。更新原版时按发布基准更新该配置的版本，再生成前端和 Rust 安装包。
+
+打包前在构建目录准备 Windows x64 的 Mosh 和 Eternal Terminal 实际文件。NSIS 资源遍历会跳过指向这些目录的 Windows 目录联接。安装后核对客户端文件和随包 ConPTY 资源，并用安装得到的程序验收。

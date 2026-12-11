@@ -1,6 +1,6 @@
 # Netcatty Rust 迁移记录
 
-完整迁移尚在进行。当前 Rust 分支已合入原版 `e9d1ac164`。采用 [迁移决定](DECISIONS.md) 中的 Tauri 和 WebView 方案。
+完整迁移尚在进行。当前 Rust 分支已合入原版 `e9d1ac164`。项目采用 Tauri 和 WebView。当前发布判断见 [Windows x64 产品审查](#windows-x64-产品审查)，架构与上游同步方式见 [迁移决定](DECISIONS.md)。
 
 | 能力 | 实现和证据 | 仍待完成 |
 | --- | --- | --- |
@@ -388,3 +388,26 @@ Windows 与 Ubuntu 均通过 25 项 Rust 单元测试，其中 TightPNG 用例�
 `pathLikeCommand.cjs` 的两项函数通过 `rust-anything` 的 32 个录制用例和单元门槛。通过 N-API 调用的基准平均约慢 5 倍。这份比对用于后续宿主代码移植，桌面程序无需加载该 N-API 测试绑定。
 
 整仓工具扫描把前端和开发脚本也计入验收项。最新检查仍报告 13,980 个未覆盖条目和 6 个待确认类别。未豁免任何条目。
+
+## Windows x64 产品审查
+
+2026-12-11 的 Windows 交付基准为原版 `e9d1ac164` 和 Rust 宿主 `9b31cd2e`。安装包版本为 1.2.3。交付范围为 Windows 的非 AI 功能，继续使用原版界面和操作方式。AI、应用内检查更新、macOS 和 Linux 另排期。
+
+安装包在本机通过 NSIS 从空配置安装到了当前 Windows 用户的程序目录。已核对安装文件与归档载荷一致，包内含 ConPTY、Mosh 和 Eternal Terminal。安装包未作 Authenticode 签名。
+
+| 校验 | SHA-256 |
+| --- | --- |
+| Windows x64 安装包 | `D609C534DF479E619B9652FF4148182810E5C3D296EDE2524954B06414884E7E` |
+| 实际安装的桌面程序 | `6AFCCDE65804439D35E81224AB56FED794534DBDDDAF9D2FCF7BBC58E882E23B` |
+
+首次启动打开空 Vault。通过原版界面创建 SSH 主机和设置外观，退出重开后用保存的主机完成连接。Windows 原生剪贴板的 `CF_HDROP`、`FileNameW`、`FileName` 在安装版与原版逐项比对，核对了中文路径、文件及目录、去重和失效路径。RDP 实测得到与原版相同顺序及字节的服务器证书、签发证书和根证书。
+
+资源管理器菜单在与原版共存时显示 `Open in Netcatty Rust`。验收核对了两个注册表入口、原版入口保留和从 Unicode 目录启动 PowerShell。SSH、Telnet、JumpServer 链接及 PuTTY、SecureCRT 参数在安装版通过，应用锁会将请求留到解锁再交给界面。
+
+同一最终安装包通过了本地终端、SSH 多因素认证与 Agent、Telnet、串口协议、Mosh、Eternal Terminal、SFTP/SCP、传输续传、端口转发、tmux、脚本、监控和容器管理。实际连接 xrdp 与 TigerVNC 验证了键鼠、共享目录、剪贴板、录屏回放及导出。主机浏览器、插件安装及 Vault 插件页面、WebDAV、S3、OAuth 回调和 Vault 备份恢复通过安装验收。Windows 原生保存对话框、在资源管理器定位文件及应用和终端分开缩放也在最终包上通过。
+
+同一轮的上一安装候选 `b5ee88b9` 在已连接的 Windows 桌面通过了托盘、全局快捷键、资源管理器原生拖放和插件 TCP/TLS 的前台授权。最后的生产改动为资源管理器菜单注册及对应的卸载清理。最终安装包验证了两套菜单可并存。最终轮的远程桌面会话断开，托盘恢复的可见窗口检查超时，其他前台用例也采用上一候选在已连接桌面上的实测结果。
+
+安装版已核对 Windows Hello 的系统可用状态和串口发现。Windows Hello 实际解锁、实体安全密钥、物理串口对端、真实云账号和 Windows RDP 服务端留待相应环境实测。
+
+前端构建、严格 Clippy 和 79 项 Rust 测试通过，6 项测试保持忽略。后续同步上游以已验收提交为比较基准。共用界面直接合入，有变化的桌面桥接按原版行为验收。
