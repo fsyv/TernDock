@@ -237,6 +237,7 @@ impl Replies {
         owner: &str,
         event: &str,
         mut payload: Value,
+        response_timeout: Duration,
     ) -> Result<Value, String> {
         if app.get_webview_window(owner).is_none() {
             return Err("The source terminal window has closed".into());
@@ -254,7 +255,7 @@ impl Replies {
         payload["requestId"] = json!(id);
         app.emit_to(owner, event, payload)
             .map_err(|error| error.to_string())?;
-        timeout(RESPONSE_TIMEOUT, received)
+        timeout(response_timeout, received)
             .await
             .map_err(|_| "Timed out waiting for terminal snapshot")?
             .map_err(|_| "Terminal snapshot window closed".into())
@@ -282,9 +283,16 @@ pub(crate) async fn renderer_request(
             owner,
             VAULT_AGENT_EVENT,
             json!({"op":operation,"params":params}),
+            Duration::from_secs(15),
         )
         .await?;
-    if !result.is_object() || result.to_string().len() > 2 * 1024 * 1024 {
+    let limit = if operation == "remoteDesktop.readScreen" {
+        4
+    } else {
+        2
+    } * 1024
+        * 1024;
+    if !result.is_object() || result.to_string().len() > limit {
         return Err("Renderer response is invalid or too large".into());
     }
     Ok(result)
@@ -375,6 +383,7 @@ async fn run(
                     &attach.home,
                     SNAPSHOT_EVENT,
                     json!({"sessionId": session}),
+                    RESPONSE_TIMEOUT,
                 )
                 .await?;
             if result["snapshot"].is_string() {
@@ -401,7 +410,13 @@ async fn run(
             context.insert("snapshot".into(), json!(snapshot));
             let response = registry
                 .1
-                .exchange(app, &attach.home, APPLY_EVENT, Value::Object(context))
+                .exchange(
+                    app,
+                    &attach.home,
+                    APPLY_EVENT,
+                    Value::Object(context),
+                    RESPONSE_TIMEOUT,
+                )
                 .await?;
             if response["success"].as_bool() == Some(true) {
                 attach.flow.clear_replay(label);

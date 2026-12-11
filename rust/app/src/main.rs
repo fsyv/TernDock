@@ -28,6 +28,8 @@ mod directory_completion;
 mod editor_window;
 #[cfg(windows)]
 mod external_mcp;
+#[cfg(windows)]
+mod ai_capabilities;
 mod external_links;
 #[cfg(windows)]
 mod remote_editor;
@@ -235,8 +237,13 @@ async fn settings_window(app: tauri::AppHandle, open: bool) -> Result<(), String
 
 fn release_window_services(app: &tauri::AppHandle, label: &str) {
     #[cfg(windows)]
-    if let Some(turns) = app.try_state::<ai_cli_discovery::turns::Turns>() {
-        turns.cancel(Some(label), None);
+    {
+        if let Some(turns) = app.try_state::<ai_cli_discovery::turns::Turns>() {
+            turns.cancel(Some(label), None);
+        }
+        if let Some(scopes) = app.try_state::<ai_capabilities::ChatScopes>() {
+            scopes.clear_window(label);
+        }
     }
     app.state::<remote_desktop::RemoteDesktops>()
         .close_window(label);
@@ -456,6 +463,10 @@ fn main() {
                 ai_provider::ai_fetch,
                 #[cfg(windows)]
                 external_mcp::external_mcp,
+                #[cfg(windows)]
+                ai_capabilities::ai_capability,
+                #[cfg(windows)]
+                ai_capabilities::update_ai_scope,
                 ai_provider::ai_chat_stream,
                 ai_provider::ai_chat_cancel,
                 ai_privacy::ai_privacy,
@@ -737,6 +748,7 @@ fn main() {
                 app.manage(ai_cli_discovery::codex_login::Logins::default());
                 app.manage(ai_cli_discovery::turns::Turns::default());
                 app.manage(external_mcp::ExternalMcp::default());
+                app.manage(ai_capabilities::ChatScopes::default());
                 app.manage(deep_links::LaunchIntents::load(app.handle())?);
                 match plugin_guest::Plugins::load(app.handle()) {
                     Ok(host) => {

@@ -168,6 +168,40 @@ pub struct RemoteDesktops(
 );
 
 impl RemoteDesktops {
+    #[cfg(windows)]
+    pub(crate) fn capability_owner(&self, origin: &str, id: &str) -> Option<String> {
+        let sessions = self.0.lock().ok()?;
+        // The original renderer registers screenshots under the tab ID and
+        // opens each transport as tabId:connectAttempt:nonce.
+        let belongs_to_tab = |session: &Session| {
+            !session.stop.is_cancelled()
+                && (session.id == id
+                    || session
+                        .id
+                        .strip_prefix(id)
+                        .and_then(|suffix| suffix.strip_prefix(':'))
+                        .and_then(|suffix| suffix.split_once(':'))
+                        .is_some_and(|(attempt, nonce)| {
+                            [attempt, nonce].iter().all(|part| {
+                                !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+                            })
+                        }))
+        };
+        if sessions
+            .iter()
+            .any(|((owner, _), session)| owner == origin && belongs_to_tab(session))
+        {
+            return Some(origin.to_owned());
+        }
+        if origin != "main" {
+            return None;
+        }
+        sessions.iter().find_map(|((owner, _), session)| {
+            (owner.starts_with("session-window-") && belongs_to_tab(session))
+                .then(|| owner.clone())
+        })
+    }
+
     pub fn close_window(&self, owner: &str) {
         let mut sessions = self.0.lock().unwrap();
         sessions.retain(|(window, _), session| {

@@ -299,6 +299,15 @@
   const appLock = (action, input) => invoke("app_lock", { action, input });
   const externalMcpSetup = (action, client) =>
     invoke("external_mcp", { operation: "clientSetup", input: { action, client } });
+  const updateAiSessionScope = (sessions, chatSessionId, merge, delegationTag) => {
+    if (!isWindows || typeof chatSessionId !== "string" || !chatSessionId) return;
+    if (chatSessionId === "__external_mcp__" && !delegationTag) {
+      return invoke("external_mcp", {
+        operation: merge ? "mergeSessions" : "sessions", input: { sessions, chatSessionId },
+      });
+    }
+    return invoke("update_ai_scope", { sessions, chatSessionId, merge, delegationTag });
+  };
   const trayPreferences = (kind, enabled) => invoke("tray_preferences", { kind, enabled });
   const trayPanel = (action, id) => invoke("tray_panel", { action, id })
     .catch(error => ({ success: false, error: String(error) }));
@@ -1039,10 +1048,12 @@
     cancelMcpApprovalTimeout: (approvalId) => invoke("external_mcp", { operation: "approvalReview", input: { approvalId } }),
     onMcpApprovalRequest: (callback) => subscribe("netcatty:ai:mcp:approval-request", callback),
     onMcpApprovalCleared: (callback) => subscribe("netcatty:ai:mcp:approval-cleared", callback),
-    aiMcpUpdateSessions: (sessions, chatSessionId) => chatSessionId === "__external_mcp__"
-      ? invoke("external_mcp", { operation: "sessions", input: { sessions, chatSessionId } }) : undefined,
-    aiMcpMergeSessions: (sessions, chatSessionId) => chatSessionId === "__external_mcp__"
-      ? invoke("external_mcp", { operation: "mergeSessions", input: { sessions, chatSessionId } }) : undefined,
+    aiMcpUpdateSessions: (sessions, chatSessionId, delegationTag) => updateAiSessionScope(sessions, chatSessionId, false, delegationTag),
+    aiMcpMergeSessions: (sessions, chatSessionId, delegationTag) => updateAiSessionScope(sessions, chatSessionId, true, delegationTag),
+    ...(isWindows ? {
+      aiCapability: (rpcMethod, params, chatSessionId, delegationTag) =>
+        invoke("ai_capability", { rpcMethod, params: params ?? {}, chatSessionId: chatSessionId ?? "", delegationTag }),
+    } : {}),
     aiAllowlistAddHost: (baseURL) => invoke("ai_allowlist_add_host", { baseUrl: baseURL }),
     aiFetch: (url, method, headers, body, providerId, publicUrl, followRedirects, skipTLSVerify, requestId) =>
       invoke("ai_fetch", { request: { url, method, headers, body, providerId, publicUrl: Boolean(publicUrl), followRedirects: Boolean(followRedirects), skipTLSVerify: Boolean(skipTLSVerify), requestId } }),

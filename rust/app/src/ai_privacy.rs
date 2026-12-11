@@ -147,6 +147,10 @@ pub async fn ai_privacy(window: WebviewWindow, operation: String, payload: Value
     {
         return json!({"ok": false, "error": "Unauthorized"});
     }
+    #[cfg(windows)]
+    let retiring_chat = (operation == "clear")
+        .then(|| payload.as_str().map(str::to_owned))
+        .flatten();
     let output = window
         .state::<AiPrivacy>()
         .request(operation, payload)
@@ -157,6 +161,14 @@ pub async fn ai_privacy(window: WebviewWindow, operation: String, payload: Value
         .is_err()
     {
         return json!({"ok": false, "error": "Unauthorized"});
+    }
+    #[cfg(windows)]
+    if output["ok"] == true
+        && let Some(chat) = retiring_chat
+    {
+        window
+            .state::<crate::ai_capabilities::ChatScopes>()
+            .clear_chat(window.label(), &chat);
     }
     output
 }

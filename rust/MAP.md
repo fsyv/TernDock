@@ -109,6 +109,8 @@ Grok 和 Antigravity 的 ACP Observer 对话接入同一 SDK 桥接。`--acp-cha
 
 调试版合并运行 `--external-mcp --port-forward`。`session_close` 经过原版审批卡关闭先前打开的标签并从外部范围移除，观察模式和范围之外的标签均被拒绝。`portforward_rules_list`、`portforward_tunnels_list` 和 `get_environment` 核对原版界面中保存并实际运行的回环转发，核对规则和监听端口，并验证规则名称可脱敏。原版界面关于外部 MCP 范围、设置和审批的 48 项用例通过。
 
+内置 AI 的终端范围与外部 MCP 分别由 Rust 维护。Windows WebView2 调试版验证内置 AI 通过原版读取器获得 PowerShell 界面内容，另一个空聊天无法访问该终端，清除聊天后原范围失效。真实 xrdp 的主窗口和复制窗口均经原版截图服务返回画面，跨窗口读取由实际拥有该远程连接的 WebView 响应。原版能力工具、保险库桥接和远程桌面截图的 140 项单元用例通过。
+
 Cursor 的 Windows 安装脚本和版本目录已接入原版的启动解析，CLI 探测使用 Windows Job 管理进程。当前源码通过 56 项 Rust 测试及严格 Clippy，覆盖了带空格和中文的 Cursor 安装路径。
 
 已安装的 Windows x64 验收版通过 WebView2 桌面桥接连接了实际 OpenSSH。测试核对普通会话无法读取受保护文件、SFTP sudo 能读取该文件、错误 sudo 密码后可重试、拒绝 SCP sudo、关闭源终端后复用的 SFTP 会话仍可读取。实际同主机目录复制核对了中文文件、包含单引号的路径、空目录、完整字节及已有目标保护。`--sftp-sudo` 使用隔离容器，容器需装有 OpenSSH Server、sudo 和 socat，并运行 `rust/sftp-sudo-test-server.sh`，从 Windows 用 `NETCATTY_SFTP_FIXTURE` 指向容器。
@@ -172,6 +174,10 @@ Windows x64 隔离验收版 `1.2.9` 使用同一原版基准与 Rust 提交 `812
 安装版使用原版 `.ncpkg` 夹具验证离线插件激活、命令、设置、数据存储、重启、禁用和卸载。界面验证插件权限、自动补全、日志设置、主题应用和宿主绘制的保险库页面。
 
 Windows 输入桌面后来恢复访问，安装版全局快捷键测试仍未获得 WebView2 主窗口焦点。复测在注册和触发快捷键前退出，尚未确认快捷键行为。
+
+Windows x64 隔离验收版 `1.2.10` 基于原版 `e9d1ac164` 与 Rust 提交 `9bb6baf00`。NSIS 已实际安装，卸载注册项确认版本。安装包 SHA-256 为 `C457ECFB99B3BA603EA1CC69B9B58F1F87C8CB4998BC11529B72BC3255B85303`，已安装与从 NSIS 提取的可执行文件 SHA-256 均为 `D701B2A0CE1E73DD187A4C0FDDCCC0EC18361ED749457F16CFCAF25DB1F74196`。已安装程序通过外部 MCP 客户端配置、隐私别名、SFTP 审批、打开及关闭已保存主机、转发规则与隧道查询，以及 SSH 算法和路由、原版自动补全和正常退出。
+
+同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。
 

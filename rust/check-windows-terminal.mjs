@@ -341,6 +341,7 @@ const copilotModels = process.argv.includes("--copilot-models");
 const copilotChat = process.argv.includes("--copilot-chat");
 const cursorChat = process.argv.includes("--cursor-chat");
 const acpChat = process.argv.includes("--acp-chat");
+const aiScopedReads = process.argv.includes("--ai-scoped-reads") ? await import("./check-ai-scoped-reads.mjs") : null;
 const externalMcp = process.argv.includes("--external-mcp");
 const externalMcpHarness = externalMcp ? await import("./check-external-mcp.mjs") : null;
 const externalMcpClients = await externalMcpHarness?.prepareExternalMcpClients(profile);
@@ -874,7 +875,7 @@ windowsChecks: try {
   assert.equal(info.name, process.env.NETCATTY_TEST_PRODUCT_NAME || "Netcatty");
   assert.match(info.version, /^\d+\.\d+\.\d+/);
   assert.equal(info.platform, "win32");
-  if (cursorChat || acpChat || copilotChat || providerChat || externalMcp) {
+  if (cursorChat || acpChat || copilotChat || providerChat || externalMcp || aiScopedReads) {
     await eventually(
       () => evaluate("window.netcatty.aiPrivacyStatus()"),
       (status) => status.ok,
@@ -1072,7 +1073,8 @@ windowsChecks: try {
     await checkRemoteDesktop({ request, evaluate }, process.env.NETCATTY_RDP_FIXTURE,
       { saveFixture: clipboardSave ? clipboardFixture : undefined, driveProfile: rdpDrive ? profile : undefined,
         recording: rdpRecording ? { profile, acceptWindowsSaveDialog } : undefined,
-        openPeer: rdpCopyWindow ? () => connectWebView("#/session-window") : undefined });
+        openPeer: rdpCopyWindow ? () => connectWebView("#/session-window") : undefined,
+        inspectScope: aiScopedReads?.checkAiScopedDesktop });
   }
   if (vncRecording || process.argv.includes("--vnc-fixture")) {
     await checkVncDesktop({ request, evaluate }, process.env.NETCATTY_VNC_FIXTURE,
@@ -1127,6 +1129,11 @@ windowsChecks: try {
     throw error;
   }
   console.log("The original terminal button and xterm accepted and executed a PowerShell command.");
+  if (aiScopedReads) {
+    const terminalId = await evaluate(`document.querySelector('[data-tab-type="session"][data-state="active"]')?.dataset.tabId`);
+    assert(terminalId, "the original PowerShell session is active");
+    await aiScopedReads.checkAiScopedTerminal(evaluate, terminalId);
+  }
   if (externalMcp) {
     const terminalId = await evaluate(`document.querySelector('[data-tab-type="session"][data-state="active"]')?.dataset.tabId`);
     assert(terminalId, "the original PowerShell session is active");

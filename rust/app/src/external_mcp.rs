@@ -2,7 +2,7 @@ mod approval;
 mod client_setup;
 mod files;
 mod launcher;
-mod renderer;
+pub(crate) mod renderer;
 mod server;
 pub(crate) use launcher::bootstrap;
 
@@ -128,7 +128,7 @@ impl Scope {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Session {
+pub(crate) struct Session {
     session_id: String,
     #[serde(default)]
     host_id: String,
@@ -173,7 +173,15 @@ struct PortForward {
 }
 
 impl Session {
-    fn valid(&self) -> bool {
+    pub(crate) fn id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub(crate) fn protocol(&self) -> &str {
+        &self.protocol
+    }
+
+    pub(crate) fn valid(&self) -> bool {
         !self.session_id.is_empty()
             && self.session_id.len() <= 256
             && !self.session_id.chars().any(char::is_control)

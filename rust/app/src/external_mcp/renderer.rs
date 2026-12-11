@@ -34,15 +34,38 @@ pub(super) async fn terminal_context(
         }
         selected.session_id.clone()
     };
-    let flow = flow::for_session(app, "main", &id).or_else(|| {
-        app.webview_windows()
+    let result = read_terminal(app, "main", &id, arguments, false).await?;
+    let result = scope.redact(app, result).await?;
+    let still_scoped = scope.sessions.lock().unwrap().iter().any(|session| {
+        session.session_id == id && !matches!(session.protocol.as_str(), "vnc" | "rdp")
+    });
+    if !still_scoped {
+        return Err("Terminal session changed while its context was being read.".into());
+    }
+    Ok(result)
+}
+
+pub(crate) async fn read_terminal(
+    app: &AppHandle,
+    origin: &str,
+    id: &str,
+    arguments: &Value,
+    include_readiness_context: bool,
+) -> Result<Value, String> {
+    let mut flow = flow::for_session(app, origin, id).or_else(|| {
+        app.state::<crate::terminal_popup::TerminalPopups>()
+            .attach_flow(origin, id)
+    });
+    if flow.is_none() && origin == "main" {
+        flow = app
+            .webview_windows()
             .keys()
             .filter(|label| label.starts_with("session-window-"))
-            .find_map(|label| flow::for_session(app, label, &id))
-    });
+            .find_map(|label| flow::for_session(app, label, id));
+    }
     let owner = flow
         .as_ref()
-        .map_or_else(|| "main".into(), |flow| flow.destination_label());
+        .map_or_else(|| origin.into(), |flow| flow.destination_label());
     let result = renderer_request(
         app,
         &owner,
@@ -52,14 +75,11 @@ pub(super) async fn terminal_context(
             "range": arguments["range"].as_str(),
             "startLine": arguments["startLine"].as_f64(),
             "maxLines": arguments["maxLines"].as_f64(),
+            "includeReadinessContext": include_readiness_context,
         }),
     )
     .await?;
-    let result = scope.redact(app, result).await?;
-    let still_scoped = scope.sessions.lock().unwrap().iter().any(|session| {
-        session.session_id == id && !matches!(session.protocol.as_str(), "vnc" | "rdp")
-    });
-    if !still_scoped || flow.is_some_and(|flow| !flow.accepts(&owner)) {
+    if flow.is_some_and(|flow| !flow.accepts(&owner)) {
         return Err("Terminal session changed while its context was being read.".into());
     }
     Ok(result)

@@ -134,7 +134,7 @@ async function type(view, text, protocol = "RDP") {
   }
 }
 
-export async function checkRemoteDesktop(view, container, { saveFixture, driveProfile, recording, openPeer } = {}) {
+export async function checkRemoteDesktop(view, container, { saveFixture, driveProfile, recording, openPeer, inspectScope } = {}) {
   const { evaluate } = view;
   const invoke = (method, ...args) => evaluate("window.netcatty.remoteDesktop." + method + "(..." + json(args) + ")");
   const real = await relayFixture(container, 3391);
@@ -267,11 +267,17 @@ export async function checkRemoteDesktop(view, container, { saveFixture, drivePr
     await type(view, "touch " + marker);
     await until(async () => run("docker", ["exec", container, "test", "-f", marker], { timeout: 5000, windowsHide: true })
       .then(() => true, () => false), "remote marker written through the original RDP keyboard input");
+    if (inspectScope) {
+      const sessionId = await evaluate(`Array.from(document.querySelectorAll('[data-tab-type="session"]'))
+        .find(tab => tab.textContent.includes('Netcatty RDP Fixture'))?.dataset.tabId`);
+      assert(sessionId, "the original RDP session tab");
+      await inspectScope(evaluate, sessionId);
+    }
     if (driveFixture) await checkRemoteDrive(view, container, driveFixture);
     if (recording) recordingId = await checkLiveRecording(view, host.id);
     if (saveFixture) await checkRdpScreenshot(view, saveFixture, dimensions);
     if (saveFixture?.transferFiles) await checkRemoteClipboard(view, container, saveFixture);
-    if (openPeer) await checkRdpPeer(view, openPeer, container, marker, password, pixels);
+    if (openPeer) await checkRdpPeer(view, openPeer, container, marker, password, pixels, inspectScope);
     await evaluate("(() => { const tab = [...document.querySelectorAll('[data-tab-id]')].find(el => el.textContent.includes('Netcatty RDP Fixture')); tab?.querySelector('button[aria-label]')?.click(); })()");
     await until(() => evaluate("!document.querySelector('textarea[aria-label=\"RDP keyboard input\"]')"), "original RDP tab closed");
     if (recordingId) await checkRecordingLogView(view, recordingId, recording);
@@ -299,7 +305,7 @@ export async function checkRemoteDesktop(view, container, { saveFixture, drivePr
   }
 }
 
-async function checkRdpPeer(view, openPeer, container, marker, password, pixels) {
+async function checkRdpPeer(view, openPeer, container, marker, password, pixels, inspectScope) {
   const originalTab = await view.evaluate(`(() => {
     const tab = [...document.querySelectorAll('[data-tab-id]')].find(node => node.textContent.includes('Netcatty RDP Fixture'));
     if (!tab) return null;
@@ -332,6 +338,11 @@ async function checkRdpPeer(view, openPeer, container, marker, password, pixels)
     await type(peer, "touch " + peerMarker);
     await until(() => run("docker", ["exec", container, "test", "-f", peerMarker], { timeout: 5000, windowsHide: true })
       .then(() => true, () => false), "RDP keyboard input in the copied window");
+    if (inspectScope) {
+      const peerId = await peer.evaluate(`document.querySelector('[data-tab-type="session"]')?.dataset.tabId`);
+      assert(peerId && peerId !== originalTab);
+      await inspectScope(view.evaluate, peerId);
+    }
     assert.equal(await view.evaluate(`Boolean(document.querySelector('[data-tab-id=${json(originalTab)}]'))`), true);
   } finally {
     const closed = new Promise(resolve => peer.socket.addEventListener("close", resolve, { once: true }));

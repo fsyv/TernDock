@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+
+const invoke = (evaluate, method, ...args) => evaluate(`window.netcatty.${method}(...${JSON.stringify(args)})`);
+
+export async function checkAiScopedTerminal(evaluate, terminalId) {
+  const chat = "catty-scoped-terminal-fixture";
+  const outside = "catty-empty-terminal-fixture";
+  const call = (method, params = {}, scope = chat) => invoke(evaluate, "aiCapability", method, params, scope);
+  const sessions = [{ sessionId: terminalId, connected: true, protocol: "local", os: "windows" }];
+  try {
+    await assert.rejects(invoke(evaluate, "aiMcpUpdateSessions", sessions, chat, "synthetic-delegation"), /delegated/);
+    assert.equal((await invoke(evaluate, "aiMcpUpdateSessions", sessions, chat)).ok, true);
+    assert.equal((await invoke(evaluate, "aiMcpUpdateSessions", [], outside)).ok, true);
+    const env = await call("netcatty/getContext");
+    assert.equal(env.hostCount, 1);
+    assert.equal(env.hosts[0].sessionId, terminalId);
+    const context = await call("netcatty/readContext", { range: "viewport", maxLines: 80 });
+    assert.equal(context.ok, true, context.error);
+    assert.equal(context.sessionId, terminalId);
+    assert.match(context.content, /界面输入成功/);
+    assert.equal((await call("netcatty/readContext", { sessionId: terminalId }, outside)).ok, false);
+    assert.equal((await call("netcatty/readRemoteScreen", { sessionId: terminalId })).ok, false);
+  } finally {
+    await invoke(evaluate, "aiPrivacyClearSession", chat);
+    await invoke(evaluate, "aiPrivacyClearSession", outside);
+  }
+  assert.equal((await call("netcatty/getContext")).ok, false);
+  console.log("The built-in AI capability bridge read the original scoped PowerShell terminal and kept separate chats isolated.");
+}
+
+export async function checkAiScopedDesktop(evaluate, sessionId) {
+  const chat = "catty-scoped-rdp-fixture-" + sessionId;
+  const screenshot = (id) => invoke(evaluate, "aiCapability", "netcatty/readRemoteScreen", { sessionId: id, quality: "standard" }, chat);
+  assert.equal((await invoke(evaluate, "aiMcpUpdateSessions", [{ sessionId, connected: true, protocol: "rdp" }], chat)).ok, true);
+  try {
+    assert.equal((await screenshot("unrelated-rdp-id")).ok, false);
+    const frame = await screenshot(sessionId);
+    assert.equal(frame.ok, true, frame.error);
+    assert.equal(frame.sessionId, sessionId);
+    assert.equal(frame.protocol, "rdp");
+    assert(frame.width >= 600 && frame.height >= 350);
+    assert.match(frame.mediaType, /^image\/(jpeg|png)$/);
+    assert.equal(Buffer.from(frame.base64Data, "base64").length, frame.byteLength);
+  } finally {
+    await invoke(evaluate, "aiPrivacyClearSession", chat);
+  }
+  console.log("The built-in AI capability bridge captured a real scoped RDP frame through the original snapshot service.");
+}
