@@ -53,7 +53,7 @@ rquickjs = { version = "=0.15.0", features = ["futures", "parallel"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 russh = { version = "0.66", default-features = false, features = [
     "ring", "cipher-aes-ctr", "cipher-aes-gcm", "cipher-3des", "flate2",
-    "hash-sha1", "kex-dh", "kex-ecdh", "key-dsa", "key-ecdsa", "key-rsa", "key-encryption",
+    "hash-sha1", "hash-legacy-mac", "kex-dh", "kex-ecdh", "key-dsa", "key-ecdsa", "key-rsa", "key-encryption",
 ] }
 russh-sftp = { version = "4", features = ["raw-string"] }
 serde = { version = "1", features = ["derive"] }
@@ -106,5 +106,6 @@ unsafe_code = "forbid"
 
 [patch.crates-io]
 portable-pty = { path = "../vendor/portable-pty" }
+russh = { path = "../vendor/russh" }
 tauri = { path = "../vendor/tauri" }
 wry = { path = "../vendor/wry" }

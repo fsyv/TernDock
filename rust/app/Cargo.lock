@@ -5744,6 +5744,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ripemd"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4dd4211456b4172d7e44261920c25acf07367c4f04bb5f5d54fc21b090d9b159"
+dependencies = [
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "roxmltree"
 version = "0.21.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5806,8 +5815,6 @@ dependencies = [
 [[package]]
 name = "russh"
 version = "0.66.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "daed56b842057c1756c96e7149c7bdf2088aea1a6455ea08b68d4e4a4a24be37"
 dependencies = [
  "aes",
  "bitflags 2.13.2",
@@ -5836,6 +5843,7 @@ dependencies = [
  "hmac",
  "inout",
  "log",
+ "md-5",
  "md5",
  "num-bigint 0.5.1",
  "p256",
@@ -5850,6 +5858,7 @@ dependencies = [
  "rand 0.10.4",
  "rand_core 0.10.1",
  "ring",
+ "ripemd",
  "rsa",
  "russh-cryptovec",
  "russh-util",

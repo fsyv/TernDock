@@ -123,12 +123,33 @@ export async function checkSshAlgorithms(evaluate) {
       kex: ["diffie-hellman-group14-sha1"], cipher: ["aes128-cbc"], hmac: ["hmac-sha1"], serverHostKey: ["ssh-ed25519"],
     } })).sessionId);
 
+    const legacyMacs = ["hmac-md5", "hmac-md5-96", "hmac-ripemd160", "hmac-sha1-96", "hmac-sha2-256-96", "hmac-sha2-512-96"];
+    for (const hmac of legacyMacs) {
+      const macPeer = await jumpFixture(cleanup, options, ignored, {
+        algorithms: { cipher: ["aes128-ctr"], hmac: [hmac] },
+      });
+      const rejected = await test(macPeer.port);
+      assert(rejected.error, hmac + " must require explicit selection");
+      assert.equal(macPeer.stats.auth, 0);
+      const negotiated = await test(macPeer.port, { algorithmOverrides: { hmac: [hmac] } });
+      assert(negotiated.sessionId, hmac + ": " + negotiated.error);
+      if (hmac === "hmac-md5") {
+        const fallback = await test(macPeer.port, { legacyAlgorithms: true });
+        assert(fallback.sessionId, fallback.error);
+      }
+    }
+    for (const cipher of ["aes128-gcm", "aes256-gcm"]) {
+      const gcmPeer = await jumpFixture(cleanup, options, ignored, { algorithms: { cipher: [cipher] } });
+      const negotiated = await test(gcmPeer.port, { algorithmOverrides: { cipher: [cipher] } });
+      assert(negotiated.sessionId, cipher + ": " + negotiated.error);
+    }
+
     assert((await test(ecdsa.port, { algorithmOverrides: { serverHostKey: ["ecdsa-sha2-nistp256"], compress: ["zlib@openssh.com"] } })).sessionId);
     const ecdsaAuth = ecdsa.stats.auth;
     assert((await test(ecdsa.port, { skipEcdsaHostKey: true, algorithmOverrides: { compress: ["zlib@openssh.com"] } })).error);
     assert.match((await test(ecdsa.port, { skipEcdsaHostKey: true, algorithmOverrides: { serverHostKey: ["ecdsa-sha2-nistp256"] } })).error, /no SSH host-key algorithm/);
     assert.equal(ecdsa.stats.auth, ecdsaAuth);
-    console.log("SSH negotiated opt-in legacy KEX/CBC, exact category overrides, delayed zlib and per-host ECDSA exclusion.");
+    console.log("SSH negotiated opt-in legacy KEX/CBC and MACs, exact category overrides, delayed zlib and per-host ECDSA exclusion.");
   } finally {
     for (const dispose of cleanup.reverse()) dispose();
   }

@@ -67,6 +67,7 @@ const LEGACY_MAC: &[mac::Name] = &[
     mac::HMAC_SHA512,
     mac::HMAC_SHA1_ETM,
     mac::HMAC_SHA1,
+    mac::HMAC_MD5,
 ];
 
 impl Settings {
