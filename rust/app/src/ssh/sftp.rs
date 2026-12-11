@@ -571,16 +571,28 @@ pub(crate) async fn scoped_read(
 }
 
 #[cfg(windows)]
-async fn read_scoped_transport(
+pub(crate) struct ScopedTransport {
+    owner: String,
+    transport: Arc<Transport>,
+}
+
+#[cfg(windows)]
+impl ScopedTransport {
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.owner == other.owner && Arc::ptr_eq(&self.transport, &other.transport)
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn scoped_transport(
     app: &tauri::AppHandle,
     origin: &str,
     id: &str,
-    operation: ScopedRead,
-) -> Result<Value, String> {
+) -> Result<ScopedTransport, String> {
     let ssh = app.state::<SshSessions>();
     let sftp = app.state::<SftpSessions>();
     let windows = app.webview_windows();
-    let (owner, transport) = std::iter::once(origin)
+    std::iter::once(origin)
         .chain(
             windows
                 .keys()
@@ -597,20 +609,65 @@ async fn read_scoped_transport(
                         .filter(|_| !*session.stop.borrow())
                         .cloned()
                 })
-                .or_else(|| sftp.get(owner, id).ok().map(|session| session.ssh.clone()))?;
-            Some((owner, transport))
+                .or_else(|| {
+                    let sessions = sftp.0.lock().ok()?;
+                    sessions.get(id)
+                        .filter(|entry| !entry.closing && entry.connection.owner == owner)
+                        .map(|entry| entry.connection.ssh.clone())
+                })?;
+            Some(ScopedTransport { owner: owner.into(), transport })
         })
-        .ok_or("The requested SFTP transport is unavailable")?;
-    app.state::<crate::app_lock::AppLock>().require_unlocked()?;
-    let sftp = open_subsystem(&transport).await?;
-    let gb18030 = transport.agent_sftp_gb18030.load(Ordering::Acquire);
-    let connection = SftpConnection {
-        owner: owner.into(),
-        ssh: transport,
+        .ok_or_else(|| "The requested SFTP transport is unavailable".into())
+}
+
+#[cfg(windows)]
+async fn scoped_connection(target: &ScopedTransport) -> Result<SftpConnection, String> {
+    let sftp = open_subsystem(&target.transport).await?;
+    Ok(SftpConnection {
+        owner: target.owner.clone(),
+        ssh: target.transport.clone(),
         sftp: Some(sftp),
         sudo: false,
-        gb18030: AtomicBool::new(gb18030),
-    };
+        gb18030: AtomicBool::new(target.transport.agent_sftp_gb18030.load(Ordering::Acquire)),
+    })
+}
+
+#[cfg(windows)]
+pub(crate) async fn scoped_mutate(
+    app: &tauri::AppHandle,
+    origin: &str,
+    id: &str,
+    target: &ScopedTransport,
+    operation: Operation,
+    authorize: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    timeout(Duration::from_secs(20), async {
+        let connection = scoped_connection(target).await?;
+        let result = async {
+            authorize()?;
+            app.state::<crate::app_lock::AppLock>().require_unlocked()?;
+            if !target.matches(&scoped_transport(app, origin, id)?) {
+                return Err("The approved SFTP connection changed".into());
+            }
+            operate_connection(&connection, operation, FilenameEncoding::Auto).await?;
+            Ok(())
+        }.await;
+        connection.close().await;
+        result
+    }).await.map_err(|_| "The SFTP operation timed out")?
+}
+
+#[cfg(windows)]
+async fn read_scoped_transport(
+    app: &tauri::AppHandle,
+    origin: &str,
+    id: &str,
+    operation: ScopedRead,
+) -> Result<Value, String> {
+    let target = scoped_transport(app, origin, id)?;
+    app.state::<crate::app_lock::AppLock>().require_unlocked()?;
+    let connection = scoped_connection(&target).await?;
+    let gb18030 = connection.gb18030.load(Ordering::Acquire);
     let result = match operation {
         ScopedRead::List(path) => {
             operate_connection(&connection, Operation::List { path }, FilenameEncoding::Auto)

@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, UserAttentionType};
 use tokio::{sync::oneshot, time::timeout};
 
 use crate::app_lock::AppLock;
@@ -12,6 +12,69 @@ const REQUEST: &str = "netcatty:ai:mcp:approval-request";
 const CLEARED: &str = "netcatty:ai:mcp:approval-cleared";
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(110);
 const MAX_PENDING: usize = 32;
+
+#[derive(Default)]
+pub(crate) struct ApprovalAttention(Mutex<AttentionState>);
+
+#[derive(Default)]
+struct AttentionState {
+    mode: AlertMode,
+    pending: usize,
+    requested: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum AlertMode {
+    Off,
+    Always,
+    #[default]
+    Unfocused,
+}
+
+impl ApprovalAttention {
+    pub(super) fn set_mode(&self, app: &AppHandle, mode: Option<&str>) -> Value {
+        let mode = match mode {
+            Some("off") => AlertMode::Off,
+            Some("always") => AlertMode::Always,
+            _ => AlertMode::Unfocused,
+        };
+        self.0.lock().unwrap().mode = mode;
+        Self::refresh(app, false);
+        json!({"mode":match mode {
+            AlertMode::Off => "off",
+            AlertMode::Always => "always",
+            AlertMode::Unfocused => "unfocused",
+        }})
+    }
+
+    pub(crate) fn focus_gained(app: &AppHandle) {
+        Self::refresh(app, true);
+    }
+
+    fn refresh(app: &AppHandle, focused: bool) {
+        let current = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let Some(attention) = current.try_state::<Self>() else {
+                return;
+            };
+            let app_focused = focused
+                || current
+                    .webview_windows()
+                    .values()
+                    .any(|window| window.is_focused().unwrap_or(false));
+            let mut state = attention.0.lock().unwrap();
+            let request = state.pending > 0 && state.mode != AlertMode::Off && !app_focused;
+            if state.requested != request
+                && let Some(main) = current.get_webview_window("main")
+                && main
+                    .request_user_attention(request.then_some(UserAttentionType::Critical))
+                    .is_ok()
+            {
+                state.requested = request;
+            }
+        });
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Approvals(Mutex<HashMap<String, oneshot::Sender<bool>>>);
@@ -39,6 +102,7 @@ impl Approvals {
             app,
             id: &id,
         };
+        app.state::<ApprovalAttention>().0.lock().unwrap().pending += 1;
         if !publish(
             app,
             REQUEST,
@@ -47,6 +111,7 @@ impl Approvals {
         ) {
             return Err("The External MCP approval window is unavailable".into());
         }
+        ApprovalAttention::refresh(app, false);
         if !matches!(timeout(APPROVAL_TIMEOUT, reply).await, Ok(Ok(true))) {
             return Err("External MCP approval was denied, expired or cancelled".into());
         }
@@ -75,6 +140,13 @@ struct Pending<'a> {
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
         self.approvals.0.lock().unwrap().remove(self.id);
+        self.app
+            .state::<ApprovalAttention>()
+            .0
+            .lock()
+            .unwrap()
+            .pending -= 1;
+        ApprovalAttention::refresh(self.app, false);
         publish(self.app, CLEARED, json!({"approvalIds":[self.id]}));
     }
 }

@@ -15,17 +15,25 @@ use crate::{
     terminal_popup::handoff::renderer_request,
 };
 
+mod attachments;
+
 const MAX_SCOPES_PER_WINDOW: usize = 128;
 const MAX_SESSIONS_PER_SCOPE: usize = 400;
 const MAX_SCOPE_BYTES: usize = 2 * 1024 * 1024;
 
-type WindowScopes = HashMap<String, Arc<Vec<Session>>>;
+#[derive(Clone, Default)]
+struct ChatScope {
+    terminals: Arc<Vec<Session>>,
+    attachments: Arc<Vec<Arc<attachments::Attachment>>>,
+}
+
+type WindowScopes = HashMap<String, ChatScope>;
 
 #[derive(Default)]
 pub(crate) struct ChatScopes(Mutex<HashMap<String, WindowScopes>>);
 
 impl ChatScopes {
-    fn get(&self, owner: &str, chat: &str) -> Option<Arc<Vec<Session>>> {
+    fn get(&self, owner: &str, chat: &str) -> Option<ChatScope> {
         self.0.lock().unwrap().get(owner)?.get(chat).cloned()
     }
 
@@ -38,6 +46,35 @@ impl ChatScopes {
             scopes.remove(chat);
         }
     }
+}
+
+#[tauri::command]
+pub(crate) fn update_ai_live_sessions(
+    window: WebviewWindow,
+    sessions: Value,
+) -> Result<Value, String> {
+    if window.label() != "main" {
+        return Err("Only the main window can update live terminal metadata".into());
+    }
+    window.state::<AppLock>().require_unlocked()?;
+    let sessions = parse_sessions(sessions)?;
+    let live: HashMap<_, _> = sessions
+        .iter()
+        .map(|session| (session.id(), session))
+        .collect();
+    let state = window.state::<ChatScopes>();
+    let mut windows = state.0.lock().unwrap();
+    for scope in windows.values_mut().flat_map(HashMap::values_mut) {
+        let updated: Vec<_> = scope
+            .terminals
+            .iter()
+            .map(|source| live.get(source.id()).copied().unwrap_or(source).clone())
+            .collect();
+        if updated != *scope.terminals {
+            scope.terminals = Arc::new(updated);
+        }
+    }
+    Ok(json!({"ok":true,"count":live.len()}))
 }
 
 fn authorize(window: &WebviewWindow, chat: &str) -> Result<(), String> {
@@ -64,23 +101,12 @@ pub(crate) fn update_ai_scope(
     if delegation_tag.is_some() {
         return Err("Plugin delegated AI scope is unavailable".into());
     }
-    if sessions.to_string().len() > MAX_SCOPE_BYTES {
-        return Err("AI terminal scope is too large".into());
-    }
-    let mut sessions: Vec<Session> =
-        serde_json::from_value(sessions).map_err(|_| "Invalid AI terminal scope")?;
-    if sessions.len() > MAX_SESSIONS_PER_SCOPE {
-        return Err("AI terminal scope has too many sessions".into());
-    }
-    sessions.retain(Session::valid);
+    let mut sessions = parse_sessions(sessions)?;
     let state = window.state::<ChatScopes>();
     let mut windows = state.0.lock().unwrap();
-    let scopes = windows.entry(window.label().into()).or_default();
-    if scopes.len() >= MAX_SCOPES_PER_WINDOW && !scopes.contains_key(&chat_session_id) {
-        return Err("Too many AI scopes in this window".into());
-    }
-    if merge && let Some(previous) = scopes.get(&chat_session_id) {
-        let mut combined = previous.as_ref().clone();
+    let chat = chat_entry(&mut windows, window.label(), chat_session_id)?;
+    if merge {
+        let mut combined = chat.terminals.as_ref().clone();
         for session in sessions {
             if let Some(old) = combined.iter_mut().find(|old| old.id() == session.id()) {
                 *old = session;
@@ -92,8 +118,53 @@ pub(crate) fn update_ai_scope(
         }
         sessions = combined;
     }
-    scopes.insert(chat_session_id, Arc::new(sessions));
+    let count = sessions.len();
+    if *chat.terminals != sessions {
+        chat.terminals = Arc::new(sessions);
+    }
+    Ok(json!({"ok":true,"count":count}))
+}
+
+fn chat_entry<'a>(
+    windows: &'a mut HashMap<String, WindowScopes>,
+    owner: &str,
+    chat: String,
+) -> Result<&'a mut ChatScope, String> {
+    let scopes = windows.entry(owner.into()).or_default();
+    if scopes.len() >= MAX_SCOPES_PER_WINDOW && !scopes.contains_key(&chat) {
+        return Err("Too many AI scopes in this window".into());
+    }
+    Ok(scopes.entry(chat).or_default())
+}
+
+#[tauri::command]
+pub(crate) fn update_ai_attachments(
+    window: WebviewWindow,
+    chat_session_id: String,
+    attachments: Value,
+) -> Result<Value, String> {
+    authorize(&window, &chat_session_id)?;
+    let inputs = serde_json::from_value(attachments).map_err(|_| "Invalid chat attachments")?;
+    let state = window.state::<ChatScopes>();
+    let mut windows = state.0.lock().unwrap();
+    let chat = chat_entry(&mut windows, window.label(), chat_session_id)?;
+    let mut next = chat.attachments.as_ref().clone();
+    attachments::merge(&mut next, inputs)?;
+    chat.attachments = Arc::new(next);
     Ok(json!({"ok":true}))
+}
+
+fn parse_sessions(sessions: Value) -> Result<Vec<Session>, String> {
+    if sessions.to_string().len() > MAX_SCOPE_BYTES {
+        return Err("AI terminal scope is too large".into());
+    }
+    let mut sessions: Vec<Session> =
+        serde_json::from_value(sessions).map_err(|_| "Invalid AI terminal scope")?;
+    if sessions.len() > MAX_SESSIONS_PER_SCOPE {
+        return Err("AI terminal scope has too many sessions".into());
+    }
+    sessions.retain(Session::valid);
+    Ok(sessions)
 }
 
 #[tauri::command]
@@ -127,9 +198,14 @@ async fn inspect(
         return Err("Plugin delegated AI scope is unavailable".into());
     }
     let scope = window.state::<ChatScopes>();
-    let selection = scope
+    let selected_chat = scope
         .get(window.label(), chat)
         .ok_or("AI terminal scope is unavailable")?;
+    let selection = &selected_chat.terminals;
+    let reads_attachment = matches!(
+        method,
+        "netcatty/listAttachments" | "netcatty/readAttachment"
+    );
     let privacy = window.state::<AiPrivacy>();
     let valid_privacy = privacy.request("checkSession".into(), json!(chat)).await;
     if valid_privacy["ok"] != true {
@@ -139,8 +215,10 @@ async fn inspect(
     let value = match method {
         "netcatty/getContext" => json!({
             "environment":"netcatty-terminal", "description":"Terminal sessions scoped to this chat.",
-            "hosts":*selection,"hostCount":selection.len(),
+            "hosts":selection.as_ref(),"hostCount":selection.len(),
         }),
+        "netcatty/listAttachments" => attachments::list(&selected_chat.attachments),
+        "netcatty/readAttachment" => attachments::read(&selected_chat.attachments, params).await?,
         "netcatty/readContext" | "netcatty/readRemoteScreen" => {
             let explicit = params["sessionId"]
                 .as_str()
@@ -199,9 +277,13 @@ async fn inspect(
     authorize(window, chat)?;
     let valid_privacy = privacy.request("checkSession".into(), json!(chat)).await;
     if valid_privacy["ok"] != true
-        || !scope
-            .get(window.label(), chat)
-            .is_some_and(|current| Arc::ptr_eq(&current, &selection))
+        || !scope.get(window.label(), chat).is_some_and(|current| {
+            if reads_attachment {
+                Arc::ptr_eq(&current.attachments, &selected_chat.attachments)
+            } else {
+                Arc::ptr_eq(&current.terminals, selection)
+            }
+        })
     {
         return Err("The AI terminal scope or privacy policy changed during the request".into());
     }

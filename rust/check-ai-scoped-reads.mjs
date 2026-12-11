@@ -20,12 +20,28 @@ export async function checkAiScopedTerminal(evaluate, terminalId) {
     assert.match(context.content, /界面输入成功/);
     assert.equal((await call("netcatty/readContext", { sessionId: terminalId }, outside)).ok, false);
     assert.equal((await call("netcatty/readRemoteScreen", { sessionId: terminalId })).ok, false);
+    const filename = "会话附件.json";
+    const text = '{"内容":"验收"}';
+    const encoded = Buffer.from(text).toString("base64");
+    assert.equal((await invoke(evaluate, "aiMcpUpdateAttachments", [
+      { filename, mediaType: "application/json", base64Data: encoded },
+    ], chat)).ok, true);
+    assert.deepEqual((await call("netcatty/listAttachments", {}, outside)).attachments, []);
+    assert.equal((await call("netcatty/readAttachment", { filename }, outside)).ok, false);
+    assert.deepEqual((await call("netcatty/listAttachments")).attachments, [
+      { filename, mediaType: "application/json", sizeBytes: Buffer.byteLength(text) },
+    ]);
+    const attachment = await call("netcatty/readAttachment", { filename, maxBytes: Buffer.byteLength(text) });
+    assert.equal(attachment.text, text);
+    assert.equal(attachment.base64Data, encoded);
+    assert.match((await call("netcatty/readAttachment", { filename, maxBytes: Buffer.byteLength(text) - 1 })).error, /size limit/);
   } finally {
     await invoke(evaluate, "aiPrivacyClearSession", chat);
     await invoke(evaluate, "aiPrivacyClearSession", outside);
   }
   assert.equal((await call("netcatty/getContext")).ok, false);
-  console.log("The built-in AI capability bridge read the original scoped PowerShell terminal and kept separate chats isolated.");
+  assert.equal((await call("netcatty/readAttachment", { filename: "会话附件.json" })).ok, false);
+  console.log("The built-in AI capability bridge read the original scoped PowerShell terminal and attachments and kept separate chats isolated.");
 }
 
 export async function checkAiScopedDesktop(evaluate, sessionId) {
@@ -63,6 +79,16 @@ export async function checkAiScopedSftp(evaluate, sessionId) {
     assert.equal(status.ok, true, status.error);
     assert.equal(status.stat.size, Buffer.byteLength("原始文件\n"));
     assert.deepEqual(await call("home", { sessionId }), { ok: true, homeDir: "/" });
+    const refreshed = await invoke(evaluate, "aiMcpUpdateLiveSessions", [
+      { sessionId, connected: false, protocol: "ssh", label: "连接正在恢复", savedHostId: "saved-fixture" },
+      { sessionId: "unscoped-live-tab", connected: true, protocol: "ssh" },
+    ]);
+    assert.deepEqual(refreshed, { ok: true, count: 2 });
+    const updated = await invoke(evaluate, "aiCapability", "netcatty/getContext", {}, chat);
+    assert.equal(updated.hostCount, 1);
+    assert.equal(updated.hosts[0].label, "连接正在恢复");
+    assert.equal(updated.hosts[0].savedHostId, "saved-fixture");
+    assert.equal((await call("stat", visible)).ok, false);
   } finally {
     await invoke(evaluate, "aiPrivacyClearSession", chat);
   }

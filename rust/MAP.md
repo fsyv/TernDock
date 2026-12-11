@@ -113,6 +113,10 @@ Grok 和 Antigravity 的 ACP Observer 对话接入同一 SDK 桥接。`--acp-cha
 
 内置 AI 和外部 MCP 共用已连接会话的原生 SFTP 读取路径。Windows `--external-mcp --ai-scoped-reads --port-forward` 使用回环 SSH 核对了目录、中文文件正文、文件大小和主目录信息，操作期间沿用原来的 SSH 认证。内置 AI 只读取本聊天范围内的会话。外部 MCP 的确认模式沿用原版审批卡，观察模式可读元数据，并核对隐私别名和正文脱敏。应用目标的严格 Clippy 通过。
 
+外部 MCP 可写入文本、创建目录、重命名、删除文件或空目录及修改权限。每项变更走原版单次审批卡，观察模式拒绝变更。Windows 调试版通过创建中文目录、写入和核对换行后的正文、改名、修改模式位、拒绝删除及单次允许删除。测试沿用同一条 SSH 连接。Windows 接入原版审批提醒设置，用原生任务栏提醒提示未处理的外部审批。
+
+原版主窗口同步当前终端连接状态，更新聊天中已有的标签。调试版核对断开状态会停止 SFTP 读取，其他实时标签不会进入聊天的范围。原版聊天附件入口接入同一聊天范围，调试版核对中文 JSON 附件的原始字节、正文、大小限制、另一聊天不可读和清除。原版附件、窗口提醒和能力权限的 37 项用例通过，应用目标的严格 Clippy 通过。
+
 Cursor 的 Windows 安装脚本和版本目录已接入原版的启动解析，CLI 探测使用 Windows Job 管理进程。当前源码通过 56 项 Rust 测试及严格 Clippy，覆盖了带空格和中文的 Cursor 安装路径。
 
 已安装的 Windows x64 验收版通过 WebView2 桌面桥接连接了实际 OpenSSH。测试核对普通会话无法读取受保护文件、SFTP sudo 能读取该文件、错误 sudo 密码后可重试、拒绝 SCP sudo、关闭源终端后复用的 SFTP 会话仍可读取。实际同主机目录复制核对了中文文件、包含单引号的路径、空目录、完整字节及已有目标保护。`--sftp-sudo` 使用隔离容器，容器需装有 OpenSSH Server、sudo 和 socat，并运行 `rust/sftp-sudo-test-server.sh`，从 Windows 用 `NETCATTY_SFTP_FIXTURE` 指向容器。

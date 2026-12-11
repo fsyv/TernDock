@@ -130,7 +130,8 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
     assert.equal((await request(status, rpc(1, "ping"), { Origin: "https://example.com" })).status, 403);
     const tools = await request(status, rpc(1, "tools/list"));
     assert.deepEqual((await tools.json()).result.tools.map((tool) => tool.name),
-      ["get_environment", "terminal_read_context", "vault_hosts_list", "sftp_list", "sftp_read_file", "sftp_stat", "sftp_home", "host_open",
+      ["get_environment", "terminal_read_context", "vault_hosts_list", "sftp_list", "sftp_read_file", "sftp_stat", "sftp_home",
+        "sftp_write_file", "sftp_mkdir", "sftp_delete", "sftp_rename", "sftp_chmod", "host_open",
         "session_close", "portforward_rules_list", "portforward_tunnels_list"]);
     child = spawn(path.join(process.env.SystemRoot, "System32", "cmd.exe"),
       ["/d", "/s", "/c", `""${status.launcherPath}""`],
@@ -211,6 +212,9 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
 
 export async function checkExternalMcpSftp(evaluate, eventually, sessionId) {
   const invoke = (name, ...args) => evaluate(`window.netcatty.${name}(...${JSON.stringify(args)})`);
+  assert.deepEqual(await invoke("setExternalMcpApprovalAlertMode", { mode: "off" }), { mode: "off" });
+  assert.deepEqual(await invoke("setExternalMcpApprovalAlertMode", { mode: "always" }), { mode: "always" });
+  assert.deepEqual(await invoke("setExternalMcpApprovalAlertMode", { mode: "unfocused" }), { mode: "unfocused" });
   const app = await invoke("externalMcpSetConfig", {
     redaction: { enabled: true, redactPrivateIps: false, cidrs: [], patterns: ["原始文件", "原文件"] },
   });
@@ -264,10 +268,39 @@ export async function checkExternalMcpSftp(evaluate, eventually, sessionId) {
     assert.equal(stat.stat.size, Buffer.byteLength("原始文件\n"));
     assert.deepEqual(await call("sftp_home", { sessionId }), { ok: true, homeDir: "/" });
     assert.match((await call("sftp_list", { sessionId: "outside-sftp-fixture", path: "/" })).error, /outside.*scope/);
+    const folder = "/MCP验收";
+    const relative = (path) => ({ sessionId, path });
+    assert.match((await call("sftp_mkdir", relative(folder))).error, /Observer/);
+    await invoke("aiMcpSetPermissionMode", "confirm");
+    const approve = async (tool, args) => {
+      const pending = call(tool, args);
+      pending.catch(() => {});
+      await clickApproval(["Once", "允许", "允許"]);
+      const result = await pending;
+      assert.equal(result.ok, true, result.error);
+      return result;
+    };
+    await approve("sftp_mkdir", relative(folder));
+    const source = folder + "/新建.txt";
+    const destination = folder + "/已改名.txt";
+    await approve("sftp_write_file", { ...relative(source), content: "这是一行\r\n第二行\n" });
+    await approve("sftp_rename", { sessionId, oldPath: source, newPath: destination });
+    await approve("sftp_chmod", { ...relative(destination), mode: "640" });
+    const refused = call("sftp_delete", relative(destination));
+    refused.catch(() => {});
+    await clickApproval(["Reject", "拒绝", "拒絕"]);
+    assert.match((await refused).error, /denied/);
+    await invoke("aiMcpSetPermissionMode", "observer");
+    const written = await call("sftp_read_file", relative(destination));
+    assert.equal(written.content, "这是一行\n第二行\n");
+    assert.equal((await call("sftp_stat", relative(destination))).stat.permissions, "640");
+    await invoke("aiMcpSetPermissionMode", "auto");
+    await approve("sftp_delete", relative(destination));
+    assert((await call("sftp_stat", relative(destination))).error);
   } finally {
     await invoke("externalMcpSetEnabled", false);
   }
-  console.log("External MCP reused the live SSH transport for SFTP, with the original approval cards, scoped reads and file redaction.");
+  console.log("External MCP reused the live SSH transport for SFTP, with scoped reads, file redaction and approval for each file change.");
 }
 
 export async function checkExternalMcpHost(evaluate, eventually, sshOptions) {

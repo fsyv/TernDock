@@ -342,6 +342,10 @@ fn main() {
                 appearance::theme_changed(window, *theme);
             }
             #[cfg(windows)]
+            if matches!(event, WindowEvent::Focused(true)) {
+                external_mcp::ApprovalAttention::focus_gained(window.app_handle());
+            }
+            #[cfg(windows)]
             if matches!(event, WindowEvent::Focused(false))
                 && let Some(window) = window.get_webview_window(window.label())
             {
@@ -467,6 +471,10 @@ fn main() {
                 ai_capabilities::ai_capability,
                 #[cfg(windows)]
                 ai_capabilities::update_ai_scope,
+                #[cfg(windows)]
+                ai_capabilities::update_ai_live_sessions,
+                #[cfg(windows)]
+                ai_capabilities::update_ai_attachments,
                 ai_provider::ai_chat_stream,
                 ai_provider::ai_chat_cancel,
                 ai_privacy::ai_privacy,
@@ -748,6 +756,7 @@ fn main() {
                 app.manage(ai_cli_discovery::codex_login::Logins::default());
                 app.manage(ai_cli_discovery::turns::Turns::default());
                 app.manage(external_mcp::ExternalMcp::default());
+                app.manage(external_mcp::ApprovalAttention::default());
                 app.manage(ai_capabilities::ChatScopes::default());
                 app.manage(deep_links::LaunchIntents::load(app.handle())?);
                 match plugin_guest::Plugins::load(app.handle()) {

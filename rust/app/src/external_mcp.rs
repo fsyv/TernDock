@@ -126,12 +126,14 @@ impl Scope {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Session {
     session_id: String,
     #[serde(default)]
     host_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    saved_host_id: String,
     #[serde(default)]
     hostname: String,
     #[serde(default)]
@@ -153,7 +155,7 @@ pub(crate) struct Session {
     active_port_forwards: Vec<PortForward>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct HostHop {
     host_id: String,
@@ -161,7 +163,7 @@ struct HostHop {
     hostname: Option<String>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PortForward {
     rule_id: String,
@@ -526,6 +528,9 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
         return json!({"ok":false,"error":"Unauthorized IPC sender"});
     }
     let app = window.app_handle();
+    if operation == "approvalAlertMode" {
+        return app.state::<approval::ApprovalAttention>().set_mode(app, input["mode"].as_str());
+    }
     if operation == "clientSetup" {
         return client_setup::request(app, &input)
             .await
@@ -694,3 +699,5 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
     }
     state.status(app)
 }
+
+pub(crate) use approval::ApprovalAttention;

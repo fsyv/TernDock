@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
-use super::Scope;
+use super::{PermissionMode, Scope};
 use crate::{app_lock::AppLock, ssh::sftp};
 
 pub(super) async fn sftp_read(
@@ -43,6 +43,120 @@ pub(super) async fn sftp_read(
         return Err("The SFTP session changed during the request".into());
     }
     Ok(result)
+}
+
+pub(super) async fn sftp_write(
+    app: &AppHandle,
+    scope: &Scope,
+    tool: &str,
+    arguments: &Value,
+) -> Result<Value, String> {
+    if scope.permission_mode() == PermissionMode::Observer {
+        return Err("SFTP changes are unavailable in Observer mode".into());
+    }
+    let revision = scope.privacy_revision();
+    let id = arguments["sessionId"]
+        .as_str()
+        .ok_or("sessionId is required")?;
+    let selected = ssh_target(scope, id)?;
+    let transport = sftp::scoped_transport(app, "main", id)?;
+    let params = scope
+        .restore(
+            app,
+            json!({
+                "path":arguments["path"].as_str(), "content":arguments["content"].as_str(),
+                "oldPath":arguments["oldPath"].as_str(), "newPath":arguments["newPath"].as_str(),
+                "mode":arguments["mode"].as_str(),
+            }),
+        )
+        .await?;
+    let path = |key: &str| {
+        params[key]
+            .as_str()
+            .filter(|path| {
+                !path.is_empty() && path.len() <= 4096 && !path.chars().any(char::is_control)
+            })
+            .map(str::to_owned)
+            .ok_or("A valid remote path is required")
+    };
+    use sftp::Operation;
+    let (operation, mut response) = match tool {
+        "sftp_write_file" => {
+            let path = path("path")?;
+            let content = params["content"]
+                .as_str()
+                .filter(|text| text.len() <= 1024 * 1024)
+                .ok_or("Text content up to 1 MiB is required")?
+                .to_owned();
+            (
+                Operation::WriteText {
+                    path: path.clone(),
+                    content,
+                },
+                json!({"path":path}),
+            )
+        }
+        "sftp_mkdir" | "sftp_delete" => {
+            let path = path("path")?;
+            let operation = if tool == "sftp_mkdir" {
+                Operation::Mkdir { path: path.clone() }
+            } else {
+                Operation::Delete {
+                    path: path.clone(),
+                    expected_type: None,
+                }
+            };
+            (operation, json!({"path":path}))
+        }
+        "sftp_rename" => {
+            let old_path = path("oldPath")?;
+            let new_path = path("newPath")?;
+            let response = json!({"oldPath":old_path,"newPath":new_path});
+            (Operation::Rename { old_path, new_path }, response)
+        }
+        "sftp_chmod" => {
+            let path = path("path")?;
+            let mode = params["mode"]
+                .as_str()
+                .filter(|mode| {
+                    (1..=4).contains(&mode.len())
+                        && mode.bytes().all(|b| (b'0'..=b'7').contains(&b))
+                })
+                .ok_or("Octal file permissions are required")?
+                .to_owned();
+            let response = json!({"path":path,"mode":mode});
+            (Operation::Chmod { path, mode }, response)
+        }
+        _ => return Err("The requested SFTP change is unavailable".into()),
+    };
+    let mut approval = response.clone();
+    approval["sessionId"] = json!(id);
+    if let Operation::WriteText { content, .. } = &operation {
+        approval["content"] = json!(content);
+    }
+    let authorize = || {
+        if !scope.active.load(std::sync::atomic::Ordering::Acquire)
+            || revision != scope.privacy_revision()
+            || selected != ssh_target(scope, id)?
+        {
+            return Err("The approved SFTP scope or its permissions changed".into());
+        }
+        Ok(())
+    };
+    authorize()?;
+    let mut approval_target = selected.clone();
+    approval_target["hostId"] = json!("");
+    scope
+        .approvals
+        .confirm(app, tool, &approval, approval_target)
+        .await?;
+    authorize()?;
+    if !transport.matches(&sftp::scoped_transport(app, "main", id)?) {
+        return Err("The approved SFTP connection changed".into());
+    }
+    sftp::scoped_mutate(app, "main", id, &transport, operation, authorize).await?;
+    response["ok"] = json!(true);
+    scope.redact(app, response).await
 }
 
 fn ssh_target(scope: &Scope, id: &str) -> Result<Value, String> {

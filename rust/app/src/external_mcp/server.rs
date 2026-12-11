@@ -289,6 +289,16 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Valu
                 "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"}},"required":["sessionId","path"]}},
             {"name":"sftp_home","description":"Read the home directory of a scoped SFTP connection.",
                 "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"}},"required":["sessionId"]}},
+            {"name":"sftp_write_file","description":"Write a UTF-8 text file through the scoped SFTP connection with user approval.",
+                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"},"content":{"type":"string"}},"required":["sessionId","path","content"]}},
+            {"name":"sftp_mkdir","description":"Create a directory through the scoped SFTP connection with user approval.",
+                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"}},"required":["sessionId","path"]}},
+            {"name":"sftp_delete","description":"Remove a file or empty directory through the scoped SFTP connection with user approval.",
+                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"}},"required":["sessionId","path"]}},
+            {"name":"sftp_rename","description":"Rename a remote path through the scoped SFTP connection with user approval.",
+                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"oldPath":{"type":"string"},"newPath":{"type":"string"}},"required":["sessionId","oldPath","newPath"]}},
+            {"name":"sftp_chmod","description":"Set a remote path's octal permissions through the scoped SFTP connection with user approval.",
+                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"},"mode":{"type":"string"}},"required":["sessionId","path","mode"]}},
             {"name":"host_open","description":"Open a saved terminal host or reuse its existing session.",
                 "inputSchema":{"type":"object","properties":{
                     "hostId":{"type":"string"},"workspaceId":{"type":"string"},
@@ -316,6 +326,10 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Valu
                 Some(tool @ ("sftp_list" | "sftp_read_file" | "sftp_stat" | "sftp_home")) => {
                     files::sftp_read(app, scope, tool, arguments).await
                 }
+                Some(
+                    tool @ ("sftp_write_file" | "sftp_mkdir" | "sftp_delete" | "sftp_rename"
+                    | "sftp_chmod"),
+                ) => files::sftp_write(app, scope, tool, arguments).await,
                 _ => return Some(rpc_error(id, -32602, "Unknown tool")),
             };
             match result {

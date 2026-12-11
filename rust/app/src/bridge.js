@@ -1044,6 +1044,9 @@
     externalMcpGrokGetStatus: () => externalMcpSetup("status", "grok"),
     externalMcpGrokAdd: () => externalMcpSetup("add", "grok"),
     aiMcpSetPermissionMode: (mode) => invoke("external_mcp", { operation: "permissionMode", input: { mode } }),
+    ...(isWindows ? {
+      setExternalMcpApprovalAlertMode: (input) => invoke("external_mcp", { operation: "approvalAlertMode", input }),
+    } : {}),
     respondMcpApproval: (approvalId, approved) => invoke("external_mcp", { operation: "approval", input: { approvalId, approved } }),
     cancelMcpApprovalTimeout: (approvalId) => invoke("external_mcp", { operation: "approvalReview", input: { approvalId } }),
     onMcpApprovalRequest: (callback) => subscribe("netcatty:ai:mcp:approval-request", callback),
@@ -1051,6 +1054,9 @@
     aiMcpUpdateSessions: (sessions, chatSessionId, delegationTag) => updateAiSessionScope(sessions, chatSessionId, false, delegationTag),
     aiMcpMergeSessions: (sessions, chatSessionId, delegationTag) => updateAiSessionScope(sessions, chatSessionId, true, delegationTag),
     ...(isWindows ? {
+      aiMcpUpdateLiveSessions: (sessions) => invoke("update_ai_live_sessions", { sessions }),
+      aiMcpUpdateAttachments: (attachments, chatSessionId) =>
+        invoke("update_ai_attachments", { attachments, chatSessionId: chatSessionId ?? "" }),
       aiCapability: (rpcMethod, params, chatSessionId, delegationTag) =>
         invoke("ai_capability", { rpcMethod, params: params ?? {}, chatSessionId: chatSessionId ?? "", delegationTag }),
     } : {}),
