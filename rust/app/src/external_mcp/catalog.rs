@@ -16,7 +16,7 @@ use crate::{ai_privacy::AiPrivacy, app_lock::AppLock, terminal_popup::handoff::r
 pub(super) struct Tool {
     pub(super) info: Value,
     vault_operation: Option<String>,
-    global_rpc: Option<String>,
+    pub(super) global_rpc: Option<String>,
     #[serde(default)]
     vault_write: bool,
 }
@@ -137,7 +137,7 @@ pub(crate) async fn use_vault(
 }
 
 impl Tool {
-    fn parameters(&self, args: &Value) -> Result<Value, String> {
+    pub(super) fn parameters(&self, args: &Value) -> Result<Value, String> {
         let schema = &self.info["inputSchema"];
         let mut params = Map::new();
         if let Some(properties) = schema["properties"].as_object() {

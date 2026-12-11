@@ -30,6 +30,108 @@ struct ChatScope {
     recovery: Arc<Recovery>,
 }
 
+pub(crate) struct ScopedReads {
+    window: WebviewWindow,
+    chat: String,
+    lifetime: Arc<()>,
+}
+
+impl ScopedReads {
+    pub(crate) fn bind(window: &WebviewWindow, chat: &str) -> Result<Self, String> {
+        authorize(window, chat)?;
+        let scope = window
+            .state::<ChatScopes>()
+            .get(window.label(), chat)
+            .ok_or("AI terminal scope is unavailable")?;
+        let reads = Self {
+            window: window.clone(),
+            chat: chat.into(),
+            lifetime: scope.lifetime,
+        };
+        reads.verify()?;
+        Ok(reads)
+    }
+
+    pub(crate) fn verify(&self) -> Result<(), String> {
+        self.scope().map(|_| ())
+    }
+
+    fn scope(&self) -> Result<ChatScope, String> {
+        authorize(&self.window, &self.chat)?;
+        let owner = self.window.label();
+        if self.window.state::<commands::Commands>().chat_cancelled(owner, &self.chat) {
+            return Err("The conversation's tool scope is no longer active".into());
+        }
+        self.window
+            .state::<ChatScopes>()
+            .get(owner, &self.chat)
+            .filter(|current| Arc::ptr_eq(&current.lifetime, &self.lifetime))
+            .ok_or_else(|| "The conversation's tool scope is no longer active".into())
+    }
+
+    pub(crate) async fn call(&self, method: &str, args: Value) -> Result<Value, String> {
+        let before = self.scope()?;
+        let privacy = self.window.state::<AiPrivacy>();
+        let policy = privacy.request("checkSession".into(), json!(self.chat)).await;
+        if policy["ok"] != true {
+            return Err("AI privacy policy is unavailable for this conversation".into());
+        }
+        let params = self.transform("restoreStrict", args).await?;
+        self.verify()?;
+        let result = inspect(&self.window, method, &params, &self.chat, None).await;
+        let result = match result {
+            Ok(mut value) => {
+                if method == "netcatty/readAttachment" {
+                    if !value["text"].is_string() {
+                        return Err("The attachment has no readable text".into());
+                    }
+                    if let Some(fields) = value.as_object_mut() {
+                        fields.remove("base64Data");
+                    }
+                }
+                Ok(self.transform("redact", value).await?)
+            }
+            Err(error) => {
+                let error = self.transform("redact", json!(error)).await?;
+                Err(error.as_str().unwrap_or("Scoped tool failed").to_owned())
+            }
+        };
+        if privacy.request("checkSession".into(), json!(self.chat)).await != policy {
+            return Err("AI privacy policy changed during the tool call".into());
+        }
+        let after = self.scope()?;
+        let unchanged = match method {
+            "netcatty/listAttachments" | "netcatty/readAttachment" => {
+                Arc::ptr_eq(&before.attachments, &after.attachments)
+            }
+            "netcatty/readContext" | "netcatty/getContext" => {
+                Arc::ptr_eq(&before.terminals, &after.terminals)
+            }
+            method if method.starts_with("netcatty/sftp/") => {
+                Arc::ptr_eq(&before.terminals, &after.terminals)
+            }
+            _ => true,
+        };
+        if !unchanged {
+            return Err("The conversation's tool scope changed during the call".into());
+        }
+        result
+    }
+
+    async fn transform(&self, operation: &str, value: Value) -> Result<Value, String> {
+        let mut result = self.window.state::<AiPrivacy>().request(
+            "transform".into(),
+            json!({"chatSessionId":self.chat,"operation":operation,"value":value}),
+        ).await;
+        if result["ok"] != true {
+            return Err("AI privacy could not safely process the tool call".into());
+        }
+        result.as_object_mut()
+            .and_then(|result| result.remove("value"))
+            .ok_or_else(|| "AI privacy returned an invalid tool response".into())
+    }
+}
+
 type WindowScopes = HashMap<String, ChatScope>;
 
 #[derive(Default)]

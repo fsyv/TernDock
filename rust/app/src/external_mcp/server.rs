@@ -24,7 +24,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{Scope, files, renderer};
+use super::{Scope, agent, files, renderer};
 use crate::app_lock::AppLock;
 
 pub(super) const PATH: &str = "/mcp";
@@ -34,6 +34,31 @@ const MAX_CONNECTIONS: usize = 32;
 const IO_TIMEOUT: Duration = Duration::from_secs(140);
 
 type Reply = Response<Full<Bytes>>;
+
+#[derive(Clone)]
+pub(super) enum Endpoint {
+    External(Arc<Scope>),
+    Agent(Arc<agent::Tools>),
+}
+
+impl Endpoint {
+    fn authorized(&self, token: &str) -> bool {
+        match self {
+            Self::External(scope) => {
+                scope.active.load(Ordering::Acquire)
+                    && bool::from(token.as_bytes().ct_eq(scope.token.lock().unwrap().as_bytes()))
+            }
+            Self::Agent(tools) => tools.authorized(token),
+        }
+    }
+
+    fn revision(&self) -> u64 {
+        match self {
+            Self::External(scope) => scope.privacy_revision(),
+            Self::Agent(_) => 0,
+        }
+    }
+}
 
 pub(super) struct Listener {
     local: SocketAddr,
@@ -54,6 +79,14 @@ impl Listener {
         address: SocketAddr,
         scope: Arc<Scope>,
     ) -> Result<Self, String> {
+        Self::bind(app, address, Endpoint::External(scope)).await
+    }
+
+    pub(super) async fn bind(
+        app: AppHandle,
+        address: SocketAddr,
+        endpoint: Endpoint,
+    ) -> Result<Self, String> {
         let socket = TcpListener::bind(address)
             .await
             .map_err(|error| error.to_string())?;
@@ -68,11 +101,11 @@ impl Listener {
                     _ = clients.join_next(), if !clients.is_empty() => {},
                     accepted = socket.accept(), if clients.len() < MAX_CONNECTIONS => {
                         let Ok((stream, _peer)) = accepted else { break };
-                        let scope = scope.clone();
+                        let endpoint = endpoint.clone();
                         let app = app.clone();
                         clients.spawn(async move {
                             let requests = service_fn(|request| {
-                                handle(request, local, app.clone(), scope.clone())
+                                handle(request, local, app.clone(), endpoint.clone())
                             });
                             let connection = http1::Builder::new().keep_alive(false)
                                 .serve_connection(TokioIo::new(stream), requests);
@@ -147,7 +180,7 @@ async fn handle(
     request: Request<Incoming>,
     address: SocketAddr,
     app: AppHandle,
-    scope: Arc<Scope>,
+    endpoint: Endpoint,
 ) -> Result<Reply, Infallible> {
     let reply = if request.uri().path() != PATH {
         response(StatusCode::NOT_FOUND, None)
@@ -164,13 +197,7 @@ async fn handle(
             .filter(|token| token.len() == 64)
             .unwrap_or_default()
             .to_owned();
-        if !scope.active.load(Ordering::Acquire)
-            || !bool::from(
-                token
-                    .as_bytes()
-                    .ct_eq(scope.token.lock().unwrap().as_bytes()),
-            )
-        {
+        if !endpoint.authorized(&token) {
             response(StatusCode::UNAUTHORIZED, None)
         } else if app.state::<AppLock>().require_unlocked().is_err() {
             response(StatusCode::FORBIDDEN, None)
@@ -191,24 +218,16 @@ async fn handle(
             match body {
                 Ok(body) => match serde_json::from_slice(&body.to_bytes()) {
                     Ok(message)
-                        if scope.active.load(Ordering::Acquire)
-                            && bool::from(
-                                token
-                                    .as_bytes()
-                                    .ct_eq(scope.token.lock().unwrap().as_bytes()),
-                            )
+                        if endpoint.authorized(&token)
                             && app.state::<AppLock>().require_unlocked().is_ok() =>
                     {
-                        scope.record_activity();
-                        let privacy_revision = scope.privacy_revision();
-                        let result = dispatch(message, &app, &scope).await;
-                        if !scope.active.load(Ordering::Acquire)
-                            || privacy_revision != scope.privacy_revision()
-                            || !bool::from(
-                                token
-                                    .as_bytes()
-                                    .ct_eq(scope.token.lock().unwrap().as_bytes()),
-                            )
+                        if let Endpoint::External(scope) = &endpoint {
+                            scope.record_activity();
+                        }
+                        let privacy_revision = endpoint.revision();
+                        let result = dispatch(message, &app, &endpoint).await;
+                        if privacy_revision != endpoint.revision()
+                            || !endpoint.authorized(&token)
                             || app.state::<AppLock>().require_unlocked().is_err()
                         {
                             return Ok(response(StatusCode::UNAUTHORIZED, None));
@@ -239,7 +258,7 @@ fn rpc_error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-async fn dispatch(message: Value, app: &AppHandle, scope: &Arc<Scope>) -> Option<Value> {
+async fn dispatch(message: Value, app: &AppHandle, endpoint: &Endpoint) -> Option<Value> {
     if message["jsonrpc"] != "2.0" || !message["method"].is_string() {
         return Some(rpc_error(Value::Null, -32600, "Invalid Request"));
     }
@@ -264,10 +283,26 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Arc<Scope>) -> Option
         }
         Some("ping") => json!({}),
         Some("tools/list") => {
-            json!({"tools":super::catalog::TOOLS.iter().map(|tool| &tool.info).collect::<Vec<_>>()})
+            let tools = match endpoint {
+                Endpoint::External(_) => &*super::catalog::TOOLS,
+                Endpoint::Agent(_) => &*agent::CATALOG,
+            };
+            json!({"tools":tools.iter().map(|tool| &tool.info).collect::<Vec<_>>()})
         }
         Some("tools/call") => {
             let arguments = &params["arguments"];
+            let scope = match endpoint {
+                Endpoint::External(scope) => scope,
+                Endpoint::Agent(tools) => {
+                    let Some(tool) = agent::CATALOG.iter().find(|tool| tool.info["name"] == params["name"]) else {
+                        return Some(rpc_error(id, -32602, "Unknown tool"));
+                    };
+                    return Some(match tools.call(tool, arguments).await {
+                        Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":text_content(value)}),
+                        Err(error) => rpc_error(id, -32000, &error),
+                    });
+                }
+            };
             #[cfg(windows)]
             if params["name"] == "terminal_execute" {
                 return Some(match renderer::terminal_execute(app, scope, arguments).await {
@@ -312,11 +347,15 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Arc<Scope>) -> Option
                 None => return Some(rpc_error(id, -32602, "Unknown tool")),
             };
             match result {
-                Ok(content) => json!({"content":[{"type":"text","text":content.to_string()}]}),
+                Ok(content) => text_content(content),
                 Err(error) => return Some(rpc_error(id, -32000, &error)),
             }
         }
         _ => return Some(rpc_error(id, -32601, "Method not found")),
     };
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+
+fn text_content(value: Value) -> Value {
+    json!({"content":[{"type":"text","text":value.to_string()}]})
 }

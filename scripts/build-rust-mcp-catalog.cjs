@@ -76,4 +76,26 @@ function writeRustMcpCatalog(destination) {
   fs.writeFileSync(destination, JSON.stringify(tools));
 }
 
-module.exports = { writeRustMcpCatalog };
+function writeRustAgentMcpCatalog(destination) {
+  const names = [
+    'get_environment', 'list_attachments', 'read_attachment', 'terminal_read_context',
+    'sftp_list', 'sftp_read_file', 'sftp_stat', 'sftp_home', 'vault_hosts_list',
+    ...Object.keys(vaultReads), 'portforward_rules_list', 'portforward_tunnels_list',
+  ];
+  const original = new Map(globalTools.map((tool) => [tool.toolName, tool]));
+  const tools = names.map((name) => {
+    const tool = original.get(name);
+    if (!tool?.rpcMethod || tool.policy.write || tool.localExecution) {
+      throw new Error(`Invalid scoped Agent MCP tool: ${name}`);
+    }
+    const inputSchema = z.toJSONSchema(buildZodSchema(tool.inputShape), { io: 'input' });
+    const description = name === 'read_attachment'
+      ? 'Read text from a user-attached file in the current AI chat scope.'
+      : tool.description;
+    return { info: { name, description, inputSchema }, globalRpc: tool.rpcMethod };
+  });
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  fs.writeFileSync(destination, JSON.stringify(tools));
+}
+
+module.exports = { writeRustMcpCatalog, writeRustAgentMcpCatalog };

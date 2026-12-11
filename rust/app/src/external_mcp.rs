@@ -7,6 +7,7 @@ pub(crate) use files::{plan_sftp_mutation, plan_sftp_transfer};
 mod launcher;
 pub(crate) mod renderer;
 pub(crate) mod screen;
+pub(crate) mod agent;
 mod server;
 pub(crate) mod session_recovery;
 pub(crate) use launcher::bootstrap;

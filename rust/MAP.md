@@ -243,6 +243,8 @@ Windows x64 隔离验收版 `1.2.17` 使用 Rust 提交 `771159d7`。NSIS 实际
 
 原版内置 AI 打开保存主机的接口接入了 Rust 的审批和会话范围。Windows WebView2 的 `--ai-host-open` 验证观察模式拒绝打开，经原版卡确认后打开真实回环 SSH 标签，完成原版主机密钥确认，并将同一标签绑定到发起请求的聊天。外部 MCP 随后复用该标签。内置与外部路径均完成真实断线恢复，应用正常退出。此项验收使用调试构建。
 
+Codex App Server 的 MCP 模式沿用原版工具名称和参数，从发起聊天的范围读取终端、文本附件、SFTP 以及 Vault 信息。Rust 在每轮建立独立的回环接口，回复发送给模型前脱敏，原版活动卡显示恢复后的内容。Windows WebView2 的 `--codex-scoped-tools` 验证了并行聊天隔离、读取权限、会话续接、取消及凭据清理。实际安装的 Codex CLI `0.174.0-alpha.17` 成功列出工具并读取同一聊天的终端上下文，该用例未调用模型。与原版 Vault 和外部 MCP 的集中回归均通过，桌面程序为调试构建。
+
 同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。

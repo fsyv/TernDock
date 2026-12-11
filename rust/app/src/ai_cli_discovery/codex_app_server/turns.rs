@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -12,7 +12,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::{Connection, Environment, launch};
-use crate::app_lock::AppLock;
+use crate::{
+    app_lock::AppLock,
+    external_mcp::agent::{AgentMcp, SERVER_NAME},
+};
 
 mod acp;
 mod claude;
@@ -60,6 +63,7 @@ struct PrivateThread {
 enum Authority {
     Codex {
         binary: PathBuf,
+        script: Option<PathBuf>,
         credential_home: Option<PathBuf>,
     },
     Claude {
@@ -141,6 +145,7 @@ pub(crate) struct Request {
     agent_env: Option<HashMap<String, String>>,
     codex_runtime: Option<String>,
     permission_mode: Option<String>,
+    tool_integration_mode: Option<String>,
     user_skills_context: Option<String>,
     images: Option<Vec<Value>>,
     history_messages: Option<Vec<Value>>,
@@ -363,6 +368,7 @@ async fn run_codex(
     let authority = Authority::Codex {
         credential_home: child_env.config_directory("CODEX_HOME", ".codex"),
         binary: binary.clone(),
+        script: script.clone(),
     };
     if protected
         && let Some(existing) = request.existing_session_id.as_deref()
@@ -388,6 +394,11 @@ async fn run_codex(
         &mut stages,
     )
     .await?;
+    let agent_mcp = if request.tool_integration_mode.as_deref() == Some("mcp") {
+        Some(AgentMcp::start(window, &request.chat_session_id).await?)
+    } else {
+        None
+    };
     let mut server = tokio::time::timeout(
         Duration::from_secs(15),
         Connection::start(&binary, script.as_deref(), &child_env, &version),
@@ -395,8 +406,13 @@ async fn run_codex(
     .await
     .map_err(|_| "Codex App Server startup timed out")??;
     let (model, effort) = model_parts(request.model.as_deref());
+    let mcp_servers = agent_mcp.as_ref().map_or_else(|| json!({}), |endpoint| {
+        let mut config = endpoint.stdio();
+        config["default_tools_approval_mode"] = json!("approve");
+        json!({(SERVER_NAME):config})
+    });
     let mut configuration = json!({"model":model,"cwd":cwd,"approvalPolicy":"never","approvalsReviewer":"user","sandbox":"read-only",
-        "config":{"mcp_servers":{},"model_reasoning_summary":"concise","features.default_mode_request_user_input":request.allow_native_user_questions == Some(true)}});
+        "config":{"mcp_servers":mcp_servers,"model_reasoning_summary":"concise","features.default_mode_request_user_input":request.allow_native_user_questions == Some(true)}});
     let thread_result = if let Some(id) = request
         .existing_session_id
         .as_deref()
@@ -428,6 +444,7 @@ async fn run_codex(
     let mut text = String::new();
     let mut reasoning = String::new();
     let mut has_reasoning = false;
+    let mut tool_events = McpToolEvents::default();
     loop {
         let notification = tokio::select! {
             result = server.notification() => result?,
@@ -473,6 +490,22 @@ async fn run_codex(
             continue;
         }
         match notification["method"].as_str() {
+            Some(method @ ("item/started" | "item/completed")) => {
+                let item = &params["item"];
+                if params["threadId"] == thread_id && params["turnId"] == turn_id
+                    && item["type"] == "mcpToolCall"
+                    && item["server"] == SERVER_NAME
+                    && let Some(name) = item["tool"].as_str()
+                    && agent_mcp.as_ref().is_some_and(|endpoint| endpoint.has_tool(name))
+                {
+                    if has_reasoning {
+                        delta(window, request, output, &mut reasoning, "", true, true).await?;
+                        event(output, json!({"type":"reasoning-end"}))?;
+                        has_reasoning = false;
+                    }
+                    tool_events.emit(window, request, output, item, name, method == "item/completed").await?;
+                }
+            }
             Some("item/agentMessage/delta") => {
                 delta(
                     window,
@@ -531,6 +564,52 @@ async fn run_codex(
         }
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct McpToolEvents {
+    calls: HashSet<String>,
+    results: HashSet<String>,
+}
+
+impl McpToolEvents {
+    async fn emit(&mut self, window: &WebviewWindow, request: &Request, output: &Channel<Value>,
+        item: &Value, tool: &str, completed: bool) -> Result<(), String>
+    {
+        let Some(id) = item["id"].as_str().filter(|id| valid_id(id)) else { return Ok(()) };
+        let name = format!("{SERVER_NAME}.{tool}");
+        if self.calls.len() < 4096 && self.calls.insert(id.into()) {
+            let arguments = item["arguments"].as_object().cloned().unwrap_or_default();
+            let restored = window.state::<crate::ai_privacy::AiPrivacy>().request("transform".into(),
+                json!({"chatSessionId":request.chat_session_id,"operation":"restoreStrict","value":arguments})).await;
+            if restored["ok"] != true {
+                return Err("AI privacy could not display the tool call".into());
+            }
+            event(output, json!({"type":"tool-call","toolCallId":id,"toolName":name,"args":restored["value"]}))?;
+        }
+        if completed && self.calls.contains(id) && self.results.insert(id.into()) {
+            let error = item["error"]["message"].as_str();
+            let result = &item["result"];
+            let text = match error {
+                Some(message) => message.to_owned(),
+                None => {
+                    let parts = result["content"].as_array().into_iter().flatten()
+                        .filter_map(|part| part.as_str().or_else(|| part["text"].as_str()));
+                    let text: String = parts.collect();
+                    if text.is_empty() && !result["structuredContent"].is_null() {
+                        result["structuredContent"].to_string()
+                    } else {
+                        text
+                    }
+                }
+            };
+            let restored = privacy(window, &request.chat_session_id, "restoreStrict", &text).await?;
+            let boundary = restored.floor_char_boundary(1024 * 1024);
+            event(output, json!({"type":"tool-result","toolCallId":id,"toolName":name,
+                "output":&restored[..boundary],"isError":error.is_some() || result["isError"] == true}))?;
+        }
+        Ok(())
+    }
 }
 
 async fn delta(

@@ -349,6 +349,7 @@ const copilotModels = process.argv.includes("--copilot-models");
 const copilotChat = process.argv.includes("--copilot-chat");
 const cursorChat = process.argv.includes("--cursor-chat");
 const acpChat = process.argv.includes("--acp-chat");
+const codexTools = process.argv.includes("--codex-scoped-tools");
 const aiScopedReads = process.argv.includes("--ai-scoped-reads") ? await import("./check-ai-scoped-reads.mjs") : null;
 const externalMcp = process.argv.includes("--external-mcp");
 const externalMcpHarness = externalMcp ? await import("./check-external-mcp.mjs") : null;
@@ -389,7 +390,7 @@ const networkPac = process.argv.includes("--network-pac") ? await startPacFixtur
 const aiPublicWeb = process.argv.includes("--ai-public-web");
 const autocomplete = process.argv.includes("--autocomplete");
 const recordingBridge = rdpRecording || vncRecording || process.argv.includes("--recording-bridge");
-const nativeData = (browserTls || recordingBridge || networkPac || aiPublicWeb || autocomplete || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || cursorChat || acpChat || externalMcp || aiScopedReads || providerChat || rdpClipboard || explorerReveal || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
+const nativeData = (browserTls || recordingBridge || networkPac || aiPublicWeb || autocomplete || remoteEditor || mimoModels || openCodeModels || copilotModels || copilotChat || cursorChat || acpChat || codexTools || externalMcp || aiScopedReads || providerChat || rdpClipboard || explorerReveal || codebuddyAccount || vaultRestore || sftpRelay) && !process.env.NETCATTY_TEST_EXECUTABLE
   ? path.join(externalMcpClients?.home ?? profile, "native-data")
   : null;
 const appLaunch = {
@@ -900,7 +901,7 @@ windowsChecks: try {
   assert.equal(info.name, process.env.NETCATTY_TEST_PRODUCT_NAME || "Netcatty");
   assert.match(info.version, /^\d+\.\d+\.\d+/);
   assert.equal(info.platform, "win32");
-  if (cursorChat || acpChat || copilotChat || providerChat || externalMcp || aiScopedReads) {
+  if (cursorChat || acpChat || codexTools || copilotChat || providerChat || externalMcp || aiScopedReads) {
     await eventually(
       () => evaluate("window.netcatty.aiPrivacyStatus()"),
       (status) => status.ok,
@@ -1167,6 +1168,12 @@ windowsChecks: try {
     throw error;
   }
   console.log("The original terminal button and xterm accepted and executed a PowerShell command.");
+  if (codexTools) {
+    const terminalId = await evaluate(`document.querySelector('[data-tab-type="session"][data-state="active"]')?.dataset.tabId`);
+    assert(terminalId, "the original PowerShell session is active");
+    const { checkCodexScopedTools } = await import("./check-codex-scoped-tools.mjs");
+    await checkCodexScopedTools(evaluate, eventually, profile, terminalId);
+  }
   if (aiScopedReads) {
     const terminalId = await evaluate(`document.querySelector('[data-tab-type="session"][data-state="active"]')?.dataset.tabId`);
     assert(terminalId, "the original PowerShell session is active");

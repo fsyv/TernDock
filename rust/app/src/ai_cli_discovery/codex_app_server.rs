@@ -52,7 +52,13 @@ pub(super) async fn status(env: &Environment, command: Option<&str>) -> Value {
 }
 
 fn launch(env: &Environment, command: Option<&str>) -> Result<(PathBuf, Option<PathBuf>), String> {
-    let binary = resolve_selected(env, "codex", command).ok_or("Codex CLI not found")?;
+    let command = command.map(str::trim).filter(|command| !command.eq_ignore_ascii_case("codex"));
+    let script = command.map(Path::new).filter(|path| {
+        path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| {
+            ["js", "mjs", "cjs"].iter().any(|suffix| extension.eq_ignore_ascii_case(suffix))
+        }) && path.is_file()
+    }).and_then(|path| std::path::absolute(path).ok());
+    let binary = script.or_else(|| resolve_selected(env, "codex", command)).ok_or("Codex CLI not found")?;
     let extension = binary
         .extension()
         .and_then(|suffix| suffix.to_str())
