@@ -1,6 +1,6 @@
 mod approval;
 mod catalog;
-pub(crate) use catalog::read_vault;
+pub(crate) use catalog::{catty_vault_review_tools, use_vault};
 mod client_setup;
 mod files;
 mod launcher;
@@ -263,7 +263,7 @@ struct Settings {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum PermissionMode {
+pub(crate) enum PermissionMode {
     Observer,
     #[default]
     Confirm,
@@ -406,7 +406,11 @@ struct State {
 pub(crate) struct ExternalMcp(AsyncMutex<State>);
 
 pub(crate) async fn permits_ai_writes(app: &AppHandle) -> bool {
-    app.state::<ExternalMcp>().0.lock().await.settings.permission_mode != PermissionMode::Observer
+    ai_permission_mode(app).await != PermissionMode::Observer
+}
+
+pub(crate) async fn ai_permission_mode(app: &AppHandle) -> PermissionMode {
+    app.state::<ExternalMcp>().0.lock().await.settings.permission_mode
 }
 
 fn discovery_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -628,7 +632,7 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
             let id = input["approvalId"].as_str().unwrap_or_default();
             let approved = input["approved"] == true;
             let review = operation == "approvalReview";
-            let accepted = window.state::<TerminalApprovals>().answer(id, review, approved) || state.running.as_ref().is_some_and(|runtime| {
+            let accepted = window.state::<CattyApprovals>().answer(id, review, approved) || state.running.as_ref().is_some_and(|runtime| {
                 if review {
                     runtime.scope.approvals.pending(id)
                 } else {
@@ -754,4 +758,4 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
     state.status(app)
 }
 
-pub(crate) use approval::{ApprovalAttention, TerminalApprovals};
+pub(crate) use approval::{ApprovalAttention, CattyApprovals};

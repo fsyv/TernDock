@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use super::{ChatScopes, authorize};
 use crate::{
     ai_privacy::AiPrivacy,
-    external_mcp::{Scope, Session, TerminalApprovals, permits_ai_writes, renderer::read_terminal},
+    external_mcp::{CattyApprovals, Scope, Session, permits_ai_writes, renderer::read_terminal},
     terminal::{
         flow::{self, OutputFlow},
         interrupt_reviewed_command, local_session_pwd, write_reviewed_command,
@@ -53,6 +53,14 @@ impl Drop for Reservation<'_> {
 }
 
 impl Commands {
+    pub(super) fn chat_cancelled(&self, owner: &str, chat: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .cancelled
+            .contains(&(owner.into(), chat.into()))
+    }
+
     pub(crate) fn cancel_window(&self, owner: Option<&str>) {
         let mut registry = self.0.lock().unwrap();
         for entry in registry.active.values() {
@@ -230,8 +238,8 @@ impl Authority<'_> {
         let app = window.app_handle();
         match self {
             Self::Chat(_) => {
-                app.state::<TerminalApprovals>()
-                    .confirm(app, args, target)
+                app.state::<CattyApprovals>()
+                    .confirm(app, "terminal_execute", args, target)
                     .await
             }
             Self::External(scope, _) => scope.confirm_command(app, args, target).await,

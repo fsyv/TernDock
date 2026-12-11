@@ -61,9 +61,11 @@ export function buildCattyToolApproval(input: {
     if (permissionMode === 'observer' && !spec?.policy.bypassesObserverBlock) {
       return { type: 'denied' as const, reason: 'Observer mode blocks write operations.' };
     }
-    const nativeReview = typeof window !== 'undefined' &&
-      (window as unknown as { netcatty?: { aiExecRequiresNativeReview?: boolean } }).netcatty?.aiExecRequiresNativeReview;
-    if (nativeReview && toolCall.toolName === 'terminal_execute') return undefined;
+    const nativeBridge = typeof window === 'undefined' ? undefined : (window as unknown as {
+      netcatty?: { aiExecRequiresNativeReview?: boolean; aiNativeVaultReviews?: readonly string[] };
+    }).netcatty;
+    if ((nativeBridge?.aiExecRequiresNativeReview && toolCall.toolName === 'terminal_execute')
+      || nativeBridge?.aiNativeVaultReviews?.includes(toolCall.toolName)) return undefined;
 
     const args = (toolCall.input ?? {}) as Record<string, unknown>;
     const isRemoteDesktopAct =

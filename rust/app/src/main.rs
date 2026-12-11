@@ -183,6 +183,10 @@ fn desktop_window<'a>(
     let windows_build = serde_json::json!(netcatty_windows_webview::desktop::build_number());
     #[cfg(not(windows))]
     let windows_build = serde_json::Value::Null;
+    #[cfg(windows)]
+    let catty_vault_reviews = serde_json::json!(external_mcp::catty_vault_review_tools());
+    #[cfg(not(windows))]
+    let catty_vault_reviews = serde_json::json!([]);
     WebviewWindowBuilder::new(app, label, WebviewUrl::App(route.into()))
         .decorations(cfg!(target_os = "macos"))
         .disable_drag_drop_handler()
@@ -208,7 +212,7 @@ fn desktop_window<'a>(
             }
         })
         .initialization_script(format!(
-            "const netcattyPluginHostAvailable = {plugin_host_available};\nconst netcattyWindowsBuild = {windows_build};\n{}",
+            "const netcattyPluginHostAvailable = {plugin_host_available};\nconst netcattyWindowsBuild = {windows_build};\nconst netcattyCattyVaultReviews = {catty_vault_reviews};\n{}",
             include_str!("bridge.js")
         ))
 }
@@ -766,7 +770,7 @@ fn main() {
                 app.manage(ai_cli_discovery::turns::Turns::default());
                 app.manage(external_mcp::ExternalMcp::default());
                 app.manage(external_mcp::ApprovalAttention::default());
-                app.manage(external_mcp::TerminalApprovals::default());
+                app.manage(external_mcp::CattyApprovals::default());
                 app.manage(ai_capabilities::ChatScopes::default());
                 app.manage(ai_capabilities::commands::Commands::default());
                 app.manage(deep_links::LaunchIntents::load(app.handle())?);

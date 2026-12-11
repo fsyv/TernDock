@@ -1,5 +1,5 @@
 /**
- * Always-mounted host for External MCP approval cards.
+ * Always-mounted host for native approval cards.
  * Confirm-mode write tools from Codex/Claude/Cursor/Grok must be approvable
  * even when the Catty AI side panel has never been opened.
  */
@@ -31,12 +31,12 @@ import {
 import { STORAGE_KEY_AI_EXTERNAL_MCP_APPROVAL_ALERT } from '../../infrastructure/config/storageKeys';
 
 const EXTERNAL_MCP_CHAT_SESSION_ID = '__external_mcp__';
-const TERMINAL_REVIEW_CHAT_SESSION_ID = '__terminal_review__';
+const CATTY_REVIEW_CHAT_SESSION_ID = '__catty_review__';
 
-function isExternalMcpApproval(request: ApprovalRequest): boolean {
+function isNativeApproval(request: ApprovalRequest): boolean {
   return request.toolCallId.startsWith('mcp_approval_')
     && (request.chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID
-      || request.chatSessionId === TERMINAL_REVIEW_CHAT_SESSION_ID);
+      || request.chatSessionId === CATTY_REVIEW_CHAT_SESSION_ID);
 }
 
 export const ExternalMcpApprovalsHost: React.FC = () => {
@@ -59,7 +59,7 @@ export const ExternalMcpApprovalsHost: React.FC = () => {
 
   useEffect(() => {
     const handler = (request: ApprovalRequest) => {
-      if (!isExternalMcpApproval(request)) return;
+      if (!isNativeApproval(request)) return;
       setPendingApprovals((prev) => new Map(prev).set(request.toolCallId, request));
       if (alertedIdsRef.current.has(request.toolCallId)) return;
       alertedIdsRef.current.add(request.toolCallId);
@@ -156,7 +156,9 @@ export const ExternalMcpApprovalsHost: React.FC = () => {
             <div key={id} className="space-y-1.5">
               {(index === 0 || entries[index - 1][1].chatSessionId !== req.chatSessionId) && (
                 <div className="mb-2 text-xs font-medium text-muted-foreground">
-                  {t(req.chatSessionId === TERMINAL_REVIEW_CHAT_SESSION_ID ? 'common.terminal' : 'ai.externalMcp.title')}
+                  {t(req.chatSessionId === CATTY_REVIEW_CHAT_SESSION_ID
+                    ? req.toolName === 'terminal_execute' ? 'common.terminal' : 'settings.vault.title'
+                    : 'ai.externalMcp.title')}
                 </div>
               )}
               <Suspense fallback={null}>

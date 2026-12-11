@@ -75,10 +75,103 @@ async function checkVaultReads(evaluate, call, eventually) {
     assert.equal((await call("portforward/rules/list")).ok, true);
     assert.equal((await call("portforward/tunnels/list")).ok, true);
     assert.equal((await call("vault/host/get", {})).ok, false);
-    assert.equal((await call("vault/hosts/delete", { hostId: host.id })).ok, false);
     console.log("The built-in AI capability bridge used the original Vault, note and forwarding read operations.");
   } finally {
     await set(saved);
+  }
+}
+
+export async function checkAiVaultWrites(evaluate, terminalId, eventually) {
+  const chat = "catty-vault-write-fixture";
+  const call = (method, args = {}) => invoke(evaluate, "aiCapability", method, args, chat);
+  const mode = (value) => invoke(evaluate, "aiMcpSetPermissionMode", value);
+  const noteKey = "netcatty_notes_v1";
+  const groupKey = "netcatty_groups_v1";
+  const saved = await evaluate(`Object.fromEntries(${JSON.stringify([noteKey, groupKey])}.map(key => [key, localStorage.getItem(key)]))`);
+  const dialog = (text, choices = []) => evaluate(`(() => {
+    const host = document.querySelector('[data-testid="external-mcp-approvals-host"]');
+    if (!host?.textContent.includes(${JSON.stringify(text)})) return false;
+    const labels = ${JSON.stringify(choices)};
+    if (!labels.length) return true;
+    const button = [...host.querySelectorAll('button')].find(item => labels.includes(item.textContent.trim()));
+    button?.click();
+    return Boolean(button);
+  })()`);
+  const review = async (method, args, text, allow = true) => {
+    const pending = call(method, args);
+    pending.catch(() => {});
+    await eventually(() => dialog(text, allow ? ["Once", "允许", "允許"] : ["Reject", "拒绝", "拒絕"]),
+      Boolean, "the original native Vault review card");
+    return pending;
+  };
+  await invoke(evaluate, "aiMcpUpdateSessions", [{ sessionId: terminalId, protocol: "local", connected: true }], chat);
+  try {
+    const title = "Catty 笔记验收";
+    const notes = "vault/notes/";
+    await mode("observer");
+    assert.match((await call(notes + "create", { title, content: "观察模式" })).error, /Observer/);
+    await mode("confirm");
+    assert.match((await review(notes + "create", { title, content: "拒绝条目" }, title, false)).error, /denied/);
+    assert(!(await call(notes + "list", { query: title })).notes.some((note) => note.title === title));
+    const created = await review(notes + "create", { title, content: "原始正文" }, title);
+    assert.equal(created.ok, true, JSON.stringify(created));
+    const noteId = created.note.id;
+    const updated = await review(notes + "update", { noteId, content: "新的正文" }, "新的正文");
+    assert.equal(updated.ok, true, JSON.stringify(updated));
+    assert.equal((await call(notes + "get", { noteId })).note.content, "新的正文");
+
+    const staleText = "过时的更新";
+    const stale = call(notes + "update", { noteId, content: staleText });
+    stale.catch(() => {});
+    await eventually(() => dialog(staleText), Boolean, "the Vault update awaiting review");
+    await evaluate(`(() => {
+      const key = ${JSON.stringify(noteKey)};
+      const oldValue = localStorage.getItem(key);
+      const newValue = JSON.stringify(JSON.parse(oldValue).map(note => note.id === ${JSON.stringify(noteId)}
+        ? { ...note, content: '另一处编辑', updatedAt: Math.max(Date.now(), note.updatedAt + 1) } : note));
+      localStorage.setItem(key, newValue);
+      window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage }));
+    })()`);
+    await eventually(() => call(notes + "get", { noteId }), (result) => result.note?.content === "另一处编辑",
+      "the original Vault to publish an edit made during review");
+    await eventually(() => dialog(staleText, ["Once", "允许", "允許"]), Boolean, "the stale Vault review card");
+    assert.match((await stale).error, /changed during review/);
+    assert.equal((await call(notes + "get", { noteId })).note.content, "另一处编辑");
+
+    const stoppedTitle = "取消中的笔记";
+    const pending = call(notes + "create", { title: stoppedTitle, content: "不能保存" });
+    pending.catch(() => {});
+    await eventually(() => dialog(stoppedTitle), Boolean, "a Vault change awaiting approval");
+    assert.equal((await invoke(evaluate, "aiSetChatSessionCancelled", chat, true)).ok, true);
+    assert.match((await pending).error, /stopped/);
+    await eventually(() => dialog(stoppedTitle), (visible) => !visible, "the cancelled Vault approval to disappear");
+    await invoke(evaluate, "aiSetChatSessionCancelled", chat, false);
+    assert(!(await call(notes + "list", { query: stoppedTitle })).notes.some((note) => note.title === stoppedTitle));
+
+    const groups = "vault/groups/";
+    await mode("auto");
+    const imported = await call(notes + "import", { fileName: "自动导入.md", content: "# 自动导入\n\n验收内容" });
+    assert.equal(imported.importedCount, 1, JSON.stringify(imported));
+    assert.equal((await call(notes + "get", { noteId: imported.notes[0].id })).note.content.trim(), "# 自动导入\n\n验收内容");
+    assert.equal((await call(notes + "delete", { noteId: imported.notes[0].id })).ok, true);
+    const group = "Catty 验收组";
+    assert.equal((await review(groups + "create", { path: group }, group)).ok, true);
+    assert((await call(groups + "list")).groups.some((entry) => entry.path === group));
+    assert.equal((await review(groups + "delete", { path: group }, group)).ok, true);
+    await mode("confirm");
+    assert.equal((await review(notes + "delete", { noteId }, title)).ok, true);
+    console.log("The built-in AI used the original Vault mutations, note import and approval cards, and honored Observer mode, conflicting edits and chat cancellation.");
+  } finally {
+    await invoke(evaluate, "aiPrivacyClearSession", chat);
+    await mode("confirm");
+    await evaluate(`(() => {
+      for (const [key, newValue] of Object.entries(${JSON.stringify(saved)})) {
+        const oldValue = localStorage.getItem(key);
+        if (newValue === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, newValue);
+        window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage }));
+      }
+    })()`);
   }
 }
 

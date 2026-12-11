@@ -12,7 +12,7 @@ const REQUEST: &str = "netcatty:ai:mcp:approval-request";
 const CLEARED: &str = "netcatty:ai:mcp:approval-cleared";
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(110);
 const MAX_PENDING: usize = 32;
-const TERMINAL_REVIEW_ID: &str = "__terminal_review__";
+const CATTY_REVIEW_ID: &str = "__catty_review__";
 
 #[derive(Default)]
 pub(crate) struct ApprovalAttention(Mutex<AttentionState>);
@@ -81,23 +81,18 @@ impl ApprovalAttention {
 pub(super) struct Approvals(Mutex<HashMap<String, oneshot::Sender<bool>>>);
 
 #[derive(Default)]
-pub(crate) struct TerminalApprovals(Approvals);
+pub(crate) struct CattyApprovals(Approvals);
 
-impl TerminalApprovals {
+impl CattyApprovals {
     pub(crate) async fn confirm(
         &self,
         app: &AppHandle,
+        tool: &str,
         arguments: &Value,
         target: Value,
     ) -> Result<(), String> {
         self.0
-            .confirm_in_chat(
-                app,
-                TERMINAL_REVIEW_ID,
-                "terminal_execute",
-                arguments,
-                target,
-            )
+            .confirm_in_chat(app, CATTY_REVIEW_ID, tool, arguments, target)
             .await
     }
 

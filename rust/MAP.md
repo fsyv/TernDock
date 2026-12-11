@@ -231,6 +231,8 @@ Windows 安装版另验证了托盘恢复和后台启动、系统全局快捷键
 
 全量验收仍有差异。Catty 和外部 MCP 的终端执行当前要求逐条确认。外部 Agent 的 Skills + CLI 和插件的委托 Agent 会话尚未接通全部原版操作。自动更新的签名和升级使用隔离源通过，生产更新地址及签名待配置。正式第三方账号、物理串口、Windows Hello 和实体安全密钥仍待相应环境验收。
 
+内置 Catty 接通了同一套原版 Vault 写入接口，包括主机、主机备注、笔记、分组、命令片段、脚本和保存的转发规则。Windows WebView2 调试版用 `--ai-scoped-reads --ai-terminal-exec --ai-vault --ai-vault-writes --external-mcp --port-forward` 验证了原版审批卡、笔记 CRUD 和 Markdown 导入、分组、新旧连接仍可用及应用正常退出。测试在审批期间停止聊天和修改同一笔记，候审操作均未写入。观察模式禁止修改。自动模式可以写入普通笔记，连接配置和操作仍需要确认。先前的安装包回归对应 `dff58eb9`，这项改动的证据来自新调试构建。
+
 同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。

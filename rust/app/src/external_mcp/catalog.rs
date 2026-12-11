@@ -1,10 +1,14 @@
-use std::sync::{LazyLock, atomic::Ordering};
+use std::{
+    future::Future,
+    sync::{LazyLock, atomic::Ordering},
+    time::Duration,
+};
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tauri::{AppHandle, Manager};
 
-use super::{PermissionMode, Scope};
+use super::{CattyApprovals, PermissionMode, Scope, ai_permission_mode};
 use crate::{app_lock::AppLock, terminal_popup::handoff::renderer_request};
 
 #[derive(Deserialize)]
@@ -30,14 +34,24 @@ pub(super) fn vault_tool(name: &str) -> Option<&'static Tool> {
         .find(|tool| tool.info["name"] == name && tool.vault_operation.is_some())
 }
 
-pub(crate) async fn read_vault(
+pub(crate) fn catty_vault_review_tools() -> Vec<&'static str> {
+    TOOLS
+        .iter()
+        .filter(|tool| tool.vault_write && tool.global_rpc.is_some())
+        .filter_map(|tool| tool.info["name"].as_str())
+        .collect()
+}
+
+pub(crate) async fn use_vault(
     app: &AppHandle,
     method: &str,
     args: &Value,
+    scope_current: impl Fn() -> Result<(), String> + Send + Sync,
+    privacy_current: impl Future<Output = Result<(), String>> + Send,
 ) -> Result<Value, String> {
     let tool = TOOLS
         .iter()
-        .find(|tool| !tool.vault_write && tool.global_rpc.as_deref() == Some(method))
+        .find(|tool| tool.global_rpc.as_deref() == Some(method))
         .ok_or("AI capability is unavailable")?;
     let operation = match tool.info["name"].as_str() {
         Some("vault_hosts_list") => "host.list",
@@ -53,7 +67,45 @@ pub(crate) async fn read_vault(
             .as_deref()
             .ok_or("AI capability is unavailable")?,
     };
-    renderer_request(app, "main", operation, tool.parameters(args)?).await
+    if tool.vault_write && args.to_string().len() > 4 * 1024 * 1024 {
+        return Err("Vault request is too large".into());
+    }
+    let mut params = tool.parameters(args)?;
+    if tool.vault_write {
+        let mode = ai_permission_mode(app).await;
+        let current = || async {
+            scope_current()?;
+            if ai_permission_mode(app).await != mode || mode == PermissionMode::Observer {
+                return Err("Vault changes are unavailable in Observer mode or after the permission mode changes".into());
+            }
+            Ok(())
+        };
+        current().await?;
+        let review_required = mode == PermissionMode::Confirm || !operation.starts_with("note.");
+        if review_required {
+            let review = VaultReview::prepare(app, operation, &params).await?;
+            current().await?;
+            let invalidated = async {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    if let Err(error) = current().await {
+                        return error;
+                    }
+                }
+            };
+            let approvals = app.state::<CattyApprovals>();
+            let name = tool.info["name"].as_str().ok_or("Unknown vault tool")?;
+            tokio::select! {
+                biased;
+                error = invalidated => return Err(error),
+                result = approvals.confirm(app, name, &review.arguments, review.target.clone()) => result?,
+            }
+            review.verify(app, operation, &mut params).await?;
+        }
+        privacy_current.await?;
+        current().await?;
+    }
+    renderer_request(app, "main", operation, params).await
 }
 
 impl Tool {
@@ -112,34 +164,65 @@ impl Tool {
         current()?;
         if self.vault_write {
             let tool = self.info["name"].as_str().ok_or("Unknown vault tool")?;
-            let selected = review_target(app, operation, &params).await?;
-            let label = selected["label"]
-                .as_str()
-                .or_else(|| selected["title"].as_str())
-                .unwrap_or("Vault");
-            let target = json!({"hostId":"","sessionId":"","label":label,"hostname":selected["hostname"].as_str().unwrap_or("")});
+            let review = VaultReview::prepare(app, operation, &params).await?;
             current()?;
-            let mut review = params.clone();
-            if operation.starts_with("portforward.") {
-                if let Some(rule) = selected.get("rule").filter(|rule| !rule.is_null()) {
-                    review["savedRule"] = rule.clone();
-                }
-                review["sshHost"] = selected["hostname"].clone();
-            }
-            scope.approvals.confirm(app, tool, &review, target).await?;
-            if selected != review_target(app, operation, &params).await? {
-                return Err("The approved Vault entry changed during review".into());
-            }
+            scope
+                .approvals
+                .confirm(app, tool, &review.arguments, review.target.clone())
+                .await?;
+            review.verify(app, operation, &mut params).await?;
             current()?;
-            if operation.starts_with("portforward.") {
-                params["approvedForward"] =
-                    json!({"rule":selected["rule"],"host":selected["host"]});
-            }
         }
         let result = renderer_request(app, "main", operation, params).await?;
         let result = scope.redact(app, result).await?;
         current()?;
         Ok(result)
+    }
+}
+
+struct VaultReview {
+    selected: Value,
+    arguments: Value,
+    target: Value,
+}
+
+impl VaultReview {
+    async fn prepare(app: &AppHandle, operation: &str, params: &Value) -> Result<Self, String> {
+        let selected = review_target(app, operation, params).await?;
+        let label = selected["label"]
+            .as_str()
+            .or_else(|| selected["title"].as_str())
+            .or_else(|| selected["path"].as_str())
+            .unwrap_or("Vault");
+        let target = json!({"hostId":"","sessionId":"","label":label,"hostname":selected["hostname"].as_str().unwrap_or("")});
+        let mut arguments = params.clone();
+        if operation.starts_with("portforward.") {
+            if let Some(rule) = selected.get("rule").filter(|rule| !rule.is_null()) {
+                arguments["savedRule"] = rule.clone();
+            }
+            arguments["sshHost"] = selected["hostname"].clone();
+        }
+        Ok(Self {
+            selected,
+            arguments,
+            target,
+        })
+    }
+
+    async fn verify(
+        self,
+        app: &AppHandle,
+        operation: &str,
+        params: &mut Value,
+    ) -> Result<(), String> {
+        if self.selected != review_target(app, operation, params).await? {
+            return Err("The approved Vault entry changed during review".into());
+        }
+        if operation.starts_with("portforward.") {
+            params["approvedForward"] =
+                json!({"rule":self.selected["rule"],"host":self.selected["host"]});
+        }
+        Ok(())
     }
 }
 
@@ -161,6 +244,14 @@ async fn review_target(app: &AppHandle, operation: &str, params: &Value) -> Resu
                 .and_then(|notes| notes.iter().find(|note| note["id"] == params["noteId"]))
                 .cloned()
                 .ok_or_else(|| "Vault note was not found".into())
+        }
+        "group.update" | "group.delete" => {
+            let result = renderer_request(app, "main", "group.list", json!({})).await?;
+            Ok(result["groups"]
+                .as_array()
+                .and_then(|groups| groups.iter().find(|group| group["path"] == params["path"]))
+                .cloned()
+                .unwrap_or(Value::Null))
         }
         operation if operation.starts_with("portforward.") => {
             reviewed_forward(app, operation, params).await

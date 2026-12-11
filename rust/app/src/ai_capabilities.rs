@@ -9,7 +9,7 @@ use tauri::{Manager, WebviewWindow};
 use crate::{
     ai_privacy::AiPrivacy,
     app_lock::AppLock,
-    external_mcp::{Session, read_vault, renderer::read_terminal, screen},
+    external_mcp::{Session, renderer::read_terminal, screen, use_vault},
     ssh::sftp,
 };
 
@@ -24,6 +24,7 @@ const MAX_SCOPE_BYTES: usize = 2 * 1024 * 1024;
 struct ChatScope {
     terminals: Arc<Vec<Session>>,
     attachments: Arc<Vec<Arc<attachments::Attachment>>>,
+    lifetime: Arc<()>,
 }
 
 type WindowScopes = HashMap<String, ChatScope>;
@@ -205,6 +206,10 @@ async fn inspect(
         method,
         "netcatty/listAttachments" | "netcatty/readAttachment"
     );
+    let reads_terminal = matches!(
+        method,
+        "netcatty/getContext" | "netcatty/readContext" | "netcatty/readRemoteScreen"
+    ) || method.starts_with("netcatty/sftp/");
     let privacy = window.state::<AiPrivacy>();
     let valid_privacy = privacy.request("checkSession".into(), json!(chat)).await;
     if valid_privacy["ok"] != true {
@@ -263,7 +268,30 @@ async fn inspect(
             )?;
             sftp::scoped_read(app, window.label(), id, operation).await?
         }
-        _ => read_vault(app, method, params).await?,
+        _ => {
+            let scope_current = || {
+                authorize(window, chat)?;
+                if window.state::<commands::Commands>().chat_cancelled(window.label(), chat)
+                    || !scope.get(window.label(), chat).is_some_and(|current| {
+                        Arc::ptr_eq(&current.lifetime, &selected_chat.lifetime)
+                    })
+                {
+                    return Err("The conversation changed or was stopped during Vault review".into());
+                }
+                Ok(())
+            };
+            let privacy_app = app.clone();
+            let privacy_chat = json!(chat);
+            let privacy_current = async move {
+                let state = privacy_app.state::<AiPrivacy>()
+                    .request("checkSession".into(), privacy_chat).await;
+                if state != valid_privacy {
+                    return Err("The AI privacy policy changed during Vault review".into());
+                }
+                Ok(())
+            };
+            use_vault(app, method, params, scope_current, privacy_current).await?
+        }
     };
     authorize(window, chat)?;
     let valid_privacy = privacy.request("checkSession".into(), json!(chat)).await;
@@ -271,8 +299,10 @@ async fn inspect(
         || !scope.get(window.label(), chat).is_some_and(|current| {
             if reads_attachment {
                 Arc::ptr_eq(&current.attachments, &selected_chat.attachments)
-            } else {
+            } else if reads_terminal {
                 Arc::ptr_eq(&current.terminals, selection)
+            } else {
+                Arc::ptr_eq(&current.lifetime, &selected_chat.lifetime)
             }
         })
     {

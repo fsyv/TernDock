@@ -1058,6 +1058,7 @@
       aiMcpUpdateAttachments: (attachments, chatSessionId) =>
         invoke("update_ai_attachments", { attachments, chatSessionId: chatSessionId ?? "" }),
       aiExecRequiresNativeReview: true,
+      aiNativeVaultReviews: Object.freeze(typeof netcattyCattyVaultReviews === "undefined" ? [] : netcattyCattyVaultReviews),
       aiExec: (sessionId, command, chatSessionId, delegationTag) =>
         invoke("ai_exec_terminal", { sessionId, command, chatSessionId: chatSessionId ?? "", delegationTag }),
       aiCattyCancelExec: (chatSessionId, delegationTag) => invoke("ai_terminal_control", {
