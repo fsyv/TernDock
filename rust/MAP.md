@@ -223,6 +223,8 @@ Windows x64 隔离验收版 `1.2.16` 基于 `800163cd`。NSIS 实际安装在含
 
 外部 MCP `terminal_execute` 沿用原版工具定义、结果格式和一次性审批卡，与内置 Catty 共用 Rust 终端执行器。须在用户选中的终端逐条确认。Windows 集成测试通过 HTTP 发起执行，核对审批卡显示实际命令、拒绝后没有写入、越界会话无法使用，以及同一 ConPTY 返回中文输出和退出状态。
 
+Windows x64 安装版 `1.2.3` 使用原版 `e9d1ac164` 与 Rust 提交 `dff58eb9`。NSIS 实际安装到含中文及空格的路径，卸载登记显示 `1.2.3`。安装包 SHA-256 为 `18CBDFAD7CC4C15461F1465CA316E6E31539A8477C5B8C013BCC521456A3B8A8`，安装与提取的程序均为 `88456B08F4B6201159166A835F97DB5C7F01419D2458C2D8AAFF8FC6C914DCD4`。安装版通过 `--external-mcp --ai-scoped-reads --ai-terminal-exec --ai-vault --archive-exec --port-forward --codebuddy-settings --codebuddy-forms --acp-chat --provider-chat --opencode-questions`，应用和终端子进程正常退出。原版 Vault 的界面状态异步发布，验收夹具等待读到新记录后再验证内容。同一后端通过严格 Clippy 和 Rust 测试，79 项通过，6 项忽略。安装包的 Authenticode 状态为 `NotSigned`。
+
 同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。

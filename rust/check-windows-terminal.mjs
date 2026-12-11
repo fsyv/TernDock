@@ -1160,7 +1160,7 @@ windowsChecks: try {
   if (aiScopedReads) {
     const terminalId = await evaluate(`document.querySelector('[data-tab-type="session"][data-state="active"]')?.dataset.tabId`);
     assert(terminalId, "the original PowerShell session is active");
-    await aiScopedReads.checkAiScopedTerminal(evaluate, terminalId);
+    await aiScopedReads.checkAiScopedTerminal(evaluate, terminalId, eventually);
     if (process.argv.includes("--ai-terminal-exec")) {
       await aiScopedReads.checkAiReviewedCommand(evaluate, terminalId, eventually);
     }

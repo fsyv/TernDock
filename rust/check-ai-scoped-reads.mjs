@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 const invoke = (evaluate, method, ...args) => evaluate(`window.netcatty.${method}(...${JSON.stringify(args)})`);
 
-export async function checkAiScopedTerminal(evaluate, terminalId) {
+export async function checkAiScopedTerminal(evaluate, terminalId, eventually) {
   const chat = "catty-scoped-terminal-fixture";
   const outside = "catty-empty-terminal-fixture";
   const call = (method, params = {}, scope = chat) => invoke(evaluate, "aiCapability", method, params, scope);
@@ -35,7 +35,7 @@ export async function checkAiScopedTerminal(evaluate, terminalId) {
     assert.equal(attachment.text, text);
     assert.equal(attachment.base64Data, encoded);
     assert.match((await call("netcatty/readAttachment", { filename, maxBytes: Buffer.byteLength(text) - 1 })).error, /size limit/);
-    if (process.argv.includes("--ai-vault")) await checkVaultReads(evaluate, call);
+    if (process.argv.includes("--ai-vault")) await checkVaultReads(evaluate, call, eventually);
   } finally {
     await invoke(evaluate, "aiPrivacyClearSession", chat);
     await invoke(evaluate, "aiPrivacyClearSession", outside);
@@ -45,7 +45,7 @@ export async function checkAiScopedTerminal(evaluate, terminalId) {
   console.log("The built-in AI capability bridge read the original scoped PowerShell terminal and attachments and kept separate chats isolated.");
 }
 
-async function checkVaultReads(evaluate, call) {
+async function checkVaultReads(evaluate, call, eventually) {
   const hostKey = "netcatty_hosts_v1";
   const noteKey = "netcatty_notes_v1";
   const saved = await evaluate(`Object.fromEntries(${JSON.stringify([hostKey, noteKey])}.map(key => [key, localStorage.getItem(key)]))`);
@@ -64,12 +64,13 @@ async function checkVaultReads(evaluate, call) {
   try {
     await set({ [hostKey]: JSON.stringify([...(JSON.parse(saved[hostKey]) ?? []), host]),
       [noteKey]: JSON.stringify([...(JSON.parse(saved[noteKey]) ?? []), note]) });
-    const result = await call("vault/hosts/list", { query: "vault-read.invalid" });
-    assert.equal(result.hosts?.[0]?.id, host.id, result.error);
+    await eventually(() => call("vault/hosts/list", { query: "vault-read.invalid" }),
+      (result) => result.hosts?.some((entry) => entry.id === host.id), "the original Vault to publish the scoped host");
     const selected = await call("vault/host/get", { hostId: host.id });
     assert.equal(selected.host?.hostname, host.hostname, selected.error);
     assert.equal(selected.host.password, undefined);
-    const content = await call("vault/notes/get", { noteId: note.id, maxChars: 2 });
+    const content = await eventually(() => call("vault/notes/get", { noteId: note.id, maxChars: 2 }),
+      (result) => result.ok === true, "the original Vault to publish the scoped note");
     assert.equal(content.note?.content, "验收", content.error);
     assert.equal((await call("portforward/rules/list")).ok, true);
     assert.equal((await call("portforward/tunnels/list")).ok, true);
