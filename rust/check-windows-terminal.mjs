@@ -63,7 +63,7 @@ function agentString(bytes) {
 }
 
 async function prepareAgentFixture(preferredIdentity, directory) {
-  const identity = ssh2.utils.generateKeyPairSync("ed25519");
+  const identity = generateFixtureIdentity();
   const identities = [identity, preferredIdentity].map(({ private: material, public: line }) => ({
     line, key: ssh2.utils.parseKey(material),
   }));
