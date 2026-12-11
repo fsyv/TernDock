@@ -15,6 +15,7 @@ use crate::{
 
 mod attachments;
 pub(crate) mod commands;
+pub(crate) mod sftp_actions;
 
 const MAX_SCOPES_PER_WINDOW: usize = 128;
 const MAX_SESSIONS_PER_SCOPE: usize = 400;
@@ -216,6 +217,9 @@ async fn inspect(
         return Err("AI privacy policy is unavailable for this conversation".into());
     }
     let app = window.app_handle();
+    if let Some(tool) = sftp_actions::tool(method) {
+        return sftp_actions::run(window, chat, tool, params, &valid_privacy).await;
+    }
     let value = match method {
         "netcatty/getContext" => json!({
             "environment":"netcatty-terminal", "description":"Terminal sessions scoped to this chat.",

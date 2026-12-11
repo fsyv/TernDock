@@ -39,6 +39,13 @@ function isNativeApproval(request: ApprovalRequest): boolean {
       || request.chatSessionId === CATTY_REVIEW_CHAT_SESSION_ID);
 }
 
+function approvalHeading(request: ApprovalRequest) {
+  if (request.chatSessionId === EXTERNAL_MCP_CHAT_SESSION_ID) return 'ai.externalMcp.title';
+  if (request.toolName === 'terminal_execute') return 'common.terminal';
+  if (request.toolName.startsWith('sftp_')) return 'terminal.layer.sftp';
+  return 'settings.vault.title';
+}
+
 export const ExternalMcpApprovalsHost: React.FC = () => {
   const { t } = useI18n();
   const [pendingApprovals, setPendingApprovals] = useState<Map<string, ApprovalRequest>>(new Map());
@@ -154,11 +161,9 @@ export const ExternalMcpApprovalsHost: React.FC = () => {
         <div className="space-y-2">
           {entries.map(([id, req], index) => (
             <div key={id} className="space-y-1.5">
-              {(index === 0 || entries[index - 1][1].chatSessionId !== req.chatSessionId) && (
+              {(index === 0 || approvalHeading(entries[index - 1][1]) !== approvalHeading(req)) && (
                 <div className="mb-2 text-xs font-medium text-muted-foreground">
-                  {t(req.chatSessionId === CATTY_REVIEW_CHAT_SESSION_ID
-                    ? req.toolName === 'terminal_execute' ? 'common.terminal' : 'settings.vault.title'
-                    : 'ai.externalMcp.title')}
+                  {t(approvalHeading(req))}
                 </div>
               )}
               <Suspense fallback={null}>

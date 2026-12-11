@@ -184,9 +184,10 @@ fn desktop_window<'a>(
     #[cfg(not(windows))]
     let windows_build = serde_json::Value::Null;
     #[cfg(windows)]
-    let catty_vault_reviews = serde_json::json!(external_mcp::catty_vault_review_tools());
+    let catty_native_reviews = serde_json::json!(external_mcp::catty_vault_review_tools()
+        .into_iter().chain(ai_capabilities::sftp_actions::review_tools()).collect::<Vec<_>>());
     #[cfg(not(windows))]
-    let catty_vault_reviews = serde_json::json!([]);
+    let catty_native_reviews = serde_json::json!([]);
     WebviewWindowBuilder::new(app, label, WebviewUrl::App(route.into()))
         .decorations(cfg!(target_os = "macos"))
         .disable_drag_drop_handler()
@@ -212,7 +213,7 @@ fn desktop_window<'a>(
             }
         })
         .initialization_script(format!(
-            "const netcattyPluginHostAvailable = {plugin_host_available};\nconst netcattyWindowsBuild = {windows_build};\nconst netcattyCattyVaultReviews = {catty_vault_reviews};\n{}",
+            "const netcattyPluginHostAvailable = {plugin_host_available};\nconst netcattyWindowsBuild = {windows_build};\nconst netcattyCattyNativeReviews = {catty_native_reviews};\n{}",
             include_str!("bridge.js")
         ))
 }

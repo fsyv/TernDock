@@ -25,30 +25,11 @@ pub(super) async fn sftp_transfer(
     let restored = scope.restore(app, json!({
         "localPath":arguments["localPath"].as_str(),"remotePath":arguments["remotePath"].as_str(),
     })).await?;
-    let required_path = |key: &str| {
-        restored[key]
-            .as_str()
-            .filter(|path| !path.is_empty() && !path.chars().any(char::is_control))
-            .ok_or_else(|| format!("A valid {key} is required"))
-    };
-    let local_path = std::path::absolute(required_path("localPath")?)
-        .map_err(|error| error.to_string())?
-        .into_os_string()
-        .into_string()
-        .map_err(|_| "The local path is invalid")?;
-    let remote_path = required_path("remotePath")?.to_owned();
     let host_key = selected["hostId"]
         .as_str()
         .filter(|host| !host.is_empty())
-        .unwrap_or(&id)
-        .to_owned();
-    let request = sftp::agent_transfer::Request {
-        session_id: id.clone(),
-        host_key,
-        local_path,
-        remote_path,
-        upload: tool == "sftp_upload",
-    };
+        .unwrap_or(&id);
+    let request = plan_sftp_transfer(tool, &restored, &id, host_key)?;
     let reviewed =
         json!({"sessionId":id,"localPath":request.local_path,"remotePath":request.remote_path});
     let mut approval_target = selected.clone();
@@ -73,6 +54,32 @@ pub(super) async fn sftp_transfer(
     verify()?;
     let response = sftp::agent_transfer::copy(app, target, request, verify).await?;
     scope.redact(app, response).await
+}
+
+pub(crate) fn plan_sftp_transfer(
+    tool: &str,
+    args: &Value,
+    id: &str,
+    host_key: &str,
+) -> Result<sftp::agent_transfer::Request, String> {
+    let required_path = |key: &str| {
+        args[key]
+            .as_str()
+            .filter(|path| !path.is_empty() && !path.chars().any(char::is_control))
+            .ok_or_else(|| format!("A valid {key} is required"))
+    };
+    let local_path = std::path::absolute(required_path("localPath")?)
+        .map_err(|error| error.to_string())?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "The local path is invalid")?;
+    Ok(sftp::agent_transfer::Request {
+        session_id: id.into(),
+        host_key: host_key.into(),
+        local_path,
+        remote_path: required_path("remotePath")?.to_owned(),
+        upload: tool == "sftp_upload",
+    })
 }
 
 pub(super) async fn sftp_read(
@@ -141,6 +148,41 @@ pub(super) async fn sftp_write(
             }),
         )
         .await?;
+    let (operation, mut response) = plan_sftp_mutation(tool, &params)?;
+    let mut approval = response.clone();
+    approval["sessionId"] = json!(id);
+    if let sftp::Operation::WriteText { content, .. } = &operation {
+        approval["content"] = json!(content);
+    }
+    let authorize = || {
+        if !scope.active.load(std::sync::atomic::Ordering::Acquire)
+            || revision != scope.privacy_revision()
+            || selected != ssh_target(scope, id)?
+        {
+            return Err("The approved SFTP scope or its permissions changed".into());
+        }
+        Ok(())
+    };
+    authorize()?;
+    let mut approval_target = selected.clone();
+    approval_target["hostId"] = json!("");
+    scope
+        .approvals
+        .confirm(app, tool, &approval, approval_target)
+        .await?;
+    authorize()?;
+    if !transport.matches(&sftp::scoped_transport(app, "main", id)?) {
+        return Err("The approved SFTP connection changed".into());
+    }
+    sftp::scoped_mutate(app, "main", id, &transport, operation, authorize).await?;
+    response["ok"] = json!(true);
+    scope.redact(app, response).await
+}
+
+pub(crate) fn plan_sftp_mutation(
+    tool: &str,
+    params: &Value,
+) -> Result<(sftp::Operation, Value), String> {
     let path = |key: &str| {
         params[key]
             .as_str()
@@ -151,7 +193,7 @@ pub(super) async fn sftp_write(
             .ok_or("A valid remote path is required")
     };
     use sftp::Operation;
-    let (operation, mut response) = match tool {
+    Ok(match tool {
         "sftp_write_file" => {
             let path = path("path")?;
             let content = params["content"]
@@ -199,35 +241,7 @@ pub(super) async fn sftp_write(
             (Operation::Chmod { path, mode }, response)
         }
         _ => return Err("The requested SFTP change is unavailable".into()),
-    };
-    let mut approval = response.clone();
-    approval["sessionId"] = json!(id);
-    if let Operation::WriteText { content, .. } = &operation {
-        approval["content"] = json!(content);
-    }
-    let authorize = || {
-        if !scope.active.load(std::sync::atomic::Ordering::Acquire)
-            || revision != scope.privacy_revision()
-            || selected != ssh_target(scope, id)?
-        {
-            return Err("The approved SFTP scope or its permissions changed".into());
-        }
-        Ok(())
-    };
-    authorize()?;
-    let mut approval_target = selected.clone();
-    approval_target["hostId"] = json!("");
-    scope
-        .approvals
-        .confirm(app, tool, &approval, approval_target)
-        .await?;
-    authorize()?;
-    if !transport.matches(&sftp::scoped_transport(app, "main", id)?) {
-        return Err("The approved SFTP connection changed".into());
-    }
-    sftp::scoped_mutate(app, "main", id, &transport, operation, authorize).await?;
-    response["ok"] = json!(true);
-    scope.redact(app, response).await
+    })
 }
 
 fn ssh_target(scope: &Scope, id: &str) -> Result<Value, String> {

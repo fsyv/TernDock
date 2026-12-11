@@ -39,7 +39,7 @@ pub(crate) async fn copy(
     let task = tauri::async_runtime::spawn(async move {
         let verify = || {
             still_authorized()?;
-            if !target.matches(&scoped_transport(&app, "main", &request.session_id)?) {
+            if !target.matches(&scoped_transport(&app, &target.owner, &request.session_id)?) {
                 return Err("The approved SFTP connection changed".into());
             }
             Ok(())

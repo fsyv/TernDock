@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
 const invoke = (evaluate, method, ...args) => evaluate(`window.netcatty.${method}(...${JSON.stringify(args)})`);
 
@@ -273,4 +275,57 @@ export async function checkAiScopedSftp(evaluate, sessionId) {
     await invoke(evaluate, "aiPrivacyClearSession", chat);
   }
   console.log("The built-in AI SFTP tools read the file, directory, metadata and home through the scoped SSH transport.");
+}
+
+export async function checkAiScopedSftpWrites(evaluate, sessionId, eventually, profile) {
+  const chat = "catty-sftp-write-fixture";
+  const mode = (value) => invoke(evaluate, "aiMcpSetPermissionMode", value);
+  const call = (op, args) => invoke(evaluate, "aiCapability", `netcatty/sftp/${op}`, { sessionId, ...args }, chat);
+  const change = async (op, args, exact, allow = true) => {
+    const pending = call(op, args);
+    pending.catch(() => {});
+    const names = allow ? ["Once", "允许", "允許"] : ["Reject", "拒绝", "拒絕"];
+    await eventually(() => evaluate(`(() => {
+      const area = document.querySelector('[data-testid="external-mcp-approvals-host"]');
+      if (!area?.textContent.includes(${JSON.stringify(exact)})) return false;
+      const button = [...area.querySelectorAll('button')].find(item => ${JSON.stringify(names)}.includes(item.textContent.trim()));
+      button?.click();
+      return Boolean(button);
+    })()`), Boolean, "the original SFTP approval for " + op);
+    const result = await pending;
+    if (allow) assert.equal(result.ok, true, `${op} ${exact}: ${JSON.stringify(result)}`);
+    return result;
+  };
+  assert.equal((await invoke(evaluate, "aiMcpUpdateSessions", [{ sessionId, protocol: "ssh", connected: true }], chat)).ok, true);
+  const directory = "/Catty 文件操作";
+  const source = directory + "/新建.txt";
+  const destination = directory + "/改名.txt";
+  const binary = directory + "/附件.bin";
+  const localSource = join(profile, "Catty 上传.bin");
+  const localTarget = join(profile, "Catty 下载.bin");
+  try {
+    await mode("observer");
+    assert.match((await call("mkdir", { path: directory })).error, /Observer/);
+    await mode("confirm");
+    assert.match((await call("mkdir", { sessionId: "outside-catty-sftp", path: directory })).error, /outside.*scope/);
+    await change("mkdir", { path: directory }, directory);
+    await change("write", { path: source, content: "内置 SFTP 中文\r\n" }, source);
+    await change("rename", { oldPath: source, newPath: destination }, destination);
+    await change("chmod", { path: destination, mode: "640" }, destination);
+    assert.match((await change("delete", { path: destination }, destination, false)).error, /denied/);
+    assert.equal((await call("read", { path: destination })).content, "内置 SFTP 中文\n");
+    assert.equal((await call("stat", { path: destination })).stat.permissions, "640");
+    await mode("auto");
+    const payload = Buffer.concat([Buffer.from("内置 SFTP 文件\n"), Buffer.of(0xff, 0x00)]);
+    await writeFile(localSource, payload);
+    await change("upload", { localPath: localSource, remotePath: binary }, binary);
+    await change("download", { localPath: localTarget, remotePath: binary }, binary);
+    assert.deepEqual(await readFile(localTarget), payload);
+    for (const path of [destination, binary, directory]) await change("delete", { path }, path);
+    assert.equal((await call("stat", { path: directory })).ok, false);
+    console.log("The built-in AI used the original SFTP review and transfer queue for a scoped SSH session, with exact downloaded bytes.");
+  } finally {
+    await mode("confirm");
+    await invoke(evaluate, "aiPrivacyClearSession", chat);
+  }
 }

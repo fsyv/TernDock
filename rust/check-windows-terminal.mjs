@@ -778,6 +778,16 @@ function serveFixtureFiles(sftp, storage) {
     mtimes.delete(filename);
     sftp.status(rid, files.delete(filename) ? status.OK : status.NO_SUCH_FILE);
   });
+  sftp.on("RMDIR", (rid, directory) => {
+    if (!directories.has(directory)) {
+      sftp.status(rid, status.NO_SUCH_FILE);
+    } else if (directory === "/" || [...directories, ...files.keys()].some((p) => p !== directory && path.posix.dirname(p) === directory)) {
+      sftp.status(rid, status.FAILURE, "Directory is not empty");
+    } else {
+      directories.delete(directory);
+      sftp.status(rid, status.OK);
+    }
+  });
 }
 
 async function eventually(read, predicate, label, timeout = 10000) {
@@ -2209,7 +2219,12 @@ windowsChecks: try {
     try {
       const established = authenticationAttempts;
       if (externalMcp) await externalMcpHarness.checkExternalMcpSftp(evaluate, eventually, sessionId, profile);
-      if (aiScopedReads) await aiScopedReads.checkAiScopedSftp(evaluate, sessionId);
+      if (aiScopedReads) {
+        if (process.argv.includes("--ai-sftp-writes")) {
+          await aiScopedReads.checkAiScopedSftpWrites(evaluate, sessionId, eventually, profile);
+        }
+        await aiScopedReads.checkAiScopedSftp(evaluate, sessionId);
+      }
       assert.equal(authenticationAttempts, established, "The AI SFTP tools reused the original SSH transport");
     } finally {
       await evaluate(`window.netcatty.closeSession(${JSON.stringify(sessionId)})`);

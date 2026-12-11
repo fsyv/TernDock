@@ -3,6 +3,7 @@ mod catalog;
 pub(crate) use catalog::{catty_vault_review_tools, use_vault};
 mod client_setup;
 mod files;
+pub(crate) use files::{plan_sftp_mutation, plan_sftp_transfer};
 mod launcher;
 pub(crate) mod renderer;
 pub(crate) mod screen;
@@ -208,6 +209,10 @@ impl Session {
 
     pub(crate) fn can_read_sftp(&self) -> bool {
         self.connected && matches!(self.protocol.as_str(), "ssh" | "sftp" | "mosh" | "et")
+    }
+
+    pub(crate) fn host_key(&self) -> &str {
+        if self.host_id.is_empty() { &self.session_id } else { &self.host_id }
     }
 
     pub(crate) fn supports_reviewed_command(&self) -> bool {
