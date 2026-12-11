@@ -19,6 +19,8 @@ export async function checkProviderChat(evaluate, eventually, profile) {
   for (const [version, backend, prefix, variable, relative] of implementations.filter(([id]) => selected.includes(id))) {
     const observed = [];
     let cancelled = false;
+    const questions = version === "v1" && process.argv.includes("--opencode-questions");
+    let questionReceived = false;
     const server = createServer(async (req, res) => {
       try {
         if (req.method !== "POST" || !req.url.endsWith("/chat/completions")) {
@@ -31,7 +33,7 @@ export async function checkProviderChat(evaluate, eventually, profile) {
             message.content.filter((part) => part.type === "text").map((part) => part.text).join(""));
         observed.push(prompts);
         const next = prompts.at(-1);
-        assert.match(next, /^Fixture (first|second|stop)$/);
+        assert.match(next, /^Fixture (first|second|stop|question)$/);
         const label = next.endsWith("first") ? "第一轮" : "第二轮";
         res.writeHead(200, { "Content-Type": "text/event-stream" });
         const emit = (delta, reason = null) => res.write("data: " + JSON.stringify({
@@ -41,6 +43,26 @@ export async function checkProviderChat(evaluate, eventually, profile) {
         if (next === "Fixture stop") {
           res.once("close", () => { cancelled = true; });
           emit({ role: "assistant", content: "等待" });
+          return;
+        }
+        if (next === "Fixture question") {
+          assert(questions);
+          const submitted = payload.messages.findLast(({ role }) => role === "tool");
+          if (submitted) {
+            assert.match(JSON.stringify(submitted), /测试环境/);
+            questionReceived = true;
+            emit({ role: "assistant", content: "已收到回复" });
+            emit({}, "stop");
+          } else {
+            assert(payload.tools?.some(({ function: tool }) => tool.name === "question"));
+            emit({ role: "assistant", content: "" });
+            emit({ tool_calls: [{ index: 0, id: "opencode-fixture-question", type: "function", function: {
+              name: "question", arguments: JSON.stringify({ questions: [{ question: "目标环境", header: "环境",
+                options: [{ label: "测试环境", description: "用于回环测试" }, { label: "演示环境", description: "用于演示" }] }] }),
+            } }] });
+            emit({}, "tool_calls");
+          }
+          res.end("data: [DONE]\n\n");
           return;
         }
         emit({ role: "assistant", content: "回答 " });
@@ -80,10 +102,10 @@ export async function checkProviderChat(evaluate, eventually, profile) {
         [prefix + "_CONFIG"]: configPath, [prefix + "_CONFIG_DIR"]: home,
       };
       const bin = path.resolve(process.env[variable] ?? path.join(repo, "rust/app/target", relative));
-      const start = async (name, existing, mode) => {
+      const start = async (name, existing, mode, ask = false) => {
         const req = chatId + "-" + name;
         const args = [req, chatId, backend, "Fixture " + name, home, null, model, existing, [], [],
-          null, null, null, env, bin, null, mode, null, false, false];
+          null, null, null, env, bin, null, mode, null, false, ask];
         const started = await evaluate(`(async () => {
           const api = window.netcatty, id = ${JSON.stringify(req)};
           const state = window.providerChatTest = { events: [], done: false, error: null };
@@ -119,6 +141,21 @@ export async function checkProviderChat(evaluate, eventually, profile) {
       await eventually(() => cancelled, Boolean, version + " provider request cancellation");
       assert.deepEqual(observed, [["Fixture first"], ["Fixture first", "Fixture second"],
         ["Fixture first", "Fixture second", "Fixture stop"]], version);
+      if (questions) {
+        await start("question", null, "confirm", true);
+        const current = () => evaluate("window.providerChatTest");
+        const pending = await eventually(current, (state) => state.error || state.done ||
+          state.events.some(({ type }) => type === "elicitation-create"), "OpenCode native form", 65000);
+        assert.equal(pending.error, null, pending.error);
+        const form = pending.events.find(({ type }) => type === "elicitation-create");
+        assert.equal(form?.request.source, "opencode-native", JSON.stringify(pending));
+        assert.equal((await evaluate(`netcatty.aiSdkAgentElicitationResponse(${JSON.stringify(form.elicitationId)}, "accept", { q0: "0" })`)).ok, true);
+        const finished = await eventually(current, (state) => state.done || state.error, "OpenCode native answer", 65000);
+        assert.equal(finished.error, null, finished.error);
+        assert.equal(questionReceived, true);
+        assert.equal(finished.events.filter(({ type }) => type === "text-delta").map(({ textDelta }) => textDelta).join(""), "已收到回复");
+        console.log("The actual OpenCode v1 CLI delivered a native question and continued after the WebView answer.");
+      }
       console.log("Windows WebView2 streamed, resumed and cancelled chat through the native " + version + " CLI and its loopback model.");
     } finally {
       await evaluate("netcatty.aiSdkAgentCleanup(" + JSON.stringify(chatId) + ")").catch(() => {});

@@ -158,11 +158,27 @@ pub(super) async fn ask(
     Ok(reply)
 }
 
-pub(super) fn original(
-    operation: &str,
+pub(super) async fn ask_structured(
+    window: &WebviewWindow,
+    request: &Request,
+    output: &Channel<Value>,
+    turn: &Active,
     questions: &Value,
-    content: &Value,
+    source: &'static str,
 ) -> Result<Value, String> {
+    let mut form = original("form", questions, &Value::Null)?;
+    if form.is_object() {
+        form["source"] = json!(source);
+    }
+    let reply = ask(window, request, output, turn, form, Some(questions)).await?;
+    if reply.action == Action::Accept {
+        original("answers", questions, &reply.content)
+    } else {
+        Ok(json!({"outcome":"cancelled"}))
+    }
+}
+
+fn original(operation: &str, questions: &Value, content: &Value) -> Result<Value, String> {
     if questions.to_string().len() > MAX_FORM_BYTES {
         return Ok(Value::Null);
     }

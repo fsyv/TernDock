@@ -1,4 +1,7 @@
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -6,8 +9,8 @@ use tauri::{Manager, WebviewWindow, ipc::Channel};
 use tokio::time::{Duration, timeout};
 
 use super::{
-    Active, Authority, PrivateThread, Request, Turns, combined_prompt, delta, event, privacy,
-    private_session, stage_attachments, verify,
+    Active, Authority, PrivateThread, Request, Turns, combined_prompt, delta, event, forms,
+    privacy, private_session, stage_attachments, verify,
 };
 use crate::ai_cli_discovery::{
     Environment, mimo_catalog, opencode_catalog,
@@ -42,7 +45,7 @@ impl Protocol {
         }
     }
 
-    fn config(self, env: &Environment) -> Value {
+    fn config(self, env: &Environment, ask_questions: bool) -> Value {
         let caller = env
             .get(&format!("{}_CONFIG_CONTENT", self.prefix()))
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
@@ -51,6 +54,9 @@ impl Protocol {
         } else {
             json!({"share":"disabled","autoupdate":false,"permission":{"*":"deny"},"mcp":{}})
         };
+        if ask_questions {
+            config["permission"]["question"] = json!("allow");
+        }
         if let Some(caller) = caller {
             let allowed: &[&str] = if self.v2() {
                 &["providers", "model"]
@@ -102,7 +108,9 @@ pub(super) async fn run(
         .as_deref()
         .filter(|path| path.is_absolute() && path.is_dir());
     let protected = private_session(window, &request.chat_session_id).await?;
-    let config = protocol.config(&env).to_string();
+    let ask_questions =
+        protocol == Protocol::OpenCodeV1 && request.allow_native_user_questions == Some(true);
+    let config = protocol.config(&env, ask_questions).to_string();
     let profile = serde_json::to_vec(&(
         env.home(),
         directory,
@@ -171,6 +179,7 @@ pub(super) async fn run(
         protocol,
         directory,
         protected,
+        ask_questions,
     };
     let launch = provider_server::with_server(&env, &binary, options, |server| {
         session.run(server, resume, authority, &binary)
@@ -195,6 +204,7 @@ struct Conversation<'a> {
     protocol: Protocol,
     directory: Option<&'a Path>,
     protected: bool,
+    ask_questions: bool,
 }
 
 impl Conversation<'_> {
@@ -469,8 +479,26 @@ impl Conversation<'_> {
         mut events: Events,
     ) -> Result<(), String> {
         let mut text = Output::default();
+        let mut answered_questions = HashSet::new();
         while let Some(frame) = events.next().await? {
             verify(self.window)?;
+            if self.ask_questions {
+                let event = frame.get("payload").unwrap_or(&frame);
+                let request = &event["properties"];
+                if event["type"] == "question.asked"
+                    && request["sessionID"] == session
+                    && let Some(id) = request["id"].as_str().filter(|id| path_token(id))
+                {
+                    if answered_questions.len() >= 64 {
+                        return Err("Too many OpenCode questions in one turn".into());
+                    }
+                    if answered_questions.insert(id.to_owned()) {
+                        self.answer_question(server, id, &request["questions"])
+                            .await?;
+                    }
+                    continue;
+                }
+            }
             let update = text.decode(self.protocol, &frame, session);
             match update {
                 Update::Text(value) => {
@@ -551,6 +579,67 @@ impl Conversation<'_> {
             }
         }
         Err("The AI CLI closed the event stream before the turn completed".into())
+    }
+
+    async fn answer_question(
+        &self,
+        server: &Server,
+        id: &str,
+        questions: &Value,
+    ) -> Result<(), String> {
+        let questions = questions.as_array().into_iter().flatten().take(9).map(|question| {
+            json!({"question":question["question"],"options":question["options"],"multiSelect":question["multiple"] == true})
+        }).collect::<Vec<_>>();
+        let result = forms::ask_structured(
+            self.window,
+            self.request,
+            self.output,
+            self.turn,
+            &json!(questions),
+            "opencode-native",
+        )
+        .await?;
+        if self.turn.interrupt.is_cancelled() {
+            return Ok(());
+        }
+        let (action, body) = if result["outcome"] == "accepted" {
+            let answers = questions
+                .iter()
+                .map(|question| {
+                    let name = question["question"].as_str().unwrap_or_default();
+                    if let Some(notes) = result["annotations"][name]["notes"].as_str() {
+                        json!([notes])
+                    } else {
+                        result["answers"][name].clone()
+                    }
+                })
+                .collect::<Vec<_>>();
+            ("reply", Some(json!({"answers":answers})))
+        } else {
+            ("reject", None)
+        };
+        let route = format!("/question/{id}/{action}");
+        let response = timeout(
+            Duration::from_secs(8),
+            send(
+                server,
+                Method::POST,
+                &route,
+                self.legacy_directory(),
+                body.as_ref(),
+            ),
+        )
+        .await
+        .map_err(|_| "OpenCode question response timed out")??;
+        let accepted = checked(response)?
+            .json::<bool>()
+            .await
+            .map_err(super::super::error)?;
+        if accepted {
+            Ok(())
+        } else {
+            Err("OpenCode did not accept the question response".into())
+        }
     }
 }
 

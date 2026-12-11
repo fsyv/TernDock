@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -11,7 +12,7 @@ use tauri::{Manager, WebviewWindow, ipc::Channel};
 use super::super::{catalog_env_keys, error, resolve_selected};
 use super::{
     Active, Authority, Connection, Environment, PrivateThread, Request, Turns, combined_prompt,
-    delta, event, model_parts, privacy, private_session, valid_id, verify,
+    delta, event, forms, model_parts, privacy, private_session, valid_id, verify,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -378,6 +379,7 @@ pub(super) async fn run(
     let mut text = String::new();
     let mut thinking = String::new();
     let mut reasoning = false;
+    let mut questions = HashSet::new();
     loop {
         let frame = tokio::select! {
             biased;
@@ -393,7 +395,30 @@ pub(super) async fn run(
         if let Some(method) = frame["method"].as_str() {
             let params = &frame["params"];
             if let Some(request_id) = frame.get("id").filter(|value| !value.is_null()) {
-                if matches!(method, "session/request_permission" | "request_permission") {
+                if backend == Backend::Grok && method == "_x.ai/ask_user_question" {
+                    let result = if params["sessionId"] == id
+                        && params["toolCallId"]
+                            .as_str()
+                            .is_some_and(|id| !id.is_empty() && id.len() <= 512)
+                        && questions.len() < 64
+                        && questions.insert(request_id.to_string())
+                    {
+                        forms::ask_structured(
+                            window,
+                            request,
+                            output,
+                            turn,
+                            &params["questions"],
+                            "grok",
+                        )
+                        .await?
+                    } else {
+                        json!({"outcome":"cancelled"})
+                    };
+                    child
+                        .write(json!({"id":request_id,"result":result}))
+                        .await?;
+                } else if matches!(method, "session/request_permission" | "request_permission") {
                     child
                         .write(
                             json!({"id":request_id,"result":{"outcome":{"outcome":"cancelled"}}}),

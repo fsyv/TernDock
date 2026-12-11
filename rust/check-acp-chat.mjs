@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const fixture = String.raw`
+const assert = require("node:assert/strict");
 const { appendFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
@@ -41,12 +42,23 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       }
       update("agent_message_chunk", "其他会话", "foreign-session");
       update("agent_thought_chunk", "思考中");
+      if (backend === "grok" && !resumed) {
+        send({ id: "question", method: "_x.ai/ask_user_question", params: { sessionId, toolCallId: "question-id",
+          questions: [{ question: "目标环境", options: [{ label: "测试" }, { label: "演示" }] }] } });
+        break;
+      }
       send({ id: "permission", method: "session/request_permission", params: {
         sessionId, options: [{ optionId: "allow", kind: "allow_once" }],
       } });
       break;
     case "session/cancel": process.exit(0); break;
     default:
+      if (id === "question") {
+        assert.deepEqual(result, { outcome: "accepted", answers: { "目标环境": ["测试"] } });
+        send({ id: "permission", method: "session/request_permission", params: {
+          sessionId, options: [{ optionId: "allow", kind: "allow_once" }],
+        } });
+      }
       if (id === "permission") {
         update("agent_message_chunk", resumed ? "继续" : "欢迎");
         send({ id: active, result: { stopReason: "end_turn", usage: { inputTokens: 6, outputTokens: 3 } } });
@@ -76,6 +88,14 @@ export async function checkAcpChat(evaluate, eventually, profile) {
     const finished = (label) => eventually(() => evaluate("window.acpTurn"), (state) => state.done || state.error, label);
     const text = (events) => events.filter((event) => event.type === "text-delta").map((event) => event.textDelta).join("");
     assert.equal((await start("first", null)).ok, true);
+    if (backend === "grok") {
+      const requesting = await eventually(() => evaluate("window.acpTurn"), (state) => state.error ||
+        state.events.some(({ type }) => type === "elicitation-create"), "Grok user question");
+      assert.equal(requesting.error, null, requesting.error);
+      const form = requesting.events.find(({ type }) => type === "elicitation-create");
+      assert.equal(form.request.source, "grok");
+      assert.equal((await evaluate(`netcatty.aiSdkAgentElicitationResponse(${JSON.stringify(form.elicitationId)}, "accept", { q0: "0" })`)).ok, true);
+    }
     const first = await finished(backend + " first ACP turn");
     assert.equal(first.error, null, first.error);
     assert.equal(text(first.events), "欢迎");

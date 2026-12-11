@@ -323,35 +323,36 @@ async fn control_request(
                 && payload["tool_name"] == "AskUserQuestion"
             {
                 let questions = &payload["input"]["questions"];
-                let form = forms::original("form", questions, &Value::Null)?;
-                let reply =
-                    forms::ask(window, request, output, turn, form, Some(questions)).await?;
+                let result = forms::ask_structured(
+                    window,
+                    request,
+                    output,
+                    turn,
+                    questions,
+                    "codebuddy-native",
+                )
+                .await?;
                 response["reason"] = json!("No answer was provided to AskUserQuestion.");
-                if reply.action == forms::Action::Accept {
-                    let result = forms::original("answers", questions, &reply.content)?;
-                    if result["outcome"] == "accepted" {
-                        let mut answers = serde_json::Map::new();
-                        for (question, labels) in
-                            result["answers"].as_object().into_iter().flatten()
-                        {
-                            let answer = result["annotations"][question]["notes"]
-                                .as_str()
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| {
-                                    labels
-                                        .as_array()
-                                        .into_iter()
-                                        .flatten()
-                                        .filter_map(Value::as_str)
-                                        .collect::<Vec<_>>()
-                                        .join(", ")
-                                });
-                            answers.insert(question.clone(), json!(answer));
-                        }
-                        let mut input = payload["input"].clone();
-                        input["answers"] = Value::Object(answers);
-                        response = json!({"allowed":true,"updatedInput":input,"tool_use_id":payload["tool_use_id"]});
+                if result["outcome"] == "accepted" {
+                    let mut answers = serde_json::Map::new();
+                    for (question, labels) in result["answers"].as_object().into_iter().flatten() {
+                        let answer = result["annotations"][question]["notes"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| {
+                                labels
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            });
+                        answers.insert(question.clone(), json!(answer));
                     }
+                    let mut input = payload["input"].clone();
+                    input["answers"] = Value::Object(answers);
+                    response = json!({"allowed":true,"updatedInput":input,"tool_use_id":payload["tool_use_id"]});
                 }
             }
             response

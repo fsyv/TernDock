@@ -209,7 +209,11 @@ Windows x64 隔离版 `1.2.14` 基于 `66a9e2cf`。实际安装至含中文与�
 
 外部 MCP 端口转发沿用原版规则管理和 SSH 连接流程。Windows WebView2 验证原版卡片逐次批准创建、修改、复制、启动、停止和删除，拒绝启动时未打开监听端口。用户批准启动后通过回环连接逐字节核对转发数据。原版 Vault 路由和规则测试 116 项通过。
 
+Windows x64 隔离验收版 `1.2.15` 基于 `c40f028e`。NSIS 实际安装在含中文与空格的目录并登记 `1.2.15`，安装包 SHA-256 为 `9FE75D5E347472EB7DA99E8856374C02969ACB5033FB31A5467241DD4BA564F7`，安装后程序与提取件均为 `05051EF0038E3F55C9886BDF97610CF8034C988EB6FB0D47751EECBE0C209709`。在已安装程序运行 `--external-mcp --ai-scoped-reads --archive-exec --port-forward --codebuddy-settings`，通过真实 Claude Code 配置、Codex 与 Grok 配置夹具、Unicode 原生启动器、经过批准的文件传输和端口转发、原版归档操作及应用正常退出。
+
 `--codebuddy-forms` 验证窗口经原版会话事件呈现的 CodeBuddy 表单，覆盖提交、无效输入、重复提交、拒绝、撤下表单以及回复继续流式生成。原版 SDK 0.3.258 附带的 CodeBuddy 2.150.0 在 Windows WebView2 上向回环模型提供 `AskUserQuestion`，模型收到用户所选答案后返回后续回复。原版 CodeBuddy 与 Grok 问答的 50 项测试通过。
+
+Grok ACP 复用同一套原版结构化问题和表单，回环协议验证了会话绑定、答案回传和独立请求权限拒绝。实际 OpenCode v1 命令行在 `--provider-chat --opencode-questions` 验证中向本地模型发送了用户选项，并流式返回后续回复。验证同时覆盖了 OpenCode v1 的连续会话与停止流程。
 
 同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 
