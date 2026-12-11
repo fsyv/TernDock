@@ -3,13 +3,14 @@ use tauri::{Manager, WebviewWindow, ipc::Channel};
 use tokio::time::{Duration, timeout};
 
 use super::{
-    Active, Authority, PrivateThread, Request, Turns, combined_prompt, delta, event, privacy,
+    Active, Authority, McpToolEvents, PrivateThread, Request, Turns, combined_prompt, delta, event, privacy,
     private_session, verify,
 };
 use crate::ai_cli_discovery::{
     Environment,
     copilot_catalog::{self, Rpc},
 };
+use crate::external_mcp::agent::{AgentMcp, SERVER_NAME};
 
 pub(super) async fn run(
     window: &WebviewWindow,
@@ -83,11 +84,12 @@ pub(super) async fn run(
         return Err("AI privacy does not support direct agent attachments. Remove the attachment before continuing.".into());
     }
     let attachments = native_attachments(attachments)?;
+    let agent_mcp = request.start_mcp(window).await?;
     let mut rpc = Rpc::launch(&env, &binary, script.as_deref())?;
     let (session_id, resumed) = tokio::select! {
         biased;
         _ = turn.interrupt.cancelled() => return Ok(()),
-        result = timeout(Duration::from_secs(30), open(&mut rpc, request.model.as_deref(), resume.as_deref())) => {
+        result = timeout(Duration::from_secs(30), open(&mut rpc, request.model.as_deref(), resume.as_deref(), agent_mcp.as_ref())) => {
             result.map_err(|_| "GitHub Copilot session startup timed out")??
         }
     };
@@ -145,6 +147,7 @@ async fn open(
     rpc: &mut Rpc,
     model: Option<&str>,
     resume: Option<&str>,
+    mcp: Option<&AgentMcp>,
 ) -> Result<(String, bool), String> {
     rpc.connect().await?;
     let mut config = json!({
@@ -153,6 +156,14 @@ async fn open(
         "enableOnDemandInstructionDiscovery":false, "enableSkills":false,
         "continuePendingWork":false, "includeSubAgentStreamingEvents":false,
     });
+    if let Some(mcp) = mcp {
+        let mut stdio = mcp.stdio();
+        stdio["type"] = json!("stdio");
+        stdio["tools"] = json!(AgentMcp::tool_names().collect::<Vec<_>>());
+        config["mcpServers"][SERVER_NAME] = stdio;
+        config["availableTools"] = json!(AgentMcp::tool_names()
+            .map(|name| format!("mcp:{SERVER_NAME}-{name}")).collect::<Vec<_>>());
+    }
     if let Some(model) = model.filter(|model| !model.is_empty()) {
         config["model"] = json!(model);
     }
@@ -188,6 +199,7 @@ async fn stream(
     )
     .await?;
     let mut state = Stream::default();
+    let mut tool_events = McpToolEvents::default();
     let mut permission_reply = 100;
     loop {
         let frame = rpc.read_frame().await?;
@@ -242,15 +254,51 @@ async fn stream(
             Some("assistant.message") => {
                 state.final_text = data["content"].as_str().unwrap_or_default().to_owned();
             }
+            Some("tool.execution_start") if request.uses_mcp()
+                && data["mcpServerName"] == SERVER_NAME
+                && data["mcpToolName"].as_str().is_some_and(AgentMcp::has_tool) =>
+            {
+                state.close_reasoning(window, request, output).await?;
+                let item = json!({"id":data["toolCallId"],"arguments":data["arguments"]});
+                let name = data["toolName"].as_str().or_else(|| data["mcpToolName"].as_str()).unwrap_or_default();
+                tool_events.emit(window, request, output, &item, name, false).await?;
+            }
+            Some("tool.execution_complete") if request.uses_mcp() => {
+                if let Some(name) = data["toolCallId"].as_str().and_then(|id| tool_events.calls.get(id)).cloned() {
+                    let result = &data["result"];
+                    let content = if result["content"].is_array() {
+                        result["content"].clone()
+                    } else {
+                        let text = if result.is_null() { String::new() } else {
+                            result.as_str().map_or_else(|| result.to_string(), str::to_owned)
+                        };
+                        json!([{"text":text}])
+                    };
+                    let item = json!({"id":data["toolCallId"],"error":data["error"],
+                        "result":{"content":content,"isError":data["success"] == false}});
+                    tool_events.emit(window, request, output, &item, &name, true).await?;
+                }
+            }
             Some("permission.requested") => {
+                if data["resolvedByHook"] == true {
+                    continue;
+                }
                 let id = data["requestId"]
                     .as_str()
                     .ok_or("GitHub Copilot omitted a permission request ID")?;
+                let permission = &data["permissionRequest"];
+                let approve_once = request.uses_mcp() && permission["kind"] == "mcp"
+                    && permission["serverName"] == SERVER_NAME && permission["readOnly"] == true
+                    && permission["toolName"].as_str().is_some_and(|name| {
+                        AgentMcp::has_tool(name) || name.strip_prefix("netcatty-remote-hosts-")
+                            .is_some_and(AgentMcp::has_tool)
+                    });
+                let decision = if approve_once { "approve-once" } else { "reject" };
                 rpc.send(
                     permission_reply,
                     "session.permissions.handlePendingPermissionRequest",
                     json!({
-                        "sessionId":session_id,"requestId":id,"result":{"kind":"reject"},
+                        "sessionId":session_id,"requestId":id,"result":{"kind":decision},
                     }),
                 )
                 .await?;

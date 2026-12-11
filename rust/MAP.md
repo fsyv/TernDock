@@ -249,6 +249,8 @@ Windows x64 隔离验收版 `1.2.18` 基于原版 `e9d1ac164` 和 Rust 提交 `2
 
 同一安装版集中通过内置 AI 的 Vault、权限授予、单次终端执行、SFTP、主机打开和原标签恢复，以及外部 MCP、原版端口转发界面、SSH、SCP、归档和正常退出。严格 Clippy 通过，Rust 测试 79 项通过，6 项忽略。原版 OpenCode 测试的两项 Unix 路径断言在两个 Windows 检出目录均失败，Windows 原生 OpenCode 会话实际通过上述回环验收。
 
+Windows 调试版的 `--copilot-chat --copilot-scoped-tools` 验证了 Copilot 会话中的原版 MCP 附件读取和活动卡。实际随包 Copilot CLI 加载了同一连接所提供的工具清单。协议夹具通过单次只读授权完成附件调用，并拒绝工具清单之外的调用。会话恢复、取消与桌面正常退出均通过。
+
 同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。

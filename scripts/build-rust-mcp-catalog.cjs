@@ -92,7 +92,7 @@ function writeRustAgentMcpCatalog(destination) {
     const description = name === 'read_attachment'
       ? 'Read text from a user-attached file in the current AI chat scope.'
       : tool.description;
-    return { info: { name, description, inputSchema }, globalRpc: tool.rpcMethod };
+    return { info: { name, description, inputSchema, annotations: { readOnlyHint: true } }, globalRpc: tool.rpcMethod };
   });
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   fs.writeFileSync(destination, JSON.stringify(tools));

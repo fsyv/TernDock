@@ -85,6 +85,10 @@ impl AgentMcp {
         name.strip_prefix("mcp__netcatty-remote-hosts__").is_some_and(Self::has_tool)
     }
 
+    pub(crate) fn tool_names() -> impl Iterator<Item = &'static str> {
+        CATALOG.iter().filter_map(|tool| tool.info["name"].as_str())
+    }
+
     pub(crate) fn local_command(&self) -> Value {
         json!([self.executable, "--external-mcp-stdio", self.discovery])
     }
