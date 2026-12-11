@@ -147,6 +147,8 @@ Windows WebView2 调试版经原版 SFTP 菜单打开并分离远程 Monaco 编�
 
 Windows x64 隔离验收版 `1.2.7` 基于原版 `e9d1ac164` 和 Rust 提交 `449f1b3b9`。NSIS 在当前用户下实际安装。安装包 SHA-256 为 `4DFFD9D73577DE634B70700C9213FD44324D19931C5A3E5DDCC816453A6D4161`。已安装程序和从 NSIS 提取的载荷 SHA-256 均为 `3518ACBB9CC8DBF02E0919621A265CE52DFEEE4D4742ECF11F7614DA7103AEA3`。ConPTY、OpenConsole、Mosh、Eternal Terminal 和 Copilot 资源与前一验收包相同。`--editor-window --remote-editor-window --stream-handoff` 验证本地编辑、远程编辑器掉线后重新认证并保存、窗口往返、Telnet 和串口迁移，以及正常退出。
 
+Windows x64 隔离验收版 `1.2.8` 基于原版 `e9d1ac164` 和 Rust 提交 `4ec19bca7`。NSIS 以当前用户身份实际安装，卸载注册项与程序版本均为 `1.2.8`。安装包 SHA-256 为 `8DBDA40114D8BCB2A0E67351289460DC44E0A9E7A6928F63CAEF839751A7FF34`。已安装程序与从 NSIS 提取的程序 SHA-256 均为 `B8336D2DE177E5CE3F75C022E46E2DDEE6B6F6959A87FBBC89C6091614F1398D`。在已安装程序上通过终端弹窗补全、AI 服务商和公共 HTTPS 请求、自签名设备网页及浏览器隔离、本地与远端独立编辑器、Telnet 和串口标签往返及正常退出。候选包使用独立应用标识，最终交付仍需完成剩余功能和前台验收。
+
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。
 
 原版主机浏览器可打开自签名设备页面。Windows 调试版在独立的主机浏览器 WebView2 中恢复这一行为，主应用 WebView 拒绝同一个证书。`--host-browser-tls` 验证页面、跳转、历史、站点图标、书签和原生 PNG 快照。`1.2.6` 在相同页面显示 WebView2 证书错误。正式安装版的该流程仍待集中验收。[WebView2 证书错误事件](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_14?view=webview2-1.0.2895-prerelease)
