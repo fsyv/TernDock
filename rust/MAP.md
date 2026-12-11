@@ -215,6 +215,8 @@ Windows x64 隔离验收版 `1.2.15` 基于 `c40f028e`。NSIS 实际安装在含
 
 Grok ACP 复用同一套原版结构化问题和表单，回环协议验证了会话绑定、答案回传和独立请求权限拒绝。实际 OpenCode v1 命令行在 `--provider-chat --opencode-questions` 验证中向本地模型发送了用户选项，并流式返回后续回复。验证同时覆盖了 OpenCode v1 的连续会话与停止流程。
 
+`--external-mcp --ai-scoped-reads --ai-vault` 在 Windows 验证了原版审批卡中的 Vault 主机创建、修改、SSH 配置预览及导入、保存的命令片段和脚本目标。内置 AI 同时从原版 Vault 读取主机、笔记和转发记录。回环 SSH 测试先通过原版主机密钥界面，再中断已认证的连接，经一次审批在同一个标签页恢复。连接恢复后再次请求重连返回连接已就绪，没有替换标签页。
+
 同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。

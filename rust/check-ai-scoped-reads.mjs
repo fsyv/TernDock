@@ -35,6 +35,7 @@ export async function checkAiScopedTerminal(evaluate, terminalId) {
     assert.equal(attachment.text, text);
     assert.equal(attachment.base64Data, encoded);
     assert.match((await call("netcatty/readAttachment", { filename, maxBytes: Buffer.byteLength(text) - 1 })).error, /size limit/);
+    if (process.argv.includes("--ai-vault")) await checkVaultReads(evaluate, call);
   } finally {
     await invoke(evaluate, "aiPrivacyClearSession", chat);
     await invoke(evaluate, "aiPrivacyClearSession", outside);
@@ -42,6 +43,42 @@ export async function checkAiScopedTerminal(evaluate, terminalId) {
   assert.equal((await call("netcatty/getContext")).ok, false);
   assert.equal((await call("netcatty/readAttachment", { filename: "会话附件.json" })).ok, false);
   console.log("The built-in AI capability bridge read the original scoped PowerShell terminal and attachments and kept separate chats isolated.");
+}
+
+async function checkVaultReads(evaluate, call) {
+  const hostKey = "netcatty_hosts_v1";
+  const noteKey = "netcatty_notes_v1";
+  const saved = await evaluate(`Object.fromEntries(${JSON.stringify([hostKey, noteKey])}.map(key => [key, localStorage.getItem(key)]))`);
+  const host = { id: "catty-vault-query-host", label: "测试项 清单", hostname: "vault-read.invalid",
+    protocol: "ssh", username: "fixture", password: "fixture-credential", port: 22 };
+  const note = { id: "catty-vault-query-note", title: "Vault 读取", content: "验收内容",
+    createdAt: Date.now(), updatedAt: Date.now() };
+  const set = (items) => evaluate(`(() => {
+    for (const [key, newValue] of Object.entries(${JSON.stringify(items)})) {
+      const oldValue = localStorage.getItem(key);
+      if (newValue === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, newValue);
+      window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage }));
+    }
+  })()`);
+  try {
+    await set({ [hostKey]: JSON.stringify([...(JSON.parse(saved[hostKey]) ?? []), host]),
+      [noteKey]: JSON.stringify([...(JSON.parse(saved[noteKey]) ?? []), note]) });
+    const result = await call("vault/hosts/list", { query: "vault-read.invalid" });
+    assert.equal(result.hosts?.[0]?.id, host.id, result.error);
+    const selected = await call("vault/host/get", { hostId: host.id });
+    assert.equal(selected.host?.hostname, host.hostname, selected.error);
+    assert.equal(selected.host.password, undefined);
+    const content = await call("vault/notes/get", { noteId: note.id, maxChars: 2 });
+    assert.equal(content.note?.content, "验收", content.error);
+    assert.equal((await call("portforward/rules/list")).ok, true);
+    assert.equal((await call("portforward/tunnels/list")).ok, true);
+    assert.equal((await call("vault/host/get", {})).ok, false);
+    assert.equal((await call("vault/hosts/delete", { hostId: host.id })).ok, false);
+    console.log("The built-in AI capability bridge used the original Vault, note and forwarding read operations.");
+  } finally {
+    await set(saved);
+  }
 }
 
 export async function checkAiScopedDesktop(evaluate, sessionId) {

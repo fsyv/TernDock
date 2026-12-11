@@ -282,6 +282,9 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Arc<Scope>) -> Option
                 Some("vault_hosts_list") => renderer::vault_hosts(app, scope, arguments).await,
                 Some("host_open") => renderer::host_open(app, scope, arguments).await,
                 Some("session_close") => renderer::session_close(app, scope, arguments).await,
+                Some(tool @ ("session_reconnect" | "session_recover")) => {
+                    super::session_recovery::request(app, scope, tool, arguments).await
+                }
                 Some(tool @ ("portforward_rules_list" | "portforward_tunnels_list")) => {
                     renderer::port_forward_list(app, scope, tool).await
                 }

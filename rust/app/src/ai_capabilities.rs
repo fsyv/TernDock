@@ -9,7 +9,7 @@ use tauri::{Manager, WebviewWindow};
 use crate::{
     ai_privacy::AiPrivacy,
     app_lock::AppLock,
-    external_mcp::{Session, renderer::read_terminal, screen},
+    external_mcp::{Session, read_vault, renderer::read_terminal, screen},
     ssh::sftp,
 };
 
@@ -262,7 +262,7 @@ async fn inspect(
             )?;
             sftp::scoped_read(app, window.label(), id, operation).await?
         }
-        _ => return Err("AI capability is unavailable".into()),
+        _ => read_vault(app, method, params).await?,
     };
     authorize(window, chat)?;
     let valid_privacy = privacy.request("checkSession".into(), json!(chat)).await;

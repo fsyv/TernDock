@@ -12,6 +12,7 @@ use crate::{app_lock::AppLock, terminal_popup::handoff::renderer_request};
 pub(super) struct Tool {
     pub(super) info: Value,
     vault_operation: Option<String>,
+    global_rpc: Option<String>,
     #[serde(default)]
     vault_write: bool,
 }
@@ -29,28 +30,34 @@ pub(super) fn vault_tool(name: &str) -> Option<&'static Tool> {
         .find(|tool| tool.info["name"] == name && tool.vault_operation.is_some())
 }
 
-impl Tool {
-    pub(super) async fn run_vault(
-        &self,
-        app: &AppHandle,
-        scope: &Scope,
-        args: &Value,
-    ) -> Result<Value, String> {
-        let revision = scope.privacy_revision();
-        let current = || {
-            if scope.active.load(Ordering::Acquire) && scope.privacy_revision() == revision {
-                app.state::<AppLock>().require_unlocked()
-            } else {
-                Err("External MCP scope changed during the request".into())
-            }
-        };
-        let operation = self
+pub(crate) async fn read_vault(
+    app: &AppHandle,
+    method: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let tool = TOOLS
+        .iter()
+        .find(|tool| !tool.vault_write && tool.global_rpc.as_deref() == Some(method))
+        .ok_or("AI capability is unavailable")?;
+    let operation = match tool.info["name"].as_str() {
+        Some("vault_hosts_list") => "host.list",
+        Some("portforward_rules_list") => "portforward.rules.list",
+        Some("portforward_tunnels_list") => {
+            let tunnels = app
+                .state::<crate::ssh::port_forward::PortForwards>()
+                .external_tunnels();
+            return Ok(json!({"ok":true,"tunnels":tunnels}));
+        }
+        _ => tool
             .vault_operation
             .as_deref()
-            .ok_or("Unknown vault tool")?;
-        if self.vault_write && scope.permission_mode() == PermissionMode::Observer {
-            return Err("Vault changes are unavailable in Observer mode".into());
-        }
+            .ok_or("AI capability is unavailable")?,
+    };
+    renderer_request(app, "main", operation, tool.parameters(args)?).await
+}
+
+impl Tool {
+    fn parameters(&self, args: &Value) -> Result<Value, String> {
         let schema = &self.info["inputSchema"];
         let mut params = Map::new();
         if let Some(properties) = schema["properties"].as_object() {
@@ -77,7 +84,31 @@ impl Tool {
                 }
             }
         }
-        let mut params = scope.restore(app, Value::Object(params)).await?;
+        Ok(Value::Object(params))
+    }
+
+    pub(super) async fn run_vault(
+        &self,
+        app: &AppHandle,
+        scope: &Scope,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let revision = scope.privacy_revision();
+        let current = || {
+            if scope.active.load(Ordering::Acquire) && scope.privacy_revision() == revision {
+                app.state::<AppLock>().require_unlocked()
+            } else {
+                Err("External MCP scope changed during the request".into())
+            }
+        };
+        let operation = self
+            .vault_operation
+            .as_deref()
+            .ok_or("Unknown vault tool")?;
+        if self.vault_write && scope.permission_mode() == PermissionMode::Observer {
+            return Err("Vault changes are unavailable in Observer mode".into());
+        }
+        let mut params = scope.restore(app, self.parameters(args)?).await?;
         current()?;
         if self.vault_write {
             let tool = self.info["name"].as_str().ok_or("Unknown vault tool")?;
@@ -114,7 +145,15 @@ impl Tool {
 
 async fn review_target(app: &AppHandle, operation: &str, params: &Value) -> Result<Value, String> {
     match operation {
-        "host.delete" | "host.notes.set" => reviewed_host(app, &params["hostId"]).await,
+        "host.update" | "host.delete" | "host.notes.set" | "host.connectScripts.set" => {
+            reviewed_host(app, &params["hostId"]).await
+        }
+        "snippets.update" | "snippets.delete" => {
+            reviewed_saved_entry(app, "snippets.get", "snippet", "snippetId", params).await
+        }
+        "scripts.update" | "scripts.delete" | "scripts.targets.set" => {
+            reviewed_saved_entry(app, "scripts.get", "script", "scriptId", params).await
+        }
         "note.update" | "note.delete" => {
             let result = renderer_request(app, "main", "note.list", json!({})).await?;
             result["notes"]
@@ -136,6 +175,20 @@ async fn reviewed_host(app: &AppHandle, id: &Value) -> Result<Value, String> {
         .get("host")
         .cloned()
         .ok_or_else(|| "Vault host was not found".into())
+}
+
+async fn reviewed_saved_entry(
+    app: &AppHandle,
+    operation: &str,
+    kind: &str,
+    id: &str,
+    params: &Value,
+) -> Result<Value, String> {
+    let result = renderer_request(app, "main", operation, json!({(id):params[id]})).await?;
+    result
+        .get(kind)
+        .cloned()
+        .ok_or_else(|| format!("Vault {kind} was not found"))
 }
 
 async fn reviewed_forward(app: &AppHandle, op: &str, params: &Value) -> Result<Value, String> {

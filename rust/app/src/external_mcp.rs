@@ -1,11 +1,13 @@
 mod approval;
 mod catalog;
+pub(crate) use catalog::read_vault;
 mod client_setup;
 mod files;
 mod launcher;
 pub(crate) mod renderer;
 pub(crate) mod screen;
 mod server;
+mod session_recovery;
 pub(crate) use launcher::bootstrap;
 
 use std::{
@@ -49,6 +51,7 @@ struct Scope {
     privacy_revision: AtomicU64,
     permission_mode: Mutex<PermissionMode>,
     approvals: approval::Approvals,
+    recovery: session_recovery::Recovery,
     last_activity: AtomicU64,
 }
 
@@ -464,6 +467,7 @@ impl State {
             privacy_revision: AtomicU64::new(0),
             permission_mode: Mutex::new(self.settings.permission_mode),
             approvals: approval::Approvals::default(),
+            recovery: session_recovery::Recovery::default(),
             last_activity: AtomicU64::new(timestamp()),
         });
         let internal =

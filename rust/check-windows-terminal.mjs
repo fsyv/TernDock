@@ -172,6 +172,14 @@ async function prepareAgentFixture(preferredIdentity, directory) {
   };
 }
 
+function generateFixtureIdentity() {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const pair = ssh2.utils.generateKeyPairSync("ed25519");
+    if (!(ssh2.utils.parseKey(pair.private) instanceof Error)) return pair;
+  }
+  throw new Error("ssh2 did not generate a readable OpenSSH fixture key");
+}
+
 function openFixtureAgentChannel(ssh) {
   return new Promise((resolve, reject) => {
     const opened = (error, channel) => error ? reject(error) : resolve(channel);
@@ -1718,8 +1726,8 @@ windowsChecks: try {
   await evaluate("window.netcatty.closeSession('fixture-serial', { bootEpoch: 9 })");
   assert.equal(await Promise.race([serialPeerClosed.then(() => true), delay(3000).then(() => false)]), true);
   console.log("Windows serial pipe passed auto-login, GB18030, binary writes and bidirectional YMODEM against the original Electron peer.");
-  const fixtureKey = ssh2.utils.generateKeyPairSync("ed25519").private;
-  const fixtureIdentity = ssh2.utils.generateKeyPairSync("ed25519");
+  const fixtureKey = generateFixtureIdentity().private;
+  const fixtureIdentity = generateFixtureIdentity();
   if (process.argv.includes("--agent-auth")) agentFixture = await prepareAgentFixture(fixtureIdentity, profile);
   const keyFixture = process.argv.includes("--key-auth")
     ? await prepareKeyFixture(profile, fixtureIdentity)
@@ -1877,6 +1885,7 @@ windowsChecks: try {
   const knownPublicIdentity = ssh2.utils.parseKey(fixtureIdentity.public);
   const remoteEditorPath = "/远程 #编辑.txt";
   let editorTransport;
+  let recoveryTransport;
   let authenticationAttempts = 0;
   const keyboardMethods = new Map();
   sshFixture = new ssh2.Server({ hostKeys: [fixtureKey] }, (client) => {
@@ -1938,9 +1947,11 @@ windowsChecks: try {
       }
       if (context.method === "password" &&
           (context.username === "netcatty-fixture" ||
+           (externalMcp && context.username === "netcatty-reconnect-fixture") ||
            (remoteArchives && context.username === "netcatty-scp-fixture")) &&
           context.password === "fixture-password") {
         scpOnly = context.username === "netcatty-scp-fixture";
+        if (context.username === "netcatty-reconnect-fixture") recoveryTransport = client;
         context.accept();
       } else if (context.method === "publickey" &&
           context.username === "netcatty-fixture" &&
@@ -2197,7 +2208,15 @@ windowsChecks: try {
     } finally {
       await evaluate(`window.netcatty.closeSession(${JSON.stringify(sessionId)})`);
     }
-    if (externalMcp) await externalMcpHarness.checkExternalMcpHost(evaluate, eventually, sshOptions);
+    if (externalMcp) await externalMcpHarness.checkExternalMcpHost(evaluate, eventually, {
+      ...sshOptions, username: "netcatty-reconnect-fixture",
+    }, () => {
+      if (!recoveryTransport) return false;
+      const transport = recoveryTransport;
+      recoveryTransport = null;
+      transport.end();
+      return true;
+    });
   }
 
   await evaluate(`(async () => {
