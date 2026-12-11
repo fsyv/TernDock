@@ -200,7 +200,19 @@ async fn handle(
                             && app.state::<AppLock>().require_unlocked().is_ok() =>
                     {
                         scope.record_activity();
-                        let result = dispatch(message, &app, &scope);
+                        let privacy_revision = scope.privacy_revision();
+                        let result = dispatch(message, &app, &scope).await;
+                        if !scope.active.load(Ordering::Acquire)
+                            || privacy_revision != scope.privacy_revision()
+                            || !bool::from(
+                                token
+                                    .as_bytes()
+                                    .ct_eq(scope.token.lock().unwrap().as_bytes()),
+                            )
+                            || app.state::<AppLock>().require_unlocked().is_err()
+                        {
+                            return Ok(response(StatusCode::UNAUTHORIZED, None));
+                        }
                         response(
                             if result.is_some() {
                                 StatusCode::OK
@@ -227,7 +239,7 @@ fn rpc_error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Value> {
+async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Value> {
     if message["jsonrpc"] != "2.0" || !message["method"].is_string() {
         return Some(rpc_error(Value::Null, -32600, "Invalid Request"));
     }
@@ -255,8 +267,10 @@ fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Value> {
             "description":"List scoped terminal sessions available to the agent.",
             "inputSchema":{"type":"object","properties":{}}}]}),
         Some("tools/call") if params["name"] == "get_environment" => {
-            let content = scope.environment();
-            json!({"content":[{"type":"text","text":content.to_string()}]})
+            match scope.environment(app).await {
+                Ok(content) => json!({"content":[{"type":"text","text":content.to_string()}]}),
+                Err(error) => return Some(rpc_error(id, -32000, &error)),
+            }
         }
         Some("tools/call") => return Some(rpc_error(id, -32602, "Unknown tool")),
         _ => return Some(rpc_error(id, -32601, "Method not found")),

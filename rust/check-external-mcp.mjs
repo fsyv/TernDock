@@ -30,7 +30,8 @@ export async function checkExternalMcp(evaluate, eventually) {
   let child;
   try {
     const synced = await invoke("aiMcpUpdateSessions", [
-      { sessionId: "mcp-fixture", protocol: "ssh", os: "linux", connected: true, auth: "synthetic-secret" },
+      { sessionId: "mcp-fixture", protocol: "ssh", os: "linux", connected: true,
+        hostname: "192.168.0.17", label: "fixture-label", auth: "synthetic-secret" },
       { sessionId: "mcp-disconnected", protocol: "ssh", connected: false },
     ], "__external_mcp__");
     assert.deepEqual(synced, { ok: true });
@@ -52,8 +53,22 @@ export async function checkExternalMcp(evaluate, eventually) {
     const initialized = await eventually(() => replies.get(2), Boolean, "the native External MCP stdio handshake");
     assert.equal(initialized.result.protocolVersion, "2025-11-25");
     const observed = await eventually(() => replies.get(3), Boolean, "the scoped External MCP environment");
-    assert.deepEqual(JSON.parse(observed.result.content[0].text).sessions,
-      [{ sessionId: "mcp-fixture", protocol: "ssh", os: "linux", connected: true }]);
+    const environment = JSON.parse(observed.result.content[0].text);
+    assert.equal(environment.environment, "netcatty-terminal");
+    assert.equal(environment.hostCount, 2);
+    assert.equal(environment.hosts[0].hostname, "192.168.0.17");
+    assert.equal(environment.hosts[0].label, "fixture-label");
+    assert.equal(environment.hosts[0].auth, undefined);
+    assert.equal(environment.hosts[1].connected, false);
+    const protectedState = await invoke("externalMcpSetConfig", {
+      redaction: { enabled: true, redactPrivateIps: true, cidrs: [], patterns: ["fixture-label"] },
+    });
+    assert.equal(protectedState.ok, true, protectedState.error);
+    assert.deepEqual(await invoke("aiPrivacyStatus"), { ok: true, enabled: true });
+    const redacted = await request(protectedState, rpc(7, "tools/call", { name: "get_environment", arguments: {} }));
+    const text = (await redacted.json()).result.content[0].text;
+    assert(!text.includes("192.168.0.17") && !text.includes("fixture-label") && !text.includes("synthetic-secret"));
+    assert.equal(JSON.parse(text).hosts[0].sessionId, "mcp-fixture");
 
     const exited = once(child, "exit");
     child.stdin.end();
@@ -66,6 +81,10 @@ export async function checkExternalMcp(evaluate, eventually) {
     const reopened = await invoke("externalMcpSetConfig", { httpEnabled: true });
     assert.equal(reopened.http.listening, true, reopened.http.error);
     assert.equal((await request(reopened, rpc(5, "ping"))).status, 200);
+    assert.equal((await invoke("aiPrivacySetConfig", null)).ok, false);
+    assert.equal((await invoke("aiPrivacyStatus")).ok, false);
+    const invalidated = await request(reopened, rpc(8, "tools/call", { name: "get_environment" }));
+    assert.match((await invalidated.json()).error.message, /privacy settings are unavailable/);
   } finally {
     if (child?.exitCode === null) child.kill();
     await invoke("externalMcpSetEnabled", false);

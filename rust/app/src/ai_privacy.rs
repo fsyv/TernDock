@@ -26,6 +26,28 @@ impl AiPrivacy {
             });
         Self(worker.ok().map(|_| sender))
     }
+
+    pub(crate) async fn request(&self, operation: String, payload: Value) -> Value {
+        let available = || json!({"ok": false, "error": "AI privacy service is unavailable"});
+        let Some(worker) = self.0.as_ref() else {
+            return available();
+        };
+        let text = payload.to_string();
+        if text.len() > 8 * 1024 * 1024 {
+            return json!({"ok": false, "error": "AI privacy could not safely process this value"});
+        }
+        let (response, result) = oneshot::channel();
+        let work = (operation, text, response);
+        let queued = if work.0 == "configure" {
+            worker.send(work).await.is_ok()
+        } else {
+            worker.try_send(work).is_ok()
+        };
+        if !queued {
+            return available();
+        }
+        result.await.unwrap_or_else(|_| available())
+    }
 }
 
 fn run_worker(script: Vec<u8>, mut requests: mpsc::Receiver<Work>) -> rquickjs::Result<()> {
@@ -112,9 +134,12 @@ fn run_worker(script: Vec<u8>, mut requests: mpsc::Receiver<Work>) -> rquickjs::
 #[tauri::command]
 pub async fn ai_privacy(window: WebviewWindow, operation: String, payload: Value) -> Value {
     let permitted = matches!(window.label(), "main" | "settings")
-        || (operation != "configure" && window.label().starts_with("session-window-"));
-    let available = || json!({"ok": false, "error": "AI privacy service is unavailable"});
+        || window.label().starts_with("session-window-");
     if !permitted
+        || matches!(
+            operation.as_str(),
+            "configure" | "normalizeExternal" | "redactExternal"
+        )
         || window
             .state::<crate::app_lock::AppLock>()
             .require_unlocked()
@@ -122,19 +147,10 @@ pub async fn ai_privacy(window: WebviewWindow, operation: String, payload: Value
     {
         return json!({"ok": false, "error": "Unauthorized"});
     }
-    let state = window.state::<AiPrivacy>();
-    let Some(worker) = state.0.as_ref() else {
-        return available();
-    };
-    let text = payload.to_string();
-    if text.len() > 8 * 1024 * 1024 {
-        return json!({"ok": false, "error": "AI privacy could not safely process this value"});
-    }
-    let (response, result) = oneshot::channel();
-    if worker.try_send((operation, text, response)).is_err() {
-        return available();
-    }
-    let output = result.await.unwrap_or_else(|_| available());
+    let output = window
+        .state::<AiPrivacy>()
+        .request(operation, payload)
+        .await;
     if window
         .state::<crate::app_lock::AppLock>()
         .require_unlocked()

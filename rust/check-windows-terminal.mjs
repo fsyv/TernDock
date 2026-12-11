@@ -854,6 +854,13 @@ windowsChecks: try {
   assert.equal(info.name, process.env.NETCATTY_TEST_PRODUCT_NAME || "Netcatty");
   assert.match(info.version, /^\d+\.\d+\.\d+/);
   assert.equal(info.platform, "win32");
+  if (cursorChat || acpChat || copilotChat || providerChat || externalMcp) {
+    await eventually(
+      () => evaluate("window.netcatty.aiPrivacyStatus()"),
+      (status) => status.ok,
+      "the original interface to initialize AI privacy settings",
+    );
+  }
   if (remoteEditor) await checkRemoteEditor(evaluate, eventually, remoteEditor);
   if (openCodeModels) {
     const { checkOpenCodeModels } = await import("./check-opencode-models.mjs");

@@ -4,8 +4,9 @@
 // access only to byte counts, IP address checks and operating-system randomness.
 globalThis.Buffer = Object.freeze({ byteLength: __privacyByteLength });
 const { createAiPrivacyService } = require('../../../../electron/shared/aiPrivacyService.cjs');
-const { normalizeRedactionConfig } = require('../../../../electron/mcp/externalMcpRedaction.cjs');
+const { createRedactionSession, normalizeRedactionConfig } = require('../../../../electron/mcp/externalMcpRedaction.cjs');
 const privacy = createAiPrivacyService({ initialized: false });
+let externalPolicy;
 
 module.exports = function request(operation, payloadJson) {
   try {
@@ -27,6 +28,18 @@ module.exports = function request(operation, payloadJson) {
       case 'checkSession':
         result = { ok: true, enabled: privacy.checkSession(payload) };
         break;
+      case 'normalizeExternal':
+        result = { ok: true, value: normalizeRedactionConfig(payload) };
+        break;
+      case 'redactExternal': {
+        const config = normalizeRedactionConfig(payload.config);
+        const fingerprint = JSON.stringify([payload.session, payload.revision, config]);
+        if (externalPolicy?.fingerprint !== fingerprint) {
+          externalPolicy = { fingerprint, session: createRedactionSession(config) };
+        }
+        result = { ok: true, value: externalPolicy.session.redact(payload.value, { preserveRootKeys: true }) };
+        break;
+      }
       case 'transform': {
         const action = payload?.operation;
         if (!['redact', 'restore', 'restoreStrict'].includes(action)) throw new Error('Invalid AI privacy operation.');

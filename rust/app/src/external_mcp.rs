@@ -37,6 +37,9 @@ struct Scope {
     token: Mutex<String>,
     active: AtomicBool,
     sessions: Mutex<Vec<Session>>,
+    privacy_session: String,
+    redaction: Mutex<Value>,
+    privacy_revision: AtomicU64,
     last_activity: AtomicU64,
 }
 
@@ -45,8 +48,44 @@ impl Scope {
         self.last_activity.store(timestamp(), Ordering::Relaxed);
     }
 
-    fn environment(&self) -> Value {
-        json!({"chatSessionId":CHAT_ID,"permissionMode":"observer","sessions":*self.sessions.lock().unwrap()})
+    fn set_redaction(&self, config: &Value) {
+        let mut current = self.redaction.lock().unwrap();
+        if *current != *config {
+            *current = config.clone();
+            self.privacy_revision.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    fn privacy_revision(&self) -> u64 {
+        self.privacy_revision.load(Ordering::Acquire)
+    }
+
+    async fn environment(&self, app: &AppHandle) -> Result<Value, String> {
+        let value = {
+            let hosts = self.sessions.lock().unwrap();
+            json!({"environment":"netcatty-terminal",
+                "description":"Scoped terminal sessions available to the agent.",
+                "hosts":*hosts,"hostCount":hosts.len(),"activePortForwardTunnels":[]})
+        };
+        let config = self.redaction.lock().unwrap().clone();
+        if config.is_null() {
+            return Err("External MCP privacy settings are unavailable".into());
+        }
+        if config["enabled"] != true {
+            return Ok(value);
+        }
+        let result = app
+            .state::<crate::ai_privacy::AiPrivacy>()
+            .request(
+                "redactExternal".into(),
+                json!({"session":self.privacy_session,"revision":self.privacy_revision(),
+                    "config":config,"value":value}),
+            )
+            .await;
+        if result["ok"] != true || *self.redaction.lock().unwrap() != config {
+            return Err("External MCP privacy could not safely process this value".into());
+        }
+        Ok(result["value"].clone())
     }
 }
 
@@ -55,10 +94,55 @@ impl Scope {
 struct Session {
     session_id: String,
     #[serde(default)]
-    protocol: Option<String>,
+    host_id: String,
     #[serde(default)]
-    os: Option<String>,
+    hostname: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    protocol: String,
+    #[serde(default)]
+    os: String,
+    #[serde(default)]
+    shell_type: String,
+    #[serde(default)]
+    device_type: String,
     connected: bool,
+    #[serde(default)]
+    host_chain: Vec<HostHop>,
+    #[serde(default)]
+    active_port_forwards: Vec<PortForward>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HostHop {
+    host_id: String,
+    label: Option<String>,
+    hostname: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PortForward {
+    rule_id: String,
+    label: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    local_port: Option<u16>,
+    status: Option<String>,
+}
+
+impl Session {
+    fn valid(&self) -> bool {
+        !self.session_id.is_empty()
+            && self.session_id.len() <= 256
+            && !self.session_id.chars().any(char::is_control)
+            && self.protocol.len() <= 32
+            && self.os.len() <= 32
+    }
 }
 
 #[derive(Clone)]
@@ -85,7 +169,7 @@ impl Default for Settings {
             custom_bind: false,
             listen_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             client_host: None,
-            redaction: json!({"enabled":false,"redactPrivateIps":false,"cidrs":[],"patterns":[]}),
+            redaction: Value::Null,
         }
     }
 }
@@ -136,10 +220,7 @@ impl Settings {
                 Some(ip)
             };
         }
-        if let Some(redaction) = patch
-            .get("redaction")
-            .filter(|redaction| redaction.is_object())
-        {
+        if let Some(redaction) = patch.get("redaction") {
             next.redaction = redaction.clone();
         }
         Ok(next)
@@ -229,10 +310,9 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn discovery(running: &Running, settings: &Settings) -> Result<(), String> {
+fn discovery(running: &Running, token: &str) -> Result<(), String> {
     let data = json!({"version":1,"host":"127.0.0.1","port":running.internal.address().port(),
-        "token":*running.scope.token.lock().unwrap(),"pid":std::process::id(),"permissionMode":"observer",
-        "chatSessionId":CHAT_ID,"redaction":settings.redaction});
+        "token":token,"pid":std::process::id(),"permissionMode":"observer","chatSessionId":CHAT_ID});
     let bytes = serde_json::to_vec(&data).map_err(|error| error.to_string())?;
     write_file(&running.discovery, &bytes)
 }
@@ -301,6 +381,9 @@ impl State {
     }
 
     async fn enable(&mut self, app: &AppHandle) -> Result<bool, String> {
+        if self.settings.redaction.is_null() {
+            return Err("External MCP privacy settings are unavailable".into());
+        }
         if self.running.is_some() {
             return Ok(false);
         }
@@ -311,6 +394,9 @@ impl State {
             token: Mutex::new(mint_token()?),
             active: AtomicBool::new(true),
             sessions: Mutex::default(),
+            privacy_session: uuid::Uuid::new_v4().to_string(),
+            redaction: Mutex::new(self.settings.redaction.clone()),
+            privacy_revision: AtomicU64::new(0),
             last_activity: AtomicU64::new(timestamp()),
         });
         let internal =
@@ -322,7 +408,7 @@ impl State {
             http: None,
             discovery: file,
         };
-        discovery(&running, &self.settings)?;
+        discovery(&running, &running.scope.token.lock().unwrap())?;
         self.running = Some(running);
         self.apply_http(app).await;
         Ok(true)
@@ -361,13 +447,26 @@ async fn watch_idle(app: AppHandle, scope: Arc<Scope>) {
 }
 
 #[tauri::command]
-pub async fn external_mcp(window: WebviewWindow, operation: String, input: Value) -> Value {
+pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: Value) -> Value {
     if !matches!(window.label(), "main" | "settings")
         || window.state::<AppLock>().require_unlocked().is_err()
     {
         return json!({"ok":false,"error":"Unauthorized IPC sender"});
     }
     let app = window.app_handle();
+    if operation == "configure"
+        && let Some(redaction) = input.get("redaction")
+        && !redaction.is_null()
+    {
+        let normalized = app
+            .state::<crate::ai_privacy::AiPrivacy>()
+            .request("normalizeExternal".into(), redaction.clone())
+            .await;
+        if normalized["ok"] != true {
+            return normalized;
+        }
+        input["redaction"] = normalized["value"].clone();
+    }
     let managed = window.state::<ExternalMcp>();
     let mut state = managed.0.lock().await;
     if window.state::<AppLock>().require_unlocked().is_err() {
@@ -393,24 +492,32 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, input: Value
         }
         "configure" => match state.settings.updated(&input) {
             Ok(next) => {
-                if let Some(runtime) = &state.running {
-                    let mut previous = None;
-                    if input["rotateHttpToken"] == true {
-                        let token = match mint_token() {
-                            Ok(token) => token,
-                            Err(error) => return json!({"ok":false,"error":error}),
-                        };
-                        previous = Some(std::mem::replace(
-                            &mut *runtime.scope.token.lock().unwrap(),
-                            token,
-                        ));
-                    }
-                    if let Err(error) = discovery(runtime, &next) {
-                        if let Some(previous) = previous {
-                            *runtime.scope.token.lock().unwrap() = previous;
+                let rotation = match &state.running {
+                    Some(runtime) if input["rotateHttpToken"] == true => match mint_token()
+                        .and_then(|token| discovery(runtime, &token).map(|()| token))
+                    {
+                        Ok(token) => Some((runtime, token)),
+                        Err(error) => return json!({"ok":false,"error":error}),
+                    },
+                    _ => None,
+                };
+                if input.get("redaction").is_some() {
+                    let applied = app
+                        .state::<crate::ai_privacy::AiPrivacy>()
+                        .request("configure".into(), next.redaction.clone())
+                        .await;
+                    if applied["ok"] != true && !next.redaction.is_null() {
+                        if let Some((runtime, _)) = rotation {
+                            let _ = discovery(runtime, &runtime.scope.token.lock().unwrap());
                         }
-                        return json!({"ok":false,"error":error});
+                        return applied;
                     }
+                    if let Some(runtime) = &state.running {
+                        runtime.scope.set_redaction(&next.redaction);
+                    }
+                }
+                if let Some((runtime, token)) = rotation {
+                    *runtime.scope.token.lock().unwrap() = token;
                 }
                 if (next.persistent != state.settings.persistent
                     || next.idle_minutes != state.settings.idle_minutes)
@@ -420,24 +527,21 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, input: Value
                 }
                 state.settings = next;
                 state.apply_http(app).await;
-                Ok(())
+                if input.get("redaction").is_some_and(Value::is_null) {
+                    Err("Invalid AI privacy configuration".into())
+                } else {
+                    Ok(())
+                }
             }
             Err(error) => Err(error),
         },
         "sessions" if window.label() == "main" && input["chatSessionId"] == CHAT_ID => {
-            match serde_json::from_value::<Vec<Session>>(input["sessions"].clone()) {
+            if input["sessions"].to_string().len() > 2 * 1024 * 1024 {
+                return json!({"ok":false,"error":"External MCP session list is too large"});
+            }
+            match serde_json::from_value::<Vec<Session>>(input["sessions"].take()) {
                 Ok(mut sessions) if sessions.len() <= 400 => {
-                    sessions.retain(|session| {
-                        session.connected
-                            && !session.session_id.is_empty()
-                            && session.session_id.len() <= 256
-                            && !session.session_id.chars().any(char::is_control)
-                            && session
-                                .protocol
-                                .as_ref()
-                                .is_none_or(|protocol| protocol.len() <= 32)
-                            && session.os.as_ref().is_none_or(|os| os.len() <= 32)
-                    });
+                    sessions.retain(Session::valid);
                     if let Some(runtime) = &state.running {
                         *runtime.scope.sessions.lock().unwrap() = sessions;
                     }
