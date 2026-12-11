@@ -4,12 +4,14 @@ const { buildWrappedCommand, normalizePtyOutput } = require("../../../../electro
 const { classifyShellReadiness, SHELL_READINESS_UNKNOWN_MESSAGE } = require("../../../../electron/bridges/ai/shellReadinessState.cjs");
 const { getVisibleIdlePrompt, isDefaultPowerShellPromptLine, isDefaultCmdPromptLine } = require("../../../../electron/bridges/ai/shellUtils.cjs");
 const { checkBlocklistForShell } = require("../../../../electron/bridges/ai/commandSafety.cjs");
+const { formatTerminalExecuteMcpResponse } = require("../../../../electron/capabilities/codegen/mcpToolRegistry.cjs");
 
 module.exports = function pty(operation, inputJson) {
   const input = JSON.parse(inputJson);
   if (operation === "output") {
     return JSON.stringify(normalizePtyOutput(input.text, { stripMarkers: true, markerToStrip: input.marker }));
   }
+  if (operation === "mcpResult") return JSON.stringify(formatTerminalExecuteMcpResponse(input));
   const view = { _promptTrackTail: input.context };
   const tail = input.context.split(/\r?\n/).at(-1);
   const nativePowerShell = input.directoryState?.shellKind === "powershell"

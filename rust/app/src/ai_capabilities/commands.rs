@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use super::{ChatScopes, authorize};
 use crate::{
     ai_privacy::AiPrivacy,
-    external_mcp::{TerminalApprovals, permits_ai_writes, renderer::read_terminal},
+    external_mcp::{Scope, Session, TerminalApprovals, permits_ai_writes, renderer::read_terminal},
     terminal::{
         flow::{self, OutputFlow},
         interrupt_reviewed_command, local_session_pwd, write_reviewed_command,
@@ -89,9 +89,24 @@ pub(crate) async fn ai_exec_terminal(
     if delegation_tag.is_some() {
         return json!({"ok":false,"error":"Plugin delegated commands are unavailable"});
     }
-    execute(&window, &session_id, &chat_session_id, &command)
-        .await
-        .unwrap_or_else(|error| json!({"ok":false,"error":error}))
+    execute(
+        &window,
+        &session_id,
+        &command,
+        Authority::Chat(&chat_session_id),
+    )
+    .await
+    .unwrap_or_else(|error| json!({"ok":false,"error":error}))
+}
+
+pub(crate) async fn external(
+    window: &WebviewWindow,
+    scope: &Scope,
+    revision: u64,
+    id: &str,
+    command: &str,
+) -> Result<Value, String> {
+    execute(window, id, command, Authority::External(scope, revision)).await
 }
 
 #[tauri::command]
@@ -162,13 +177,74 @@ pub(crate) fn ai_terminal_control(window: WebviewWindow, operation: String, inpu
     }
 }
 
+enum Authority<'a> {
+    Chat(&'a str),
+    External(&'a Scope, u64),
+}
+
+impl Authority<'_> {
+    fn chat_id(&self) -> &str {
+        match self {
+            Self::Chat(chat) => chat,
+            Self::External(..) => "__external_mcp__",
+        }
+    }
+
+    fn target(&self, window: &WebviewWindow, id: &str) -> Result<Session, String> {
+        match self {
+            Self::Chat(chat) => {
+                authorize(window, chat)?;
+                let selected = window
+                    .state::<ChatScopes>()
+                    .get(window.label(), chat)
+                    .ok_or("AI terminal scope is unavailable")?;
+                selected
+                    .terminals
+                    .iter()
+                    .find(|entry| entry.id() == id)
+                    .cloned()
+                    .ok_or_else(|| "A connected shell terminal in this scope is required".into())
+            }
+            Self::External(scope, revision) => {
+                scope.command_target(window.app_handle(), *revision, id)
+            }
+        }
+    }
+
+    async fn check_policy(&self, window: &WebviewWindow) -> Result<(), String> {
+        if let Self::Chat(chat) = self {
+            require_privacy(window, chat).await?;
+            if !permits_ai_writes(window.app_handle()).await {
+                return Err("Terminal execution is unavailable in Observer mode".into());
+            }
+        }
+        Ok(())
+    }
+
+    async fn confirm(
+        &self,
+        window: &WebviewWindow,
+        args: &Value,
+        target: Value,
+    ) -> Result<(), String> {
+        let app = window.app_handle();
+        match self {
+            Self::Chat(_) => {
+                app.state::<TerminalApprovals>()
+                    .confirm(app, args, target)
+                    .await
+            }
+            Self::External(scope, _) => scope.confirm_command(app, args, target).await,
+        }
+    }
+}
+
 async fn execute(
     window: &WebviewWindow,
     id: &str,
-    chat: &str,
     command: &str,
+    authority: Authority<'_>,
 ) -> Result<Value, String> {
-    authorize(window, chat)?;
     if command.trim().is_empty()
         || command.len() > MAX_COMMAND_BYTES
         || command.chars().any(|ch| {
@@ -179,27 +255,18 @@ async fn execute(
         return Err("Invalid terminal command".into());
     }
     let app = window.app_handle();
-    require_privacy(window, chat).await?;
-    if !permits_ai_writes(app).await {
-        return Err("Terminal execution is unavailable in Observer mode".into());
+    authority.check_policy(window).await?;
+    let target = authority.target(window, id)?;
+    if !target.supports_reviewed_command() {
+        return Err("A connected shell terminal in this scope is required".into());
     }
-    let scoped = window.state::<ChatScopes>();
-    let selected = scoped
-        .get(window.label(), chat)
-        .ok_or("AI terminal scope is unavailable")?;
-    let target = selected
-        .terminals
-        .iter()
-        .find(|target| target.id() == id)
-        .filter(|target| target.supports_reviewed_command())
-        .ok_or("A connected shell terminal in this scope is required")?;
     let flow = flow::for_session(app, window.label(), id)
         .filter(|flow| !flow.closed() && flow.destination_label() == window.label())
         .ok_or("The selected terminal is unavailable in this window")?;
     let commands = window.state::<Commands>();
     let (cancel, blocklist, idle) = {
         let mut state = commands.0.lock().unwrap();
-        let key = (window.label().to_owned(), chat.to_owned());
+        let key = (window.label().to_owned(), authority.chat_id().to_owned());
         if state.cancelled.contains(&key) {
             return Err("This conversation was stopped".into());
         }
@@ -211,7 +278,7 @@ async fn execute(
             id.into(),
             Active {
                 owner: window.label().into(),
-                chat: chat.into(),
+                chat: authority.chat_id().into(),
                 cancel: cancel.clone(),
             },
         );
@@ -228,14 +295,8 @@ async fn execute(
     let marker = format!("__NCMCP_{}__", uuid::Uuid::new_v4().simple());
     let args = json!({"range":"viewport","maxLines":32});
     let verify = || -> Result<(), String> {
-        authorize(window, chat)?;
         if cancel.is_cancelled()
-            || !scoped.get(window.label(), chat).is_some_and(|current| {
-                current
-                    .terminals
-                    .iter()
-                    .any(|entry| entry.same_command_target(target))
-            })
+            || !authority.target(window, id)?.same_command_target(&target)
             || !flow_matches(window, id, &flow)
         {
             return Err("The terminal or chat scope changed during command review".into());
@@ -262,19 +323,25 @@ async fn execute(
         return Ok(rejected(prepared));
     }
     verify()?;
-    let approvals = app.state::<TerminalApprovals>();
     let arguments = json!({"sessionId":id,"command":command});
     let reviewed = json!({"sessionId":id,"hostId":"","label":target.command_label(),"hostname":""});
+    let revoked = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            if verify().is_err() {
+                return "The terminal or chat scope changed during command review";
+            }
+        }
+    };
+    tokio::pin!(revoked);
     tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err("Terminal command was cancelled".into()),
-        result = approvals.confirm(app, &arguments, reviewed) => result?,
+        error = &mut revoked => return Err(error.into()),
+        result = authority.confirm(window, &arguments, reviewed) => result?,
     }
     verify()?;
-    if !permits_ai_writes(app).await {
-        return Err("Terminal execution is unavailable in Observer mode".into());
-    }
-    require_privacy(window, chat).await?;
+    authority.check_policy(window).await?;
     let revision = flow.revision();
     let current = ready_context(window, id, &args).await?;
     let current_blocklist = commands.0.lock().unwrap().blocklist.clone();
@@ -311,6 +378,7 @@ async fn execute(
         let packet = tokio::select! {
             biased;
             _ = cancel.cancelled() => break Some("Terminal command was cancelled"),
+            error = &mut revoked => break Some(error),
             result = tokio::time::timeout(idle, output.recv()) => result,
         };
         let delta = match packet {
@@ -358,7 +426,9 @@ async fn require_privacy(window: &WebviewWindow, chat: &str) -> Result<(), Strin
 
 fn flow_matches(window: &WebviewWindow, id: &str, expected: &Arc<OutputFlow>) -> bool {
     flow::for_session(window.app_handle(), window.label(), id).is_some_and(|current| {
-        Arc::ptr_eq(&current, expected) && current.destination_label() == window.label()
+        Arc::ptr_eq(&current, expected)
+            && current.destination_label() == window.label()
+            && !current.closed()
     })
 }
 
@@ -402,6 +472,17 @@ fn original(script: &[u8], op: &str, input: Value) -> Result<Value, String> {
     })?;
     serde_json::from_str(&result)
         .map_err(|_| "Invalid response from the original terminal helpers".into())
+}
+
+pub(crate) fn format_external_result(
+    app: &tauri::AppHandle,
+    result: Value,
+) -> Result<Value, String> {
+    let asset = app
+        .asset_resolver()
+        .get("rust-host/ai-pty.js".into())
+        .ok_or("Original terminal command helpers are unavailable")?;
+    original(&asset.bytes, "mcpResult", result)
 }
 
 struct ActiveDisplay<'a> {

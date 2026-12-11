@@ -7,6 +7,57 @@ use crate::ssh::port_forward::PortForwards;
 use crate::terminal::flow;
 use crate::terminal_popup::handoff::renderer_request;
 
+#[cfg(windows)]
+pub(super) async fn terminal_execute(
+    app: &AppHandle,
+    scope: &Scope,
+    args: &Value,
+) -> Result<Value, String> {
+    use crate::ai_capabilities::commands::{external, format_external_result};
+    let id = args["sessionId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("sessionId is required")?;
+    let revision = scope.privacy_revision();
+    let selected = scope.command_target(app, revision, id)?;
+    let command = args["command"].as_str().ok_or("command is required")?;
+    let restored = scope.restore(app, json!(command)).await?;
+    let command = restored.as_str().ok_or("Invalid terminal command")?;
+    let windows = app.webview_windows();
+    let owns_shell = |label: &str| {
+        flow::for_session(app, label, id)
+            .is_some_and(|flow| flow.destination_label() == label && !flow.closed())
+    };
+    let window = windows
+        .get("main")
+        .filter(|_| owns_shell("main"))
+        .or_else(|| {
+            windows
+                .iter()
+                .find(|(label, _)| label.starts_with("session-window-") && owns_shell(label))
+                .map(|(_, window)| window)
+        })
+        .ok_or("The selected terminal is unavailable")?;
+    let current = || -> Result<(), String> {
+        if scope
+            .command_target(app, revision, id)?
+            .same_command_target(&selected)
+        {
+            Ok(())
+        } else {
+            Err("The terminal changed during command review".into())
+        }
+    };
+    current()?;
+    let result = external(window, scope, revision, id, command)
+        .await
+        .unwrap_or_else(|error| json!({"ok":false,"error":error}));
+    current()?;
+    let result = scope.redact(app, result).await?;
+    current()?;
+    format_external_result(app, result)
+}
+
 pub(super) async fn terminal_context(
     app: &AppHandle,
     scope: &Scope,

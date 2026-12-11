@@ -233,6 +233,13 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
     assert.match(terminal.content, /界面输入成功/);
     assert(terminal.returnedLines <= 80);
     assert.match((await call(status, "terminal_read_context", { sessionId: "mcp-unscoped" })).error, /outside.*scope/);
+    const terminalTool = async (command, sessionId = terminalId) => {
+      const reply = await request(status, rpc(37, "tools/call", { name: "terminal_execute", arguments: { sessionId, command } }));
+      assert.equal(reply.status, 200);
+      const response = await reply.json();
+      return response.error ?? response.result;
+    };
+    assert.match((await terminalTool("Write-Output 'fixture'")).message, /Observer/);
     await setHosts(JSON.stringify([...(JSON.parse(previousHosts) ?? []), fixtureHost]));
     const listed = await eventually(() => call(status, "vault_hosts_list", { group: "fixture", query: "fixture-label mcp-user" }),
       (result) => result.hosts?.some((host) => host.id === fixtureHost.id), "the original vault to publish the saved host");
@@ -258,18 +265,43 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
     const draft = { title: "验收笔记", content: "从原版审批卡保存" };
     assert.match((await call(status, "vault_notes_create", draft)).error, /Observer/);
     await invoke("aiMcpSetPermissionMode", "confirm");
-    const approveVault = async (name, args, allow = true) => {
-      const pending = call(status, name, args);
+    const review = async (pending, name, allow, exactCommand = null) => {
       pending.catch(() => {});
       const labels = allow ? ["Once", "允许", "允許"] : ["Reject", "拒绝", "拒絕"];
       await eventually(() => evaluate(`(() => {
         const card = document.querySelector('[data-testid="external-mcp-approvals-host"]');
+        if (${JSON.stringify(exactCommand)} !== null && !card?.textContent.includes(${JSON.stringify(exactCommand)})) return false;
         const button = [...card?.querySelectorAll('button') ?? []].find(element => ${JSON.stringify(labels)}.includes(element.textContent.trim()));
         button?.click();
         return Boolean(button);
-      })()`), Boolean, `the original Vault approval card for ${name}`);
+      })()`), Boolean, `the original approval card for ${name}`);
       return pending;
     };
+    const approveVault = (name, args, allow = true) => review(call(status, name, args), name, allow);
+    assert.match((await terminalTool("Write-Output 'fixture'", "mcp-unscoped")).message, /outside.*scope/);
+    const deniedCommand = "Write-Output 'EXTERNAL_MCP_DENIED_COMMAND'";
+    const denied = await review(terminalTool(deniedCommand), "terminal_execute", false, deniedCommand);
+    assert.equal(denied.isError, true);
+    assert.match(denied.content[0].text, /denied/);
+    const exact = "Write-Output ('外部' + '终端验收')";
+    const executed = await review(terminalTool(exact), "terminal_execute", true, exact);
+    assert.equal(executed.isError, undefined, JSON.stringify(executed));
+    assert.equal(executed.content[0].text, "外部终端验收\n[exit code: 0]");
+    const updatedTerminal = await call(status, "terminal_read_context", terminalQuery);
+    assert.match(updatedTerminal.content, /外部终端验收/);
+    assert.doesNotMatch(updatedTerminal.content, /__NCMCP_|EXTERNAL_MCP_DENIED_COMMAND/);
+    const revoked = "Write-Output 'EXTERNAL_MCP_REVOKED_COMMAND'";
+    const pending = request(status, rpc(38, "tools/call", {
+      name: "terminal_execute", arguments: { sessionId: terminalId, command: revoked },
+    }));
+    pending.catch(() => {});
+    const reviewIsVisible = () => evaluate(`Boolean(document.querySelector('[data-testid="external-mcp-approvals-host"]')?.textContent.includes(${JSON.stringify(revoked)}))`);
+    await eventually(reviewIsVisible, Boolean, "the command awaiting review before switching to Observer");
+    await invoke("aiMcpSetPermissionMode", "observer");
+    assert.equal((await pending).status, 401);
+    await eventually(reviewIsVisible, (visible) => !visible, "the revoked approval card to disappear");
+    assert.doesNotMatch((await call(status, "terminal_read_context", terminalQuery)).content, /EXTERNAL_MCP_REVOKED_COMMAND/);
+    await invoke("aiMcpSetPermissionMode", "confirm");
     const created = await approveVault("vault_notes_create", draft);
     assert.equal(created.ok, true, created.error);
     const noteId = created.note.id;

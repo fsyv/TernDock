@@ -42,7 +42,7 @@ fn timestamp() -> u64 {
         .as_millis() as u64
 }
 
-struct Scope {
+pub(crate) struct Scope {
     token: Mutex<String>,
     active: AtomicBool,
     sessions: Mutex<Vec<Session>>,
@@ -56,6 +56,24 @@ struct Scope {
 }
 
 impl Scope {
+    #[cfg(windows)]
+    pub(crate) fn command_target(&self, app: &AppHandle, revision: u64, id: &str) -> Result<Session, String> {
+        if !self.active.load(Ordering::Acquire) || self.privacy_revision() != revision {
+            return Err("External MCP scope changed during the request".into());
+        }
+        app.state::<AppLock>().require_unlocked()?;
+        if self.permission_mode() == PermissionMode::Observer {
+            return Err("Terminal execution is unavailable in Observer mode".into());
+        }
+        self.sessions.lock().unwrap().iter().find(|session| session.id() == id).cloned()
+            .ok_or_else(|| "Terminal session is outside the external MCP scope".into())
+    }
+
+    #[cfg(windows)]
+    pub(crate) async fn confirm_command(&self, app: &AppHandle, args: &Value, target: Value) -> Result<(), String> {
+        self.approvals.confirm(app, "terminal_execute", args, target).await
+    }
+
     fn record_activity(&self) {
         self.last_activity.store(timestamp(), Ordering::Relaxed);
     }
@@ -671,6 +689,7 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
                 }
                 if let Some((runtime, token)) = rotation {
                     *runtime.scope.token.lock().unwrap() = token;
+                    runtime.scope.privacy_revision.fetch_add(1, Ordering::Release);
                     runtime
                         .scope
                         .privacy_revision

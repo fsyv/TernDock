@@ -370,7 +370,11 @@ impl OutputFlow {
 
     #[cfg(windows)]
     pub(crate) fn claim_command_interrupt(&self, expected: u64) -> bool {
-        self.input_revision.compare_exchange(expected, expected.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire).is_ok()
+        let claimed = self.input_revision.compare_exchange(expected, expected.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire).is_ok();
+        if claimed {
+            self.revision.fetch_add(1, Ordering::AcqRel);
+        }
+        claimed
     }
 
     #[cfg(windows)]

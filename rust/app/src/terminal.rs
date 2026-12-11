@@ -679,8 +679,7 @@ pub(crate) async fn write_reviewed_command(
 pub(crate) async fn interrupt_reviewed_command(
     window: &WebviewWindow, id: &str, expected_flow: &Arc<flow::OutputFlow>, input_revision: u64,
 ) {
-    if window.state::<crate::app_lock::AppLock>().require_unlocked().is_ok()
-        && flow::for_session(window.app_handle(), window.label(), id).is_some_and(|flow| {
+    if flow::for_session(window.app_handle(), window.label(), id).is_some_and(|flow| {
             Arc::ptr_eq(&flow, expected_flow) && flow.destination_label() == window.label()
                 && !flow.closed() && flow.claim_command_interrupt(input_revision)
         }) {

@@ -221,6 +221,8 @@ Windows x64 隔离验收版 `1.2.16` 基于 `800163cd`。NSIS 实际安装在含
 
 `--ai-scoped-reads --ai-terminal-exec` 通过 Windows 实际 WebView2 和 ConPTY。内置 Catty 复用原版命令判断、输出清理和一次性审批卡。隔离聊天、观察模式和拒绝操作都未写入终端。确认后，Unicode 命令在原标签页产生真实输出并返回退出码，内部标记未出现在终端缓冲区。Windows 原版的 Git 分支入口仅在 macOS 和 Linux 打开，窗口背景模糊开关仅在 macOS 显示。
 
+外部 MCP `terminal_execute` 沿用原版工具定义、结果格式和一次性审批卡，与内置 Catty 共用 Rust 终端执行器。须在用户选中的终端逐条确认。Windows 集成测试通过 HTTP 发起执行，核对审批卡显示实际命令、拒绝后没有写入、越界会话无法使用，以及同一 ConPTY 返回中文输出和退出状态。
+
 同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。
