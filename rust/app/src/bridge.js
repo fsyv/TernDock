@@ -1749,6 +1749,12 @@
       aiCodexGetIntegration: (options) => aiCli("codexStatus", options),
       codexAppServerGetStatus: (agentCommand, agentEnv) => aiCli("codexAppServerStatus", { agentCommand, agentEnv }),
       aiSdkAgentAccountInfo: (agentEnv, agentCommand) => aiCli("codebuddyAccountInfo", { agentCommand, agentEnv }),
+      aiSdkAgentMcpStatus: (agentEnv, agentCommand) => aiCli("codebuddyMcpStatus", { agentCommand, agentEnv }),
+      aiSdkAgentPluginInstall: ({ name, marketplace } = {}) => aiCli("codebuddyPlugin", { change: { operation: "installPlugin", name, marketplace } }),
+      aiSdkAgentPluginEnable: (name, marketplace) => aiCli("codebuddyPlugin", { change: { operation: "enablePlugin", name, marketplace } }),
+      aiSdkAgentPluginDisable: (name, marketplace) => aiCli("codebuddyPlugin", { change: { operation: "disablePlugin", name, marketplace } }),
+      aiSdkAgentMarketplaceInstall: ({ name, repo, autoUpdate } = {}) => aiCli("codebuddyPlugin", { change: { operation: "installMarketplace", name, repo, autoUpdate } }),
+      aiSdkAgentMarketplaceRemove: ({ name, removePlugins } = {}) => aiCli("codebuddyPlugin", { change: { operation: "removeMarketplace", name, removePlugins } }),
       aiSdkAgentListModels: (sdkBackend, _cwd, _providerId, _chatSessionId, agentEnv, agentCommand, codexRuntime, force, cacheOnly) =>
         aiCli("sdkModels", { sdkBackend, agentEnv, agentCommand, codexRuntime, force, cacheOnly }),
       aiSdkAgentStream(requestId, chatSessionId, sdkBackend, prompt, cwd, _providerId, model, existingSessionId, historyMessages, images,

@@ -349,6 +349,9 @@ const providerChat = process.argv.includes("--provider-chat");
 const rdpClipboard = process.argv.includes("--rdp-clipboard-fixture");
 const explorerReveal = process.argv.includes("--explorer-reveal");
 const codebuddyAccount = process.argv.includes("--codebuddy-account");
+const codebuddySettings = process.argv.includes("--codebuddy-settings") ? await import("./check-codebuddy-settings.mjs") : null;
+const codebuddyHome = externalMcpClients?.home ?? path.join(profile, "CodeBuddy 用户配置");
+if (codebuddySettings) await codebuddySettings.prepareCodebuddySettings(codebuddyHome);
 const vaultRestore = process.argv.includes("--vault-restore");
 const sftpRelay = process.argv.includes("--sftp-relay");
 if (mimoModels) assert(process.env.NETCATTY_TEST_MIMO_BINARY, "Set NETCATTY_TEST_MIMO_BINARY to the native MiMo CLI");
@@ -397,6 +400,10 @@ if (externalMcpClients && remoteEditor) {
     .flatMap((entries) => entries.split(path.delimiter)))].join(path.delimiter);
 }
 if (nativeData) appLaunch.env.NETCATTY_TEST_APP_DATA_DIR = nativeData;
+if (codebuddySettings) {
+  appLaunch.env.HOME = codebuddyHome;
+  appLaunch.env.USERPROFILE = codebuddyHome;
+}
 if (networkPac) appLaunch.env.NETCATTY_TEST_PAC_URL = networkPac.url;
 if (codebuddyAccount) {
   appLaunch.env.APPDATA = profile;
@@ -911,6 +918,7 @@ windowsChecks: try {
     const { checkCodebuddyAccount } = await import("./check-codebuddy-account.mjs");
     await checkCodebuddyAccount(evaluate, profile, appLaunch.env);
   }
+  if (codebuddySettings) await codebuddySettings.checkCodebuddySettings(evaluate, profile, codebuddyHome);
   if (mimoModels) {
     const home = path.join(profile, "mimo-cli 配置");
     await mkdir(home);

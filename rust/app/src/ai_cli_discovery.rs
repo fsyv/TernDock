@@ -4,6 +4,8 @@ mod claude_catalog;
 mod catalog_store;
 #[cfg(windows)]
 mod codebuddy_catalog;
+#[cfg(windows)]
+mod codebuddy_settings;
 mod mimo_catalog;
 mod opencode_catalog;
 mod copilot_catalog;
@@ -57,6 +59,13 @@ pub(crate) enum Request {
         agent_command: Option<String>,
         agent_env: Option<HashMap<String, String>>,
     },
+    #[cfg(windows)]
+    CodebuddyMcpStatus {
+        agent_command: Option<String>,
+        agent_env: Option<HashMap<String, String>>,
+    },
+    #[cfg(windows)]
+    CodebuddyPlugin { change: codebuddy_settings::Operation },
     SdkModels {
         sdk_backend: String,
         agent_command: Option<String>,
@@ -175,6 +184,13 @@ pub(crate) async fn request_with_catalog(
             let env = env.for_catalog(agent_env.as_ref(), "codebuddy");
             codebuddy_catalog::account_info(&env, agent_command.as_deref()).await
         }
+        #[cfg(windows)]
+        Request::CodebuddyMcpStatus { agent_command, agent_env } => {
+            let env = env.for_catalog(agent_env.as_ref(), "codebuddy");
+            codebuddy_catalog::mcp_status(&env, agent_command.as_deref()).await
+        }
+        #[cfg(windows)]
+        Request::CodebuddyPlugin { change } => codebuddy_settings::request(&env, change).await,
         Request::SdkModels {
             sdk_backend,
             agent_command,

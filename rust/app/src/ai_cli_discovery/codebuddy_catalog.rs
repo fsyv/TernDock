@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
@@ -41,6 +42,62 @@ const PUBLIC_ACCOUNT_FIELDS: &[&str] = &[
     "userName",
     "userNickname",
 ];
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct McpServer {
+    name: String,
+    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_info: Option<McpServerInfo>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct McpServerInfo {
+    name: String,
+    version: String,
+}
+
+pub(super) async fn mcp_status(env: &Environment, command: Option<&str>) -> Value {
+    let Ok((binary, script)) = launch(env, command) else {
+        return json!({"ok":true,"servers":[]});
+    };
+    let servers = tokio::time::timeout(Duration::from_secs(28), async {
+        let args = [
+            &[
+                "--input-format=stream-json",
+                "--output-format=stream-json",
+                "--verbose",
+                "--tools",
+                "",
+                "--permission-mode",
+                "dontAsk",
+            ][..],
+            CATALOG_SETTINGS,
+        ]
+        .concat();
+        let mut child = Connection::spawn_in(
+            &binary,
+            script.as_deref(),
+            &args,
+            &env.codebuddy_catalog_child(),
+            false,
+            None,
+        )
+        .map_err(|_| "CodeBuddy CLI could not launch")?;
+        request(&mut child, json!({"subtype":"initialize"})).await?;
+        let mut result = request(&mut child, json!({"subtype":"mcp_status"})).await?;
+        let servers = result["mcp_servers"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .filter_map(|server| serde_json::from_value::<McpServer>(server.take()).ok())
+            .collect::<Vec<_>>();
+        Ok::<_, String>(servers)
+    })
+    .await;
+    json!({"ok":true,"servers":servers.ok().and_then(Result::ok).unwrap_or_default()})
+}
 
 async fn probe_legacy(
     env: &Environment,

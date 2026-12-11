@@ -203,6 +203,8 @@ Windows x64 隔离验收版 `1.2.12` 基于原版 `e9d1ac164` 与 Rust 提交 `d
 
 Windows x64 隔离验收版 `1.2.13` 基于原版 `e9d1ac164` 与 Rust 提交 `af13d0be`。NSIS 实际安装到含中文和空格的目录，卸载注册项确认版本。安装包 SHA-256 为 `CC674924E3563450BCAB9AA14E7E870D7964ED992BF8367777869FEB5A70F083`，安装后程序和从 NSIS 提取的程序 SHA-256 均为 `56A33E81E13A97C06A814443C79D17053544A342C9E5117958AA75084EE5BA63`。安装版通过主窗口和复制窗口的 RDP 画面及 MCP 图像结果。真实 Claude Code 已将正确的原生程序路径和启动环境写入隔离配置。其状态输出中的无引号安装路径含空格，原版的判定器报出冲突，该轮没有通过外部 MCP 集中验收。
 
+Claude Code 配置判定器现可识别完整的无引号程序路径，并继续验证参数、环境变量和配置范围。原版 SDK 0.3.258 的 CodeBuddy 市场与插件设置在两个隔离配置中逐项比对，确认返回结果、较早保存的配置、启用与禁用以及市场移除行为一致。Windows WebView2 也通过了从已选 CLI 读取 MCP 状态的协议用例。`--external-mcp --ai-scoped-reads --archive-exec --port-forward --codebuddy-settings` 在 Windows 调试构建上通过，包含原版审批卡确认后以 Unicode 路径上传和下载二进制文件、按字节核对内容、接收传输事件及正常退出。
+
 同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。

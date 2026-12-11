@@ -154,6 +154,14 @@ describe("external MCP client setup classifiers", () => {
     });
     assert.equal(quoted.state, "configured");
 
+    const windowsLauncher = "E:\\Netcatty Windows\\安装验收\\netcatty-desktop.exe";
+    const unquoted = classifyClaudeExternalMcpStatus({
+      getResult: { exitCode: 0, stdout: `Command: ${windowsLauncher}\nArgs:\nScope: User`, stderr: "" },
+      launcherPath: windowsLauncher,
+      claudePath: "C:\\Tools\\claude.exe",
+    });
+    assert.equal(unquoted.state, "configured");
+
     const withEnvHeader = classifyClaudeExternalMcpStatus({
       getResult: {
         exitCode: 0,
