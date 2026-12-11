@@ -9,7 +9,11 @@ const encode = JSON.stringify;
 
 export async function checkVaultBackups(evaluate, directory, eventually) {
   assert.equal(basename(directory), "vault-backups");
-  assert.match(directory, /app\.netcatty\.rust\.acceptance\./i);
+  assert.match(directory, /[\\/](?:app\.netcatty\.rust\.acceptance\.[^\\/]+|app\.netcatty\.rust\.desktop)[\\/]vault-backups$/i);
+  assert.deepEqual(await readdir(directory).catch((error) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }), [], "The installer acceptance test requires an empty backup directory");
   const call = (name, input) => evaluate(`window.netcatty[${encode(name)}](${encode(input) ?? ""})`);
   assert.equal((await call("getVaultBackupCapabilities")).encryptionAvailable, true);
   assert.deepEqual(await call("listVaultBackups"), []);

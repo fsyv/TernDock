@@ -79,11 +79,23 @@ try {
   $sourcePoint = [NetcattyDragAcceptance+Point]::new()
   $sourcePoint.X = $cursor.x
   $sourcePoint.Y = $cursor.y
+  if (![NetcattyDragAcceptance]::SetWindowPos($target, $topmost, 0, 0, 0, 0, 19)) {
+    throw 'Could not place the dedicated Explorer fixture above overlapping windows'
+  }
   $targetPoint = [NetcattyDragAcceptance+Point]::new()
-  $targetPoint.X = $dropX
-  $targetPoint.Y = $dropY
   $sourceWindow = [NetcattyDragAcceptance]::GetAncestor([NetcattyDragAcceptance]::WindowFromPoint($sourcePoint), 2)
-  $targetWindow = [NetcattyDragAcceptance]::GetAncestor([NetcattyDragAcceptance]::WindowFromPoint($targetPoint), 2)
+  $targetWindow = [IntPtr]::Zero
+  $until = [DateTime]::UtcNow.AddSeconds(3)
+  while ($targetWindow -ne $target -and [DateTime]::UtcNow -lt $until) {
+    foreach ($point in @(@($dropX, $dropY), @($dropX, ($dropY + 75)), @($dropX, ($dropY - 75)), @(($dropX - 60), $dropY))) {
+      if ($point[0] -le $origin.X + $client.Right + 20) { continue }
+      $targetPoint.X = $point[0]
+      $targetPoint.Y = $point[1]
+      $targetWindow = [NetcattyDragAcceptance]::GetAncestor([NetcattyDragAcceptance]::WindowFromPoint($targetPoint), 2)
+      if ($targetWindow -eq $target) { break }
+    }
+    if ($targetWindow -ne $target) { Start-Sleep -Milliseconds 80 }
+  }
   if ($sourceWindow -ne $source -or $targetWindow -ne $target) {
     throw "The fixture windows are obscured (source matched: $($sourceWindow -eq $source), Explorer matched: $($targetWindow -eq $target))"
   }
@@ -95,7 +107,7 @@ try {
   Start-Sleep -Milliseconds 450
   [NetcattyDragAcceptance]::keybd_event(17, 0, 0, [UIntPtr]::Zero)
   $control = $true
-  [void][NetcattyDragAcceptance]::SetCursorPos($dropX, $dropY)
+  [void][NetcattyDragAcceptance]::SetCursorPos($targetPoint.X, $targetPoint.Y)
   Start-Sleep -Milliseconds 380
   [NetcattyDragAcceptance]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
   $pressed = $false

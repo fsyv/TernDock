@@ -225,6 +225,12 @@ Windows x64 隔离验收版 `1.2.16` 基于 `800163cd`。NSIS 实际安装在含
 
 Windows x64 安装版 `1.2.3` 使用原版 `e9d1ac164` 与 Rust 提交 `dff58eb9`。NSIS 实际安装到含中文及空格的路径，卸载登记显示 `1.2.3`。安装包 SHA-256 为 `18CBDFAD7CC4C15461F1465CA316E6E31539A8477C5B8C013BCC521456A3B8A8`，安装与提取的程序均为 `88456B08F4B6201159166A835F97DB5C7F01419D2458C2D8AAFF8FC6C914DCD4`。安装版通过 `--external-mcp --ai-scoped-reads --ai-terminal-exec --ai-vault --archive-exec --port-forward --codebuddy-settings --codebuddy-forms --acp-chat --provider-chat --opencode-questions`，应用和终端子进程正常退出。原版 Vault 的界面状态异步发布，验收夹具等待读到新记录后再验证内容。同一后端通过严格 Clippy 和 Rust 测试，79 项通过，6 项忽略。安装包的 Authenticode 状态为 `NotSigned`。
 
+同一已安装程序完成实际 xrdp 和 TigerVNC 会话。原版 RDP 标签复制到独立窗口，两边都从真实画面截屏，远程共享驱动器操作与原版一致。VNC 验证了安全连接、远程输入、双向 Unicode 剪贴板、自动和手动录制、连接日志回放及原生导出。分离的 Monaco 编辑器保存了与源文件逐字节一致的内容，覆盖停靠和两次取消关闭。
+
+Windows 安装版另验证了托盘恢复和后台启动、系统全局快捷键与冲突恢复、应用和终端缩放、从原版文件面板实际拖到资源管理器。主机浏览器验证了独立 WebView 的自签名设备页、登录态下载、内联 PDF、同名保护、实际的另存为对话框与取消。插件经原版许可界面跑通 TCP、TLS 和撤销。DPAPI 备份恢复了三种存储格式，SSH 密钥生成、脚本录制和回放及分段上传通过。NSIS 真实卸载移除了它的程序、开始菜单快捷方式和卸载登记，再次安装后程序哈希一致，书签文件哈希也一致。
+
+全量验收仍有差异。Catty 和外部 MCP 的终端执行当前要求逐条确认。外部 Agent 的 Skills + CLI 和插件的委托 Agent 会话尚未接通全部原版操作。自动更新的签名和升级使用隔离源通过，生产更新地址及签名待配置。正式第三方账号、物理串口、Windows Hello 和实体安全密钥仍待相应环境验收。
+
 同一安装版使用回环服务和原版请求比对，验证 WebDAV 的 Digest、TLS、条件 GET 与非截断恢复，S3 的 HTTP、HTTPS、SigV4 与对象字节，代理设置在直连、HTTP 代理、绕过规则和 SOCKS5 间即时切换。OAuth 回调验证完成态、错误、重试及隔离的原生授权窗口。
 
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。
