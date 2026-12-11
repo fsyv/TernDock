@@ -86,7 +86,7 @@ async fn run(path: &Path) -> Result<(), String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(35))
+        .timeout(Duration::from_secs(145))
         .build()
         .map_err(|_| "Could not start MCP transport.")?;
     let mut input = BufReader::new(io::stdin().lock());

@@ -109,6 +109,7 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
   await once(portProbe, "listening");
   const port = portProbe.address().port;
   await new Promise((resolve) => portProbe.close(resolve));
+  await invoke("aiMcpSetPermissionMode", "observer");
   await invoke("externalMcpSetConfig", { httpEnabled: true, httpPort: port });
   const status = await invoke("externalMcpSetEnabled", true);
   assert.equal(status.ok, true, status.error);
@@ -129,7 +130,7 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
     assert.equal((await request(status, rpc(1, "ping"), { Origin: "https://example.com" })).status, 403);
     const tools = await request(status, rpc(1, "tools/list"));
     assert.deepEqual((await tools.json()).result.tools.map((tool) => tool.name),
-      ["get_environment", "terminal_read_context", "vault_hosts_list"]);
+      ["get_environment", "terminal_read_context", "vault_hosts_list", "sftp_list", "sftp_read_file"]);
     child = spawn(path.join(process.env.SystemRoot, "System32", "cmd.exe"),
       ["/d", "/s", "/c", `""${status.launcherPath}""`],
       { windowsHide: true, windowsVerbatimArguments: true, stdio: ["pipe", "pipe", "inherit"] });
@@ -203,4 +204,56 @@ export async function checkExternalMcp(evaluate, eventually, terminalId, clients
   await eventually(() => request(status, rpc(5, "ping")).then(() => false, () => true), Boolean,
     "the stopped External MCP listener");
   console.log("External MCP passed authenticated HTTP and stdio, scoped xterm and vault reads, privacy, token rotation and shutdown.");
+}
+
+export async function checkExternalMcpSftp(evaluate, eventually, sessionId) {
+  const invoke = (name, ...args) => evaluate(`window.netcatty.${name}(...${JSON.stringify(args)})`);
+  const app = await invoke("externalMcpSetConfig", {
+    redaction: { enabled: true, redactPrivateIps: false, cidrs: [], patterns: ["原始文件"] },
+  });
+  assert.equal(app.ok, true, app.error);
+  await invoke("aiMcpSetPermissionMode", "confirm");
+  const status = await invoke("externalMcpSetEnabled", true);
+  assert.equal(status.permissionMode, "confirm");
+  const call = async (name, parameters) => {
+    const response = await fetch(status.http.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + status.http.bearerToken },
+      body: JSON.stringify(rpc(10, "tools/call", { name, arguments: parameters })),
+      signal: AbortSignal.timeout(25000),
+    });
+    const data = await response.json();
+    return data.error ? { error: data.error.message } : JSON.parse(data.result.content[0].text);
+  };
+  const clickApproval = (names) => eventually(() => evaluate(`(() => {
+    const area = document.querySelector('[data-testid="external-mcp-approvals-host"]');
+    const button = [...area?.querySelectorAll('button') ?? []].find(
+      element => ${JSON.stringify(names)}.includes(element.textContent.trim()));
+    button?.click();
+    return Boolean(button);
+  })()`), Boolean, "the original External MCP approval card");
+  try {
+    assert.equal((await invoke("aiMcpUpdateSessions", [{ sessionId, protocol: "ssh", os: "linux", connected: true,
+      hostname: "127.0.0.1", label: "MCP SFTP fixture" }], "__external_mcp__")).ok, true);
+    const rejected = call("sftp_read_file", { sessionId, path: "/原文件.txt" });
+    rejected.catch(() => {});
+    await clickApproval(["Reject", "拒绝", "拒絕"]);
+    assert.match((await rejected).error, /denied/);
+    const approved = call("sftp_read_file", { sessionId, path: "/原文件.txt" });
+    approved.catch(() => {});
+    await clickApproval(["Once", "允许", "允許"]);
+    const file = await approved;
+    assert.equal(file.ok, true, file.error);
+    assert.equal(file.path, "/原文件.txt");
+    assert.equal(typeof file.content, "string");
+    assert(!file.content.includes("原始文件") && file.content.endsWith("\n"));
+    await invoke("aiMcpSetPermissionMode", "observer");
+    const listing = await call("sftp_list", { sessionId, path: "/" });
+    assert.equal(listing.ok, true, listing.error);
+    assert(listing.entries.some((entry) => entry.name === "原文件.txt"));
+    assert.match((await call("sftp_list", { sessionId: "outside-sftp-fixture", path: "/" })).error, /outside.*scope/);
+  } finally {
+    await invoke("externalMcpSetEnabled", false);
+  }
+  console.log("External MCP reused the live SSH transport for SFTP, with the original approval cards, scoped reads and file redaction.");
 }

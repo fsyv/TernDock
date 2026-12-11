@@ -378,6 +378,10 @@ const appLaunch = {
   },
   stdio: "inherit",
 };
+if (externalMcpClients && remoteEditor) {
+  appLaunch.env.PATH = [...new Set([externalMcpClients.env.PATH, remoteEditor.env.PATH]
+    .flatMap((entries) => entries.split(path.delimiter)))].join(path.delimiter);
+}
 if (nativeData) appLaunch.env.NETCATTY_TEST_APP_DATA_DIR = nativeData;
 if (networkPac) appLaunch.env.NETCATTY_TEST_PAC_URL = networkPac.url;
 if (codebuddyAccount) {
@@ -2133,6 +2137,21 @@ windowsChecks: try {
     });
   }
   if (process.argv.includes("--tmux-fixture")) await checkTmux(evaluate, connectWebView);
+  if (externalMcp) {
+    const sessionId = await evaluate(`(async () => {
+      const api = window.netcatty;
+      const unsubscribe = api.onHostKeyVerification(request => void api.respondHostKeyVerification(request.requestId, true));
+      try { return await api.startSSHSession(${JSON.stringify(sshOptions)}); }
+      finally { unsubscribe(); }
+    })()`);
+    try {
+      const established = authenticationAttempts;
+      await externalMcpHarness.checkExternalMcpSftp(evaluate, eventually, sessionId);
+      assert.equal(authenticationAttempts, established, "External MCP reused the original SSH transport");
+    } finally {
+      await evaluate(`window.netcatty.closeSession(${JSON.stringify(sessionId)})`);
+    }
+  }
 
   await evaluate(`(async () => {
     const api = window.netcatty;

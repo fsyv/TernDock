@@ -515,8 +515,96 @@ pub async fn operate_sftp(
         .state::<SftpSessions>()
         .get(window.label(), &sftp_id)?;
     let encoding = filename_encoding(encoding.as_deref())?;
+    operate_connection(&connection, operation, encoding).await
+}
+
+#[cfg(windows)]
+pub(crate) async fn external_read(
+    app: &tauri::AppHandle,
+    id: &str,
+    path: &str,
+    listing: bool,
+) -> Result<Value, String> {
+    let ssh = app.state::<SshSessions>();
+    let sftp = app.state::<SftpSessions>();
+    let windows = app.webview_windows();
+    let (owner, transport) = std::iter::once("main")
+        .chain(
+            windows
+                .keys()
+                .filter(|label| label.starts_with("session-window-"))
+                .map(String::as_str),
+        )
+        .find_map(|owner| {
+            let transport = ssh
+                .get(owner, id)
+                .and_then(|session| {
+                    session
+                        .transport
+                        .get()
+                        .filter(|_| !*session.stop.borrow())
+                        .cloned()
+                })
+                .or_else(|| sftp.get(owner, id).ok().map(|session| session.ssh.clone()))?;
+            Some((owner, transport))
+        })
+        .ok_or("The requested SFTP transport is unavailable")?;
+    app.state::<crate::app_lock::AppLock>().require_unlocked()?;
+    let sftp = open_subsystem(&transport).await?;
+    let connection = SftpConnection {
+        owner: owner.into(),
+        ssh: transport,
+        sftp: Some(sftp),
+        sudo: false,
+        gb18030: AtomicBool::new(false),
+    };
+    let result = if listing {
+        operate_connection(
+            &connection,
+            Operation::List { path: path.into() },
+            FilenameEncoding::Auto,
+        )
+        .await
+    } else {
+        read_file(connection.sftp()?, path_bytes(path, false), false, 1024 * 1024).await
+    };
+    connection.close().await;
+    result
+}
+
+async fn read_file(
+    sftp: &SftpSession,
+    path: SftpString,
+    binary: bool,
+    limit: u64,
+) -> Result<Value, String> {
+    let attrs = sftp.metadata(path.clone()).await.map_err(message)?;
+    if attrs.size.is_some_and(|size| size > limit) {
+        return Err("Remote file is too large for the editor".into());
+    }
+    let file = sftp.open(path).await.map_err(message)?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(message)?;
+    if bytes.len() as u64 > limit {
+        return Err("Remote file is too large for the editor".into());
+    }
+    Ok(if binary {
+        json!(bytes)
+    } else {
+        json!(String::from_utf8_lossy(&bytes))
+    })
+}
+
+async fn operate_connection(
+    connection: &SftpConnection,
+    operation: Operation,
+    encoding: FilenameEncoding,
+) -> Result<Value, String> {
     if connection.is_scp() {
-        return scp::operate(&connection, operation, &encoding).await;
+        return scp::operate(connection, operation, &encoding).await;
     }
     let sftp = connection.sftp()?;
     let mut gb18030 = encoding.use_gb18030(&connection.gb18030);
@@ -593,25 +681,7 @@ pub async fn operate_sftp(
             }
         }
         Operation::Read { path, binary } => {
-            let encoded = path_bytes(&path, gb18030);
-            let attrs = sftp.metadata(encoded.clone()).await.map_err(message)?;
-            if attrs.size.is_some_and(|size| size > READ_LIMIT) {
-                return Err("Remote file is too large for the editor".into());
-            }
-            let file = sftp.open(encoded).await.map_err(message)?;
-            let mut bytes = Vec::new();
-            file.take(READ_LIMIT + 1)
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(message)?;
-            if bytes.len() as u64 > READ_LIMIT {
-                return Err("Remote file is too large for the editor".into());
-            }
-            Ok(if binary {
-                json!(bytes)
-            } else {
-                json!(String::from_utf8_lossy(&bytes))
-            })
+            read_file(sftp, path_bytes(&path, gb18030), binary, READ_LIMIT).await
         }
         Operation::WriteText { path, content } => {
             let path = path_bytes(&path, gb18030);

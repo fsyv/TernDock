@@ -1034,6 +1034,11 @@
     externalMcpClaudeAdd: () => externalMcpSetup("add", "claude"),
     externalMcpGrokGetStatus: () => externalMcpSetup("status", "grok"),
     externalMcpGrokAdd: () => externalMcpSetup("add", "grok"),
+    aiMcpSetPermissionMode: (mode) => invoke("external_mcp", { operation: "permissionMode", input: { mode } }),
+    respondMcpApproval: (approvalId, approved) => invoke("external_mcp", { operation: "approval", input: { approvalId, approved } }),
+    cancelMcpApprovalTimeout: (approvalId) => invoke("external_mcp", { operation: "approvalReview", input: { approvalId } }),
+    onMcpApprovalRequest: (callback) => subscribe("netcatty:ai:mcp:approval-request", callback),
+    onMcpApprovalCleared: (callback) => subscribe("netcatty:ai:mcp:approval-cleared", callback),
     aiMcpUpdateSessions: (sessions, chatSessionId) => chatSessionId === "__external_mcp__"
       ? invoke("external_mcp", { operation: "sessions", input: { sessions, chatSessionId } }) : undefined,
     aiAllowlistAddHost: (baseURL) => invoke("ai_allowlist_add_host", { baseUrl: baseURL }),

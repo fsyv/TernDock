@@ -24,14 +24,14 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{Scope, renderer};
+use super::{Scope, files, renderer};
 use crate::app_lock::AppLock;
 
 pub(super) const PATH: &str = "/mcp";
 const BODY_LIMIT: usize = 4 * 1024 * 1024;
 const PROTOCOL_VERSION: &str = "2025-11-25";
 const MAX_CONNECTIONS: usize = 32;
-const IO_TIMEOUT: Duration = Duration::from_secs(30);
+const IO_TIMEOUT: Duration = Duration::from_secs(140);
 
 type Reply = Response<Full<Bytes>>;
 
@@ -280,7 +280,11 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Valu
                 "inputSchema":{"type":"object","properties":{
                     "query":{"type":"string","description":"Case-insensitive search by label, hostname, username or tags."},
                     "group":{"type":"string","description":"Case-sensitive group path including subgroups."}
-                }}}
+                }}},
+            {"name":"sftp_list","description":"List a directory through a scoped SFTP connection.",
+                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"}},"required":["sessionId"]}},
+            {"name":"sftp_read_file","description":"Read a text file through a scoped SFTP connection.",
+                "inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"path":{"type":"string"}},"required":["sessionId","path"]}}
         ]}),
         Some("tools/call") => {
             let arguments = &params["arguments"];
@@ -290,6 +294,9 @@ async fn dispatch(message: Value, app: &AppHandle, scope: &Scope) -> Option<Valu
                     renderer::terminal_context(app, scope, arguments).await
                 }
                 Some("vault_hosts_list") => renderer::vault_hosts(app, scope, arguments).await,
+                Some(tool @ ("sftp_list" | "sftp_read_file")) => {
+                    files::sftp_read(app, scope, tool, arguments).await
+                }
                 _ => return Some(rpc_error(id, -32602, "Unknown tool")),
             };
             match result {

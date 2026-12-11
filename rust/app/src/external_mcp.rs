@@ -1,4 +1,6 @@
+mod approval;
 mod client_setup;
+mod files;
 mod launcher;
 mod renderer;
 mod server;
@@ -42,6 +44,8 @@ struct Scope {
     privacy_session: String,
     redaction: Mutex<Value>,
     privacy_revision: AtomicU64,
+    permission_mode: Mutex<PermissionMode>,
+    approvals: approval::Approvals,
     last_activity: AtomicU64,
 }
 
@@ -60,6 +64,18 @@ impl Scope {
 
     fn privacy_revision(&self) -> u64 {
         self.privacy_revision.load(Ordering::Acquire)
+    }
+
+    fn permission_mode(&self) -> PermissionMode {
+        *self.permission_mode.lock().unwrap()
+    }
+
+    fn set_permission_mode(&self, mode: PermissionMode) {
+        let mut current = self.permission_mode.lock().unwrap();
+        if *current != mode {
+            *current = mode;
+            self.privacy_revision.fetch_add(1, Ordering::Release);
+        }
     }
 
     async fn environment(&self, app: &AppHandle) -> Result<Value, String> {
@@ -162,6 +178,22 @@ struct Settings {
     listen_address: IpAddr,
     client_host: Option<IpAddr>,
     redaction: Value,
+    permission_mode: PermissionMode,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum PermissionMode {
+    Observer,
+    #[default]
+    Confirm,
+    Auto,
+}
+
+impl PermissionMode {
+    fn needs_approval_for_reads(self) -> bool {
+        self == Self::Confirm
+    }
 }
 
 impl Default for Settings {
@@ -176,6 +208,7 @@ impl Default for Settings {
             listen_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             client_host: None,
             redaction: Value::Null,
+            permission_mode: PermissionMode::default(),
         }
     }
 }
@@ -318,7 +351,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 fn discovery(running: &Running, token: &str) -> Result<(), String> {
     let data = json!({"version":1,"host":"127.0.0.1","port":running.internal.address().port(),
-        "token":token,"pid":std::process::id(),"permissionMode":"observer","chatSessionId":CHAT_ID});
+        "token":token,"pid":std::process::id(),"permissionMode":running.scope.permission_mode(),"chatSessionId":CHAT_ID});
     let bytes = serde_json::to_vec(&data).map_err(|error| error.to_string())?;
     write_file(&running.discovery, &bytes)
 }
@@ -351,7 +384,7 @@ impl State {
             "idleTimeoutMinutes":settings.idle_minutes,"sessionIdleTimeoutMinutes":settings.session_idle_minutes,
             "lastActivityAt":last,"idleExpiresAt":last.filter(|_| !settings.persistent)
                 .map(|last|last+u64::from(settings.idle_minutes)*60_000),
-            "permissionMode":"observer","hostRunning":running.is_some(),"error":null,"redaction":settings.redaction,
+            "permissionMode":settings.permission_mode,"hostRunning":running.is_some(),"error":null,"redaction":settings.redaction,
             "http":{"enabled":settings.http,"listening":listening,"port":settings.http_port,
                 "listenAddress":settings.address().ip().to_string(),"allowCustomBind":settings.custom_bind,
                 "clientHost":settings.client_host.map(|host|host.to_string()).unwrap_or_default(),"url":url,
@@ -403,6 +436,8 @@ impl State {
             privacy_session: uuid::Uuid::new_v4().to_string(),
             redaction: Mutex::new(self.settings.redaction.clone()),
             privacy_revision: AtomicU64::new(0),
+            permission_mode: Mutex::new(self.settings.permission_mode),
+            approvals: approval::Approvals::default(),
             last_activity: AtomicU64::new(timestamp()),
         });
         let internal =
@@ -461,7 +496,8 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
     }
     let app = window.app_handle();
     if operation == "clientSetup" {
-        return client_setup::request(app, &input).await
+        return client_setup::request(app, &input)
+            .await
             .unwrap_or_else(|error| json!({"ok":false,"state":"error","error":error}));
     }
     if operation == "configure"
@@ -484,6 +520,30 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
     }
     let outcome = match operation.as_str() {
         "status" => Ok(()),
+        "permissionMode" => match serde_json::from_value::<PermissionMode>(input["mode"].take()) {
+            Ok(mode) => {
+                if let Some(runtime) = &state.running {
+                    runtime.scope.set_permission_mode(mode);
+                }
+                state.settings.permission_mode = mode;
+                Ok(())
+            }
+            Err(_) => Err("Invalid external MCP permission mode".into()),
+        },
+        "approval" | "approvalReview" => {
+            let id = input["approvalId"].as_str().unwrap_or_default();
+            let accepted = state.running.as_ref().is_some_and(|runtime| {
+                if operation == "approvalReview" {
+                    runtime.scope.approvals.pending(id)
+                } else {
+                    runtime
+                        .scope
+                        .approvals
+                        .respond(id, input["approved"] == true)
+                }
+            });
+            return json!({"ok":accepted,"accepted":accepted});
+        }
         "enabled" if input["enabled"] == true => match state.enable(app).await {
             Ok(started) => {
                 if started && let Some(running) = &state.running {

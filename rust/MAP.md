@@ -103,6 +103,8 @@ Grok 和 Antigravity 的 ACP Observer 对话接入同一 SDK 桥接。`--acp-cha
 
 外部 MCP 的通用配置提示及 Codex、Claude Code、Grok 的状态查询与一键添加沿用原版配置流程。Rust 调用本机 CLI、限制命令范围，并在用户级目录保存当前可用工具的说明。Windows `--external-mcp` 验证真实 Claude Code 在独立配置目录生成 MCP 配置，Codex 和 Grok 使用隔离的 CLI 夹具。三者均核对实际启动脚本、发现文件路径、说明文件和重复添加结果，并验证同名无关服务器保持原样。原版配置模块的 31 个用例通过 30 个。另一个用例使用无盘符的 POSIX 主目录，在原仓库 `e9d1ac164` 下同样因 Windows 补入工作目录盘符而失败。
 
+外部 MCP 的 `sftp_list` 和 `sftp_read_file` 从当前范围内的连接复用 SSH 传输，并在确认模式走原版审批卡。Windows 通过回环 SSH 验证从原版界面拒绝与单次允许、观察模式目录枚举、会话范围、中文文件名及正文脱敏。测试核对操作期间没有重新进行 SSH 认证。该轮运行的是调试版。会话级授权和其他文件操作仍待迁移。
+
 Cursor 的 Windows 安装脚本和版本目录已接入原版的启动解析，CLI 探测使用 Windows Job 管理进程。当前源码通过 56 项 Rust 测试及严格 Clippy，覆盖了带空格和中文的 Cursor 安装路径。
 
 已安装的 Windows x64 验收版通过 WebView2 桌面桥接连接了实际 OpenSSH。测试核对普通会话无法读取受保护文件、SFTP sudo 能读取该文件、错误 sudo 密码后可重试、拒绝 SCP sudo、关闭源终端后复用的 SFTP 会话仍可读取。实际同主机目录复制核对了中文文件、包含单引号的路径、空目录、完整字节及已有目标保护。`--sftp-sudo` 使用隔离容器，容器需装有 OpenSSH Server、sudo 和 socat，并运行 `rust/sftp-sudo-test-server.sh`，从 Windows 用 `NETCATTY_SFTP_FIXTURE` 指向容器。
@@ -156,6 +158,10 @@ Windows WebView2 调试版经原版 SFTP 菜单打开并分离远程 Monaco 编�
 Windows x64 隔离验收版 `1.2.7` 基于原版 `e9d1ac164` 和 Rust 提交 `449f1b3b9`。NSIS 在当前用户下实际安装。安装包 SHA-256 为 `4DFFD9D73577DE634B70700C9213FD44324D19931C5A3E5DDCC816453A6D4161`。已安装程序和从 NSIS 提取的载荷 SHA-256 均为 `3518ACBB9CC8DBF02E0919621A265CE52DFEEE4D4742ECF11F7614DA7103AEA3`。ConPTY、OpenConsole、Mosh、Eternal Terminal 和 Copilot 资源与前一验收包相同。`--editor-window --remote-editor-window --stream-handoff` 验证本地编辑、远程编辑器掉线后重新认证并保存、窗口往返、Telnet 和串口迁移，以及正常退出。
 
 Windows x64 隔离验收版 `1.2.8` 基于原版 `e9d1ac164` 和 Rust 提交 `4ec19bca7`。NSIS 以当前用户身份实际安装，卸载注册项与程序版本均为 `1.2.8`。安装包 SHA-256 为 `8DBDA40114D8BCB2A0E67351289460DC44E0A9E7A6928F63CAEF839751A7FF34`。已安装程序与从 NSIS 提取的程序 SHA-256 均为 `B8336D2DE177E5CE3F75C022E46E2DDEE6B6F6959A87FBBC89C6091614F1398D`。在已安装程序上通过终端弹窗补全、AI 服务商和公共 HTTPS 请求、自签名设备网页及浏览器隔离、本地与远端独立编辑器、Telnet 和串口标签往返及正常退出。候选包使用独立应用标识，最终交付仍需完成剩余功能和前台验收。
+
+Windows x64 隔离验收版 `1.2.9` 使用同一原版基准与 Rust 提交 `812013397`，经 NSIS 以当前用户身份实际安装，并核对卸载注册项。安装包 SHA-256 为 `7879070C63CE26D9F387620F036884E57D7B715C5AD337A7CDCC372A6B2F60D0`，安装后程序和 NSIS 提取程序的 SHA-256 均为 `6A27E0943BE381ED7FC5B2B12C8D331913D09A9896C9491FC141BA8B978E3F35`。安装版合并验证了外部 MCP 客户端配置及只读工具、Cursor/Grok/Antigravity 的 CLI 会话夹具、SSH 新增算法与跳板、Fig 补全、AI 服务商和公共网页、主机浏览器、本地和远端独立编辑器、Telnet 与串口往返，并核对正常退出。另通过保险库保护性备份与恢复、SSH 私钥口令及证书、端口转发原版界面、脚本记录和执行、跨主机 SFTP 的暂停与程序重启后续传。前一安装版在活动 Windows 会话通过托盘和单实例恢复。全局快捷键和插件授权的前台用例仍待完成，当时系统没有可访问的输入桌面。
+
+同一安装版单独运行 RDP 桌面录屏用例，实际登录 xrdp 并经原版标签输入命令，核对了连接日志回放、JPEG 封面和原生保存对话框导出的 WebM。并行其他桌面测试时首次等待录屏写入连接日志超时，串行复测通过。
 
 Windows 安装版 `1.2.6` 通过 `IdentityAgent pageant` 检测到实际的 PuTTY Pageant 0.83，以临时 Ed25519 身份登录回环 SSH 服务。服务端验证了 Pageant 签名，随后成功打开对应 SFTP 会话。测试结束后退出了专用 Pageant 进程并移除临时密钥。
 
