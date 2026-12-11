@@ -81,13 +81,23 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Look for an installer already built from this commit and version
+        id: installer-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: release/windows-x64/TernDock_${{ steps.version.outputs.version }}_x64-setup.exe
+          key: terndock-nsis-v1-${{ steps.version.outputs.version }}-${{ github.sha }}
+
       - name: Set up Rust
+        if: steps.installer-cache.outputs.cache-hit != 'true'
         run: |
           rustup default stable-x86_64-pc-windows-msvc
           rustc --version
 
       - name: Restore Rust build cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.installer-cache.outputs.cache-hit != 'true'
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -100,15 +110,32 @@ jobs:
         run: npm ci --ignore-scripts --no-audit
 
       - name: Build Windows NSIS installer
+        if: steps.installer-cache.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
         run: npm run pack:rust:windows -- "$env:RELEASE_TAG"
 
+      - name: Save the completed Rust build cache
+        if: steps.installer-cache.outputs.cache-hit != 'true' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/app/target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+
       - name: Install and verify the Windows application
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: ./scripts/check-windows-install.ps1 -Version $env:VERSION
+        run: ./scripts/check-windows-install.ps1 -Version $env:VERSION -InstallerOnly
+
+      - name: Save the accepted installer for the matching release tag
+        if: steps.installer-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: release/windows-x64/TernDock_${{ steps.version.outputs.version }}_x64-setup.exe
+          key: ${{ steps.installer-cache.outputs.cache-primary-key }}
 
       - name: Sign the accepted NSIS installer
         env:

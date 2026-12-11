@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
-    [string]$UpgradeTo
+    [string]$UpgradeTo,
+    [switch]$InstallerOnly
 )
 $ErrorActionPreference = 'Stop'
 
@@ -17,6 +18,24 @@ if ($registration.DisplayName -ne 'TernDock' -or $registration.DisplayVersion -n
     $file.VersionInfo.ProductName -ne 'TernDock' -or $file.VersionInfo.ProductVersion -ne $Version) {
     throw 'Installed product or version does not match the release.'
 }
+$payload = 'terndock.exe', 'uninstall.exe', 'conpty/OpenConsole.exe', 'conpty/conpty.dll', 'et/win32-x64/et.exe', 'mosh/win32-x64/mosh-client.exe'
+foreach ($relativePath in $payload) {
+    $entry = Get-Item -LiteralPath (Join-Path $installDir $relativePath)
+    if ($entry.PSIsContainer -or !$entry.Length) { throw "Missing installed release resource $relativePath" }
+}
+if ($registration.DisplayIcon.Trim('"') -ne $installed -or
+    $registration.UninstallString.Trim('"') -ne (Join-Path $installDir 'uninstall.exe')) {
+    throw 'The shell registration points outside the installed application.'
+}
+$programs = [Environment]::GetFolderPath('Programs')
+$shell = New-Object -ComObject WScript.Shell
+$shortcut = Get-ChildItem -LiteralPath $programs -Recurse -File -Filter 'TernDock.lnk' |
+    Where-Object { $shell.CreateShortcut($_.FullName).TargetPath -eq $installed } |
+    Select-Object -First 1
+if (!$shortcut) { throw 'The installed Start Menu shortcut does not point to TernDock.' }
+Write-Output "Installed TernDock $Version and verified the Windows registration, Start Menu shortcut and bundled tools."
+if ($InstallerOnly) { return }
+
 $env:TERNDOCK_INSTALLED_EXE = $installed
 $env:TERNDOCK_INSTALLED_VERSION = $Version
 $env:TERNDOCK_UPGRADE_VERSION = $UpgradeTo

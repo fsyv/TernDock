@@ -15,11 +15,11 @@ git push origin main
 
 Resolve merge conflicts before publishing. Keep the TernDock release workflow and product links during upstream merges. The workflow requires the upstream release commit to be present in the fork history. Fork tags reference TernDock commits. Fetch specific upstream tags into `FETCH_HEAD` to inspect them in the fork checkout.
 
-Run **TernDock Windows** from GitHub Actions on `main` with the targeted upstream tag to build, install and test an artifact before pushing the release tag. Use the same commit for both runs.
+Run **TernDock Windows** from GitHub Actions on `main` with the targeted upstream tag to build and check an installer before pushing the release tag. Use the same commit for both runs so the tag can reuse that installer. Download the workflow artifact and run `scripts/check-windows-install.ps1` with its version on a Windows desktop to exercise the WebView2 interface.
 
 ## Publish
 
-After the build check passes, tag the accepted `main` commit and push that tag. For example, to publish upstream version 1.2.3 for the first time:
+After checking the installer, tag the accepted `main` commit and push that tag. The command below uses version 1.2.3 as an example.
 
 ```sh
 git tag -a v1.2.3 <accepted-main-commit> -m "TernDock v1.2.3"
