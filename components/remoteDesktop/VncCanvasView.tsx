@@ -240,6 +240,10 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     const wheelAccumRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
     const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
     const wsRef = useRef<WebSocket | null>(null);
+    const refreshRef = useRef<{
+      ready: Promise<boolean>;
+      finish: (ok: boolean) => void;
+    } | null>(null);
     const supportsRef = useRef<VncCapabilities>({});
     const [dynamicResizeReadySeq, setDynamicResizeReadySeq] = useState(0);
     const pressedKeysRef = useRef<Map<string, { keysym: number; keycode: number | null }>>(new Map());
@@ -375,6 +379,28 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       });
     }, []);
 
+    // A hidden tab stops requesting incremental RFB frames. Refresh only on
+    // demand, sharing one request until the queued paints reach FRAME_SYNC.
+    const refreshPausedFrame = useCallback((socket: WebSocket) => {
+      if (refreshRef.current) return refreshRef.current.ready;
+      let resolve!: (ok: boolean) => void;
+      const ready = new Promise<boolean>((done) => { resolve = done; });
+      const finish = (ok: boolean) => {
+        if (refreshRef.current?.ready !== ready) return;
+        window.clearTimeout(timer);
+        refreshRef.current = null;
+        resolve(ok);
+      };
+      const timer = window.setTimeout(() => finish(false), 4000);
+      refreshRef.current = { ready, finish };
+      try {
+        socket.send(buildRefreshFrame(false));
+      } catch {
+        finish(false);
+      }
+      return ready;
+    }, []);
+
     const captureFrame = useCallback(
       (
         options?: RemoteDesktopCaptureRequest & {
@@ -384,15 +410,21 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           hostname?: string;
           includePreview?: boolean;
         },
-      ): RemoteDesktopProviderFrame | null => {
+      ): RemoteDesktopProviderFrame | Promise<RemoteDesktopProviderFrame | null> | null => {
         const canvas = canvasRef.current;
         if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
-        return captureFrameFromCanvas(canvas, {
+        const capture = () => captureFrameFromCanvas(canvas, {
           ...options,
           protocol: 'vnc',
         });
+        if (propsRef.current.isVisible) return capture();
+        const socket = wsRef.current;
+        if (socket?.readyState !== WebSocket.OPEN) return null;
+        return refreshPausedFrame(socket).then((ok) =>
+          ok && socket === wsRef.current && canvas === canvasRef.current ? capture() : null,
+        );
       },
-      [],
+      [refreshPausedFrame],
     );
 
     const getCanvasRect = useCallback((): DOMRect | null => {
@@ -1151,6 +1183,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
 
           case S2C.FRAME_SYNC: {
             frameCountRef.current += 1;
+            const pending = refreshRef.current;
+            if (pending) enqueueSyncPaint(() => pending.finish(!disposed));
             break;
           }
 
@@ -1167,6 +1201,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
 
       ws.onclose = (ev) => {
         if (disposed) return;
+        refreshRef.current?.finish(false);
         wsRef.current = null;
         callbacksRef.current.onDisconnected(ev.reason || undefined);
       };
@@ -1184,6 +1219,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         multiScreenRef.current = false;
         supportsRef.current = {};
         if (wsRef.current === ws) {
+          refreshRef.current?.finish(false);
           wsRef.current = null;
         }
         if (ws) {

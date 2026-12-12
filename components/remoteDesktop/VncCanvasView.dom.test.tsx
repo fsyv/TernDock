@@ -82,6 +82,7 @@ async function mountVnc(t: TestContext) {
     static OPEN = 1;
     readyState = Socket.OPEN;
     onmessage?: (event: { data: ArrayBuffer }) => void;
+    onclose?: (event: { reason: string }) => void;
     constructor() { sockets.push(this); }
     send(frame: Uint8Array) { sent.push(frame); }
     close() { this.readyState = 3; }
@@ -97,9 +98,9 @@ async function mountVnc(t: TestContext) {
   Object.defineProperty(env.window.HTMLCanvasElement.prototype, 'captureStream', {
     value: () => ({ getTracks: () => [] }),
   });
-  const render = (viewport: VncViewport | null) => renderer.render(
+  const render = (viewport: VncViewport | null, visible = true) => renderer.render(
     <VncCanvasView
-      ref={handle} wsUrl="ws://127.0.0.1:9999/test" isVisible displayMode="fit" viewport={viewport}
+      ref={handle} wsUrl="ws://127.0.0.1:9999/test" isVisible={visible} displayMode="fit" viewport={viewport}
       viewOnly={false} clipboardSyncEnabled={false} showRemoteCursor keyboardGrabActive={false}
       onRequestReleaseGrab={() => {}} onConnected={() => {}} onDesktopResize={() => {}}
       onScreensChange={(screens) => layouts.push(screens)} onError={() => {}} onDisconnected={() => {}}
@@ -119,6 +120,27 @@ async function mountVnc(t: TestContext) {
   canvas.getBoundingClientRect = () => new env.window.DOMRect(100, 50, 960, 540);
   return { env, canvas, sent, pointers, handle, sockets, render };
 }
+
+test('background VNC snapshots wait for a shared full refresh and discard disconnected frames', async t => {
+  const { env, handle, sent, sockets, render } = await mountVnc(t);
+  let snapshots = 0;
+  Object.defineProperty(env.window.HTMLCanvasElement.prototype, 'toDataURL', {
+    value: () => { snapshots++; return 'data:image/jpeg;base64,YQ=='; },
+  });
+  await render(null, false);
+  const start = sent.length;
+  const first = handle.current!.captureFrame!();
+  const second = handle.current!.captureFrame!();
+  assert.deepEqual(sent.slice(start), [new Uint8Array([0x15, 0])]);
+  assert.equal(snapshots, 0);
+  sockets[0].receive(0x0b, {});
+  assert.equal((await first)?.base64Data, 'YQ==');
+  assert.equal((await second)?.base64Data, 'YQ==');
+  const pending = handle.current!.captureFrame!();
+  sockets[0].onclose?.({ reason: 'disconnected' });
+  assert.equal(await pending, null);
+  assert.equal(snapshots, 2);
+});
 
 test('switching VNC screens projects input, cancels drags and keeps one connection without resizing the server', async t => {
   const { env, canvas, sent, pointers, handle, sockets, render } = await mountVnc(t);
