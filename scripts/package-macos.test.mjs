@@ -71,14 +71,24 @@ test("native bundle checks reject a different version, missing architecture, or 
     CFBundleShortVersionString: plan.shortVersion, CFBundleVersion: plan.buildVersion };
   const run = (program, args) => program.endsWith("/plutil") ? values[args[1]] : "";
   const checked = [];
+  const slices = [];
   const exe = verifyMacBundle(app, plan, (program, args) => {
-    if (program.endsWith("/lipo")) assert.deepEqual(args.slice(1), ["-verify_arch", "arm64", "x86_64"]);
+    if (program.endsWith("/lipo")) {
+      assert.equal(args[1], "-verify_arch");
+      assert.equal(args.length, 3);
+      slices.push(args[2]);
+    }
     return run(program, args);
   }, file => checked.push(file));
   assert.equal(exe, join(app, "Contents/MacOS/terndock"));
   assert.equal(checked.length, 3);
+  assert.deepEqual(slices, ["arm64", "x86_64", "arm64", "x86_64", "arm64", "x86_64"]);
   assert.throws(() => verifyMacBundle(app, { ...plan, shortVersion: "1.2.4" }, run), /CFBundleShortVersionString/);
   assert.throws(() => verifyMacBundle(app, { ...plan, buildVersion: "5" }, run), /CFBundleVersion/);
+  assert.throws(() => verifyMacBundle(app, plan, (program, args) => {
+    if (program.endsWith("/otool")) return "terndock:\n\t/opt/homebrew/lib/libcrypto.3.dylib (compatibility version 3.0.0)";
+    return run(program, args);
+  }, () => {}), /non-system dependency/);
   for (const tool of ["codesign", "lipo"]) {
     assert.throws(() => verifyMacBundle(app, plan, (program, args) => {
       if (program.endsWith("/" + tool)) throw new Error("tool rejected bundle");

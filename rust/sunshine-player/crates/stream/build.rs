@@ -104,7 +104,7 @@ fn main() {
         let openssl = env::var_os(&variable)
             .map(PathBuf::from)
             .or(openssl)
-            .unwrap_or_else(|| root.join("../../../app/target/openssl").join(arch));
+            .unwrap_or_else(|| root.join("../../../app/target/openssl").join(format!("openssl-3.5.9-{arch}")));
         let crypto = openssl.join("lib/libcrypto.a");
         assert!(
             crypto.is_file(),

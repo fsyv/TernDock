@@ -7,6 +7,7 @@ import process from "node:process";
 import { fileURLToPath, URL } from "node:url";
 import { packageVersion } from "./release-version.mjs";
 import { prepareMacosResources } from "./prepare-rust-macos-resources.mjs";
+import { prepareMacCrypto } from "./prepare-macos-openssl.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const appRoot = join(root, "rust/app");
@@ -63,7 +64,15 @@ export function verifyMacBundle(app, plan, output = readCommand, checkAccess = a
   const executable = join(contents, "MacOS/terndock");
   const verify = (file, archs) => {
     checkAccess(file, constants.X_OK);
-    output("/usr/bin/lipo", [file, "-verify_arch", ...archs]);
+    // The LLVM lipo shipped with newer CLTs accepts a single -verify_arch
+    // value per invocation. Verify each slice on its own.
+    for (const arch of archs) output("/usr/bin/lipo", [file, "-verify_arch", arch]);
+    const libraries = output("/usr/bin/otool", ["-arch", "all", "-L", file]).split("\n");
+    for (const line of libraries.filter(line => /^\s/.test(line))) {
+      if (!/^\s+\/(System\/Library|usr\/lib)\//.test(line)) {
+        throw new Error("Unexpected non-system dependency in " + file + ": " + line.trim());
+      }
+    }
     output("/usr/bin/codesign", ["--verify", "--strict", file]);
   };
   for (const client of clients) verify(join(contents, "Resources", client), ["arm64", "x86_64"]);
@@ -134,11 +143,13 @@ async function main() {
     if (/^(APPLE_|TAURI_SIGNING_|TERNDOCK_MACOS_SMOKE$)/.test(key)) delete env[key];
   }
   readCommand("/usr/bin/xcrun", ["--sdk", "macosx", "--show-sdk-path"]);
+  env.MACOSX_DEPLOYMENT_TARGET = "13.0";
   const installed = new Set(readCommand("rustup", ["target", "list", "--installed"]).split(/\s+/));
   const required = plan.architectures.map(arch => (arch === "arm64" ? "aarch64" : arch) + "-apple-darwin");
   const missing = required.filter(triple => !installed.has(triple));
   if (missing.length) throw new Error("Missing Rust targets. Run rustup target add " + missing.join(" "));
   await prepareMacosResources(root, env);
+  prepareMacCrypto(plan.architectures, env);
   execFileSync(process.execPath, [env.npm_execpath, "run", "build:rust:frontend"], { cwd: root, env, stdio: "inherit" });
   const tauri = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
   const overlay = JSON.stringify({
