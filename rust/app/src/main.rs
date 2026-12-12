@@ -2,6 +2,13 @@
 
 #[cfg(windows)]
 mod ai_cli_discovery;
+// MCP client registration shares the CLI runner without the Windows SDK hosts.
+#[cfg(target_os = "macos")]
+mod ai_cli_discovery {
+    pub(crate) mod environment;
+    mod process;
+    pub(crate) use process::run_mcp_setup;
+}
 mod ai_provider;
 mod ai_privacy;
 mod ai_skills;
@@ -26,9 +33,9 @@ mod desktop_zoom;
 mod dialogs;
 mod directory_completion;
 mod editor_window;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod external_mcp;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod ai_capabilities;
 mod external_links;
 #[cfg(windows)]
@@ -214,11 +221,11 @@ fn desktop_window<'a>(
     let windows_build = serde_json::json!(netcatty_windows_webview::desktop::build_number());
     #[cfg(not(windows))]
     let windows_build = serde_json::Value::Null;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let catty_native_reviews = serde_json::json!(external_mcp::catty_vault_review_tools()
         .into_iter().chain(ai_capabilities::sftp_actions::review_tools())
         .chain(["session_reconnect", "session_recover", "host_open"]).collect::<Vec<_>>());
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let catty_native_reviews = serde_json::json!([]);
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(route.into()))
         .decorations(cfg!(target_os = "macos"));
@@ -292,6 +299,9 @@ fn release_window_services(app: &tauri::AppHandle, label: &str) {
         if let Some(turns) = app.try_state::<ai_cli_discovery::turns::Turns>() {
             turns.cancel(Some(label), None);
         }
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
         if let Some(scopes) = app.try_state::<ai_capabilities::ChatScopes>() {
             scopes.clear_window(label);
         }
@@ -327,7 +337,7 @@ fn desktop_context() -> tauri::Context<tauri::Wry> {
 fn main() {
     #[cfg(windows)]
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let Some(code) = external_mcp::bootstrap() {
         std::process::exit(code);
     }
@@ -405,7 +415,7 @@ fn main() {
             if let WindowEvent::ThemeChanged(theme) = event {
                 appearance::theme_changed(window, *theme);
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if matches!(event, WindowEvent::Focused(true)) {
                 external_mcp::ApprovalAttention::focus_gained(window.app_handle());
             }
@@ -531,19 +541,19 @@ fn main() {
                 ai_provider::ai_sync_web_search,
                 ai_provider::ai_allowlist_add_host,
                 ai_provider::ai_fetch,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 external_mcp::external_mcp,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 ai_capabilities::ai_capability,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 ai_capabilities::commands::ai_exec_terminal,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 ai_capabilities::commands::ai_terminal_control,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 ai_capabilities::update_ai_scope,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 ai_capabilities::update_ai_live_sessions,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 ai_capabilities::update_ai_attachments,
                 ai_provider::ai_chat_stream,
                 ai_provider::ai_chat_cancel,
@@ -829,11 +839,17 @@ fn main() {
             {
                 app.manage(ai_cli_discovery::codex_login::Logins::default());
                 app.manage(ai_cli_discovery::turns::Turns::default());
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            {
                 app.manage(external_mcp::ExternalMcp::default());
                 app.manage(external_mcp::ApprovalAttention::default());
                 app.manage(external_mcp::CattyApprovals::default());
                 app.manage(ai_capabilities::ChatScopes::default());
                 app.manage(ai_capabilities::commands::Commands::default());
+            }
+            #[cfg(windows)]
+            {
                 app.manage(deep_links::LaunchIntents::load(app.handle())?);
                 match plugin_guest::Plugins::load(app.handle()) {
                     Ok(host) => {
@@ -901,7 +917,7 @@ fn main() {
                 app.state::<ai_cli_discovery::codex_login::Logins>().cancel_all();
                 #[cfg(windows)]
                 app.state::<ai_cli_discovery::turns::Turns>().cancel(None, None);
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 app.state::<external_mcp::ExternalMcp>().stop();
                 app.state::<oauth_callback::OAuthCallback>().shutdown();
                 app.state::<remote_desktop::recordings::Recordings>()

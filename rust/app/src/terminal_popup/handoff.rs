@@ -27,7 +27,7 @@ use crate::{
 };
 
 const SNAPSHOT_EVENT: &str = "netcatty:terminal:snapshot-request";
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) const VAULT_AGENT_EVENT: &str = "netcatty:ai:vault-agent:request";
 const APPLY_EVENT: &str = "netcatty:terminal:apply-snapshot";
 const PREPARE_CLOSE_EVENT: &str = "netcatty:terminal-popup:prepare-close";
@@ -268,7 +268,7 @@ impl Replies {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) async fn renderer_request(
     app: &AppHandle,
     owner: &str,

@@ -36,8 +36,7 @@ test('macOS WebKit can report readiness and inspect PTY sessions without Windows
   const { api, calls } = loadBridge('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15');
   assert.equal(api.sunshineAvailable, false);
   assert.equal(api.updateSource, 'manual');
-  for (const key of ['checkForUpdate', 'installUpdate', 'getAutoUpdate', 'externalMcpGetStatus',
-    'externalMcpSetEnabled', 'aiMcpUpdateSessions', 'getWindowsPtyInfo', 'readLocalSessionDirectory']) {
+  for (const key of ['checkForUpdate', 'installUpdate', 'getAutoUpdate', 'getWindowsPtyInfo', 'readLocalSessionDirectory']) {
     assert.equal(key in api, false, key);
   }
   api.rendererReady!();
@@ -51,6 +50,29 @@ test('macOS WebKit can report readiness and inspect PTY sessions without Windows
   assert.equal(calls[0].args.action, 'renderer-ready');
   assert.equal(calls[2].args.sessionId, 'pty-1');
   assert.equal(calls[3].args.sessionId, 'pty-1');
+});
+
+test('macOS WebKit routes MCP activation, scoped sessions, client setup and revocation to Rust', async () => {
+  const { api, calls } = loadBridge('Macintosh');
+  const chat = '__external_mcp__';
+  const sessions = [{ sessionId: 'tab-1', hostname: 'localhost', label: 'test', protocol: 'vnc', connected: true }];
+  await api.externalMcpGetStatus!();
+  await api.externalMcpSetConfig!({ mode: 'temporary' });
+  await api.externalMcpSetEnabled!(true);
+  await api.aiMcpUpdateSessions!(sessions, chat);
+  await api.externalMcpSetConfig!({ mode: 'persistent' });
+  await api.aiMcpMergeSessions!(sessions, chat);
+  await api.externalMcpCodexGetStatus!();
+  await api.aiMcpUpdateSessions!(sessions, 'private-chat');
+  await api.externalMcpSetEnabled!(false);
+  assert.deepEqual(calls.map(({ cmd, args }) => [cmd, args.operation]), [
+    ['external_mcp', 'status'], ['external_mcp', 'configure'], ['external_mcp', 'enabled'],
+    ['external_mcp', 'sessions'], ['external_mcp', 'configure'], ['external_mcp', 'mergeSessions'],
+    ['external_mcp', 'clientSetup'], ['update_ai_scope', undefined], ['external_mcp', 'enabled'],
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[3].args.input)), { sessions, chatSessionId: chat });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[6].args.input)), { action: 'status', client: 'codex' });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[8].args.input)), { enabled: false });
 });
 
 test('macOS Command-W is delivered to the owning window until unmounted', async () => {

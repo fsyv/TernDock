@@ -7,7 +7,6 @@ use crate::ssh::port_forward::PortForwards;
 use crate::terminal::flow;
 use crate::terminal_popup::handoff::renderer_request;
 
-#[cfg(windows)]
 pub(super) async fn terminal_execute(
     app: &AppHandle,
     scope: &Scope,

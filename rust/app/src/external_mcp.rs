@@ -7,6 +7,7 @@ pub(crate) use files::{plan_sftp_mutation, plan_sftp_transfer};
 mod launcher;
 pub(crate) mod renderer;
 pub(crate) mod screen;
+#[cfg(windows)]
 pub(crate) mod agent;
 mod server;
 pub(crate) mod session_recovery;
@@ -58,7 +59,6 @@ pub(crate) struct Scope {
 }
 
 impl Scope {
-    #[cfg(windows)]
     pub(crate) fn command_target(&self, app: &AppHandle, revision: u64, id: &str) -> Result<Session, String> {
         if !self.active.load(Ordering::Acquire) || self.privacy_revision() != revision {
             return Err("External MCP scope changed during the request".into());
@@ -71,7 +71,6 @@ impl Scope {
             .ok_or_else(|| "Terminal session is outside the external MCP scope".into())
     }
 
-    #[cfg(windows)]
     pub(crate) async fn confirm_command(&self, app: &AppHandle, args: &Value, target: Value) -> Result<(), String> {
         self.approvals.confirm(app, "terminal_execute", args, target).await
     }

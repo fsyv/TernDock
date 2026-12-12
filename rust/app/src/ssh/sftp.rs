@@ -17,7 +17,7 @@ use tokio::time::timeout;
 use super::{SshOptions, SshSessions, TerminalEvent, Transport, authenticate, message};
 
 pub mod archive;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod agent_transfer;
 pub(crate) mod external_edits;
 mod scp;
@@ -528,7 +528,7 @@ pub async fn operate_sftp(
     operate_connection(&connection, operation, encoding).await
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) enum ScopedRead {
     List(String),
     Read(String),
@@ -536,7 +536,7 @@ pub(crate) enum ScopedRead {
     Home,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl ScopedRead {
     pub(crate) fn from_tool(tool: &str, path: Option<&str>) -> Result<Self, String> {
         let required = || {
@@ -565,7 +565,7 @@ impl ScopedRead {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) async fn scoped_read(
     app: &tauri::AppHandle,
     origin: &str,
@@ -580,14 +580,14 @@ pub(crate) async fn scoped_read(
     .map_err(|_| "The SFTP operation timed out")?
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) struct ScopedTransport {
     owner: String,
     transport: Arc<Transport>,
     protocol: FileProtocol,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl ScopedTransport {
     pub(crate) fn matches(&self, other: &Self) -> bool {
         self.owner == other.owner
@@ -596,7 +596,7 @@ impl ScopedTransport {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn scoped_transport(
     app: &tauri::AppHandle,
     origin: &str,
@@ -646,7 +646,7 @@ pub(crate) fn scoped_transport(
         .ok_or_else(|| "The requested SFTP transport is unavailable".into())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 async fn scoped_connection(target: &ScopedTransport) -> Result<SftpConnection, String> {
     let sftp = open_file_backend(&target.transport, target.protocol, None).await?;
     Ok(SftpConnection {
@@ -658,7 +658,7 @@ async fn scoped_connection(target: &ScopedTransport) -> Result<SftpConnection, S
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) async fn scoped_mutate(
     app: &tauri::AppHandle,
     origin: &str,
@@ -686,7 +686,7 @@ pub(crate) async fn scoped_mutate(
     .map_err(|_| "The SFTP operation timed out")?
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 async fn read_scoped_transport(
     app: &tauri::AppHandle,
     origin: &str,

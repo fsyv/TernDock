@@ -148,7 +148,7 @@ pub async fn ai_privacy(window: WebviewWindow, operation: String, payload: Value
     {
         return json!({"ok": false, "error": "Unauthorized"});
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let retiring_chat = (operation == "clear")
         .then(|| payload.as_str().map(str::to_owned))
         .flatten();
@@ -163,7 +163,7 @@ pub async fn ai_privacy(window: WebviewWindow, operation: String, payload: Value
     {
         return json!({"ok": false, "error": "Unauthorized"});
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if output["ok"] == true
         && let Some(chat) = retiring_chat
     {

@@ -300,7 +300,7 @@
   const externalMcpSetup = (action, client) =>
     invoke("external_mcp", { operation: "clientSetup", input: { action, client } });
   const updateAiSessionScope = (sessions, chatSessionId, merge, delegationTag) => {
-    if (!isWindows || typeof chatSessionId !== "string" || !chatSessionId) return;
+    if (!(isWindows || isMac) || typeof chatSessionId !== "string" || !chatSessionId) return;
     if (chatSessionId === "__external_mcp__" && !delegationTag) {
       return invoke("external_mcp", {
         operation: merge ? "mergeSessions" : "sessions", input: { sessions, chatSessionId },
@@ -1043,7 +1043,7 @@
     aiSyncProviders: (providers) => invoke("ai_sync_providers", { providers }),
     aiSyncWebSearch: (apiHost, apiKey) => invoke("ai_sync_web_search", { apiHost: apiHost ?? null, apiKey: apiKey ?? null }),
     aiMcpSyncPermissionGrants: (grants) => invoke("ai_privacy", { operation: "syncNoteGrants", payload: grants }),
-    ...(isWindows ? {
+    ...(isWindows || isMac ? {
       externalMcpGetStatus: () => invoke("external_mcp", { operation: "status", input: null }),
       externalMcpSetEnabled: (enabled) => invoke("external_mcp", { operation: "enabled", input: { enabled } }),
       externalMcpSetConfig: (input) => invoke("external_mcp", { operation: "configure", input: input ?? {} }),

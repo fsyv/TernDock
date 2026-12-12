@@ -1,10 +1,16 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
+#[cfg(windows)]
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
+#[cfg(windows)]
 use std::fs::File;
+#[cfg(windows)]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
 const CONFIG_LIMIT: u64 = 1024 * 1024;
+#[cfg(windows)]
 pub(super) const CLAUDE_CATALOG_ENV: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_CODE_EXECUTABLE",
@@ -20,6 +26,7 @@ pub(super) const CLAUDE_CATALOG_ENV: &[&str] = &[
     "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
 ];
+#[cfg(windows)]
 const CODEBUDDY_CATALOG_ENV: &[&str] = &[
     "CODEBUDDY_CODE_PATH",
     "CODEBUDDY_API_KEY",
@@ -64,6 +71,7 @@ impl Environment {
             .and_then(|value| value.to_str())
     }
 
+    #[cfg(windows)]
     pub fn has_value(&self, key: &str) -> bool {
         self.get(key).is_some_and(|value| !value.trim().is_empty())
     }
@@ -88,6 +96,7 @@ impl Environment {
             .or_else(|| self.home().map(|home| home.join(default)))
     }
 
+    #[cfg(windows)]
     pub fn with_status_homes(&self, options: Option<&HashMap<String, String>>) -> Self {
         let mut child = self.clone();
         for (key, value) in options.into_iter().flatten() {
@@ -101,6 +110,7 @@ impl Environment {
         child
     }
 
+    #[cfg(windows)]
     pub fn for_catalog(&self, options: Option<&HashMap<String, String>>, backend: &str) -> Self {
         let mut child = self.with_status_homes(options);
         if backend == "cursor" {
@@ -116,6 +126,7 @@ impl Environment {
         child
     }
 
+    #[cfg(windows)]
     pub(super) fn claude_catalog_child(&self) -> Self {
         let mut child = self.clone();
         child.vars.remove(&env_key("CLAUDE_CODE_EXECUTABLE"));
@@ -145,6 +156,7 @@ impl Environment {
         self
     }
 
+    #[cfg(windows)]
     pub fn status_key(
         &self,
         options: Option<&HashMap<String, String>>,
@@ -195,6 +207,7 @@ impl Environment {
     }
 }
 
+#[cfg(windows)]
 pub(super) fn catalog_env_keys(backend: &str) -> &'static [&'static str] {
     match backend {
         "claude" => CLAUDE_CATALOG_ENV,
@@ -219,6 +232,7 @@ pub(super) fn catalog_env_keys(backend: &str) -> &'static [&'static str] {
     }
 }
 
+#[cfg(windows)]
 pub(super) fn explicit_path(input: &str) -> Option<PathBuf> {
     let path = Path::new(input);
     let path = if path.is_absolute() {
@@ -316,6 +330,17 @@ fn paths(vars: &BTreeMap<String, OsString>) -> Vec<PathBuf> {
     for path in std::env::split_paths(inherited) {
         add(path);
     }
+    // Finder launches apps with a minimal PATH and does not run shell profiles.
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = vars.get("HOME") {
+            add(Path::new(home).join(".local/bin"));
+            add(Path::new(home).join(".npm-global/bin"));
+        }
+        for directory in ["/opt/homebrew/bin", "/usr/local/bin", "/Applications/Codex.app/Contents/Resources"] {
+            add(PathBuf::from(directory));
+        }
+    }
     #[cfg(windows)]
     for (key, suffix) in [
         ("APPDATA", "npm"),
@@ -376,6 +401,7 @@ fn expand_refs(path: &str, vars: &BTreeMap<String, OsString>) -> String {
     .into_owned()
 }
 
+#[cfg(windows)]
 pub(super) fn read_bounded(path: &Path) -> Option<Vec<u8>> {
     let file = File::open(path).ok()?;
     let metadata = file.metadata().ok()?;
@@ -385,4 +411,23 @@ pub(super) fn read_bounded(path: &Path) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.take(CONFIG_LIMIT + 1).read_to_end(&mut bytes).ok()?;
     (bytes.len() as u64 <= CONFIG_LIMIT).then_some(bytes)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_mcp_resolves_user_and_homebrew_paths_without_empty_or_relative_entries() {
+        let vars = BTreeMap::from([
+            ("PATH".to_owned(), OsString::from(":/usr/bin:.:/usr/local/bin:relative")),
+            ("HOME".to_owned(), OsString::from("/Users/Example User")),
+        ]);
+        let dirs = paths(&vars);
+        assert_eq!(dirs.first().unwrap(), Path::new("/usr/bin"));
+        assert_eq!(dirs.iter().filter(|p| *p == Path::new("/usr/local/bin")).count(), 1);
+        assert!(dirs.contains(&PathBuf::from("/Users/Example User/.local/bin")));
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(dirs.iter().all(|p| p.is_absolute()));
+    }
 }

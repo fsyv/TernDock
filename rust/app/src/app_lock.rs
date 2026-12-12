@@ -215,7 +215,7 @@ fn publish(app: &AppHandle, runtime: &Runtime) {
         if let Some(turns) = app.try_state::<crate::ai_cli_discovery::turns::Turns>() {
             turns.cancel(None, None);
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(commands) = app.try_state::<crate::ai_capabilities::commands::Commands>() {
             commands.cancel_window(None);
         }
