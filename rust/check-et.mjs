@@ -1,3 +1,4 @@
+import { generateFixtureIdentity } from "./fixture-ssh-identity.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -47,7 +48,7 @@ export async function checkEt(evaluate) {
   let jumpBootstraps = 0;
   let negotiatedKey;
   const passwords = new Map([["et-fixture", "loopback-only"], ["et-jump", "fixture-jump"], ["et-destination", "fixture-destination"]]);
-  const server = new ssh2.Server({ hostKeys: [ssh2.utils.generateKeyPairSync("ed25519").private] }, connection => {
+  const server = new ssh2.Server({ hostKeys: [generateFixtureIdentity().private] }, connection => {
     let username;
     connections.add(connection);
     connection.on("error", () => {});

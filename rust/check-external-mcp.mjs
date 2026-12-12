@@ -45,7 +45,7 @@ public static class RdpFixture {
   });
 }
 
-async function checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act }) {
+async function checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act, endurance }) {
   // Only the dedicated debug fixture runs this. Its shell is an isolated navy
   // xterm. Change its background with the actual MCP type action and decode the
   // returned image, not the local window, the live canvas or a success receipt.
@@ -100,14 +100,32 @@ async function checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act })
     await invoke("windowMinimize");
     minimized = true;
     await checkMinimizedFixture(title);
-    try {
+    const repaint = async () => {
       const changed = await type("tput setab 1\nclear\n");
       assert.ok(changed.red > before.red + 10, "stale post-action frame: " + JSON.stringify({ before, changed }));
       const reread = await read();
       assert.ok(reread.red > before.red + 10, "independent background MCP screenshot missed xterm repaint");
-    } finally {
-      const restored = await type("tput sgr0\nclear\n");
-      assert.ok(restored.blue > 10 && restored.red < before.red + 10, "failed to restore navy xterm");
+    };
+    const start = Date.now();
+    let last = start;
+    let rounds = 0;
+    for (;;) {
+      const now = Date.now();
+      assert.ok(now >= last && now - last < 60000, "MCP sampling interrupted for a minute or clock changed");
+      last = now;
+      if (endurance) await endurance.checkSsh(rounds);
+      try {
+        await repaint();
+      } finally {
+        const restored = await type("tput sgr0\nclear\n");
+        assert.ok(restored.blue > 10 && restored.red < before.red + 10, "failed to restore navy xterm");
+      }
+      if (!endurance) break;
+      const elapsedMs = Date.now() - start;
+      console.log(JSON.stringify({ fixture: "ssh-sftp-rdp-mcp", rounds: ++rounds, elapsedMs }));
+      const remaining = endurance.seconds * 1000 - elapsedMs;
+      if (remaining <= 0) break;
+      await delay(Math.min(30000, remaining));
     }
   } finally {
     try {
@@ -120,7 +138,7 @@ async function checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act })
   console.log("MCP typed in an inactive xrdp tab and returned both red and navy xterm frames while the Windows client stayed minimized.");
 }
 
-export async function checkExternalMcpDesktop(evaluate, sessionId) {
+export async function checkExternalMcpDesktop(evaluate, sessionId, endurance) {
   const invoke = (name, ...args) => evaluate(`window.netcatty.${name}(...${JSON.stringify(args)})`);
   const probe = createServer();
   probe.listen(0, "127.0.0.1");
@@ -193,7 +211,7 @@ export async function checkExternalMcpDesktop(evaluate, sessionId) {
     assert.equal(JSON.parse(noImage.result.content[0].text).ok, true);
     console.log("Scoped RDP input rejected observer/out-of-scope calls and returned a post-action frame.");
     if (process.argv.includes("--external-mcp-rdp-only")) {
-      await checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act });
+      await checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act, endurance });
     }
   } finally {
     await invoke("externalMcpSetEnabled", false);

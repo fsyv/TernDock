@@ -1,3 +1,4 @@
+import { generateFixtureIdentity } from "./fixture-ssh-identity.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -58,7 +59,7 @@ export async function checkTmux(evaluate, connectWebView) {
     if (!String(error.stderr).includes("Address already in use")) throw error;
   });
 
-  const key = ssh2.utils.generateKeyPairSync("ed25519").private;
+  const key = generateFixtureIdentity().private;
   const peers = new Set();
   const commands = [];
   const activeShells = new Set();

@@ -11,8 +11,8 @@ import console from "node:console";
 
 const [protocol, host, seconds = "60", mode] = process.argv.slice(2);
 if (!["rdp", "vnc", "sunshine"].includes(protocol) || !host || !/^\d+$/.test(seconds)
-    || Number(seconds) > 3600 || (mode && mode !== "--verify-wait")) {
-  throw new Error("Usage: node rust/check-desktop-live.mjs rdp|vnc|sunshine hostname [0..3600] [--verify-wait]");
+    || Number(seconds) > 43200 || (mode && mode !== "--verify-wait")) {
+  throw new Error("Usage: node rust/check-desktop-live.mjs rdp|vnc|sunshine hostname [0..43200] [--verify-wait]");
 }
 const transport = new StdioClientTransport({
   command: process.env.TERNDOCK_INSTALLED_EXE || join(process.env.LOCALAPPDATA, "Programs", "TernDock", "terndock.exe"),
@@ -52,7 +52,7 @@ async function sample() {
     });
     stage = "verify action receipt";
     if (receipt.completedActions !== 1 || receipt.capture?.connectionId !== frame.connectionId
-        || receipt.capture?.sessionId !== sessionId || !receipt.capture?.captureId
+        || receipt.capture?.sessionId !== sessionId || receipt.capture?.protocol !== protocol || !receipt.capture?.captureId
         || receipt.capture.captureId === frame.captureId || returned?.type !== "image" || !returned.data) {
       throw new Error("Missing or mismatched follow-up frame");
     }
@@ -69,9 +69,24 @@ try {
   await client.connect(transport);
   const start = performance.now();
   const metrics = { protocol, samples: 0, failures: 0, reconnects: 0, visualChanges: 0, maxReadMs: 0 };
+  // Preserve aggregate progress on long runs. Distinguish time spent
+  // asleep or unavailable from time actually covered by samples.
   let previous;
+  let previousStart;
+  let nextReport = 60_000;
+  metrics.maxSampleGapMs = 0;
   for (;;) {
+    const sampleStart = Date.now();
+    if (previousStart !== undefined) {
+      metrics.maxSampleGapMs = Math.max(metrics.maxSampleGapMs, Math.round(sampleStart - previousStart));
+    }
+    const interrupted = previousStart !== undefined && (sampleStart < previousStart || metrics.maxSampleGapMs >= 60000);
+    previousStart = sampleStart;
     try {
+      if (interrupted) {
+        stage = "sampling gap or clock change";
+        throw new Error(stage);
+      }
       const current = await sample();
       metrics.samples++;
       metrics.maxReadMs = Math.max(metrics.maxReadMs, current.readMs);
@@ -86,7 +101,12 @@ try {
       process.exitCode = 1;
       break;
     }
-    const remaining = Number(seconds) * 1000 - (performance.now() - start);
+    const elapsedMs = Math.round(performance.now() - start);
+    if (elapsedMs >= nextReport && Number(seconds) >= 300) {
+      console.log(JSON.stringify({ ...metrics, elapsedMs, progress: true }));
+      nextReport = elapsedMs + 60_000;
+    }
+    const remaining = Number(seconds) * 1000 - elapsedMs;
     if (remaining <= 0) break;
     await pause(Math.min(5000, remaining));
   }

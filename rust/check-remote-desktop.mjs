@@ -1,3 +1,4 @@
+import { generateFixtureIdentity } from "./fixture-ssh-identity.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -54,6 +55,9 @@ async function relayFixture(container, port) {
   });
   return {
     port: server.address().port,
+    dropClients() {
+      for (const socket of clients) socket.destroy();
+    },
     close() {
       for (const socket of clients) socket.destroy();
       server.close();
@@ -67,7 +71,7 @@ async function checkCompanionSsh(evaluate, invoke, config, fingerprint) {
   let authentications = 0;
   const identity = { hostname: loopback, username: "rdp-ssh-fixture",
     password: "rdp-ssh-fixture-password", authMethod: "password", verifyHostKeys: false };
-  const hostKey = ssh2.utils.generateKeyPairSync("ed25519").private;
+  const hostKey = generateFixtureIdentity().private;
   const server = new ssh2.Server({ hostKeys: [hostKey] }, (client) => {
     clients.add(client);
     client.on("error", () => {});
@@ -194,7 +198,7 @@ async function checkRdpDrag(view, container) {
   console.log("WebView RDP mouse drag selected the full marker in the remote xterm.");
 }
 
-export async function checkRemoteDesktop(view, container, { saveFixture, driveProfile, recording, openPeer, inspectScope, drag = false } = {}) {
+export async function checkRemoteDesktop(view, container, { saveFixture, driveProfile, recording, openPeer, inspectScope, drag = false, drop = false } = {}) {
   const { evaluate } = view;
   const invoke = (method, ...args) => evaluate("window.netcatty.remoteDesktop." + method + "(..." + json(args) + ")");
   const real = await relayFixture(container, 3391);
@@ -313,22 +317,44 @@ export async function checkRemoteDesktop(view, container, { saveFixture, drivePr
       + " const value = JSON.stringify([...(JSON.parse(previous || '[]')), " + json(host) + "]); localStorage.setItem(key, value);"
       + " window.dispatchEvent(new StorageEvent('storage', { key, oldValue: previous, newValue: value, storageArea: localStorage })); })()");
     await until(() => evaluate("(() => { const card = document.querySelector('[data-host-id=rdp-ui-fixture]'); card?.click(); return Boolean(card); })()"), "original saved RDP host");
-    await until(() => evaluate("(() => { const button = [...document.querySelectorAll('[role=dialog] button')].find(el => /^(Trust Once|Accept Once|信任一次|仅信任本次)$/.test(el.textContent.trim())); button?.click(); return Boolean(button); })()"), "original RDP certificate dialog");
     const pixels = (color, inspect = evaluate) => inspect("(() => { const input = document.querySelector('textarea[aria-label=\"RDP keyboard input\"]');"
       + " const canvas = input?.parentElement?.querySelector('canvas'); if (!canvas || canvas.width < 600) return null;"
       + " const test = document.createElement('canvas'); test.width = 24; test.height = 18; const ctx = test.getContext('2d');"
       + " ctx.drawImage(canvas, 0, 0, 24, 18); const frame = ctx.getImageData(0, 0, 24, 18).data;"
       + " const match = [...frame].filter((_, i) => i % 4 === 0 && (" + color + ")).length;"
       + " return match > 8 ? [canvas.width, canvas.height] : null; })()");
-    await until(() => pixels("frame[i] < 25 && frame[i+1] > 125 && frame[i+2] > 160 && frame[i+2] - frame[i+1] < 45"), "xrdp login screen in the original IronRDP WebView canvas", 25000);
-    await type(view, password);
-    const dimensions = await until(() => pixels("frame[i+2] > frame[i] + 50 && frame[i+2] > frame[i+1] + 50"),
-      "xrdp desktop pixels after remote login", 25000);
-    assert(dimensions[1] >= 480);
+    async function login() {
+      await until(() => evaluate("(() => { const button = [...document.querySelectorAll('[role=dialog] button')].find(el => /^(Trust Once|Accept Once|信任一次|仅信任本次)$/.test(el.textContent.trim())); button?.click(); return Boolean(button); })()"), "original RDP certificate dialog");
+      await until(() => pixels("frame[i] < 25 && frame[i+1] > 125 && frame[i+2] > 160 && frame[i+2] - frame[i+1] < 45"), "xrdp login screen in the original IronRDP WebView canvas", 25000);
+      await type(view, password);
+      const dimensions = await until(() => pixels("frame[i+2] > frame[i] + 50 && frame[i+2] > frame[i+1] + 50"),
+        "xrdp desktop pixels after remote login", 25000);
+      assert(dimensions[1] >= 480);
+      return dimensions;
+    }
+    const dimensions = await login();
     await type(view, "touch " + marker);
     await until(async () => run("docker", ["exec", container, "test", "-f", marker], { timeout: 5000, windowsHide: true })
       .then(() => true, () => false), "remote marker written through the original RDP keyboard input");
     if (drag) await checkRdpDrag(view, container);
+    if (drop) {
+      const tab = () => evaluate(`Array.from(document.querySelectorAll('[data-tab-type="session"]'))
+        .find(item => item.textContent.includes('Netcatty RDP Fixture'))?.dataset.tabId`);
+      const original = await tab();
+      assert(original);
+      real.dropClients();
+      await until(() => evaluate(`(() => {
+        if (document.querySelector('textarea[aria-label="RDP keyboard input"]')) return false;
+        const button = Array.from(document.querySelectorAll('button')).find(el =>
+          /^(Reconnect|重新连接)$/.test(el.textContent.trim()) && el.offsetWidth > 0 && !el.disabled);
+        button?.click();
+        return Boolean(button);
+      })()`), "disconnected RDP canvas removed and reconnect offered", 15000);
+      await login();
+      assert.equal(await tab(), original, "network drop should preserve the original tab");
+      await checkRdpDrag(view, container);
+      console.log("Dropped RDP transport, reconnected in the original tab and rechecked input.");
+    }
     if (inspectScope) {
       const sessionId = await evaluate(`Array.from(document.querySelectorAll('[data-tab-type="session"]'))
         .find(tab => tab.textContent.includes('Netcatty RDP Fixture'))?.dataset.tabId`);
@@ -755,7 +781,7 @@ export async function checkRdpSystemClient(view, container) {
   const upstream = new Set();
   const sshUsername = "netcatty-rdp-route-fixture";
   const sshPassword = "route-fixture-password";
-  const ssh = new ssh2.Server({ hostKeys: [ssh2.utils.generateKeyPairSync("ed25519").private] }, (client) => {
+  const ssh = new ssh2.Server({ hostKeys: [generateFixtureIdentity().private] }, (client) => {
     clients.add(client);
     client.on("error", () => {});
     client.on("close", () => clients.delete(client));

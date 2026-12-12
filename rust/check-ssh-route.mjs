@@ -1,3 +1,4 @@
+import { generateFixtureIdentity } from "./fixture-ssh-identity.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
@@ -63,7 +64,7 @@ async function proxyFixture(errors, cleanup, handler) {
 async function jumpFixture(cleanup, credentials, destination, config = {}) {
   const clients = new Set();
   const stats = { auth: 0, forwarded: 0, clients };
-  const server = new ssh2.Server({ hostKeys: [ssh2.utils.generateKeyPairSync("ed25519").private], ...config }, (client) => {
+  const server = new ssh2.Server({ hostKeys: [generateFixtureIdentity().private], ...config }, (client) => {
     clients.add(client);
     client.on("error", () => {});
     client.on("close", () => clients.delete(client));
