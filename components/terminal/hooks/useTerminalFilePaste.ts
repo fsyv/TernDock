@@ -4,6 +4,7 @@ import { useEffect } from "react";
 
 import { requestMultilinePasteConfirm } from "../../../application/state/multilinePasteConfirmStore";
 import { netcattyBridge } from "../../../infrastructure/services/netcattyBridge";
+import { readTerminalClipboardText } from "../../../infrastructure/services/terminalClipboard";
 import { logger } from "../../../lib/logger";
 import type { TerminalSession } from "../../../types";
 import type { RemoteClipboardImageUploadResult } from "../clipboardImagePaste";
@@ -110,7 +111,7 @@ export function useTerminalFilePaste({
             onClipboardImageUploadResult,
             readClipboardText: async () => {
               if (eventText) return eventText;
-              return navigator.clipboard.readText();
+              return readTerminalClipboardText();
             },
             scrollOnPaste: scrollOnPasteRef?.current ?? false,
             onPasteData,

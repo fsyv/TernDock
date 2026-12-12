@@ -70,6 +70,7 @@ import { resolveTerminalFontFamilyId } from "../../../infrastructure/config/font
 import { logger } from "../../../lib/logger";
 import { isMacPlatform } from "../../../lib/utils";
 import { netcattyBridge } from "../../../infrastructure/services/netcattyBridge";
+import { writeTerminalClipboardText } from "../../../infrastructure/services/terminalClipboard";
 import {
   clearTerminalViewportAndSyncPty,
   installEraseInDisplayHandlers,
@@ -940,7 +941,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     if (event.clipboardData) {
       event.clipboardData.setData("text/plain", previewSelection);
     } else {
-      void navigator.clipboard.writeText(previewSelection).catch((err) => {
+      void writeTerminalClipboardText(previewSelection).catch((err) => {
         logger.warn("[XTerm] History preview copy failed:", err);
       });
     }
@@ -966,7 +967,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     if (event.clipboardData) {
       event.clipboardData.setData("text/plain", selection);
     } else {
-      void navigator.clipboard.writeText(selection).catch((err) => {
+      void writeTerminalClipboardText(selection).catch((err) => {
         logger.warn("[XTerm] Normalized native copy failed:", err);
       });
     }
@@ -1282,7 +1283,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     if (ctx.isRestoringSelectionRef?.current) return;
     const selection = getHistoryPreviewSelectionFromRoot(ctx.container);
     if (selection) {
-      void navigator.clipboard.writeText(selection).catch((err) => {
+      void writeTerminalClipboardText(selection).catch((err) => {
         logger.warn("[XTerm] History preview copy-on-select failed:", err);
       });
     }
@@ -2643,7 +2644,9 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
                 term,
                 ctx.terminalSettingsRef.current?.normalizeTextOnCopy ?? true,
               );
-              if (selection) navigator.clipboard.writeText(selection);
+              if (selection) {
+                void writeTerminalClipboardText(selection).catch((err) => logger.warn("Terminal copy failed", err));
+              }
               break;
             }
             case "paste": {
@@ -2756,7 +2759,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
         ctx.terminalSettingsRef.current?.normalizeTextOnCopy ?? true,
       );
       if (selection) {
-        void Promise.resolve(navigator.clipboard?.writeText?.(selection)).catch(() => {});
+        void writeTerminalClipboardText(selection).catch(() => {});
       }
       return false;
     }
