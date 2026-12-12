@@ -1,0 +1,38 @@
+# macOS 外部 MCP 的配置与验收
+
+应用使用 Rust 宿主处理 stdio，沿用已连接的终端和远程桌面会话。使用前将 `TernDock.app` 安装到稳定路径。直接从只读镜像注册的路径在弹出镜像后会失效。
+
+## 配置 Codex
+
+在顶部控制面板或「设置 → AI → 外部 MCP」选择开启方式。「本次开启」持续到完整退出进程，「始终开启」会在重启后恢复。「关闭」停止服务。端口和令牌在两种开启方式间切换时保留。只在本机使用时，保持额外的 HTTP 监听关闭即可。
+
+若只需操作远程桌面，使用桌面专用入口。默认安装到 `/Applications` 时，可用以下命令注册。先检查是否已有同名配置，按实际安装位置调整程序路径。
+
+```sh
+app="/Applications/TernDock.app"
+discovery="$HOME/Library/Application Support/app.terndock.desktop/external-mcp/discovery.json"
+codex mcp add terndock -- "$app/Contents/MacOS/terndock" --desktop-mcp-stdio "$discovery"
+```
+
+桌面专用入口只提供三个工具。即使应用尚未打开，客户端仍可发现工具，实际调用需要应用已开启服务并处于解锁状态。
+
+1. 用 `get_environment` 列出已连接的图形会话，按协议及主机标签选取目标。
+2. 用 `remote_desktop_read_screen` 读取指定 `sessionId` 的远程画面。
+3. 用 `remote_desktop_act` 在同一个连接上输入。坐标以整幅画面的 0 到 1000 表示。断线重连、拒绝、超时或返回结果不确定时，重新读屏，先确认已发生的操作，避免重复输入。
+
+需要 SSH、SFTP 或主机管理时，可在设置中使用完整外部 MCP 的 Codex 注册入口，或在上述命令中改用 `--external-mcp-stdio`。完整入口还会列出允许访问的本地终端和主机管理工具。启动客户端时要保证服务在运行，关闭服务或重新生成令牌后需重连。不要在客户端配置中粘贴发现文件内容。注销手动注册的入口可使用 `codex mcp remove terndock`。
+
+## 权限和验证
+
+观察模式禁止输入。确认模式会请求批准远程桌面读屏和输入。需要单独审批的高风险快捷键及终端命令仍须用户确认。仅观看时禁止控制，远程会话的 AI 隐私锁同时禁止读屏和控制。文本脱敏不会遮挡截图中的敏感内容。
+
+先在安装副本上验证 stdio 离线行为，再由用户在隔离的测试配置中开启服务，核对本机鉴权、工具清单和会话枚举。
+
+```sh
+node scripts/check-macos-mcp.mjs "$app"
+node scripts/check-macos-mcp.mjs "$app" --live "$discovery"
+```
+
+脚本只输出验证结果和会话数量，不打印令牌、会话名称或地址。它不会注册客户端、打开新连接到远端、读屏、执行命令或发送键鼠事件。
+
+实机验收需另用获授权的测试主机，记录每个协议和操作系统版本。先验证拒绝操作及权限切换，再在远端测试文本框中输入，检查切换标签和最小化后的画面变化、本地指针与焦点、远端输入记录及重连后重新读屏。RDP/VNC 依赖所属窗口的实时 WebView，Sunshine 还依赖相应原生串流后端支持。离线检查和会话枚举均不能证明后台读屏或输入已经通过。
