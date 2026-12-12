@@ -47,6 +47,13 @@
 - `--ssh-ubuntu-only` 验证 OpenSSH、终端尺寸、中文输入输出、SFTP 连接复用和 MCP 命令执行。
 - `--external-mcp-rdp-only` 验证 xrdp 屏幕和输入、MCP 作用域，以及切回 RDP 后仍有效的 Sunshine 配对请求。默认使用本地模拟配对服务。实际串流、硬件解码、USB 和虚拟显示器仍需实机验证。
 
+### Windows 更新和桌面控制回归
+
+- 同步上游后先构建工作区类型声明，再运行引用检查。Fig 命令补全资源由独立模块生成，构建过程无需向 Electron 注册处理程序。
+- 运行 `node --test scripts/windows-release.test.mjs` 检查第四段版本号及更新包签名。发布前检查安装包、更新清单与签名使用同一份文件。保留上游前三段，第四段只用于本项目修订。
+- 用 `node rust/check-sunshine-recovery.mjs` 检查播放器的恢复路径，可将 `TERNDOCK_STREAM_EXE` 指向安装目录内的播放器。区分只读状态探测与会改变桌面的启动请求，后者超时后不得盲目重放。
+- 依次检查[桌面 MCP 的隔离与实机测试](features/desktop-mcp-windows.md)。在显示器切换、隐私锁和重连后验证旧截图不能继续用于坐标输入。
+
 ## 后续优先级
 
 1. 逐模块减少全仓 TypeScript 错误。先处理运行路径上的会话、终端和桥接参数，再处理测试替身，避免通过放宽类型或屏蔽诊断来降低计数。
