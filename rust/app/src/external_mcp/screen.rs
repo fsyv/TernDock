@@ -6,7 +6,6 @@ use tokio::time::sleep;
 use uuid::Uuid;
 
 use super::{PermissionMode, Scope, Session, timestamp};
-#[cfg(windows)]
 use crate::sunshine::desktop as stream;
 use crate::{
     app_lock::AppLock,
@@ -26,7 +25,6 @@ fn flag(params: &Value, name: &str, default: bool) -> Result<bool, String> {
 
 fn target_for(app: &AppHandle, origin: &str, id: &str, protocol: &str) -> Option<DesktopTarget> {
     match protocol {
-        #[cfg(windows)]
         "sunshine" => stream::target(app, origin, id),
         "rdp" | "vnc" => app.state::<RemoteDesktops>().capability_target(origin, id),
         _ => None,
@@ -42,7 +40,6 @@ pub(crate) async fn capture(
     let id = session.id();
     let target = target_for(app, origin, id, session.protocol())
         .ok_or("The scoped remote desktop is disconnected")?;
-    #[cfg(windows)]
     let _access = (session.protocol() == "sunshine")
         .then(|| stream::authorize(app, id, &target, false))
         .transpose()?;
@@ -190,7 +187,6 @@ impl Request<'_> {
         };
         let input = json!({"sessionId":self.session.id(),"actions":args["actions"].take(),
             "highRiskApproved":high_risk,"runId":run_id,"expiresAt":timestamp()+75_000});
-        #[cfg(windows)]
         let access = (self.session.protocol() == "sunshine")
             .then(|| stream::authorize(self.app, self.session.id(), &self.target, true))
             .transpose()?;
@@ -203,7 +199,6 @@ impl Request<'_> {
             }
         };
         cancel.armed = false;
-        #[cfg(windows)]
         drop(access);
         self.current()?;
         if outcome["sessionId"] != self.session.id() || !outcome["ok"].is_boolean() {

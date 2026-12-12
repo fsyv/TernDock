@@ -3,6 +3,7 @@
 use std::{ffi::c_void, ptr::NonNull, slice, sync::Mutex};
 
 unsafe extern "C" {
+    fn td_screen_mode(parent: isize, mode: *mut u32) -> bool;
     fn td_media_new() -> *mut c_void;
     fn td_media_free(media: *mut c_void);
     fn td_media_place(
@@ -28,6 +29,11 @@ unsafe extern "C" {
     fn td_media_audio_setup(media: *mut c_void, samples: u32) -> bool;
     fn td_media_audio(media: *mut c_void, bytes: *const u8, size: usize, volume: u8) -> bool;
     fn free(memory: *mut c_void);
+}
+
+pub fn screen_mode(window: isize) -> Option<[u32; 3]> {
+    let mut mode = [0; 3];
+    unsafe { td_screen_mode(window, mode.as_mut_ptr()) }.then_some(mode)
 }
 
 pub struct Media {

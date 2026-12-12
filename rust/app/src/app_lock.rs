@@ -236,7 +236,7 @@ fn publish(app: &AppHandle, runtime: &Runtime) {
     }
     let _ = app.emit(RUNTIME_EVENT, runtime);
     crate::desktop_tray::lock_changed(app, runtime.locked);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if runtime.locked {
         crate::sunshine::shutdown(app);
     }

@@ -91,6 +91,27 @@ void td_media_free(void *ptr) {
 
 // The parent is an opaque Tauri NSWindow identity. Never dereference it;
 // identify a still-live AppKit window before attaching a non-interactive layer.
+static NSWindow *lookupWindow(intptr_t parent) {
+    if (parent) for (NSWindow *candidate in NSApp.windows) {
+        if ((intptr_t)(__bridge void *)candidate == parent) return candidate;
+    }
+    return nil;
+}
+
+bool td_screen_mode(intptr_t parent, uint32_t *mode) {
+    void (^read)(void) = ^{
+        NSScreen *screen = lookupWindow(parent).screen;
+        if (!screen) return;
+        NSRect pixels = [screen convertRectToBacking:screen.frame];
+        mode[0] = (uint32_t)pixels.size.width;
+        mode[1] = (uint32_t)pixels.size.height;
+        mode[2] = (uint32_t)screen.maximumFramesPerSecond;
+    };
+    if (NSThread.isMainThread) read();
+    else dispatch_sync(dispatch_get_main_queue(), read);
+    return mode[0] && mode[1];
+}
+
 void td_media_place(void *ptr, intptr_t parent, const int32_t *rect, const int32_t *holes,
                     size_t count, int scaling) {
     @autoreleasepool {
@@ -98,10 +119,7 @@ void td_media_place(void *ptr, intptr_t parent, const int32_t *rect, const int32
         NSData *boxes = [NSData dataWithBytes:holes length:count * 4 * sizeof(int32_t)];
         CGRect bounds = CGRectMake(rect[0], rect[1], rect[2], rect[3]);
         dispatch_async(dispatch_get_main_queue(), ^{
-            NSWindow *window = nil;
-            if (parent) for (NSWindow *candidate in NSApp.windows) {
-                if ((intptr_t)(__bridge void *)candidate == parent) { window = candidate; break; }
-            }
+            NSWindow *window = lookupWindow(parent);
             NSView *view = window.contentView;
             @synchronized (stream) {
                 if (stream->closing) return;

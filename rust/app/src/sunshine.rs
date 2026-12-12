@@ -2,20 +2,29 @@ mod configuration;
 pub(crate) mod desktop;
 mod folders;
 mod hosts;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(windows)]
 mod usb;
 mod windows;
 
 use crate::app_lock::AppLock;
+#[cfg(target_os = "macos")]
+type Surface = Arc<deskferry_stream::macos::Media>;
+#[cfg(windows)]
 use netcatty_windows_webview::stream_surface::Surface;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+};
+#[cfg(windows)]
+use std::{
     io::{BufRead, BufReader, Write},
     os::windows::process::CommandExt,
     process::{Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
-    thread,
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow};
@@ -37,6 +46,7 @@ struct Session {
     placement: Mutex<()>,
     configure_gate: tokio::sync::Mutex<()>,
     desktop: desktop::Bridge,
+    #[cfg(windows)]
     usb: usb::Mappings,
 }
 
@@ -113,6 +123,14 @@ struct Layout {
     cutouts: Vec<Rect>,
 }
 
+fn window_id(window: &WebviewWindow) -> Result<isize, String> {
+    #[cfg(windows)]
+    let id = window.hwnd().map_err(error)?.0 as isize;
+    #[cfg(target_os = "macos")]
+    let id = window.ns_window().map_err(error)? as isize;
+    Ok(id)
+}
+
 fn error(err: impl std::fmt::Display) -> String {
     err.to_string()
 }
@@ -160,7 +178,7 @@ impl Session {
         let _guard = self.placement.lock().unwrap();
         let (surface, layout, stopped) = {
             let view = self.view.lock().unwrap();
-            (view.surface, view.layout.clone(), view.stopped)
+            (view.surface.clone(), view.layout.clone(), view.stopped)
         };
         let Some(surface) = surface else {
             return Ok(());
@@ -171,6 +189,19 @@ impl Session {
         }
         let (parent, layout) = layout.unwrap();
         let holes: Vec<_> = layout.cutouts.iter().take(128).map(Rect::bounds).collect();
+        #[cfg(target_os = "macos")]
+        if layout.visible {
+            let view = self.view.lock().unwrap();
+            surface.place(
+                parent,
+                layout.rect.bounds(),
+                &holes,
+                view.input["config"]["scaling"].as_str().unwrap_or("fit"),
+            );
+        } else {
+            surface.hide();
+        }
+        #[cfg(windows)]
         surface
             .place(parent, layout.rect.bounds(), &holes, layout.visible)
             .map_err(error)?;
@@ -182,15 +213,17 @@ impl Session {
         view.ready = false;
         view.stopped = true;
         view.pending_config.take();
-        if let Some(surface) = view.surface {
+        if let Some(surface) = &view.surface {
             surface.hide();
         }
         drop(view);
         self.desktop.cancel();
+        #[cfg(windows)]
         self.usb.stop_all();
         let _ = self.sender.send(json!({"type":"stop"}));
     }
 
+    #[cfg(windows)]
     fn attach_surface(&self, event: &Value, pid: u32) -> Result<(), String> {
         if self.view.lock().unwrap().stopped {
             return Ok(());
@@ -201,7 +234,9 @@ impl Session {
         self.place()
     }
 
-    fn handle_output(self: &Arc<Self>, mut event: Value, pid: u32) {
+    fn handle_output(self: &Arc<Self>, event: Value, _pid: u32) {
+        #[cfg(windows)]
+        let mut event = event;
         if event["type"] == "configReply" {
             configuration::resolve(self, event);
             return;
@@ -210,8 +245,9 @@ impl Session {
             self.desktop.resolve(event);
             return;
         }
+        #[cfg(windows)]
         if event["type"] == "window" {
-            let Err(err) = self.attach_surface(&event, pid) else {
+            let Err(err) = self.attach_surface(&event, _pid) else {
                 return;
             };
             event = json!({"type":"error","message":err});
@@ -235,19 +271,26 @@ impl Session {
             }
             return;
         }
+        #[cfg(windows)]
         if event["type"] == "reconnecting" {
             self.usb.stop_all();
         }
         self.emit(event);
     }
 
+    #[cfg(windows)]
     fn supervise(
         self: &Arc<Self>,
         rx: mpsc::Receiver<Value>,
         peers: Vec<Value>,
     ) -> Result<(), String> {
         let input = self.view.lock().unwrap().input.clone();
-        let mut request = hosts::prepare(&self.app, &input, &peers)?;
+        let prepared = hosts::prepare(&self.app, &input, &peers)?;
+        // Only the Windows player's private stdin receives the encrypted identity.
+        let mut request = json!({
+            "type":"start", "address":prepared.address, "appId":prepared.desktop,
+            "config":input["config"], "pairing":prepared.encrypted,
+        });
         request["monitorCenter"] = input["monitorCenter"].clone();
         if self.view.lock().unwrap().stopped {
             return Ok(());
@@ -315,7 +358,7 @@ impl Session {
     }
 
     fn start(window: &WebviewWindow, mut input: Value) -> Result<(), String> {
-        let parent = window.hwnd().map_err(error)?.0 as isize;
+        let parent = window_id(window)?;
         let size = window.inner_size().map_err(error)?;
         input["monitorCenter"] = window
             .current_monitor()
@@ -399,6 +442,7 @@ impl Session {
             root: root.clone(),
             host_id,
             sender,
+            #[cfg(windows)]
             usb: Default::default(),
             desktop: Default::default(),
             placement: Mutex::new(()),
@@ -416,6 +460,7 @@ impl Session {
             let result = session.supervise(receiver, peers);
             session.view.lock().unwrap().ready = false;
             session.desktop.cancel();
+            #[cfg(windows)]
             session.usb.stop_all();
             let state = session.app.state::<Streams>();
             let mut sessions = state.sessions.lock().unwrap();
@@ -509,7 +554,7 @@ pub async fn sunshine(
             return tauri::async_runtime::spawn_blocking(move || match action.as_str() {
                 "hasPairing" => Ok(json!(
                     hosts::directory(&app, field(&input, "hostId")?)?
-                        .join("pair.dpapi")
+                        .join(hosts::PAIR_FILE)
                         .is_file()
                 )),
                 "discover" => hosts::discover(),
@@ -573,6 +618,23 @@ pub async fn sunshine(
         "folderList" | "folderDownload" | "folderCancel" => {
             return folders::handle(window, session, action, input).await;
         }
+        #[cfg(target_os = "macos")]
+        "usbStatus" | "usbConnect" | "usbDisconnect" => {
+            return Err("USB 映射需要 Windows 的 usbipd-win。".into());
+        }
+        #[cfg(target_os = "macos")]
+        "manualInput" => {
+            let view = session.view.lock().unwrap();
+            if view.owner != window.label()
+                || !view.ready
+                || view.stopped
+                || view.input["config"]["viewOnly"] != false
+            {
+                return Err("此窗口无法控制当前桌面。".into());
+            }
+            session.send(json!({"type":"manualInput", "event":input["event"],"desktopGeneration":view.desktop_generation}))?;
+        }
+        #[cfg(windows)]
         "usbStatus" | "usbConnect" | "usbDisconnect" => {
             return usb::request(&session, &action, &input).await;
         }
@@ -605,7 +667,7 @@ pub async fn sunshine(
         }
         "layout" => {
             let layout: Layout = serde_json::from_value(input["layout"].clone()).map_err(error)?;
-            let parent = window.hwnd().map_err(error)?.0 as isize;
+            let parent = window_id(window)?;
             {
                 let mut view = session.view.lock().unwrap();
                 if view.owner != window.label() {

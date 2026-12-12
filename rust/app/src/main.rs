@@ -72,7 +72,7 @@ mod remote_desktop;
 mod scripts;
 mod session_logs;
 mod session_window;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod sunshine;
 mod shell;
 mod ssh;
@@ -389,9 +389,10 @@ fn main() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.menu(desktop_tray::macos_menu);
+    #[cfg(any(windows, target_os = "macos"))]
+    let builder = builder.manage(sunshine::Streams::default());
     #[cfg(windows)]
     let builder = builder
-        .manage(sunshine::Streams::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(appearance::Appearance::default())
         .manage(local_file_drag::LocalFileDrags::default())
@@ -413,6 +414,10 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .on_menu_event(desktop_tray::menu_event)
         .on_page_load(|_webview, _page| {
+            #[cfg(target_os = "macos")]
+            if matches!(_page.event(), tauri::webview::PageLoadEvent::Started) && _webview.label() == "main" {
+                sunshine::close_owner(_webview.app_handle(), "main");
+            }
             #[cfg(windows)]
             match _page.event() {
                 tauri::webview::PageLoadEvent::Finished => appearance::window_loaded(_webview),
@@ -476,7 +481,7 @@ fn main() {
                 window
                     .state::<host_browser::panel::Panels>()
                     .close_window(window.label());
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 sunshine::close_owner(window.app_handle(), window.label());
                 window
                     .state::<ai_provider::AiProviderTransport>()
@@ -656,7 +661,7 @@ fn main() {
                 clipboard_text,
                 settings_window,
                 app_lock::app_lock,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 sunshine::sunshine,
                 archive::extract_local_archive,
                 credentials::credentials_available,
@@ -934,7 +939,7 @@ fn main() {
                 let _ = desktop_tray::reveal_main(app);
             }
             if matches!(event, tauri::RunEvent::Exit) {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 sunshine::shutdown(app);
                 #[cfg(windows)]
                 app.state::<remote_editor::bridge::Bridge>().stop();
