@@ -487,6 +487,8 @@ pub async fn start_local(
         if let Some(cwd) = cwd {
             command.cwd(cwd);
         }
+        #[cfg(target_os = "macos")]
+        crate::macos::local_shell_defaults(&mut command);
         for (name, value) in options.env {
             command.env(name, value);
         }
