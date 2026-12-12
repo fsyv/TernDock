@@ -396,6 +396,53 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     await render();
   });
 
+  await t.test('macOS RDP focus and server clipboard requests avoid the WKWebView Paste menu', async (subtest) => {
+    let platform = 'MacIntel';
+    let locked = false;
+    let nativeReads = 0;
+    const browserReads: string[] = [];
+    const bridge = {
+      readClipboardText: async () => {
+        nativeReads++;
+        if (locked) throw new Error('Locked');
+        return 'macOS 剪贴板';
+      },
+    };
+    Object.defineProperty(env.window, 'netcatty', { configurable: true, value: bridge });
+    Object.defineProperty(env.document, 'hidden', { configurable: true, value: false });
+    Object.defineProperty(env.window.navigator, 'platform', { configurable: true, get: () => platform });
+    Object.defineProperty(env.window.navigator, 'clipboard', { configurable: true, value: {
+      readText: async () => { browserReads.push('text'); return 'Windows'; },
+      read: async () => { browserReads.push('image'); return []; },
+    } });
+    subtest.after(() => {
+      Reflect.deleteProperty(env.window, 'netcatty');
+      Reflect.deleteProperty(env.document, 'hidden');
+      Reflect.deleteProperty(env.window.navigator, 'platform');
+      Reflect.deleteProperty(env.window.navigator, 'clipboard');
+    });
+    await channel.update();
+    assert.equal(nativeReads, 0);
+    await render({ clipboardSyncEnabled: true });
+    await runWithAct(() => (env.document.activeElement as HTMLElement)?.blur());
+    await press();
+    await mouse('mouseup', 0);
+    assert.equal(nativeReads, 1);
+    assert.deepEqual(events.filter(([kind]) => kind === 'clipboard'), [['clipboard', 'macOS 剪贴板']]);
+    locked = true;
+    events.length = 0;
+    await channel.update();
+    assert.equal(nativeReads, 2);
+    assert.deepEqual(events, []);
+    assert.deepEqual(browserReads, []);
+    platform = 'Win32';
+    await channel.update();
+    assert.equal(nativeReads, 2);
+    assert.deepEqual(browserReads.sort(), ['image', 'text']);
+    assert.deepEqual(events, [['clipboard', 'Windows']]);
+    await render();
+  });
+
   const monitorLayout = [0, 640].map(left => ({
     left, top: 0, width: 640, height: 800, scaleFactor: 100, isPrimary: left === 0,
   }));

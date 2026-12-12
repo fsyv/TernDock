@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { useClipboardBackend, usesNativeMacClipboard } from '../../application/state/useClipboardBackend';
 import {
   permilleToFramebufferCoord,
   resolveChordToVncKeysyms,
@@ -14,6 +15,7 @@ import {
   type RemoteDesktopAction,
 } from '../../domain/remoteDesktopActionCodec';
 import type { VncScreen, VncViewport } from '../../domain/vncDisplays';
+import { isRemoteDesktopAiControlling } from '../../infrastructure/remoteDesktop/remoteDesktopControlRegistry';
 import {
   captureFrameFromCanvas,
   type RemoteDesktopCaptureRequest,
@@ -91,6 +93,8 @@ export interface VncCapabilities {
 
 export interface VncCanvasViewProps {
   wsUrl: string;
+  sessionId?: string;
+  isFocused?: boolean;
   isVisible: boolean;
   displayMode: RemoteDesktopDisplayMode;
   viewport?: VncViewport | null;
@@ -204,6 +208,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
   function VncCanvasView(
     {
       wsUrl,
+      sessionId,
+      isFocused = true,
       isVisible,
       displayMode,
       viewport,
@@ -226,6 +232,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     },
     ref,
   ) {
+    const { readClipboardTextForSync } = useClipboardBackend();
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const framebufferRef = useRef<VncFramebuffer | null>(null);
@@ -286,6 +293,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     };
 
     const propsRef = useRef({
+      sessionId,
+      isFocused,
       viewOnly,
       viewport,
       disableRemoteResize,
@@ -296,6 +305,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       keyboardGrabActive,
     });
     propsRef.current = {
+      sessionId,
+      isFocused,
       viewOnly,
       viewport,
       disableRemoteResize,
@@ -470,17 +481,29 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
 
     // Sync local clipboard to VNC server on focus or manual request
     const syncLocalClipboardToServer = useCallback((force = false) => {
-      if ((!force && !propsRef.current.clipboardSyncEnabled) || propsRef.current.viewOnly) return;
-      void navigator.clipboard
-        ?.readText()
+      const socket = wsRef.current;
+      const canPush = () => {
+        const current = propsRef.current;
+        if (socket !== wsRef.current || socket?.readyState !== WebSocket.OPEN
+          || (!force && !current.clipboardSyncEnabled) || current.viewOnly) return false;
+        if (!usesNativeMacClipboard()) return true;
+        // Native clipboard reads have no browser focus guard. A window focus
+        // event can also reach other visible panes, including split sessions.
+        const doc = canvasRef.current?.ownerDocument;
+        if (!current.isVisible || !current.isFocused || !doc || doc.hidden || !doc.hasFocus()
+          || (current.sessionId && isRemoteDesktopAiControlling(current.sessionId))) return false;
+        return force || doc.activeElement === canvasRef.current || doc.activeElement === imeInputRef.current;
+      };
+      if (!canPush()) return;
+      void readClipboardTextForSync()
         .then((text) => {
-          if (text && (force || text !== lastRemoteClipboardRef.current)) {
+          if (canPush() && text && (force || text !== lastRemoteClipboardRef.current)) {
             lastRemoteClipboardRef.current = text;
             sendBinary(buildClipboardFrame(text));
           }
         })
         .catch(() => {});
-    }, [sendBinary]);
+    }, [readClipboardTextForSync, sendBinary]);
 
     const syncClipboardNow = useCallback(() => syncLocalClipboardToServer(true), [syncLocalClipboardToServer]);
 

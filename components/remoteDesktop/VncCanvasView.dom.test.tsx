@@ -4,7 +4,7 @@ import React from 'react';
 import type { VncScreen, VncViewport } from '../../domain/vncDisplays';
 import { createDomRenderer, dispatchDomEvent, installDomEnvironment, runWithAct } from '../test-support/renderReactDom';
 import type { RemoteDesktopCanvasHandle } from './remoteDesktopHelpers';
-import { VncCanvasView } from './VncCanvasView';
+import { VncCanvasView, type VncCanvasViewProps } from './VncCanvasView';
 import { decodeVncScreens, VncFramebuffer, VncRefreshCoverage } from './VncCanvasViewFramebuffer';
 
 const left = { id: 1, x: 0, y: 0, width: 3840, height: 2160 };
@@ -105,12 +105,14 @@ async function mountVnc(t: TestContext) {
   Object.defineProperty(env.window.HTMLCanvasElement.prototype, 'captureStream', {
     value: () => ({ getTracks: () => [] }),
   });
-  const render = (viewport: VncViewport | null, visible = true) => renderer.render(
+  const render = (viewport: VncViewport | null, visible = true,
+    overrides?: Partial<Pick<VncCanvasViewProps, 'clipboardSyncEnabled' | 'viewOnly' | 'isFocused'>>) => renderer.render(
     <VncCanvasView
       ref={handle} wsUrl="ws://127.0.0.1:9999/test" isVisible={visible} displayMode="fit" viewport={viewport}
       viewOnly={false} clipboardSyncEnabled={false} showRemoteCursor keyboardGrabActive={false}
       onRequestReleaseGrab={() => {}} onConnected={() => {}} onDesktopResize={() => {}}
       onScreensChange={(screens) => layouts.push(screens)} onError={() => {}} onDisconnected={() => {}}
+      {...overrides}
     />,
   );
   const pointers = () => sent.filter((f) => f[0] === 0x10).map((f) => [
@@ -127,6 +129,45 @@ async function mountVnc(t: TestContext) {
   canvas.getBoundingClientRect = () => new env.window.DOMRect(100, 50, 960, 540);
   return { env, canvas, sent, pointers, handle, sockets, render };
 }
+
+test('macOS VNC reads only for the focused session and discards a pending sync when disabled', async t => {
+  const { env, sent, render } = await mountVnc(t);
+  let nativeReads = 0;
+  let browserReads = 0;
+  let read = async () => 'local';
+  Object.defineProperty(env.window, 'netcatty', { value: {
+    readClipboardText: () => { nativeReads++; return read(); },
+  } });
+  Object.defineProperty(env.document, 'hidden', { value: false });
+  Object.defineProperty(env.window.navigator, 'platform', { value: 'MacIntel' });
+  Object.defineProperty(env.window.navigator, 'clipboard', { value: {
+    readText: async () => { browserReads++; return 'browser'; },
+  } });
+  const focusWindow = () => dispatchDomEvent(env.window, new env.window.Event('focus'));
+  const clipboard = () => sent.filter(frame => frame[0] === 0x14)
+    .map(frame => new TextDecoder().decode(frame.subarray(1)));
+  const enabled = { clipboardSyncEnabled: true };
+  await runWithAct(() => env.document.querySelector('textarea')!.focus());
+  await focusWindow();
+  await render(null, true, { ...enabled, isFocused: false });
+  await focusWindow();
+  await render(null, true, { ...enabled, viewOnly: true });
+  await focusWindow();
+  assert.equal(nativeReads, 0);
+  await render(null, true, enabled);
+  await focusWindow();
+  assert.equal(nativeReads, 1);
+  assert.deepEqual(clipboard(), ['local']);
+  let finish!: (value: string) => void;
+  read = () => new Promise(resolve => { finish = resolve; });
+  await focusWindow();
+  assert.equal(nativeReads, 2);
+  await render(null);
+  finish('late');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(clipboard(), ['local']);
+  assert.equal(browserReads, 0);
+});
 
 test('VNC refresh coverage requires every pixel even across word boundaries and overlapped tiles', () => {
   for (const width of [1, 7, 31, 32, 33, 64, 65, 800]) {

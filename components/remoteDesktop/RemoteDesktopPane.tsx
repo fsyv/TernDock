@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, KeyRound, Loader2, Plug, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
+import { useClipboardBackend } from '../../application/state/useClipboardBackend';
 import { useVncDisplays } from '../../application/state/useVncDisplays';
 import { getConnectionLogsSnapshot } from '../../application/state/connectionLogsStore';
 import {
@@ -213,6 +214,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   onTerminalDataCapture,
 }) => {
   const { t } = useI18n();
+  const { readClipboardTextForSync } = useClipboardBackend();
   const isRdp = protocol === 'rdp';
   const paneRootRef = useRef<HTMLDivElement | null>(null);
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null);
@@ -1223,7 +1225,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
 
   const handleTypeClipboard = useCallback(async () => {
     try {
-      const text = await navigator.clipboard?.readText();
+      const text = await readClipboardTextForSync();
       if (!text) {
         toast.info(tr(t, 'remoteDesktop.clipboard.empty', 'Clipboard is empty'));
         return;
@@ -1232,7 +1234,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     } catch {
       toast.error(tr(t, 'remoteDesktop.clipboard.readFailed', 'Unable to read clipboard'));
     }
-  }, [t]);
+  }, [readClipboardTextForSync, t]);
 
   const handleScreenshotCopy = useCallback(async () => {
     const blob = await canvasHandleRef.current?.captureScreenshot();
@@ -1919,6 +1921,8 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
           <VncCanvasView
             ref={canvasHandleRef}
             wsUrl={wsUrl}
+            sessionId={sessionId}
+            isFocused={isFocused}
             isVisible={isVisible}
             viewport={vncDisplays.viewport}
             disableRemoteResize={vncDisplays.disableRemoteResize}
