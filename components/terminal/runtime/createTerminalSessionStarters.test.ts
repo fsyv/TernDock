@@ -385,6 +385,7 @@ test("startSSH forwards a saved ChaCha20-only host setting to the transport", as
   });
   await createTerminalSessionStarters(ctx as never).startSSH(createTermStub() as never);
   assert.deepEqual(captured?.algorithmOverrides, host.algorithms);
+  assert.equal(captured?.fileProtocol, "auto");
 });
 
 test("startSSH forwards imported system agent authentication settings", async () => {
@@ -4100,6 +4101,7 @@ test("startSSH forwards per-host SSH settings to the native bridge", async (t) =
       requiresMfa: true,
       sshTcpConnectTimeoutSeconds: 45,
       sshAuthReadyTimeoutSeconds: 300,
+      sftpFileProtocol: "scp",
     },
     keys: [],
     knownHosts: [],
@@ -4139,6 +4141,7 @@ test("startSSH forwards per-host SSH settings to the native bridge", async (t) =
   assert.equal(capturedOptions?.requiresMfa, true);
   assert.equal(capturedOptions?.sshTcpConnectTimeoutMs, 45_000);
   assert.equal(capturedOptions?.sshAuthReadyTimeoutMs, 300_000);
+  assert.equal(capturedOptions?.fileProtocol, "scp");
 });
 
 test("startSSH omits identity file paths when password auth is selected", async () => {

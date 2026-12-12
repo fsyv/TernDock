@@ -136,7 +136,7 @@ function fixture(
           activeProvider: provider, activeModelId: provider.defaultModel!, scopeType: 'terminal', scopeLabel: 'Fixture',
           globalPermissionMode: 'auto', commandBlocklist: [], autoTitleSession: () => undefined,
           toolOutputMaxChars,
-          terminalSessions: [{ sessionId: 'terminal-1', hostname: 'fixture.example.test', label: 'Fixture', connected: true }],
+          terminalSessions: [{ sessionId: 'terminal-1', hostId: 'host-1', hostname: 'fixture.example.test', label: 'Fixture', connected: true }],
         },
         ui: {
           addMessageToSession: (_session, message) => { messages.push(message); },

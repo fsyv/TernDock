@@ -650,7 +650,7 @@ export async function probeProviderConnection(input: {
     apiKey: input.apiKey,
     providerId: input.providerId,
   });
-  if (!inputCheck.ok) return inputCheck;
+  if (inputCheck.ok === false) return inputCheck;
 
   const endpoint = resolveProviderProbeEndpoint(input.style, input.presetModelsEndpoint);
   if (!endpoint) return { ok: false, reason: "unavailable" };

@@ -294,7 +294,7 @@ export const PortsManagerTab = memo(function PortsManagerTab({
         />
       </SystemPanelToolbar>
 
-      <SystemPanelSegmented
+      <SystemPanelSegmented<PortFilter>
         value={filter}
         onChange={setFilter}
         options={[

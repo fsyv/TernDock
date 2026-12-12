@@ -19,7 +19,7 @@ export const handlePluginAuthenticationChallengeEvent = (
   respond: ChallengeResponder,
 ) => {
   const existing = queueRef.current;
-  if ("cancelled" in event && event.cancelled === true) {
+  if ("cancelled" in event) {
     const next = existing.filter((item) => item.challengeRequestId !== event.challengeRequestId);
     if (next.length !== existing.length) {
       queueRef.current = next;

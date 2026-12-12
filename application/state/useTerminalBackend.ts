@@ -633,6 +633,10 @@ export const useTerminalBackend = () => {
   return useMemo(
     () => {
       const api = {
+        get onMoshSessionReady() {
+          // Keep the no-event fallback for older bridges, even after a bridge swap.
+          return typeof netcattyBridge.get()?.onMoshSessionReady === 'function' ? onMoshSessionReady : undefined;
+        },
         backendAvailable,
         telnetAvailable,
         moshAvailable,
@@ -705,20 +709,6 @@ export const useTerminalBackend = () => {
         respondHostKeyVerification,
         openExternal,
       };
-      // Only surface onMoshSessionReady when the bridge actually implements it.
-      // A always-truthy wrapper would skip the documented no-event fallback and
-      // leave mosh startup/scripts waiting forever on older builds.
-      Object.defineProperty(api, "onMoshSessionReady", {
-        enumerable: true,
-        configurable: true,
-        get() {
-          const bridge = netcattyBridge.get();
-          if (typeof bridge?.onMoshSessionReady !== "function") {
-            return undefined;
-          }
-          return onMoshSessionReady;
-        },
-      });
       return api;
     },
     [

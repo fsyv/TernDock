@@ -1,4 +1,4 @@
-import Editor, { loader, type Monaco, type OnMount, useMonaco } from '@monaco-editor/react';
+import Editor, { loader, type OnMount, useMonaco } from '@monaco-editor/react';
 import { Loader2 } from 'lucide-react';
 import React, { useCallback, useEffect, useImperativeHandle, useRef } from 'react';
 import { useClipboardBackend } from '@/application/state/useClipboardBackend';
@@ -10,7 +10,7 @@ import {
 import { useNetcattyMonacoTheme } from '@/infrastructure/monaco/useNetcattyMonacoTheme';
 import { registerNctMonacoCompletionProvider } from '@/infrastructure/scripts/nctMonacoCompletion.ts';
 
-const viteEnv = import.meta.env ?? { BASE_URL: '/' };
+const viteEnv = import.meta.env ?? { BASE_URL: '/', DEV: false };
 const monacoBasePath = viteEnv.DEV
   ? './node_modules/monaco-editor/min/vs'
   : `${viteEnv.BASE_URL}monaco/vs`;
@@ -116,7 +116,7 @@ export const ScriptCodeEditor = React.forwardRef<ScriptCodeEditorHandle, ScriptC
   const monaco = useMonaco();
   const themeName = useNetcattyMonacoTheme(monaco ?? undefined);
   const { readClipboardText: readClipboardTextFromBridge } = useClipboardBackend();
-  const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
+  const editorRef = useRef<import('monaco-editor').editor.IStandaloneCodeEditor | null>(null);
   const actionBindingRef = useRef<{ dispose: () => void } | null>(null);
   const completionDisposableRef = useRef<{ dispose: () => void } | null>(null);
   const onSubmitShortcutRef = useRef(onSubmitShortcut);

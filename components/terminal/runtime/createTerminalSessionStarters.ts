@@ -829,7 +829,7 @@ export const createTerminalSessionStarters = (ctx: TerminalSessionStartersContex
           rows: term.rows,
           charset: ctx.host.charset,
           // Persist for session-backed SFTP opens (AI tools / clipboard paste).
-          sftpFileProtocol: ctx.host.sftpFileProtocol || "auto",
+          fileProtocol: ctx.host.sftpFileProtocol || "auto",
           env: termEnv,
           proxy: proxyConfig,
           jumpHosts: jumpHosts.length > 0 ? jumpHosts : undefined,

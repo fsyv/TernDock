@@ -71,7 +71,7 @@ export function createAppLockBridgeHarness(options: HarnessOptions) {
     if (notify) emitRuntimeState();
   };
 
-  const bridge: NetcattyBridge = {
+  const bridge: Partial<NetcattyBridge> = {
     getAppLockRuntimeState: async () => {
       runtimeFetchCount += 1;
       return cloneRuntimeState(runtimeState);
@@ -153,7 +153,6 @@ export function createAppLockBridgeHarness(options: HarnessOptions) {
       setRuntimeState({
         lastActivityAt: Date.now(),
       }, { notify: false });
-      return cloneRuntimeState(runtimeState);
     },
     onAppLockReopen: (listener) => {
       reopenListeners.add(listener);

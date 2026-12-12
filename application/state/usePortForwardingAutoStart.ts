@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useRef } from "react";
 import { GroupConfig, Host, Identity, KnownHost, PortForwardingRule, ProxyProfile, SSHKey } from "../../domain/models";
+import type { BuildSshConnectionCredentialsParams } from "../../domain/sshConnectionCredentials";
 import { resolveGroupDefaults, applyGroupDefaults } from "../../domain/groupConfig";
 import { materializeHostProxyProfile } from "../../domain/proxyProfiles";
 import { STORAGE_KEY_PORT_FORWARDING } from "../../infrastructure/config/storageKeys";
@@ -31,7 +32,7 @@ export interface UsePortForwardingAutoStartOptions {
   proxyProfiles: ProxyProfile[];
   groupConfigs: GroupConfig[];
   knownHosts?: KnownHost[];
-  terminalSettings?: { keepaliveInterval: number; keepaliveCountMax: number };
+  terminalSettings?: BuildSshConnectionCredentialsParams['terminalSettings'];
 }
 
 const AUTO_START_PROXY_NOT_READY_ERROR = "Proxy or jump host configuration is not ready";
@@ -179,7 +180,7 @@ interface RunPortForwardingAutoStartOptions {
   proxyProfiles: ProxyProfile[];
   groupConfigs: GroupConfig[];
   knownHosts: KnownHost[];
-  terminalSettings?: { keepaliveInterval: number; keepaliveCountMax: number };
+  terminalSettings?: BuildSshConnectionCredentialsParams['terminalSettings'];
   isHostAuthReady: (host: Host) => boolean;
   resolveEffectiveHost: (host: Host) => Host;
   updateStoredRuleStatus: (

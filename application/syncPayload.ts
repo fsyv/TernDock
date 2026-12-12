@@ -851,10 +851,7 @@ async function applySyncableSettings(
     // stick, so record the marker before the next local migration pass.
     if (
       settings.autoCloseOnExitDefaultMigrated === true
-      || (
-        settings.terminalSettings.autoCloseOnExit === true
-        && settings.autoCloseOnExitDefaultMigrated !== true
-      )
+      || settings.terminalSettings.autoCloseOnExit === true
     ) {
       localStorageAdapter.writeBoolean(STORAGE_KEY_TERM_AUTO_CLOSE_EXIT_MIGRATED, true);
     }

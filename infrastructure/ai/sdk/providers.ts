@@ -369,7 +369,7 @@ function normalizeOpenAIChatToolCall(
   toolCallId: string,
   rememberedName?: string,
 ): Record<string, unknown> {
-  const normalized = { ...toolCall, id: toolCallId };
+  const normalized: Record<string, unknown> = { ...toolCall, id: toolCallId };
   if (
     normalized.type === '' ||
     normalized.type == null ||

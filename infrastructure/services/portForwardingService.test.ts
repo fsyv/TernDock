@@ -1842,6 +1842,8 @@ test("startPortForward drops stale identity paths for password-only auth", async
   const jumpHosts = bridge.getOptions()?.jumpHosts as Array<Record<string, unknown>>;
   assert.equal(jumpHosts[0]?.identityFilePaths, undefined);
   assert.equal(jumpHosts[0]?.useSshAgent, false);
+  assert.equal(bridge.getOptions()?.verifyHostKeys, true);
+  assert.equal(jumpHosts[0]?.verifyHostKeys, true);
 });
 
 test("startPortForward uses the system agent when a synced key cannot be decrypted", async () => {

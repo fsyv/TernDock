@@ -324,7 +324,7 @@ function buildResolvedSvgString(svgEl: SVGSVGElement, containerEl: HTMLElement |
     .replace(/hsl\(var\(--background\)\)/g, theme.background);
 }
 
-function triggerBrowserDownload(blob: Blob, filename: string): boolean {
+export function triggerBrowserDownload(blob: Blob, filename: string): boolean {
   if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function' || typeof document === 'undefined') {
     return false;
   }

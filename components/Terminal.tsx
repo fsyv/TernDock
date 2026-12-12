@@ -1574,7 +1574,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       }
       if (followAppTerminalTheme) return terminalTheme;
       const themeId = resolveHostTerminalThemeId(
-        { theme: host.theme, themeOverride: host.themeOverride } as Pick<Host, 'theme' | 'themeOverride'>,
+        { theme: host.theme, themeOverride: host.themeOverride },
         terminalTheme.id,
       );
       if (themeId) {

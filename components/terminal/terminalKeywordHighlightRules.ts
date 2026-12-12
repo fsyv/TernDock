@@ -3,7 +3,7 @@ import type { RefObject } from 'react';
 import type { Host, KeywordHighlightRule, TerminalSettings } from '../../types';
 
 export type AdditionalTerminalKeywordHighlightRule = Readonly<
-  Pick<KeywordHighlightRule, 'id' | 'label' | 'patterns' | 'color' | 'enabled'>
+  Pick<KeywordHighlightRule, 'id' | 'label' | 'color' | 'enabled'>
 > & { readonly patterns: readonly string[]; readonly providerId?: string };
 
 interface TerminalKeywordHighlightTarget {

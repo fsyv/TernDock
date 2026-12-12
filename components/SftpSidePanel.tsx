@@ -129,6 +129,7 @@ import {
   sftpPickerSessionsEqual,
 } from "../domain/sftpConnectedHosts";
 import type { TerminalSession } from "../domain/models";
+import type { BuildSshConnectionCredentialsParams } from "../domain/sshConnectionCredentials";
 
 interface SftpSidePanelProps {
   transferOwnerId: string;
@@ -196,7 +197,7 @@ interface SftpSidePanelProps {
   sftpFollowTerminalCwd?: boolean;
   onSftpFollowTerminalCwdChange?: (enabled: boolean, host?: Host | null) => void;
   onRequestTerminalFocus?: () => void;
-  terminalSettings?: { keepaliveInterval: number; keepaliveCountMax: number };
+  terminalSettings?: BuildSshConnectionCredentialsParams['terminalSettings'];
 }
 
 const SftpSidePanelInner: React.FC<SftpSidePanelProps> = ({
@@ -2182,7 +2183,6 @@ const SftpSidePanelInteractiveBody: React.FC<SftpSidePanelInteractiveBodyProps> 
           onPromoteToTab={onPromoteToTab}
           onPopOut={onPopOut}
           onRequestTerminalFocus={onRequestTerminalFocus}
-          t={t}
         />
       )}
     </SftpContextProvider>

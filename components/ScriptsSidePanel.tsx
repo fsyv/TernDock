@@ -843,7 +843,7 @@ const ScriptsSidePanelInner: React.FC<ScriptsSidePanelProps> = ({
       return;
     }
     const result = renameSnippetPackage(packages, snippets, renamingPackagePath, newPackageName);
-    if (!result.ok) {
+    if (result.ok === false) {
       setPackageError(t(`snippets.renameDialog.error.${result.error}`));
       return;
     }

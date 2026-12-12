@@ -102,10 +102,11 @@ export const NoteTitleInput: React.FC<NoteTitleInputProps> = ({
         onBlur?.();
       }}
       onChange={(event) => {
+        const nativeEventIsComposing = 'isComposing' in event.nativeEvent && event.nativeEvent.isComposing === true;
         const superseded = resolveSupersededImeInputEvent({
           compositionExternallySuperseded: supersededRef.current,
           isComposingSession: composingRef.current,
-          nativeEventIsComposing: event.nativeEvent.isComposing,
+          nativeEventIsComposing,
         });
         if (superseded.ignoreEventValue) {
           if (superseded.clearSupersedeLatch) {
@@ -122,7 +123,7 @@ export const NoteTitleInput: React.FC<NoteTitleInputProps> = ({
         if (
           shouldCommitImeControlledChange({
             isComposingSession: composingRef.current,
-            nativeEventIsComposing: event.nativeEvent.isComposing,
+            nativeEventIsComposing,
             compositionExternallySuperseded: supersededRef.current,
           })
         ) {

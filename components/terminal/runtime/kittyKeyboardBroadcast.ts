@@ -112,7 +112,7 @@ export const createKittyKeyboardBroadcastForwarder = (options: {
       ...(sourceSensitive ? { sourceSensitive: true } : {}),
       ...(targetSessionIds ? { kittyKeyboardTargetSessionIds: targetSessionIds } : {}),
     });
-    return { targetSessionIds: deliveredSessionIds ?? targetSessionIds ?? [] };
+    return { targetSessionIds: Array.isArray(deliveredSessionIds) ? deliveredSessionIds : targetSessionIds ?? [] };
   };
 };
 

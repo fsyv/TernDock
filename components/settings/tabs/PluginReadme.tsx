@@ -153,13 +153,12 @@ function renderHtmlAst(nodes: HtmlAstNode[], images: Record<string, string>, dep
     const center = attrs.align?.toLowerCase() === 'center' ? ' text-center' : '';
 
     if (tag === 'picture') {
-      const darkSrc = node.children.find((child) =>
-        child.kind === 'element'
-        && child.tag === 'source'
+      const sources = node.children.filter((child) => child.kind === 'element');
+      const darkSrc = sources.find((child) =>
+        child.tag === 'source'
         && /prefers-color-scheme:\s*dark/i.test(child.attrs.media ?? ''))?.attrs.srcset?.trim();
-      const lightSrc = node.children.find((child) =>
-        child.kind === 'element'
-        && child.tag === 'source'
+      const lightSrc = sources.find((child) =>
+        child.tag === 'source'
         && /prefers-color-scheme:\s*light/i.test(child.attrs.media ?? ''))?.attrs.srcset?.trim();
       const imgChild = node.children.find((child) => child.kind === 'element' && child.tag === 'img');
       const alt = imgChild && imgChild.kind === 'element' ? (imgChild.attrs.alt ?? '') : '';

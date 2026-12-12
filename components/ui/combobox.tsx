@@ -12,7 +12,7 @@ export interface ComboboxOption {
 }
 
 interface ComboboxProps {
-    options: ComboboxOption[];
+    options: readonly ComboboxOption[];
     value?: string;
     onValueChange?: (value: string) => void;
     placeholder?: string;
@@ -44,10 +44,10 @@ export type ComboboxScrollableTarget = {
 }
 
 export const filterComboboxOptions = (
-    options: ComboboxOption[],
+    options: readonly ComboboxOption[],
     inputValue: string,
     isSearching: boolean,
-): ComboboxOption[] => {
+): readonly ComboboxOption[] => {
     if (!isSearching || !inputValue.trim()) return options
     const lower = inputValue.trim().toLowerCase()
     return options.filter(
@@ -95,7 +95,7 @@ export const selectComboboxInputIfFocused = (
     input: ComboboxFocusableInput | null,
     activeElement: Element | null,
 ): void => {
-    if (input && input === activeElement) input.select()
+    if (input && Object.is(input, activeElement)) input.select()
 }
 
 export const canComboboxOpen = (disabled: boolean, nextOpen: boolean): boolean =>
@@ -634,7 +634,7 @@ export function Combobox({
 
 // Multi-select Combobox for tags
 interface MultiComboboxProps {
-    options: ComboboxOption[];
+    options: readonly ComboboxOption[];
     values: string[];
     onValuesChange?: (values: string[]) => void;
     placeholder?: string;

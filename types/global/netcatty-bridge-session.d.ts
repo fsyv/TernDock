@@ -43,6 +43,8 @@ declare global {
     cancelTestConnection?(sessionId: string): Promise<{ success: boolean; error?: string }>;
     startTelnetSession?(options: {
       sessionId?: string;
+      bootEpoch?: number;
+      protocol?: import("../../domain/models").HostProtocol;
       hostname: string;
       port?: number;
       username?: string;
@@ -55,6 +57,7 @@ declare global {
     }): Promise<string>;
     startMoshSession?(options: {
       sessionId?: string;
+      bootEpoch?: number;
       hostname: string;
       username?: string;
       password?: string;
@@ -95,6 +98,7 @@ declare global {
     }): Promise<string>;
     startEtSession?(options: {
       sessionId?: string;
+      bootEpoch?: number;
       hostname: string;
       hostId?: string;
       username?: string;
@@ -142,6 +146,7 @@ declare global {
     }): Promise<string>;
     startSerialSession?(options: {
       sessionId?: string;
+      bootEpoch?: number;
       path: string;
       baudRate?: number;
       dataBits?: 5 | 6 | 7 | 8;

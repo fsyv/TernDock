@@ -184,7 +184,7 @@ export interface ProviderSyncAnchor {
   observedAt: number;
 }
 
-interface ProviderAuthRestoreState {
+export interface ProviderAuthRestoreState {
   attemptId: number;
   connection: ProviderConnection;
   adapter: CloudAdapter | null;
@@ -352,7 +352,7 @@ export class CloudSyncManager {
    */
   private notifyStateChange(): void {
     // Deep clone the state to ensure all nested objects are new references
-    const providers: Record<CloudProvider, ProviderConnection> = {};
+    const providers = { ...this.state.providers };
     for (const [providerId, connection] of Object.entries(this.state.providers)) {
       providers[providerId] = { ...connection };
     }

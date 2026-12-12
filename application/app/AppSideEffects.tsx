@@ -363,7 +363,7 @@ export function AppSideEffects() {
     () =>
       portForwardingRules.map((rule) => ({
         ...rule,
-        status: "inactive",
+        status: "inactive" as const,
         error: undefined,
         lastUsedAt: undefined,
       })),

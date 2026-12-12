@@ -10,7 +10,7 @@ import {
 import { LazyLoadBoundary } from '../ui/lazy-load-boundary';
 
 type LazyMessageResponseProps = {
-  children?: React.ReactNode;
+  children?: string;
   className?: string;
   isAnimating?: boolean;
   /**

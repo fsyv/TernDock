@@ -369,7 +369,7 @@ export function createTerminalOutputTriggerFilter(): TerminalOutputTriggerFilter
     pendingEcho = appendPendingEcho(pendingEcho, data);
   };
 
-  const processServerChunk = (chunk: string) => {
+  const processServerChunk: TerminalOutputTriggerFilter['processServerChunk'] = (chunk) => {
     let input = pendingEscape ? `${pendingEscape}${chunk}` : chunk;
     pendingEscape = '';
     let alternateScreenAction: TerminalAlternateScreenAction | undefined;

@@ -11,7 +11,7 @@ import { normalizeTerminalContextRange } from "../../domain/terminalContextRead"
 import { resolveHostOs } from '../../domain/host';
 import { isSavedVaultHost } from '../../domain/ephemeralHosts';
 import { normalizeGroupTargetPath } from '../../domain/hostGroupPathMutations';
-import type { GroupConfig, Host, Identity, KnownHost, ManagedSource, PortForwardingRule, ProxyProfile, Snippet, SSHKey, TerminalSettings, VaultNote } from '../../domain/models';
+import type { GroupConfig, Host, Identity, KnownHost, ManagedSource, PortForwardingRule, ProxyProfile, Snippet, SSHKey, VaultNote } from '../../domain/models';
 import type { RememberImportedKeyPassphraseResult } from '../../application/defaultKeyPassphrases';
 import {
   importMarkdownPayloadsToVaultNotes,
@@ -64,6 +64,7 @@ import {
   VAULT_IMPORT_FORMATS,
   type VaultImportFormat,
 } from '../../domain/vaultImport';
+import type { BuildSshConnectionCredentialsParams } from '../../domain/sshConnectionCredentials';
 import { resolveHostAuth } from '../../domain/sshAuth';
 import { netcattyBridge } from '../services/netcattyBridge';
 import {
@@ -453,6 +454,10 @@ function parseNoteImportDocuments(params: Record<string, unknown>):
   return payloads;
 }
 
+function isStringArrayError(value: ReturnType<typeof parseOptionalStringArray>): value is { error: string } {
+  return value !== undefined && 'error' in value;
+}
+
 function parseOptionalStringArray(
   value: unknown,
   fieldName: string,
@@ -554,7 +559,7 @@ async function executeSnippetOrScriptRun(
   }
 
   const applied = applySnippetVariables(snippet.command, variableValues);
-  if (!applied.ok) {
+  if (applied.ok === false) {
     return { ok: false, error: `Missing snippet variable "${applied.missing.join('", "')}".` };
   }
   const command = applied.command;
@@ -588,7 +593,7 @@ export interface VaultAgentApiDeps {
   identities: Identity[];
   knownHosts: KnownHost[];
   proxyProfiles: ProxyProfile[];
-  terminalSettings?: Pick<TerminalSettings, 'keepaliveInterval' | 'keepaliveCountMax'>;
+  terminalSettings?: BuildSshConnectionCredentialsParams['terminalSettings'];
   resolveEffectiveHost: (host: Host) => Host;
   updateHostNotes: (hostId: string, notes: string) => void;
   updateCustomGroups: (groups: string[]) => void;
@@ -622,7 +627,7 @@ export interface VaultAgentApiDeps {
     identities: Identity[],
     onStatusChange?: (status: PortForwardingRule['status'], error?: string) => void,
     enableReconnect?: boolean,
-    terminalSettings?: Pick<TerminalSettings, 'keepaliveInterval' | 'keepaliveCountMax'>,
+    terminalSettings?: BuildSshConnectionCredentialsParams['terminalSettings'],
     knownHosts?: KnownHost[],
   ) => Promise<{ success: boolean; error?: string }>;
   stopTunnel: (
@@ -909,7 +914,7 @@ export async function handleVaultAgentOp(
     }
     case 'hosts.create': {
       const parsedDrafts = parseVaultHostDraftsInput(params.hosts);
-      if (!parsedDrafts.ok) return { ok: false, error: parsedDrafts.error };
+      if (parsedDrafts.ok === false) return { ok: false, error: parsedDrafts.error };
 
       const dryRun = parseOptionalBoolean(params.dryRun) ?? false;
       const skipDuplicates = parseOptionalBoolean(params.skipDuplicates) ?? true;
@@ -1220,9 +1225,9 @@ export async function handleVaultAgentOp(
       if (!title) return { ok: false, error: 'title is required.' };
       const content = typeof params.content === 'string' ? params.content : '';
       const linkedHostIds = parseOptionalStringArray(params.linkedHostIds, 'linkedHostIds');
-      if (linkedHostIds && 'error' in linkedHostIds) return { ok: false, error: linkedHostIds.error };
+      if (isStringArrayError(linkedHostIds)) return { ok: false, error: linkedHostIds.error };
       const tags = parseOptionalStringArray(params.tags, 'tags');
-      if (tags && 'error' in tags) return { ok: false, error: tags.error };
+      if (isStringArrayError(tags)) return { ok: false, error: tags.error };
       const note = sanitizeVaultNote({
         title,
         content,
@@ -1240,9 +1245,9 @@ export async function handleVaultAgentOp(
       const existing = deps.getNotes().find((entry) => entry.id === noteId);
       if (!existing) return { ok: false, error: `Vault note "${noteId}" was not found.` };
       const linkedHostIds = parseOptionalStringArray(params.linkedHostIds, 'linkedHostIds');
-      if (linkedHostIds && 'error' in linkedHostIds) return { ok: false, error: linkedHostIds.error };
+      if (isStringArrayError(linkedHostIds)) return { ok: false, error: linkedHostIds.error };
       const tags = parseOptionalStringArray(params.tags, 'tags');
-      if (tags && 'error' in tags) return { ok: false, error: tags.error };
+      if (isStringArrayError(tags)) return { ok: false, error: tags.error };
       const note = sanitizeVaultNote({
         ...existing,
         title: params.title !== undefined ? sanitizeNoteTitle(params.title) : existing.title,
@@ -1411,7 +1416,7 @@ export async function handleVaultAgentOp(
     }
     case 'snippets.create': {
       const built = buildSnippetFromAgentDraft(snippetDraftFromParams(params), deps.snippets);
-      if (!built.ok) return { ok: false, error: built.error };
+      if (built.ok === false) return { ok: false, error: built.error };
       const merged = applySnippetCreateToVault(deps.snippets, deps.getHosts(), built.snippet);
       deps.updateSnippets(merged.snippets);
       deps.updateHosts(merged.hosts);
@@ -1422,7 +1427,7 @@ export async function handleVaultAgentOp(
       const existing = deps.snippets.find((entry) => entry.id === snippetId);
       if (!existing) return { ok: false, error: `Snippet "${snippetId}" was not found.` };
       const patched = applySnippetAgentPatch(existing, snippetDraftFromParams(params));
-      if (!patched.ok) return { ok: false, error: patched.error };
+      if (patched.ok === false) return { ok: false, error: patched.error };
       const merged = applySnippetUpdateToVault(
         deps.snippets,
         deps.getHosts(),
@@ -1468,7 +1473,7 @@ export async function handleVaultAgentOp(
         deps.snippets,
         { forceKind: 'script' },
       );
-      if (!built.ok) return { ok: false, error: built.error };
+      if (built.ok === false) return { ok: false, error: built.error };
       const merged = applySnippetCreateToVault(deps.snippets, deps.getHosts(), built.snippet);
       deps.updateSnippets(merged.snippets);
       deps.updateHosts(merged.hosts);
@@ -1481,7 +1486,7 @@ export async function handleVaultAgentOp(
         return { ok: false, error: `Script "${scriptId}" was not found.` };
       }
       const patched = applySnippetAgentPatch(existing, snippetDraftFromParams(params), { forceKind: 'script' });
-      if (!patched.ok) return { ok: false, error: patched.error };
+      if (patched.ok === false) return { ok: false, error: patched.error };
       const merged = applySnippetUpdateToVault(
         deps.snippets,
         deps.getHosts(),
@@ -1557,7 +1562,7 @@ export async function handleVaultAgentOp(
         targetGroups: params.targetGroups,
         targetsAllHosts: params.targetsAllHosts,
       });
-      if (!patched.ok) return { ok: false, error: patched.error };
+      if (patched.ok === false) return { ok: false, error: patched.error };
       const merged = applySnippetUpdateToVault(
         deps.snippets,
         deps.getHosts(),
@@ -1583,10 +1588,10 @@ export async function handleVaultAgentOp(
       const host = deps.getHosts().find((entry) => entry.id === hostId);
       if (!host) return { ok: false, error: `Host "${hostId}" was not found.` };
       const scriptIds = parseOptionalStringArray(params.scriptIds, 'scriptIds');
-      if (scriptIds && 'error' in scriptIds) return { ok: false, error: scriptIds.error };
+      if (isStringArrayError(scriptIds)) return { ok: false, error: scriptIds.error };
       if (!scriptIds) return { ok: false, error: 'scriptIds is required.' };
       const nextHost = setHostConnectScriptIds(host, scriptIds, deps.snippets);
-      if (!nextHost.ok) return { ok: false, error: nextHost.error };
+      if (nextHost.ok === false) return { ok: false, error: nextHost.error };
       const nextHosts = deps.getHosts().map((entry) => (
         entry.id === hostId ? nextHost.host : entry
       ));

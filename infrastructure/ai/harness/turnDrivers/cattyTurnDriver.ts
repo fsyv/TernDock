@@ -148,7 +148,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     ) => Promise<{ deletedCount: number }>;
   };
   const persistenceStatus = await toolOutputTempBridge.getToolOutputPersistenceStatus?.()
-    .catch(() => ({ durable: false }));
+    .catch(() => undefined);
   if (
     toolOutputTempBridge.writeToolOutputTemp
     && toolOutputTempBridge.readToolOutputTemp

@@ -425,7 +425,6 @@ export const CloudSyncDashboardTabs: React.FC<CloudSyncDashboardTabsProps> = ({
                                   ? {
                                       // Never load plugin-supplied avatar URLs in the main
                                       // renderer (offline plugin network boundary).
-                                      id: connection.account.id,
                                       name: connection.account.name,
                                       email: connection.account.email,
                                     }

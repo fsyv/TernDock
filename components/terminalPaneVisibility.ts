@@ -24,7 +24,7 @@ export type TerminalPaneStyle = {
   visibility?: string;
   transform?: string;
   pointerEvents?: string;
-  zIndex?: number;
+  zIndex?: React.CSSProperties['zIndex'];
 };
 
 export function shouldUseTerminalPaneSplitLayout({

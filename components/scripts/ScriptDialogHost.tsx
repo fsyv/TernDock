@@ -356,7 +356,7 @@ export function ScriptDialogFormFields({
           <Input
             id={inputId}
             type="number"
-            value={formValues[field.name] ?? field.defaultValue ?? ''}
+            value={String(formValues[field.name] ?? field.defaultValue ?? '')}
             placeholder={field.placeholder}
             min={field.min}
             max={field.max}
