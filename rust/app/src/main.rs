@@ -231,6 +231,15 @@ fn desktop_window<'a>(
         .decorations(cfg!(target_os = "macos"));
     #[cfg(windows)]
     let builder = builder.additional_browser_args(DESKTOP_WEBVIEW_ARGS);
+    // WKWebView can suspend timers after minimization. Keep terminal output,
+    // remote frames and MCP responses live only in session-bearing WebViews.
+    // Wry checks for macOS 14+ before setting the WebKit scheduling policy.
+    #[cfg(target_os = "macos")]
+    let builder = if desktop_tray::is_session_window(label) {
+        builder.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+    } else {
+        builder
+    };
     // The renderer reserves space for AppKit's traffic lights in its own
     // toolbar. Avoid a second, native title strip above the tab bar.
     #[cfg(target_os = "macos")]
@@ -275,6 +284,11 @@ fn desktop_window<'a>(
 async fn settings_window(app: tauri::AppHandle, open: bool) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("settings") {
         if open {
+            #[cfg(target_os = "macos")]
+            {
+                app.state::<app_lock::AppLock>().require_unlocked()?;
+                window.unminimize().map_err(|error| error.to_string())?;
+            }
             window.show().and_then(|_| window.set_focus())
         } else {
             window.close()

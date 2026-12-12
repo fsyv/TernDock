@@ -153,6 +153,23 @@ fn hide_icon(app: &AppHandle) -> tauri::Result<()> {
 
 pub fn reveal_main(app: &AppHandle) -> tauri::Result<bool> {
     let Some(main) = app.get_webview_window("main") else {
+        // A moved terminal can outlive its original window. A Dock click
+        // should still recover the remaining session from a minimized state.
+        #[cfg(target_os = "macos")]
+        if let Some((label, peer)) = app
+            .webview_windows()
+            .into_iter()
+            .filter(|(label, _)| is_session_window(label))
+            .min_by_key(|(_, peer)| !peer.is_focused().unwrap_or(false))
+        {
+            peer.unminimize()?;
+            peer.show()?;
+            peer.set_focus()?;
+            let _ = peer.emit_to(&label, WINDOW_SHOWN, ());
+            let _ = peer.emit_to(&label, WINDOW_FOCUS_REQUESTED, ());
+            let _ = peer.emit_to(&label, REOPEN, ());
+            return Ok(true);
+        }
         return Ok(false);
     };
     #[cfg(target_os = "macos")]
@@ -321,10 +338,28 @@ pub fn main_destroyed(app: &AppHandle) {
     app.remove_tray_by_id(TRAY);
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn is_session_window(label: &str) -> bool {
+    label == "main" || label.starts_with("session-window-") || label.starts_with("terminal-popup-")
+}
+
 fn quit(app: &AppHandle) {
     hide_panel(app);
+    #[cfg(target_os = "macos")]
+    if app.get_webview_window("main").is_none()
+        && let Some(settings) = app.get_webview_window("settings")
+    {
+        // Settings can be opened from the app menu after detachment.
+        let _ = settings.close();
+    }
     for label in app.webview_windows().into_keys() {
-        if label.starts_with("session-window-") || label == "main" {
+        // Cmd+Q must finalize a detached terminal even if the original
+        // main window was already destroyed. Cmd+W keeps its handoff path.
+        #[cfg(target_os = "macos")]
+        let should_close = is_session_window(&label);
+        #[cfg(not(target_os = "macos"))]
+        let should_close = label.starts_with("session-window-") || label == "main";
+        if should_close {
             crate::log_shutdown::close_after_log_shutdown(app.clone(), label);
         }
     }
@@ -707,9 +742,14 @@ pub(crate) fn macos_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     let application = SubmenuBuilder::new(app, &package.name)
         .about(Some(AboutMetadata {
             name: Some(package.name.clone()),
-            version: Some(package.version.to_string()),
+            version: Some(crate::windows_version::display(
+                &package.version.to_string(),
+            )),
             ..Default::default()
         }))
+        .separator()
+        // The renderer owns the configurable Cmd+, shortcut.
+        .text("terndock-settings", "Settings…")
         .separator()
         .services()
         .separator()
@@ -733,6 +773,8 @@ pub(crate) fn macos_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     let window = SubmenuBuilder::with_id(app, WINDOW_SUBMENU_ID, "Window")
         .minimize()
         .maximize()
+        .separator()
+        .text("netcatty-tray-open", "Show TernDock")
         .build()?;
     let help = SubmenuBuilder::with_id(app, HELP_SUBMENU_ID, "Help").build()?;
     Menu::with_items(app, &[&application, &file, &edit, &view, &window, &help])
@@ -740,15 +782,29 @@ pub(crate) fn macos_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tau
 
 #[cfg(any(target_os = "macos", test))]
 fn handles_command_close(label: &str) -> bool {
-    matches!(label, "main" | "settings")
-        || label.starts_with("session-window-")
-        || label.starts_with("terminal-popup-")
-        || label.starts_with("editor-window-")
+    is_session_window(label) || label == "settings" || label.starts_with("editor-window-")
 }
 
 pub fn menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     let id = event.id().as_ref();
     match id {
+        #[cfg(target_os = "macos")]
+        "terndock-settings" => {
+            if app
+                .state::<crate::app_lock::AppLock>()
+                .require_unlocked()
+                .is_err()
+            {
+                let _ = reveal_main(app);
+                return;
+            }
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = crate::settings_window(app, true).await {
+                    eprintln!("Could not show settings: {error}");
+                }
+            });
+        }
         #[cfg(target_os = "macos")]
         "terndock-close" => {
             let Some(window) = app.get_focused_window() else {
@@ -795,6 +851,22 @@ pub fn menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_quit_and_background_work_cover_moved_terminals() {
+        for label in ["main", "session-window-1", "terminal-popup-1"] {
+            assert!(is_session_window(label));
+        }
+        for label in [
+            "main-other",
+            "settings",
+            "editor-window-1",
+            "tray-panel",
+            "browser-1",
+        ] {
+            assert!(!is_session_window(label));
+        }
+    }
 
     #[test]
     fn macos_command_close_targets_only_renderers_with_close_handlers() {
