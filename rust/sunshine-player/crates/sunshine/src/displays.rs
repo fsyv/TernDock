@@ -306,6 +306,15 @@ impl PairedHost {
     }
 }
 
+impl DisplayList {
+    /// Only a complete, empty inventory has no paths left to probe. Do not
+    /// interpret filtered, stale-count or inactive entries as a headless host.
+    pub fn into_headless_layout(self) -> Option<DisplayTopology> {
+        (self.inventory_complete && self.displays.is_empty())
+            .then(|| DisplayTopology::reconcile(self, None, vec![]))
+    }
+}
+
 impl DisplayTopology {
     fn live_virtual_matches(&self, probe: impl FnOnce(&str) -> ActiveProbe) -> bool {
         let Some(captured) = &self.current else {
@@ -848,6 +857,33 @@ mod tests {
             })
             .collect();
         DisplayTopology::reconcile(inventory(displays), current, probes)
+    }
+
+    #[test]
+    fn headless_layout_requires_an_explicit_complete_empty_list() {
+        let ready = inventory(vec![]).into_headless_layout().unwrap();
+        assert!(ready.can_use_virtual_without_physical_display());
+        for devices in [
+            physical(),
+            virtual_only(),
+            vec![fixture_display(0, "off", false, false, "DELL")],
+        ] {
+            assert!(inventory(devices).into_headless_layout().is_none());
+        }
+        let incomplete =
+            DisplayList::parse(r#"{"status_code":200,"count":1,"displays":[]}"#).unwrap();
+        assert!(incomplete.into_headless_layout().is_none());
+        let missing = DisplayList::parse(
+            r#"{"status_code":200,"displays":[],"vdd":{"state":"driver_missing"}}"#,
+        )
+        .unwrap();
+        assert!(
+            missing
+                .into_headless_layout()
+                .unwrap()
+                .check_virtual_secondary()
+                .is_err()
+        );
     }
 
     #[test]
