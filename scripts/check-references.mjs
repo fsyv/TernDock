@@ -1,5 +1,4 @@
-// Vite erases types without checking unresolved identifiers. Keep this check
-// independent from the outstanding type errors in the full project.
+// Fast, focused import checks for local changes. CI also checks all types and tests.
 import ts from "typescript";
 
 const formatHost = {

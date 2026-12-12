@@ -34,7 +34,8 @@
 | 命令 | 覆盖范围 |
 | --- | --- |
 | `npm run lint` | 项目 ESLint 配置覆盖的源码 |
-| `npm run check:references` | 检查非测试 TypeScript 的未声明名称、缺失模块和导出、类型被误用为运行时值。完整诊断仍要运行 `npx tsc --noEmit`。 |
+| `npm run check:references` | 检查非测试 TypeScript 的未声明名称、缺失模块和导出、类型被误用为运行时值。完整诊断由下方命令覆盖。 |
+| `npm run check:types` | 先生成工作区声明，再检查产品代码和测试。CI 对所有诊断报错，合并上游时保持通过。 |
 | `npm run test:desktop` | Windows 客户端的会话、窗口、远程桌面、外部 MCP、语言包和打包脚本回归。用 `npm run test:desktop -- --list` 查看文件列表。 |
 | `npm test` | 包含上游 Electron、插件及脚本测试。部分用例需要 POSIX shell、PTY 或创建符号链接的权限。保留 Ubuntu 全量测试。 |
 | `npm run build:rust:frontend` | 构建 WebView 前端及插件、命令补全资源 |
@@ -56,6 +57,6 @@
 
 ## 后续优先级
 
-1. 逐模块减少全仓 TypeScript 错误。先处理运行路径上的会话、终端和桥接参数，再处理测试替身，避免通过放宽类型或屏蔽诊断来降低计数。
+1. 合并上游后先处理会话、终端和桥接参数的类型变化，再处理测试替身。保留异常输入的覆盖范围，避免放宽类型或屏蔽诊断。
 2. 将依赖 Unix 环境的上游测试和 Windows 原生验收分开运行。持续检查 Windows 失败中是否有产品缺陷，保留原有断言。
 3. 在增加远程桌面功能时按协议拆分验收脚本，复用已有的启动、连接、退出和临时目录清理逻辑。保留现有命令行入口，减少上游同步冲突。
