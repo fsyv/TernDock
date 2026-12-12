@@ -11,14 +11,17 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import { frameTarget, measureFrame } from "./macos-mcp-frame.mjs";
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
 }
 
 const [app, option, file, ...extra] = process.argv.slice(2);
-check(app && !extra.length && (option === undefined || (option === "--smoke" && !file) || (option === "--live" && file)),
-  "Usage: node scripts/check-macos-mcp.mjs /path/to/TernDock.app [--smoke | --live /path/to/discovery.json]");
+const frameCheck = option === "--live" && extra.length === 3 && extra[0] === "--frame"
+  && ["rdp", "vnc", "sunshine"].includes(extra[1]) && !!extra[2].trim();
+check(app && (!extra.length || frameCheck) && (option === undefined || (option === "--smoke" && !file) || (option === "--live" && file)),
+  "Usage: node scripts/check-macos-mcp.mjs /path/to/TernDock.app [--smoke | --live /path/to/discovery.json [--frame rdp|vnc|sunshine hostname]]");
 const binary = resolve(app, "Contents/MacOS/terndock");
 const desktop = "--desktop-mcp-stdio";
 const initialize = { method: "initialize", params: { protocolVersion: "2025-11-25" } };
@@ -34,10 +37,10 @@ function decode(text) {
   }
 }
 
-function run(mode, path, commands) {
+function run(mode, path, commands, timeout = 15_000) {
   const input = commands.map((command, id) => JSON.stringify({ jsonrpc: "2.0", id, ...command })).join("\n") + "\n";
   const result = spawnSync(binary, [mode, path], {
-    input, encoding: "utf8", timeout: 15_000, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024,
+    input, encoding: "utf8", timeout, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024,
   });
   check(!result.error && result.status === 0, "The native MCP launcher did not exit cleanly");
   const replies = result.stdout.trim().split(/\r?\n/).map(decode);
@@ -108,6 +111,16 @@ async function checkLive(path, childPid) {
   check(visible.every(view => view.connected && ["rdp", "vnc", "sunshine"].includes(view.protocol)),
     "Desktop profile listed a disconnected or non-graphical session");
   console.log("Passed local MCP authentication, Origin check and enumeration.", sessions.length, "sessions,", visible.length, "desktops.");
+  if (frameCheck) {
+    const target = frameTarget(visible, extra[1], extra[2]);
+    const read = call("remote_desktop_read_screen", { sessionId: target.sessionId, quality: "high" });
+    const reply = run(desktop, path, [initialize, list, read], 130_000).replies[2];
+    check(!reply.error && !reply.result?.isError, "Screen read failed or was denied");
+    const [metadata, image] = reply.result?.content ?? [];
+    const result = measureFrame(target, decode(metadata?.text), image);
+    console.log("Remote frame sample", result);
+    check(result.maxGray !== 0, "The sampled frame is all black. Check the capture source before sending input.");
+  }
 }
 
 async function checkSmokeActivity(path, since) {
