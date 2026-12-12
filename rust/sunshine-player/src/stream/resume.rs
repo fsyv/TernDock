@@ -79,18 +79,13 @@ pub(super) fn may_create_virtual(layout: &DisplayTopology) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Lines, Write};
+    use std::process::{Child, ChildStdout, Command, Stdio};
 
-    // Exercise the actual HTTPS client, selector and capture readback together.
-    // No RTSP stream or real host credentials are required.
-    #[test]
-    #[ignore = "requires Windows, Node and the local certificate fixture"]
-    fn unlock_reuses_then_recreates_only_the_requested_virtual_output() {
-        use std::io::{BufRead, BufReader, Write};
-        use std::process::{Command, Stdio};
-
+    fn fixture(mode: &str) -> (Child, Lines<BufReader<ChildStdout>>, Recovery) {
         let mut peer = Command::new("node")
             .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .args(["../check-sunshine-recovery.mjs", "--unlock-fixture"])
+            .args(["../check-sunshine-recovery.mjs", mode])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -98,7 +93,39 @@ mod tests {
         let mut lines = BufReader::new(peer.stdout.take().unwrap()).lines();
         let (port, app, pairing): (u16, u32, Vec<u8>) =
             serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
-        let mut remote = Recovery::prepare(&format!("127.0.0.1:{port}"), app, &pairing).unwrap();
+        let remote = Recovery::prepare(&format!("127.0.0.1:{port}"), app, &pairing).unwrap();
+        (peer, lines, remote)
+    }
+
+    #[test]
+    #[ignore = "requires Windows, Node and the local certificate fixture"]
+    fn handoff_timeouts_never_launch_or_consume_a_virtual_display_request() {
+        let (mut peer, _lines, mut remote) = fixture("--handoff-fixture");
+        assert!(remote.resume_after_interruption(&Profile::default()));
+        for path in ["serverinfo", "displays"] {
+            let attempt = remote.open(
+                &AtomicBool::new(false),
+                None,
+                OpenPolicy {
+                    quick_probe: true,
+                    early_virtual: true,
+                },
+            );
+            assert!(
+                matches!(attempt, Err(OpenError::ProbeTimeout(reason, _)) if reason.contains(path))
+            );
+            assert!(!remote.virtual_requested.load(Ordering::Acquire));
+        }
+        drop(peer.stdin.take());
+        assert!(peer.wait().unwrap().success());
+    }
+
+    // Exercise the actual HTTPS client, selector and capture readback together.
+    // No RTSP stream or real host credentials are required.
+    #[test]
+    #[ignore = "requires Windows, Node and the local certificate fixture"]
+    fn unlock_reuses_then_recreates_only_the_requested_virtual_output() {
+        let (mut peer, mut lines, mut remote) = fixture("--unlock-fixture");
         let profile = Profile {
             display_id: VIRTUAL_SECONDARY_ID.to_string(),
             width: 3840,

@@ -8,6 +8,8 @@ pub(super) use capture::VerifiedDisplay;
 use deskferry_sunshine::Error as HostError;
 use resume::DisplayRecovery;
 
+const HANDOFF_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
+
 #[derive(Default)]
 struct OpenPolicy {
     quick_probe: bool,
@@ -16,6 +18,8 @@ struct OpenPolicy {
 
 pub(crate) enum OpenError {
     Retry(String),
+    ProbeTimeout(String, Duration),
+    UnconfirmedStart,
     Display(String),
     UnconfirmedAutomaticCapture(String),
     Unavailable(String),
@@ -255,12 +259,19 @@ impl Recovery {
                 "无法确认虚拟屏是唯一活动屏幕，已停止自动恢复。请检查主机显示器后重新连接。".into(),
             ));
         }
+        let probing = Instant::now();
         let info = if policy.quick_probe {
-            self.client.info_with_timeout(Duration::from_millis(1200))
+            self.client.info_with_timeout(HANDOFF_PROBE_TIMEOUT)
         } else {
             self.client.info()
         }
-        .map_err(|err| OpenError::Retry(err.to_string()))?;
+        .map_err(|err| match err {
+            HostError::Timeout(_) if policy.quick_probe => {
+                crate::recovery_log::record("serverinfo-timeout");
+                OpenError::ProbeTimeout(err.to_string(), probing.elapsed())
+            }
+            _ => OpenError::Retry(err.to_string()),
+        })?;
         if info.id != self.server_id || !info.paired {
             return Err(OpenError::Display(
                 "主机身份或配对状态已改变，请重新配对。".into(),
@@ -283,6 +294,9 @@ impl Recovery {
         if cancel.load(Ordering::Acquire) {
             return Err(OpenError::Retry("已取消".into()));
         }
+        if self.is_resuming() {
+            crate::recovery_log::record("desktop-available");
+        }
         let mut options = self.options.clone();
         let can_try_virtual = match retry {
             Some(action) => action.check_virtual(&options.display, self.fixed_display.is_some()),
@@ -294,9 +308,22 @@ impl Recovery {
                     && resume::check_desktop(info.current_app, &info.state, options.app_id).is_ok()
             }
         };
-        let plan = if can_try_virtual
-            && !self.virtual_requested.load(Ordering::Acquire)
-            && let Ok(before) = self.client.observe_display_layout()
+        let layout = if !can_try_virtual || self.virtual_requested.load(Ordering::Acquire) {
+            None
+        } else if policy.quick_probe {
+            match self.client.probe_display_layout(HANDOFF_PROBE_TIMEOUT) {
+                Err(err @ HostError::Timeout(_)) => {
+                    // Do not issue a default Resume against a host that
+                    // disappeared between serverinfo and the display probe.
+                    crate::recovery_log::record("inventory-timeout");
+                    return Err(OpenError::ProbeTimeout(err.to_string(), probing.elapsed()));
+                }
+                result => result.ok(),
+            }
+        } else {
+            self.client.observe_display_layout().ok()
+        };
+        let plan = if let Some(before) = layout
             && resume::may_create_virtual(&before)
             && !cancel.load(Ordering::Acquire)
             && !self.virtual_requested.swap(true, Ordering::AcqRel)
@@ -334,10 +361,22 @@ impl Recovery {
         .map_err(|err| match err {
             HostError::DisplayDeferred { .. }
             | HostError::NoActiveDisplay { .. }
+            | HostError::Host { .. }
             | HostError::NoAppToResume => OpenError::Start(err),
             HostError::OtherAppRunning { .. } => OpenError::Display(err.to_string()),
+            // Only a failed connection attempt definitely did not reach
+            // Foundation. Launch and Resume are GETs with side effects.
+            HostError::Network { ref source, .. } if source.is_connect() => {
+                OpenError::Retry(err.to_string())
+            }
+            HostError::Timeout(_) | HostError::Network { .. } | HostError::Response(_) => {
+                OpenError::UnconfirmedStart
+            }
             _ => OpenError::Retry(err.to_string()),
         })?;
+        if self.is_resuming() {
+            crate::recovery_log::record("start-confirmed");
+        }
         Ok((
             Config {
                 host: self.address.clone(),
@@ -365,7 +404,7 @@ impl Session {
         let cancel = self.connect_cancel.clone();
         let generation = self.capture_generation;
         let policy = OpenPolicy {
-            quick_probe: self.recovery.is_resuming() && self.retries.first_probe(),
+            quick_probe: self.recovery.is_resuming() && self.retries.quick_probe(),
             early_virtual: self.settings.auto_reconnect
                 && self.settings.profile.display_id.is_empty()
                 && self.rollback.is_none()

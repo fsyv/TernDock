@@ -10,6 +10,14 @@ const STABLE_PLAYBACK: Duration = Duration::from_secs(10);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(35);
 const OPEN_NOTICE: Duration = Duration::from_secs(8);
 
+fn explain_failure(error: String) -> String {
+    if error.contains("could not find a working display capture path and video encoder") {
+        "主机无法采集或编码桌面。请检查远端显示器和视频编码器。远端处于 RDP 会话时，可在基地版 Sunshine 中尝试 WGC 采集和软件编码。".into()
+    } else {
+        error
+    }
+}
+
 fn retry_same_output(resuming: bool, fixed: bool, selected: &str, target: &DisplayTarget) -> bool {
     !fixed
         && match target {
@@ -31,8 +39,10 @@ pub(super) struct Retries {
 }
 
 impl Retries {
-    pub(super) fn first_probe(&self) -> bool {
-        self.had_frame && self.attempted == 1
+    pub(super) fn quick_probe(&self) -> bool {
+        // Windows may retire multiple sockets before the replacement desktop
+        // is ready. Fall back to the normal timeout for slow connections.
+        self.had_frame && (1..=2).contains(&self.attempted)
     }
 
     fn limit(&self) -> usize {
@@ -43,11 +53,11 @@ impl Retries {
         }
     }
 
-    fn schedule(&mut self) -> Option<Duration> {
-        self.schedule_at(Instant::now())
+    fn schedule(&mut self, probe_elapsed: Duration) -> Option<Duration> {
+        self.schedule_at(Instant::now(), probe_elapsed)
     }
 
-    fn schedule_at(&mut self, now: Instant) -> Option<Duration> {
+    fn schedule_at(&mut self, now: Instant, probe_elapsed: Duration) -> Option<Duration> {
         if self.final_resume_pending || self.attempted >= self.limit() {
             return None;
         }
@@ -56,7 +66,12 @@ impl Retries {
         if remaining.is_zero() {
             return None;
         }
-        let delay = Duration::from_secs(RETRY_DELAYS[self.attempted]).min(remaining);
+        // Space read-only probes from their start, instead of adding a full
+        // backoff to an already timed-out request. Keep a small cooldown.
+        let delay = Duration::from_secs(RETRY_DELAYS[self.attempted])
+            .saturating_sub(probe_elapsed)
+            .max(Duration::from_millis(250))
+            .min(remaining);
         self.attempted += 1;
         Some(delay)
     }
@@ -264,28 +279,38 @@ impl Session {
         self.restart();
     }
 
+    fn restore_profile(&mut self) -> bool {
+        let Some(old) = self.rollback.take() else {
+            return false;
+        };
+        let mut patch = json!(old);
+        if old.auto_bitrate {
+            patch["bitrate"] = json!(0);
+        }
+        emit(json!({"type":"patch","patch":patch}));
+        self.settings.profile = old;
+        true
+    }
+
     fn connection_failed(&mut self, events: &ActiveEventLoop, error: String) {
         crate::recovery_log::failure(&error);
+        self.connection_failed_after_probe(events, error, Duration::ZERO);
+    }
+
+    fn connection_failed_after_probe(
+        &mut self,
+        events: &ActiveEventLoop,
+        error: String,
+        probe_elapsed: Duration,
+    ) {
         let interrupted = self.ready;
         self.disconnect();
-        let error = if error
-            .contains("could not find a working display capture path and video encoder")
-        {
-            "主机无法采集或编码桌面。请检查远端显示器和视频编码器。远端处于 RDP 会话时，可在基地版 Sunshine 中尝试 WGC 采集和软件编码。".to_string()
-        } else {
-            error
-        };
-        if let Some(old) = self.rollback.take() {
-            let mut patch = json!(old);
-            if old.auto_bitrate {
-                patch["bitrate"] = json!(0);
-            }
-            emit(json!({"type":"patch","patch":patch}));
-            self.settings.profile = old;
+        let error = explain_failure(error);
+        if self.restore_profile() {
             status(&format!("无法应用新的串流参数，正在恢复上次设置。{error}"));
             self.retry_at = Some(Instant::now() + Duration::from_millis(350));
         } else if self.settings.auto_reconnect
-            && let Some(delay) = self.retries.schedule()
+            && let Some(delay) = self.retries.schedule(probe_elapsed)
         {
             if interrupted
                 || (self.recovery.options.display == DisplayTarget::VirtualSecondary
@@ -307,7 +332,7 @@ impl Session {
             };
             status(&format!(
                 "{progress}，{} 秒后第 {} / {} 次重连。",
-                delay.as_secs(),
+                delay.as_millis().div_ceil(1000),
                 self.retries.attempted,
                 self.retries.limit()
             ));
@@ -333,7 +358,6 @@ impl Session {
         code: &str,
         retry: Option<stream::StartRetry>,
     ) {
-        crate::recovery_log::failure(&message);
         if self.rollback.is_some() {
             self.connection_failed(events, message);
             return;
@@ -345,6 +369,7 @@ impl Session {
             && let Some(action) = retry
             && self.start_budget.take(&self.recovery.options.display)
         {
+            crate::recovery_log::failure(&message);
             self.disconnect();
             self.start_retry = Some(action);
             let delay = if action == stream::StartRetry::Relaunch {
@@ -372,7 +397,8 @@ impl Session {
             self.connection_failed(events, message);
             return;
         }
-        emit(json!({"type":"error","message":message,"startCode":code}));
+        crate::recovery_log::failure(&message);
+        emit(json!({"type":"error","message":explain_failure(message),"startCode":code}));
         self.close(events);
     }
 
@@ -382,6 +408,21 @@ impl Session {
         result: Result<Connection, stream::OpenError>,
     ) {
         match result {
+            Err(stream::OpenError::ProbeTimeout(error, elapsed)) => {
+                self.connection_failed_after_probe(events, error, elapsed);
+            }
+            Err(stream::OpenError::UnconfirmedStart) => {
+                // A rollback is local only. A second launch could duplicate a
+                // display or interrupt the session already started by the host.
+                self.restore_profile();
+                crate::recovery_log::record("start-unconfirmed");
+                emit(json!({
+                    "type": "error",
+                    "startCode": "START_UNCONFIRMED",
+                    "message": "无法确认串流是否已启动。已停止自动重试，请检查主机上的 Sunshine 会话后重新连接。"
+                }));
+                self.close(events);
+            }
             Err(stream::OpenError::Start(error)) => {
                 let code = match &error {
                     deskferry_sunshine::Error::DisplayDeferred { .. } => "DISPLAY_CONFIG_DEFERRED",
@@ -1090,7 +1131,9 @@ mod recovery_tests {
         let start = now;
         let mut elapsed = Duration::ZERO;
         for expected in RETRY_DELAYS {
-            let delay = retries.schedule_at(start + elapsed).unwrap();
+            let delay = retries
+                .schedule_at(start + elapsed, Duration::ZERO)
+                .unwrap();
             assert_eq!(delay.as_secs(), expected);
             elapsed += delay;
             now += delay;
@@ -1099,9 +1142,12 @@ mod recovery_tests {
             retries.decoded(now);
         }
         assert_eq!(elapsed, RECOVERY_WINDOW);
-        assert!(retries.schedule().is_none());
+        assert!(retries.schedule(Duration::ZERO).is_none());
         retries.decoded(now + STABLE_PLAYBACK);
-        assert_eq!(retries.schedule(), Some(Duration::from_secs(1)));
+        assert_eq!(
+            retries.schedule(Duration::ZERO),
+            Some(Duration::from_secs(1))
+        );
     }
 
     #[test]
@@ -1110,16 +1156,23 @@ mod recovery_tests {
         let mut retries = Retries::default();
         assert_eq!(retries.limit(), 3);
         retries.ready(now);
-        assert_eq!(retries.schedule_at(now), Some(Duration::from_secs(1)));
         assert_eq!(
-            retries.schedule_at(now + Duration::from_secs(89)),
+            retries.schedule_at(now, Duration::ZERO),
             Some(Duration::from_secs(1))
         );
-        assert!(retries.schedule_at(now + RECOVERY_WINDOW).is_none());
+        assert_eq!(
+            retries.schedule_at(now + Duration::from_secs(89), Duration::ZERO),
+            Some(Duration::from_secs(1))
+        );
+        assert!(
+            retries
+                .schedule_at(now + RECOVERY_WINDOW, Duration::ZERO)
+                .is_none()
+        );
         retries.ready(now + RECOVERY_WINDOW);
         retries.decoded(now + RECOVERY_WINDOW + STABLE_PLAYBACK);
         assert_eq!(
-            retries.schedule_at(now + RECOVERY_WINDOW + STABLE_PLAYBACK),
+            retries.schedule_at(now + RECOVERY_WINDOW + STABLE_PLAYBACK, Duration::ZERO),
             Some(Duration::from_secs(1))
         );
     }
@@ -1127,11 +1180,42 @@ mod recovery_tests {
     #[test]
     fn final_default_resume_must_produce_a_frame_before_a_new_interruption() {
         let mut retries = Retries::default();
-        assert!(retries.schedule().is_some());
+        assert!(retries.schedule(Duration::ZERO).is_some());
         retries.final_resume_pending = true;
-        assert!(retries.schedule().is_none());
+        assert!(retries.schedule(Duration::ZERO).is_none());
         retries.ready(Instant::now());
-        assert_eq!(retries.schedule(), Some(Duration::from_secs(2)));
+        assert_eq!(
+            retries.schedule(Duration::ZERO),
+            Some(Duration::from_secs(2))
+        );
+    }
+
+    #[test]
+    fn handoff_does_not_add_two_full_backoffs_to_slow_read_only_probes() {
+        let mut retries = Retries::default();
+        let start = Instant::now();
+        assert!(!retries.quick_probe());
+        retries.ready(start);
+        let mut now = start + retries.schedule_at(start, Duration::ZERO).unwrap();
+        let timeout = Duration::from_millis(1200);
+        for expected in [800, 2800] {
+            assert!(retries.quick_probe());
+            now += timeout;
+            let delay = retries.schedule_at(now, timeout).unwrap();
+            assert_eq!(delay, Duration::from_millis(expected));
+            now += delay;
+        }
+        assert_eq!(now - start, Duration::from_secs(7));
+        assert!(!retries.quick_probe());
+        assert_eq!(
+            retries.schedule_at(now, Duration::from_secs(10)),
+            Some(Duration::from_millis(250))
+        );
+        assert_eq!(retries.schedule_at(start + RECOVERY_WINDOW, timeout), None);
+        // A new connection without a frame uses normal reads even on retry.
+        let mut initial = Retries::default();
+        assert!(initial.schedule(Duration::ZERO).is_some());
+        assert!(!initial.quick_probe());
     }
 
     #[test]

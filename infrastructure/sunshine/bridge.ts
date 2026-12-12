@@ -34,7 +34,7 @@ export interface SunshineEvent {
   peerPort?: number | null;
   message?: string;
   startCode?: 'DISPLAY_CONFIG_DEFERRED' | 'NO_ACTIVE_DISPLAY' | 'NO_FIRST_FRAME'
-    | 'DISPLAY_UNAVAILABLE' | 'NO_APP_TO_RESUME' | 'START_FAILED';
+    | 'DISPLAY_UNAVAILABLE' | 'NO_APP_TO_RESUME' | 'START_FAILED' | 'START_UNCONFIRMED';
   vddState?: string | null;
   captureOutputId?: string | null;
   fps?: number;

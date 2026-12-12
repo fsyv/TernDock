@@ -432,7 +432,11 @@ impl PairedHost {
     }
 
     pub fn displays(&self) -> Result<DisplayList> {
-        let body = self.get("displays", &[], Duration::from_secs(15))?;
+        self.displays_with_timeout(Duration::from_secs(15))
+    }
+
+    fn displays_with_timeout(&self, timeout: Duration) -> Result<DisplayList> {
+        let body = self.get("displays", &[], timeout)?;
         DisplayList::parse(&body)
     }
 
@@ -913,7 +917,7 @@ pub(crate) fn xml_document<'a>(
             {
                 return Err(Error::DisplayDeferred { stage, recoverable });
             }
-            if reason == "NO_ACTIVE_DISPLAY" {
+            if reason == "NO_ACTIVE_DISPLAY" && recoverable {
                 return Err(Error::NoActiveDisplay { stage });
             }
             if stage == "resume" && reason == "NO_APP_TO_RESUME" && recoverable {
