@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import { ChevronDown, RotateCcw } from "lucide-react";
 import { normalizeSunshineConfig, type SunshineConfig, VIRTUAL_SECONDARY_ID } from "../../domain/sunshine";
+import type { SunshineDisplay } from "../../infrastructure/sunshine/bridge";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogTitle } from "../ui/dialog";
@@ -14,7 +15,7 @@ export type SessionOptionsGroup = "input" | "video" | "audio" | "options";
 interface SettingsProps {
   config: SunshineConfig;
   onChange: (patch: SunshineConfig) => void;
-  displays?: { id: string; name: string; active?: boolean }[];
+  displays?: SunshineDisplay[];
   vddState?: string | null;
   fixedOutput?: string | null;
   inSession?: boolean;
@@ -205,20 +206,23 @@ function AdvancedSettings({ config, onChange, displays = [], inSession, vddState
   }
   const auto = text("自动", "Auto");
   const displayOptions = new Map<string, string>([["", auto]]);
-  if (!fixedOutput && (vddState === "ready" || prefs.displayId === VIRTUAL_SECONDARY_ID)) {
+  const allowVirtual = vddState === "ready"
+    && !displays.some(d => d.active !== false && (d.isVirtual || d.selectable === false));
+  if (!fixedOutput && (allowVirtual || prefs.displayId === VIRTUAL_SECONDARY_ID)) {
     displayOptions.set(VIRTUAL_SECONDARY_ID, text("虚拟副屏（保留主屏）", "Virtual secondary display"));
   }
-  for (const { id, name, active } of displays) {
+  for (const { id, name, active, selectable } of displays) {
     // Probing the host returns disabled monitors too, while the player can
     // only start a named stream on an active output.
-    if (active !== false && id && !displayOptions.has(id) && (!fixedOutput || id === fixedOutput)) {
+    if (active !== false && selectable !== false && id && !displayOptions.has(id) && (!fixedOutput || id === fixedOutput)) {
       displayOptions.set(id, name || id);
     }
   }
   if (!displayOptions.has(prefs.displayId)) {
-    const inactive = displays.find(display => display.id === prefs.displayId && display.active === false);
+    const inactive = displays.find(d => d.id === prefs.displayId && (d.active === false || d.selectable === false));
     displayOptions.set(prefs.displayId, inactive
-      ? (inactive.name || inactive.id) + text("（未启用）", " (inactive)")
+      ? (inactive.name || inactive.id) + (inactive.active === false
+        ? text("（未启用）", " (inactive)") : text("（标识未确认）", " (unconfirmed)"))
       : text("上次使用的屏幕", "Last used display"));
   }
   const hdrUnavailable = !prefs.hardware || prefs.codec === "h264";

@@ -529,7 +529,6 @@ pub async fn sunshine(
             | "folderList"
             | "folderDownload"
             | "folderCancel"
-            | "openPeer"
             | "displays"
             | "displayScale"
     ) {
@@ -546,7 +545,7 @@ pub async fn sunshine(
         "usbStatus" | "usbConnect" | "usbDisconnect" => {
             return usb::request(&session, &action, &input).await;
         }
-        "openPeer" | "displays" | "displayScale" => {
+        "displays" | "displayScale" => {
             let owner = window.label().to_owned();
             return tauri::async_runtime::spawn_blocking(move || {
                 hosts::display_request(&session, &owner, &action, &input)

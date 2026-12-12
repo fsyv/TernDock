@@ -1545,7 +1545,7 @@ export function AppSideEffects() {
     }), connectionHost, hidden);
   }, [addConnectionLog, appendHostToWorkspaceConfirmed, connectToHost, resolveEffectiveHost, identities, keys, discoveredShells]);
 
-  useSunshineLifecycle(vaultState, sessionState, handleConnectToHost);
+  useSunshineLifecycle(vaultState, sessionState);
 
   const handleConnectRemoteDesktop = useCallback((
     host: Host,

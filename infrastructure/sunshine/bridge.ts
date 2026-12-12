@@ -5,13 +5,13 @@ import { getSunshinePort, normalizeSunshineConfig, type SunshineConfig } from '.
 
 export type SunshineDisplay = {
   id: string; name: string; active?: boolean; primary?: boolean; isVirtual?: boolean;
+  number?: number; selectable?: boolean;
   width?: number; height?: number;
 };
 export interface SunshineDisplays {
   displays: SunshineDisplay[];
   vddState?: string | null;
   captureOutputId?: string | null;
-  peerPort?: number | null;
   currentId?: string;
   currentName?: string;
   currentVirtual?: boolean;
@@ -27,11 +27,10 @@ export interface SunshineEvent {
   hostId: string;
   type: 'ready' | 'error' | 'status' | 'stats' | 'focus' | 'menu' | 'fullscreen' | 'reveal'
     | 'config' | 'patch' | 'displays' | 'release' | 'closed' | 'detached' | 'attached'
-    | 'openPeer' | 'folderProgress' | 'reconnecting' | 'desktopPreempt';
+    | 'folderProgress' | 'reconnecting' | 'desktopPreempt';
   transferId?: string;
   files?: number;
   bytes?: number;
-  peerPort?: number | null;
   message?: string;
   startCode?: 'DISPLAY_CONFIG_DEFERRED' | 'NO_ACTIVE_DISPLAY' | 'NO_FIRST_FRAME'
     | 'DISPLAY_UNAVAILABLE' | 'NO_APP_TO_RESUME' | 'START_FAILED' | 'START_UNCONFIRMED';
@@ -127,7 +126,6 @@ export const sunshine = {
   probe: (hostId: string, address: string, port: number) =>
     request<SunshineDisplays & { name: string; paired: boolean }>('probe', { hostId, address, port }),
   displays: (sessionId: string) => request<SunshineDisplays>('displays', { sessionId }),
-  openPeer: (sessionId: string, port: number) => request('openPeer', { sessionId, port }),
   displayScale: (sessionId: string, displayId: string, scale: number) =>
     request<{ effective: boolean; restartRequired: boolean }>('displayScale', { sessionId, displayId, scale }),
   pin: () => request<string>('pin'),

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { Host } from '../../domain/models';
-import { getSunshinePort, hasSunshine, normalizeSunshineConfig, sunshinePeer } from '../../domain/sunshine';
+import { getSunshinePort, hasSunshine, normalizeSunshineConfig } from '../../domain/sunshine';
 import { sunshine } from '../../infrastructure/sunshine/bridge';
 import { isSunshineAvailable } from '../../infrastructure/sunshine/availability';
 import { forgetSunshinePrivacy } from '../../infrastructure/sunshine/desktopController';
@@ -10,13 +10,11 @@ import { getConnectionLogsActions, getConnectionLogsSnapshot } from './connectio
 
 // The shell owns a stream for the whole tab lifetime. A pane may unmount when
 // moved to another window, so only the shell can determine when to stop it.
-export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime>, runtime: AppSessionRuntime,
-  connect: (host: Host, alreadyEffective: boolean) => string | null | undefined) {
-  const latest = useRef({ vault, runtime, connect });
-  latest.current = { vault, runtime, connect };
+export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime>, runtime: AppSessionRuntime) {
+  const latest = useRef({ vault, runtime });
+  latest.current = { vault, runtime };
   const existing = useRef(new Set<string>());
   const opened = useRef(new Set<string>());
-  const extensions = useRef(new Set<string>());
   const known = useRef(new Map<string, Host>());
   // Config events already came from this player. Echoing a saved change as a
   // fresh sync can undo the next edit while the native queue is still busy.
@@ -27,29 +25,6 @@ export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime
     const { sessionId: id, hostId, type } = event;
     const session = runtime.sessions.find(s => s.id === id && s.hostId === hostId && s.protocol === 'sunshine');
     if (!session) return;
-    if (type === 'openPeer' && event.peerPort && vault.isInitialized) {
-      const source = vault.hosts.find(h => h.id === hostId && hasSunshine(h));
-      if (!source) return;
-      const target = sunshinePeer(source, vault.hosts, event.peerPort);
-      if (!target) return;
-      const running = runtime.sessions.find(s => s.protocol === 'sunshine' && s.hostId === target.id);
-      if (running?.poppedOut) {
-        void sunshine.activate(running.id).catch(console.error);
-        return;
-      }
-      if (!vault.hosts.some(h => h.id === target.id)) {
-        vault.updateHosts(previous => [...previous, target]);
-      }
-      const next = latest.current.connect(target, true);
-      if (next) extensions.current.add(next);
-      else if (running && !running.workspaceId && running.status === 'connected') {
-        void sunshine.detach(running.id).catch(console.error);
-      } else if (running && !running.workspaceId) {
-        opened.current.delete(running.id);
-        extensions.current.add(running.id);
-      }
-      return;
-    }
     if (type === 'closed') runtime.closeSession(id);
     if (type === 'detached') {
       runtime.setSessionPoppedOut(id, true);
@@ -67,7 +42,7 @@ export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime
     if (type === 'ready' && !opened.current.has(id)) {
       opened.current.add(id);
       const config = vault.hosts.find(h => h.id === hostId)?.sunshineConfig ?? session.sunshineConfig;
-      if ((extensions.current.delete(id) || config?.openMode === 'window') && !session.workspaceId && !session.poppedOut) {
+      if (config?.openMode === 'window' && !session.workspaceId && !session.poppedOut) {
         void sunshine.detach(id).catch(console.error);
       }
     }
@@ -93,7 +68,6 @@ export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime
       opened.current.delete(id);
       forgetSunshinePrivacy(id);
       void sunshine.command(id, 'stop').catch(console.error);
-      extensions.current.delete(id);
       const log = getConnectionLogsSnapshot().connectionLogs.find(l => l.sessionId === id && !l.endTime);
       if (log) void getConnectionLogsActions()?.updateConnectionLog(log.id, { endTime: Date.now() });
     }

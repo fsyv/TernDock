@@ -79,25 +79,44 @@ test('strip and panel share the current snapshot and never create a duplicate vi
   assert.deepEqual(updates.at(-1), { displayId: 'main' });
 });
 
-test('the add control requests a virtual screen only when ready and honors fixed peer ports', async t => {
+test('the add control requests a virtual screen only when ready and never connects an unverified peer', async t => {
   let data = single;
   const { render, updates, manage } = mount(t, async () => data);
-  const peer = t.mock.method(sunshine, 'openPeer', async () => { throw new Error('Peer changed'); });
   await render();
   await click('Add virtual display');
   assert.deepEqual(updates, [{ displayId: VIRTUAL_SECONDARY_ID }]);
   await render(false);
-  data = { ...dual, captureOutputId: primary.id, peerPort: 48989 };
+  const legacy = { ...dual, captureOutputId: primary.id, peerPort: 48989 };
+  data = legacy;
   await render();
   assert.equal(button('Add virtual display'), null);
   assert.equal(button('Screen 2'), null);
-  await click('Open extension');
-  assert.deepEqual(peer.mock.calls[0].arguments, ['abc', 48989]);
-  assert.equal(manage.mock.callCount(), 1);
+  assert.equal(button('Open extension'), null);
+  assert.equal('openPeer' in sunshine, false);
+  assert.equal(manage.mock.callCount(), 0);
   await render(true, true);
-  assert.match(document.querySelector('[role=alert]')!.textContent!, /Peer changed/);
   assert.match(document.body.textContent!, /This port captures a fixed display/);
   assert.equal(updates.length, 1);
+});
+
+test('unstable active targets cannot be selected and do not renumber the current screen', async t => {
+  const { render, updates } = mount(t, async () => ({
+    ...single, displays: [
+      { ...vdd, id: 'off', active: false, number: 1 },
+      { ...primary, number: 2 },
+      { id: 'unstable', name: 'Fallback', number: 3, active: true, selectable: false },
+    ],
+  }));
+  await render(true, true);
+  assert.equal(button('Screen 2')?.getAttribute('aria-pressed'), 'true');
+  assert.equal(button('Screen 1'), null);
+  assert.equal(button('Screen 3'), null);
+  assert.equal(button('Add virtual display'), null);
+  const fallback = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Fallback'));
+  assert.equal(fallback?.disabled, true);
+  await render(false, true);
+  assert.doesNotMatch(document.body.textContent!, /Fallback/);
+  assert.deepEqual(updates, []);
 });
 
 test('opening the display panel retries a failed background probe without requiring another refresh', async t => {

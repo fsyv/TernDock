@@ -133,8 +133,10 @@ test('host display selection preserves an inactive saved screen but cannot newly
     return <SunshineSettings config={config} onChange={patch => {
       updates.push(patch);
       setConfig(old => ({ ...old, ...patch }));
-    }} displays={[
+    }} vddState="ready" displays={[
       { id: 'inactive', name: 'Dock', active: false },
+      { id: 'active-fallback', name: 'Fallback', active: true, selectable: false },
+      { id: 'virtual', name: 'Zako HDR', isVirtual: true, active: true },
       { id: 'current', name: 'Desktop', active: true },
     ]} />;
   }
@@ -146,7 +148,8 @@ test('host display selection preserves an inactive saved screen but cannot newly
   assert.deepEqual(updates, [{ displayId: '' }]);
   const list = await openPicker('Remote display');
   assert.match(list.textContent!, /Desktop/);
-  assert.doesNotMatch(list.textContent!, /Dock/);
+  assert.match(list.textContent!, /Zako HDR/);
+  assert.doesNotMatch(list.textContent!, /Dock|Fallback|Virtual secondary display/);
   await key(list, 'Escape');
   await tick();
 });
@@ -194,11 +197,11 @@ test('a fullscreen toolbar stays open during selection and preserves More while 
   await render(<Toolbar playing revealed />);
   assert.equal(more.scrollTop, 168);
   assert.equal(byText('Screenshot').disabled, false);
-  await click(byText('Displays and extensions'));
+  await click(byText('Displays and scaling'));
   await openPicker('Remote Windows scaling');
   await render(<Toolbar playing={false} revealed />);
   assert.equal(portal.querySelector('[role="listbox"]'), null);
-  assert.ok(combo('Remote Windows scaling').disabled);
+  assert.equal(document.querySelector('[aria-label="Remote Windows scaling"]'), null);
   await render(<Toolbar playing revealed />);
   await choose('Remote Windows scaling', '125%');
   assert.deepEqual(scale.mock.calls[0].arguments, ['test', 'screen', 125]);
@@ -380,7 +383,7 @@ test('More routes each action once without invoking real clipboard, secure deskt
     reconfiguring={false} fullscreen={false} detached={false} revealed notice="" panel="settings"
     setPanel={panel => { calls.push(String(panel)); }} onHover={() => {}} onFullscreen={record('fullscreen')}
     onMove={record('move')} onClose={record('close')} onReconnect={record('reconnect')} onCommand={name => { calls.push(name); }} />);
-  for (const label of ['Move to new window', 'Displays and extensions', 'Folder mapping', 'USB devices', 'AI activity',
+  for (const label of ['Move to new window', 'Displays and scaling', 'Folder mapping', 'USB devices', 'AI activity',
     'Release input', 'Send Ctrl+Alt+Del', 'Type clipboard text', 'Screenshot', 'Reconnect', 'Disconnect']) {
     const button = [...document.querySelectorAll('button')].find(node => node.textContent?.trim().startsWith(label));
     assert.ok(button, label);

@@ -118,7 +118,7 @@ export function SunshineToolbar({
   const titles = {
     settings: text('会话设置', 'Session options'), sound: soundLabel,
     clipboard: text('剪贴板', 'Clipboard'),
-    displays: text('显示器与扩展屏', 'Displays and extensions'),
+    displays: text('显示器和缩放', 'Displays and scaling'),
     folders: text('文件夹映射', 'Folder mapping'), usb: text('USB 设备映射', 'USB devices'),
     input: text('操控设置', 'Input settings'), video: text('画质设置', 'Video settings'),
     audio: text('音频设置', 'Audio settings'), options: text('高级设置', 'Advanced settings'),
