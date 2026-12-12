@@ -1728,6 +1728,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "deskferry-stream"
+version = "0.1.0"
+
+[[package]]
 name = "deskferry-sunshine"
 version = "0.1.0"
 dependencies = [
@@ -4365,6 +4369,7 @@ dependencies = [
  "cap-std",
  "chrono",
  "clipboard-win",
+ "deskferry-stream",
  "deskferry-sunshine",
  "digest_auth",
  "dirs 6.0.0",

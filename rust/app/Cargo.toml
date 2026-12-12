@@ -100,6 +100,8 @@ webkit2gtk = "3.1.0"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+deskferry-sunshine = { path = "../sunshine-player/crates/sunshine" }
+deskferry-stream = { path = "../sunshine-player/crates/stream" }
 netcatty-macos-login = { path = "../macos-login" }
 security-framework = "3.7"
 

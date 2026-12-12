@@ -12,10 +12,10 @@ const appRoot = join(root, "rust/app");
 export function checkMacDependencies(metadata) {
   const app = metadata.resolve.nodes.find(node => node.id === metadata.resolve.root);
   const dependencies = new Set(app.deps.map(dep => dep.name));
-  for (const name of ["netcatty_macos_login", "security_framework", "tauri", "portable_pty"]) {
+  for (const name of ["netcatty_macos_login", "security_framework", "tauri", "portable_pty", "deskferry_sunshine", "deskferry_stream"]) {
     if (!dependencies.has(name)) throw new Error("Missing macOS dependency " + name);
   }
-  for (const name of ["netcatty_windows_webview", "netcatty_windows_credentials", "windows_dpapi", "deskferry_sunshine"]) {
+  for (const name of ["netcatty_windows_webview", "netcatty_windows_credentials", "windows_dpapi"]) {
     if (dependencies.has(name)) throw new Error("Windows-only dependency on macOS: " + name);
   }
 }

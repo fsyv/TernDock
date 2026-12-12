@@ -9,10 +9,16 @@ const REMOTE: &str = "https://github.com/skyhua0224/moonlight-common-c.git";
 const NATIVE_PATCHES: [&str; 2] = ["moonlight-common.patch", "control-disconnect.patch"];
 
 fn main() {
-    for name in ["DESKFERRY_OPENSSL_ROOT", "OPENSSL_ROOT_DIR", "VCPKG_ROOT"] {
+    for name in [
+        "DESKFERRY_OPENSSL_ROOT_ARM64",
+        "DESKFERRY_OPENSSL_ROOT_X86_64",
+        "DESKFERRY_OPENSSL_ROOT",
+        "OPENSSL_ROOT_DIR",
+        "VCPKG_ROOT",
+    ] {
         println!("cargo:rerun-if-env-changed={name}");
     }
-    for path in ["bridge.c", "CMakeLists.txt"]
+    for path in ["bridge.c", "macos.m", "CMakeLists.txt"]
         .into_iter()
         .chain(NATIVE_PATCHES)
     {
@@ -26,8 +32,9 @@ fn main() {
 
     let host = required("HOST");
     let target = required("TARGET");
-    assert_eq!(
-        host, target,
+    let mac = target.ends_with("apple-darwin");
+    assert!(
+        host == target || (mac && host.ends_with("apple-darwin")),
         "the native stream currently requires a native build host"
     );
     let windows = target.ends_with("windows-msvc");
@@ -87,6 +94,47 @@ fn main() {
             fs::copy(&runtime, lib_dir.join("libcrypto-3-x64.dll")).expect("stage OpenSSL runtime");
             println!("cargo:rerun-if-changed={}", runtime.display());
         }
+    } else if mac {
+        let arch = if target.starts_with("aarch64-") {
+            "arm64"
+        } else {
+            "x86_64"
+        };
+        let variable = format!("DESKFERRY_OPENSSL_ROOT_{}", arch.to_ascii_uppercase());
+        let openssl = env::var_os(&variable)
+            .map(PathBuf::from)
+            .or(openssl)
+            .unwrap_or_else(|| root.join("../../../app/target/openssl").join(arch));
+        let crypto = openssl.join("lib/libcrypto.a");
+        assert!(
+            crypto.is_file(),
+            "Set {variable} to a static macOS OpenSSL installation for {arch}"
+        );
+        configure
+            .arg(format!("-DCMAKE_OSX_ARCHITECTURES={arch}"))
+            .arg("-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0")
+            .arg("-DOPENSSL_USE_STATIC_LIBS=TRUE")
+            .arg(define_path("OPENSSL_ROOT_DIR", &openssl))
+            .arg(define_path("OPENSSL_INCLUDE_DIR", &openssl.join("include")))
+            .arg(define_path("OPENSSL_CRYPTO_LIBRARY", &crypto));
+        println!("cargo:rerun-if-changed={}", crypto.display());
+        println!(
+            "cargo:rustc-link-search=native={}",
+            openssl.join("lib").display()
+        );
+        for framework in [
+            "AppKit",
+            "CoreMedia",
+            "VideoToolbox",
+            "AVFoundation",
+            "AudioToolbox",
+            "QuartzCore",
+            "CoreVideo",
+            "CoreImage",
+            "CoreGraphics",
+        ] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
     } else {
         if let Some(openssl) = openssl {
             configure.arg(define_path("OPENSSL_ROOT_DIR", &openssl));
@@ -116,6 +164,9 @@ fn main() {
     );
     for lib in ["deskferry_bridge", "moonlight-common-c", "enet"] {
         println!("cargo:rustc-link-lib=static={lib}");
+    }
+    if mac {
+        println!("cargo:rustc-link-lib=static=crypto");
     }
 }
 

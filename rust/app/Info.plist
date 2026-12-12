@@ -3,7 +3,11 @@
 <plist version="1.0">
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>TernDock 需要访问本地网络，以连接你选择的 SSH、SFTP、RDP 和 VNC 主机。</string>
+  <string>TernDock 需要访问本地网络，以连接你选择的 SSH、SFTP、RDP、VNC 和 Sunshine 主机。</string>
+  <key>NSBonjourServices</key>
+  <array><string>_nvstream._tcp</string></array>
+  <key>NSGameControllerUsageDescription</key>
+  <string>TernDock 将手柄输入发送到你正在控制的串流桌面。</string>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>

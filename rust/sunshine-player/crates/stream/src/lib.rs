@@ -11,6 +11,8 @@ use std::{
 
 mod clipboard_agent;
 mod gamepad;
+#[cfg(target_os = "macos")]
+pub mod macos;
 mod microphone;
 pub use clipboard_agent::{AGENT_CLIPBOARD_OUTGOING_LIMIT, AgentClipboard, AgentClipboardKind};
 pub use gamepad::{GamepadState, Rumble, TriggerRumble};

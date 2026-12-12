@@ -55,10 +55,10 @@ test("platform maps leave the Mac bundle free of Windows resources and archives"
 });
 
 test("Darwin dependency graph needs keychain and login support and excludes Windows-only clients", () => {
-  const deps = ["netcatty_macos_login", "security_framework", "tauri", "portable_pty"].map(name => ({ name }));
+  const deps = ["netcatty_macos_login", "security_framework", "tauri", "portable_pty", "deskferry_sunshine", "deskferry_stream"].map(name => ({ name }));
   const metadata = { resolve: { root: "desktop", nodes: [{ id: "desktop", deps }] } };
   checkMacDependencies(metadata);
-  deps.push({ name: "deskferry_sunshine" });
+  deps.push({ name: "windows_dpapi" });
   assert.throws(() => checkMacDependencies(metadata), /Windows-only/);
   deps.shift();
   assert.throws(() => checkMacDependencies(metadata), /Missing/);
