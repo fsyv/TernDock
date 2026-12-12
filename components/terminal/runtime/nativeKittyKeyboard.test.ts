@@ -37,13 +37,14 @@ const probeShiftEnter = (setup: string): Promise<KittyProbe> => {
       };
       const core = (term as unknown as {
         _core: {
+          coreService?: { kittyKeyboard?: { flags?: unknown } };
           _keyboardService: {
             evaluateKeyDown: (ev: object) => { key?: string };
           };
         };
       })._core;
       resolve({
-        flags: readNativeKittyKeyboardFlags(term),
+        flags: readNativeKittyKeyboardFlags({ _core: core }),
         shiftEnter: core._keyboardService.evaluateKeyDown(event).key,
       });
     });

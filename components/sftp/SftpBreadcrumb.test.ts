@@ -154,6 +154,7 @@ test("breadcrumb root button navigates to the filesystem root", async () => {
     url: "http://localhost",
   });
   const window = dom.window;
+  const doc: Document = window.document;
   const previousGlobals = new Map<string, PropertyDescriptor | undefined>();
   const installGlobal = (key: string, value: unknown) => {
     previousGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -211,7 +212,7 @@ test("breadcrumb root button navigates to the filesystem root", async () => {
       );
     });
 
-    const rootButton = Array.from(window.document.querySelectorAll("button")).find(
+    const rootButton = Array.from(doc.querySelectorAll("button")).find(
       (button) => button.textContent === "/",
     );
     assert.ok(rootButton, "root button should be rendered next to the home button");
@@ -234,7 +235,7 @@ test("breadcrumb root button navigates to the filesystem root", async () => {
         ),
       );
     });
-    const rootButtonAtDoubleSlash = Array.from(window.document.querySelectorAll("button")).find(
+    const rootButtonAtDoubleSlash = Array.from(doc.querySelectorAll("button")).find(
       (button) => button.textContent === "/",
     );
     assert.ok(rootButtonAtDoubleSlash, "root button should stay visible at //");
@@ -256,7 +257,7 @@ test("breadcrumb root button navigates to the filesystem root", async () => {
         ),
       );
     });
-    const rootButtonAtRoot = Array.from(window.document.querySelectorAll("button")).find(
+    const rootButtonAtRoot = Array.from(doc.querySelectorAll("button")).find(
       (button) => button.textContent === "/",
     );
     assert.ok(rootButtonAtRoot, "root button should stay visible at /");

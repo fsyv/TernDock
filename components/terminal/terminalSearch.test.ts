@@ -501,22 +501,30 @@ test("resetting terminal search disposes leaked WebGL search decorations", () =>
   assert.equal(leaked.disposed, true);
 });
 
-test("search decoration tracker disposes leaked incremental matches", () => {
+test("search decoration tracker disposes leaked incremental matches", async t => {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM();
+  t.after(() => dom.window.close());
+  const doc: Document = dom.window.document;
   const live: Array<{
     registeredBackground?: string;
     overlayBackground?: string;
     disposed: boolean;
     dispose: () => void;
     onDispose: (cb: () => void) => { dispose: () => void };
-    onRender: (cb: (el: { style: { backgroundColor: string } }) => void) => { dispose: () => void };
+    onRender: (cb: (el: HTMLElement) => void) => { dispose: () => void };
   }> = [];
   const registeredBackgrounds: Array<string | undefined> = [];
   const term = {
     registerDecoration(options: { backgroundColor?: string }) {
       registeredBackgrounds.push(options.backgroundColor);
       const disposeListeners: Array<() => void> = [];
-      const renderListeners: Array<(el: { style: { backgroundColor: string } }) => void> = [];
+      const renderListeners: Array<(el: HTMLElement) => void> = [];
       const decoration = {
+        marker: { id: live.length, line: 0, dispose() {}, onDispose: () => ({ dispose() {} }), isDisposed: false },
+        options: {},
+        element: undefined,
+        get isDisposed() { return this.disposed; },
         registeredBackground: options.backgroundColor,
         overlayBackground: undefined as string | undefined,
         disposed: false,
@@ -529,12 +537,15 @@ test("search decoration tracker disposes leaked incremental matches", () => {
           disposeListeners.push(cb);
           return { dispose() {} };
         },
-        onRender(cb: (el: { style: { backgroundColor: string } }) => void) {
+        onRender(cb: (el: HTMLElement) => void) {
           renderListeners.push(cb);
           return { dispose() {} };
         },
         paint() {
-          const el = { style: { backgroundColor: "" } };
+          const el = doc.createElement("span");
+          // Retain the literal value assigned by the tracker before CSS normalization.
+          Object.defineProperty(el, "style", { value: { backgroundColor: "" } });
+          this.element = el;
           for (const listener of renderListeners) listener(el);
           this.overlayBackground = el.style.backgroundColor;
         },

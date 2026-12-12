@@ -32,7 +32,7 @@ Object.defineProperty(dom.window.HTMLCanvasElement.prototype, "getContext", {
 });
 
 const noop = () => undefined;
-type TestContext = Record<string, unknown>;
+type TestContext = Record<string, unknown> & { terminalSettingsRef: { current: Record<string, unknown> } };
 const ref = <T,>(current: T) => ({ current });
 
 const createTerm = () => ({

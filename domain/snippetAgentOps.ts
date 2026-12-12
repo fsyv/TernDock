@@ -117,6 +117,10 @@ function parseOptionalBoolean(raw: unknown): boolean | undefined {
   return undefined;
 }
 
+function isParseError(value: string[] | undefined | { error: string }): value is { error: string } {
+  return value !== undefined && !Array.isArray(value);
+}
+
 function parseStringArray(raw: unknown, fieldName: string): string[] | undefined | { error: string } {
   if (raw === undefined || raw === null) return undefined;
   if (Array.isArray(raw)) {
@@ -183,25 +187,25 @@ export function buildSnippetFromAgentDraft(
   const kind = options.forceKind ?? kindResult;
 
   const triggerResult = parseTrigger(draft.trigger);
-  if (triggerResult && typeof triggerResult === 'object' && 'error' in triggerResult) {
+  if (typeof triggerResult === 'object') {
     return { ok: false, error: triggerResult.error };
   }
   const trigger = triggerResult ?? (kind === 'script' ? 'manual' : undefined);
 
   const languageResult = parseLanguage(draft.language);
-  if (languageResult && typeof languageResult === 'object' && 'error' in languageResult) {
+  if (typeof languageResult === 'object') {
     return { ok: false, error: languageResult.error };
   }
 
   const tags = parseTags(draft.tags);
-  if (tags && 'error' in tags) return { ok: false, error: tags.error };
+  if (isParseError(tags)) return { ok: false, error: tags.error };
 
   const targetsAllHosts = parseOptionalBoolean(draft.targetsAllHosts);
   let targets: string[] | undefined;
   let targetGroups: string[] | undefined;
   if (!targetsAllHosts) {
     const targetsResult = parseTargets(draft.targets);
-    if (targetsResult && 'error' in targetsResult) return { ok: false, error: targetsResult.error };
+    if (isParseError(targetsResult)) return { ok: false, error: targetsResult.error };
     targets = targetsResult && targetsResult.length > 0 ? targetsResult : undefined;
     const targetGroupsResult = parseStringArray(draft.targetGroups, 'targetGroups');
     if (targetGroupsResult && !Array.isArray(targetGroupsResult)) {
@@ -216,11 +220,11 @@ export function buildSnippetFromAgentDraft(
 
   const triggerPatternRaw = typeof draft.triggerPattern === 'string' ? draft.triggerPattern : undefined;
   const triggerPattern = validateTriggerPattern(trigger, triggerPatternRaw);
-  if (triggerPattern && typeof triggerPattern === 'object' && 'error' in triggerPattern) {
+  if (typeof triggerPattern === 'object') {
     return { ok: false, error: triggerPattern.error };
   }
   const multiLineRunMode = parseMultiLineRunMode(draft.multiLineRunMode);
-  if (multiLineRunMode && typeof multiLineRunMode === 'object' && 'error' in multiLineRunMode) {
+  if (typeof multiLineRunMode === 'object') {
     return { ok: false, error: multiLineRunMode.error };
   }
 
@@ -278,7 +282,7 @@ export function applySnippetAgentPatch(
   let trigger = existing.trigger;
   if (patch.trigger !== undefined) {
     const triggerResult = parseTrigger(patch.trigger);
-    if (triggerResult && typeof triggerResult === 'object' && 'error' in triggerResult) {
+    if (typeof triggerResult === 'object') {
       return { ok: false, error: triggerResult.error };
     }
     trigger = triggerResult;
@@ -287,14 +291,14 @@ export function applySnippetAgentPatch(
   let language = existing.language;
   if (patch.language !== undefined) {
     const languageResult = parseLanguage(patch.language);
-    if (languageResult && typeof languageResult === 'object' && 'error' in languageResult) {
+    if (typeof languageResult === 'object') {
       return { ok: false, error: languageResult.error };
     }
     language = languageResult;
   }
 
   const tags = patch.tags !== undefined ? parseTags(patch.tags) : existing.tags;
-  if (tags && 'error' in tags) return { ok: false, error: tags.error };
+  if (isParseError(tags)) return { ok: false, error: tags.error };
 
   const prevTargetIds = existing.targets ? [...existing.targets] : undefined;
 
@@ -320,7 +324,7 @@ export function applySnippetAgentPatch(
       targetGroups = undefined;
     } else {
       const targetsResult = parseTargets(patch.targets ?? existing.targets ?? []);
-      if (targetsResult && 'error' in targetsResult) return { ok: false, error: targetsResult.error };
+      if (isParseError(targetsResult)) return { ok: false, error: targetsResult.error };
       targets = targetsResult && targetsResult.length > 0 ? targetsResult : undefined;
       const targetGroupsResult = parseStringArray(
         patch.targetGroups ?? existing.targetGroups ?? [],
@@ -341,13 +345,13 @@ export function applySnippetAgentPatch(
     ? (typeof patch.triggerPattern === 'string' ? patch.triggerPattern : '')
     : existing.triggerPattern;
   const triggerPattern = validateTriggerPattern(trigger, triggerPatternRaw);
-  if (triggerPattern && typeof triggerPattern === 'object' && 'error' in triggerPattern) {
+  if (typeof triggerPattern === 'object') {
     return { ok: false, error: triggerPattern.error };
   }
   const multiLineRunMode = patch.multiLineRunMode !== undefined
     ? parseMultiLineRunMode(patch.multiLineRunMode)
     : existing.multiLineRunMode;
-  if (multiLineRunMode && typeof multiLineRunMode === 'object' && 'error' in multiLineRunMode) {
+  if (typeof multiLineRunMode === 'object') {
     return { ok: false, error: multiLineRunMode.error };
   }
 

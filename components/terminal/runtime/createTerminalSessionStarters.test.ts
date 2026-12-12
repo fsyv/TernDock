@@ -4,6 +4,7 @@ import { createMockTerminalBackend } from "./testSupport/starterHarness";
 
 import {
   createTerminalSessionStarters,
+  type TerminalSessionStartersContext,
   getMissingChainHostIds,
 } from "./createTerminalSessionStarters";
 import { createPromptLineBreakState } from "./promptLineBreak";

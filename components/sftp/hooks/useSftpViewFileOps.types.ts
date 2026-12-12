@@ -1,3 +1,4 @@
+import type { SftpPaneCallbacks } from "../SftpContext";
 import type React from "react";
 import type { MutableRefObject } from "react";
 import type { Host, RemoteFile, SftpFileEntry, SftpFilenameEncoding } from "../../../types";
@@ -102,10 +103,10 @@ export interface UseSftpViewFileOpsResult {
   onCreateArchiveRight: (options: SftpArchiveCreationOptions, target: SftpArchiveCreationTarget) => Promise<SftpArchiveCreationResult>;
   onDownloadFilesLeft: (files: SftpFileEntry[], fullPaths?: string[]) => void;
   onDownloadFilesRight: (files: SftpFileEntry[], fullPaths?: string[]) => void;
-  onUploadExternalFilesLeft: (dataTransfer: DataTransfer, targetPath?: string) => void;
-  onUploadExternalFilesRight: (dataTransfer: DataTransfer, targetPath?: string) => void;
-  onUploadExternalFileListLeft: (fileList: FileList, targetPath?: string) => void;
-  onUploadExternalFileListRight: (fileList: FileList, targetPath?: string) => void;
+  onUploadExternalFilesLeft: SftpPaneCallbacks["onUploadExternalFiles"];
+  onUploadExternalFilesRight: SftpPaneCallbacks["onUploadExternalFiles"];
+  onUploadExternalFileListLeft: SftpPaneCallbacks["onUploadExternalFileList"];
+  onUploadExternalFileListRight: SftpPaneCallbacks["onUploadExternalFileList"];
   onUploadExternalFolderLeft: (targetPath?: string) => Promise<void>;
   onUploadExternalFolderRight: (targetPath?: string) => Promise<void>;
 }

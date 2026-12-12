@@ -482,7 +482,7 @@ export const SftpTransferQueue: React.FC<SftpTransferQueueProps> = ({
                   onCancel={(taskId) => { void sftpTransferCenterStore.cancel(taskId); }}
                   onPause={(taskId) => pauseViaCenter(taskId)}
                   onResume={(taskId) => resumeViaCenter(taskId)}
-                  onRetry={(taskId) => { void sftpTransferCenterStore.retry(taskId); }}
+                  onRetry={(taskId) => sftpTransferCenterStore.retry(taskId)}
                   onDismiss={(taskId) => sftpTransferCenterStore.dismiss(taskId)}
                 />
               )}

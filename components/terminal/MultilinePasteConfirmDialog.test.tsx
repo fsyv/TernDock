@@ -8,6 +8,7 @@ test('multiline paste dialog returns decisions and restores terminal focus after
     url: 'http://localhost',
   });
   const window = dom.window;
+  const doc: Document = window.document;
   const previousGlobals = new Map<string, PropertyDescriptor | undefined>();
   const installGlobal = (key: string, value: unknown) => {
     previousGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -66,7 +67,7 @@ test('multiline paste dialog returns decisions and restores terminal focus after
         });
       });
       assert.ok(window.document.querySelector('[role="dialog"]'));
-      const button = Array.from(window.document.querySelectorAll('button')).find(item => item.textContent === label);
+      const button = Array.from(doc.querySelectorAll('button')).find(item => item.textContent === label);
       assert.ok(button);
       await act(async () => button.click());
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });

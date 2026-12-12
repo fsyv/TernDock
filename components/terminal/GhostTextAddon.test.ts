@@ -74,6 +74,15 @@ function createFakeTerm() {
   screen.className = "xterm-screen";
   element.appendChild(screen);
 
+  const active: {
+    cursorX: number;
+    cursorY: number;
+    baseY: number;
+    getLine?(y: number): {
+      isWrapped?: boolean;
+      translateToString(trim?: boolean, start?: number, end?: number): string;
+    } | undefined;
+  } = { cursorX: 2, cursorY: 0, baseY: 0 };
   const term = {
     element,
     cols: 80,
@@ -82,12 +91,7 @@ function createFakeTerm() {
       fontSize: 14,
       fontFamily: "monospace",
     },
-    buffer: {
-      active: {
-        cursorX: 2,
-        cursorY: 0,
-      },
-    },
+    buffer: { active },
     _core: {
       _renderService: {
         dimensions: {

@@ -908,7 +908,7 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
         } : candidate);
         emit();
         const result = await (bridge?.pauseCompressedUpload?.(taskId)
-          ?? { success: false, deferred: false, reason: "Pause unavailable" });
+          ?? { success: false, deferred: false, lifecycleEpoch: undefined, reason: "Pause unavailable" });
         const latest = tasks.find((candidate) => candidate.id === taskId);
         if (!latest || latest.status === "cancelled") return;
         // Drop stale paint if a newer control resume already superseded this pause.
@@ -935,7 +935,7 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
       if (action === "resume") {
         bumpTransferControlEpoch(taskId);
         const result = await (bridge?.resumeCompressedUpload?.(taskId)
-          ?? { success: false, reason: "Resume unavailable" });
+          ?? { success: false, lifecycleEpoch: undefined, reason: "Resume unavailable" });
         const latest = tasks.find((candidate) => candidate.id === taskId);
         if (!latest || latest.status === "cancelled") return;
         const bridgeEpoch = Number.isFinite(result.lifecycleEpoch)
@@ -1448,7 +1448,7 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
     }
     // pause/resume always handled above (unified soft-control or dedicated).
     // Controllers remain for cancel/retry/prioritize when a live owner exists.
-    if (action === "pause" || action === "resume") return;
+    if (action === "resume") return;
     controller = resolveLiveController(taskId);
     if (!controller) return;
     await controller[action](taskId);

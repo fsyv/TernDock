@@ -53,7 +53,7 @@ test("OSC 8 links use the Netcatty external browser bridge", async () => {
   const handler = createTerminalLinkHandler({
     canActivate: () => true,
     openExternalAvailable: () => true,
-    openExternal: async (uri) => opened.push(uri),
+    openExternal: async (uri) => { opened.push(uri); },
     confirmOscLink: (uri) => {
       confirmed.push(uri);
       return true;
@@ -75,7 +75,7 @@ test("OSC 8 links do not open when the user rejects the safety confirmation", as
   const handler = createTerminalLinkHandler({
     canActivate: () => true,
     openExternalAvailable: () => true,
-    openExternal: async (uri) => opened.push(uri),
+    openExternal: async (uri) => { opened.push(uri); },
     confirmOscLink: () => false,
   });
 
@@ -90,7 +90,7 @@ test("terminal links still honor the configured activation modifier", async () =
   const handler = createTerminalLinkHandler({
     canActivate: () => false,
     openExternalAvailable: () => true,
-    openExternal: async (uri) => opened.push(uri),
+    openExternal: async (uri) => { opened.push(uri); },
     confirmOscLink: () => true,
   });
 
@@ -106,7 +106,7 @@ test("terminal links reject non-http protocols", async () => {
   const handler = createTerminalLinkHandler({
     canActivate: () => true,
     openExternalAvailable: () => true,
-    openExternal: async (uri) => opened.push(uri),
+    openExternal: async (uri) => { opened.push(uri); },
     confirmOscLink: () => true,
     warn: (...args) => warnings.push(args),
   });

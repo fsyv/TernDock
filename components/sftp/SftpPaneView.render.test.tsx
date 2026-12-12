@@ -586,7 +586,8 @@ test("SFTP list and tree menus show file shortcuts and keep basic navigation whe
       await act(async () => {
         row.dispatchEvent(new env.window.MouseEvent("contextmenu", { bubbles: true, button: 2 }));
       });
-      const items = Array.from(env.window.document.querySelectorAll('[role="menuitem"]'));
+      const doc: Document = env.window.document;
+      const items = Array.from(doc.querySelectorAll('[role="menuitem"]'));
       const hint = (label: string) => {
         const item = items.find((entry) => entry.textContent?.trimStart().startsWith(label));
         assert.ok(item, label);

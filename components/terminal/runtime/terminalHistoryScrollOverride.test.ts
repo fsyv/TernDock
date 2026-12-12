@@ -157,11 +157,13 @@ test("only a normal buffer with rows above the viewport offers preview scrollbac
 });
 
 test("history preview stays up for pointer selection and copy chords", () => {
-  const overlay = { contains: (node: unknown) => node === "inside" };
+  const inside = new EventTarget();
+  const outside = new EventTarget();
+  const overlay = Object.assign(new EventTarget(), { contains: (node: unknown) => node === inside });
 
-  assert.equal(shouldHideHistoryPreviewOnMouseDown("inside", overlay), false);
-  assert.equal(shouldHideHistoryPreviewOnMouseDown("outside", overlay), true);
-  assert.equal(shouldHideHistoryPreviewOnMouseDown("inside", null), false);
+  assert.equal(shouldHideHistoryPreviewOnMouseDown(inside, overlay), false);
+  assert.equal(shouldHideHistoryPreviewOnMouseDown(outside, overlay), true);
+  assert.equal(shouldHideHistoryPreviewOnMouseDown(inside, null), false);
 
   assert.equal(shouldKeepHistoryPreviewOnKey(key({ key: "Shift" })), true);
   assert.equal(shouldKeepHistoryPreviewOnKey(key({ key: "Meta" })), true);
@@ -204,17 +206,19 @@ test("history preview stays up for pointer selection and copy chords", () => {
 });
 
 test("history preview copy uses only overlay-owned DOM selection", () => {
+  const preview = { nodeType: 3 };
+  const xterm = { nodeType: 3 };
   const overlay = {
     contains(node: unknown) {
-      return node === "preview";
+      return node === preview;
     },
   };
 
   assert.equal(
     getHistoryPreviewSelectionText(overlay, {
       rangeCount: 1,
-      anchorNode: "preview",
-      focusNode: "preview",
+      anchorNode: preview,
+      focusNode: preview,
       toString: () => "old prompt output",
     }),
     "old prompt output",
@@ -222,8 +226,8 @@ test("history preview copy uses only overlay-owned DOM selection", () => {
   assert.equal(
     getHistoryPreviewSelectionText(overlay, {
       rangeCount: 1,
-      anchorNode: "xterm",
-      focusNode: "xterm",
+      anchorNode: xterm,
+      focusNode: xterm,
       toString: () => "vim buffer",
     }),
     "",
@@ -232,8 +236,8 @@ test("history preview copy uses only overlay-owned DOM selection", () => {
     getHistoryPreviewSelectionText(overlay, {
       rangeCount: 1,
       isCollapsed: true,
-      anchorNode: "preview",
-      focusNode: "preview",
+      anchorNode: preview,
+      focusNode: preview,
       toString: () => "old prompt output",
     }),
     "",
@@ -267,7 +271,8 @@ test("history preview click dismisses and a drag keeps the overlay", () => {
 test("select-all overlay ranges still join soft-wrapped preview rows", () => {
   const text = "ssh host long-command-name\n --flag";
   const overlay = {
-    firstChild: "text",
+    nodeType: 1,
+    firstChild: { nodeType: 3 },
     textContent: text,
     contains() {
       return true;
@@ -358,19 +363,17 @@ test("history preview copy joins soft-wrapped buffer rows", () => {
   assert.equal(encodeHistoryPreviewWrapFlags(rows), "01");
 });
 
-test("history preview right-click is recognized as an app-menu target", () => {
-  assert.equal(
-    isHistoryPreviewContextMenuTarget({
-      closest: (selector: string) => selector === `[${HISTORY_PREVIEW_OVERLAY_ATTR}]` ? {} as Element : null,
-    }),
-    true,
-  );
-  assert.equal(
-    isHistoryPreviewContextMenuTarget({
-      closest: () => null,
-    }),
-    false,
-  );
+test("history preview right-click is recognized as an app-menu target", async () => {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM("<div><span></span></div>");
+  try {
+    const doc: Document = dom.window.document;
+    doc.querySelector("div")!.setAttribute(HISTORY_PREVIEW_OVERLAY_ATTR, "");
+    assert.equal(isHistoryPreviewContextMenuTarget(doc.querySelector("span")), true);
+    assert.equal(isHistoryPreviewContextMenuTarget(doc.body), false);
+  } finally {
+    dom.window.close();
+  }
 });
 
 

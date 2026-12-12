@@ -136,12 +136,14 @@ const createContext = (showLineTimestamps: boolean, host: Record<string, unknown
     terminalSettingsRef: {
       current: {
         showLineTimestamps,
+        clearWipesScrollback: true,
         scrollOnOutput: false,
         forcePromptNewLine: false,
       },
     },
     terminalSettings: {
       showLineTimestamps,
+      clearWipesScrollback: true,
       scrollOnOutput: false,
       forcePromptNewLine: false,
     },

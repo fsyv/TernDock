@@ -1435,10 +1435,11 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
               ref={filterInputRef}
               value={filterDraft}
               onChange={(e) => {
+                const nativeEventIsComposing = "isComposing" in e.nativeEvent && e.nativeEvent.isComposing === true;
                 const superseded = resolveSupersededImeInputEvent({
                   compositionExternallySuperseded: filterCompositionSupersededRef.current,
                   isComposingSession: filterComposingRef.current,
-                  nativeEventIsComposing: e.nativeEvent.isComposing,
+                  nativeEventIsComposing,
                 });
                 if (superseded.ignoreEventValue) {
                   // Keep draft on the external filter (e.g. navigation clear). Do not
@@ -1454,7 +1455,7 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
                 if (
                   shouldCommitImeControlledChange({
                     isComposingSession: filterComposingRef.current,
-                    nativeEventIsComposing: e.nativeEvent.isComposing,
+                    nativeEventIsComposing,
                     compositionExternallySuperseded: filterCompositionSupersededRef.current,
                   })
                 ) {
