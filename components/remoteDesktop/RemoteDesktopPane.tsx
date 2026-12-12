@@ -27,6 +27,7 @@ import {
   resolveEffectiveRdpSecurityMode,
   resolveRdpViewport,
   resolveRemoteDesktopConnectionSpec,
+  resolveRemoteDesktopDisconnectHint,
   type MonitorLayoutSpec,
   type RdpAutoFallbackStage,
   type RdpDisplayControlCaps,
@@ -274,9 +275,8 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   });
   const [quality, setQuality] = useState<RemoteDesktopQualityPreset>('auto');
   const [highDpi, setHighDpi] = useState<boolean>(true);
-  const [mapCmdToCtrl, setMapCmdToCtrl] = useState<boolean>(() => (
-    typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '')
-  ));
+  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
+  const [mapCmdToCtrl, setMapCmdToCtrl] = useState<boolean>(isMac);
   const [showRemoteCursor, setShowRemoteCursor] = useState<boolean>(() => Boolean(spec.vncConfig?.showRemoteCursor ?? true));
   const [supportsDynamicResize, setSupportsDynamicResize] = useState<boolean>(isRdp);
   const [supportsXvp, setSupportsXvp] = useState<boolean>(false);
@@ -2159,6 +2159,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         {status === 'disconnected' && !needsAuthPrompt && !pendingCert && (() => {
           const displayError = sanitizeRemoteDesktopError(disconnectError);
           const hasError = Boolean(displayError);
+          const hint = resolveRemoteDesktopDisconnectHint(protocol, displayError, isMac);
           return (
             <div className="absolute inset-0 z-20 flex items-center justify-center bg-background/85 p-6 backdrop-blur-sm">
               <div className="w-[460px] max-w-[90vw] rounded-xl border border-border/70 bg-card/95 p-5 text-card-foreground shadow-xl space-y-4 animate-in fade-in-0 zoom-in-95 duration-200">
@@ -2247,7 +2248,16 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
                   {displayError ? (
                     <div className="flex items-start gap-2 text-destructive">
                       <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-destructive" />
-                      <span className="break-words">{displayError}</span>
+                      <div className="min-w-0 break-words">
+                        <span>{displayError}</span>
+                        {hint && (
+                          <p className="mt-1.5 text-muted-foreground">
+                            {hint === 'macLocalNetwork'
+                              ? t('remoteDesktop.disconnected.macLocalNetwork')
+                              : t('remoteDesktop.disconnected.otherUser')}
+                          </p>
+                        )}
+                      </div>
                     </div>
                   ) : (
                     <div className="flex items-center gap-2 text-muted-foreground">

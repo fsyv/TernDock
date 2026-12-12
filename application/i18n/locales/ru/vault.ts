@@ -1329,6 +1329,8 @@ export const ruVaultMessages: Messages = {
   'remoteDesktop.clipboard.pushNow': 'Отправить локальный буфер обмена',
   'remoteDesktop.clipboard.pushed': 'Локальный буфер обмена синхронизирован с удалённым',
   'remoteDesktop.disconnected.title': 'Сессия отключена',
+  'remoteDesktop.disconnected.macLocalNetwork': 'Проверьте адрес и порт сервера. Если сервер находится в локальной сети, проверьте разрешение для TernDock в разделе «Системные настройки → Конфиденциальность и безопасность → Локальная сеть».',
+  'remoteDesktop.disconnected.otherUser': 'К серверу подключился другой пользователь. Перед повторным подключением свяжитесь с ним, чтобы не прервать его сеанс.',
   'remoteDesktop.auth.reenter': 'Учётные данные',
   'remoteDesktop.auth.cancelled': 'Аутентификация отменена.',
   'remoteDesktop.cert.rejected': 'TLS-сертификат отклонён пользователем.',

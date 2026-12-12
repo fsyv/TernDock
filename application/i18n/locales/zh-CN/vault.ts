@@ -1273,6 +1273,8 @@ export const zhCNVaultMessages: Messages = {
   'remoteDesktop.clipboard.pushNow': '立即推送本机剪贴板',
   'remoteDesktop.clipboard.pushed': '已同步本机剪贴板到远程桌面',
   'remoteDesktop.disconnected.title': '远程桌面会话已断开',
+  'remoteDesktop.disconnected.macLocalNetwork': '请检查主机地址和端口。若主机在局域网内，请前往「系统设置 → 隐私与安全性 → 本地网络」，确认 TernDock 是否有访问权限。',
+  'remoteDesktop.disconnected.otherUser': '其他用户已连接到这台主机。重新连接前，请先与对方确认，以免中断对方的会话。',
   'remoteDesktop.auth.reenter': '修改凭证',
   'remoteDesktop.auth.cancelled': '已取消身份验证。',
   'remoteDesktop.cert.rejected': '已拒绝该 TLS 证书。',

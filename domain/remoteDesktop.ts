@@ -1236,6 +1236,23 @@ export function mapViewportToVirtualDesktopCoords(
 
 export type RdpAutoFallbackStage = 'none' | 'tls' | 'rdp';
 
+// These hints are for the disconnect dialog only. Code 103 describes a
+// failed dial, and cannot tell whether macOS denied local network access.
+export function resolveRemoteDesktopDisconnectHint(
+  protocol: RemoteDesktopProtocol,
+  message: string | null,
+  isMac: boolean,
+): 'macLocalNetwork' | 'otherUser' | null {
+  if (protocol !== 'rdp' || !isMac || !message) return null;
+  if (/\bRDCleanPath error:\s*target unreachable \(code 103\)/i.test(message)) {
+    return 'macLocalNetwork';
+  }
+  if (/\bAnother user connected to the server, forcing the disconnection of the current connection\b/i.test(message)) {
+    return 'otherUser';
+  }
+  return null;
+}
+
 export interface RdpNegotiatedSecurityInfo {
   standardRdp: boolean;
   encrypted: boolean;
