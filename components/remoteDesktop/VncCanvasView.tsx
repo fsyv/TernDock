@@ -47,7 +47,7 @@ import {
   captureCanvasThumbnailJpeg,
   createStableCanvasCaptureStream,
 } from './remoteDesktopVideoCapture';
-import { decodeVncScreens, VncFramebuffer } from './VncCanvasViewFramebuffer';
+import { decodeVncScreens, VncFramebuffer, VncRefreshCoverage } from './VncCanvasViewFramebuffer';
 
 // VNC binary WebSocket opcodes must match rust/app/src/remote_desktop/vnc.rs.
 const S2C = {
@@ -243,6 +243,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     const refreshRef = useRef<{
       ready: Promise<boolean>;
       finish: (ok: boolean) => void;
+      coverage: VncRefreshCoverage;
     } | null>(null);
     const supportsRef = useRef<VncCapabilities>({});
     const [dynamicResizeReadySeq, setDynamicResizeReadySeq] = useState(0);
@@ -380,9 +381,11 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     }, []);
 
     // A hidden tab stops requesting incremental RFB frames. Refresh only on
-    // demand, sharing one request until the queued paints reach FRAME_SYNC.
+    // demand, sharing one request until the viewport is fully repainted.
     const refreshPausedFrame = useCallback((socket: WebSocket) => {
       if (refreshRef.current) return refreshRef.current.ready;
+      const framebuffer = framebufferRef.current;
+      if (!framebuffer) return Promise.resolve(false);
       let resolve!: (ok: boolean) => void;
       const ready = new Promise<boolean>((done) => { resolve = done; });
       const finish = (ok: boolean) => {
@@ -392,7 +395,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         resolve(ok);
       };
       const timer = window.setTimeout(() => finish(false), 4000);
-      refreshRef.current = { ready, finish };
+      refreshRef.current = { ready, finish, coverage: new VncRefreshCoverage(framebuffer.viewport) };
       try {
         socket.send(buildRefreshFrame(false));
       } catch {
@@ -851,6 +854,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       const framebuffer = framebufferRef.current ??= new VncFramebuffer(canvas);
       const { width, height } = remoteSizeRef.current;
       if (!framebuffer.select(width, height, propsRef.current.viewport)) return;
+      refreshRef.current?.finish(false);
       releaseAllInputs();
       cachedCanvasRectRef.current = null;
       if (containerRef.current) {
@@ -1011,9 +1015,12 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
             if (w === 0 || h === 0 || bytes.byteLength < 9 + expectedLen) break;
             // Zero-copy view over the owned WebSocket ArrayBuffer
             const pixelView = new Uint8ClampedArray(event.data, 9, expectedLen);
+            const pending = refreshRef.current;
             enqueueSyncPaint(() => {
               if (disposed) return;
-              framebufferRef.current?.raw(new ImageData(pixelView, w, h), x, y);
+              if (framebufferRef.current?.raw(new ImageData(pixelView, w, h), x, y)) {
+                pending?.coverage.paint(x, y, w, h);
+              }
             });
             break;
           }
@@ -1043,13 +1050,17 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
             if (w === 0 || h === 0) break;
             const jpegBlob = new Blob([bytes.subarray(9)], { type: 'image/jpeg' });
             const bitmapPromise = createImageBitmap(jpegBlob).catch(() => null);
+            // Attribute a delayed decode to the request at receipt time only.
+            const pending = refreshRef.current;
             // Always run callback so `bitmap.close()` is guaranteed even if disposed mid-decode!
             enqueueAsyncPaint(async () => {
               const bitmap = await bitmapPromise;
               if (!bitmap) return;
               try {
                 if (disposed) return;
-                framebufferRef.current?.jpeg(bitmap, x, y, w, h);
+                if (framebufferRef.current?.jpeg(bitmap, x, y, w, h)) {
+                  pending?.coverage.paint(x, y, w, h);
+                }
               } finally {
                 bitmap.close();
               }
@@ -1184,7 +1195,11 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           case S2C.FRAME_SYNC: {
             frameCountRef.current += 1;
             const pending = refreshRef.current;
-            if (pending) enqueueSyncPaint(() => pending.finish(!disposed));
+            // LibVNCServer may send ExtendedDesktopSize alone before the
+            // requested pixels. CopyRect also only reuses existing pixels.
+            if (pending) enqueueSyncPaint(() => {
+              if (!disposed && pending.coverage.complete()) pending.finish(true);
+            });
             break;
           }
 
