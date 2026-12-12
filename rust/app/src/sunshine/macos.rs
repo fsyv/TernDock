@@ -203,7 +203,7 @@ impl Session {
         let mut generation = 0_u64;
         let mut retries = 0;
         let mut identity = None;
-        let mut returning = None;
+        let mut recovery = capture::Recovery::default();
         while self.current() {
             generation += 1;
             let input = self.view.lock().unwrap().input.clone();
@@ -232,7 +232,7 @@ impl Session {
                 prepared,
                 input["config"].clone(),
                 generation,
-                &mut returning,
+                &mut recovery,
             );
             if let Some(media) = self.view.lock().unwrap().surface.take() {
                 media.hide();
@@ -269,7 +269,7 @@ impl Session {
         host: hosts::Prepared,
         mut config: Value,
         generation: u64,
-        returning: &mut Option<String>,
+        recovery: &mut capture::Recovery,
     ) -> Result<Next, String> {
         let mut options = LaunchOptions {
             app_id: host.desktop,
@@ -296,7 +296,7 @@ impl Session {
                 options.fps = fps.min(480);
             }
         }
-        let plan = capture::prepare(&host, &config, &mut options, returning.as_deref())?;
+        let plan = capture::prepare(&host, &config, &mut options, recovery)?;
         if !self.current() {
             return Ok(Next::Closed);
         }
@@ -345,7 +345,7 @@ impl Session {
         if !self.current() {
             return Ok(Next::Closed);
         }
-        *returning = plan.verify(&host.client, || {
+        let returning = plan.verify(&host.client, || {
             !self.current() || output.ended.load(Ordering::Acquire)
         })?;
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -361,6 +361,7 @@ impl Session {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        recovery.verified(returning);
         self.view.lock().unwrap().surface = Some(output.surface.clone());
         output.verified.store(true, Ordering::Release);
         let mut desktop_generation = generation << 32;

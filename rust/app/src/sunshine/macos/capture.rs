@@ -9,6 +9,45 @@ pub(super) enum Plan {
     Named(String),
     Extension(Box<DisplayTopology>),
     Headless(Box<DisplayTopology>),
+    ResumeHeadless(String),
+}
+
+#[derive(Default)]
+pub(super) struct Recovery {
+    returning: Option<String>,
+    pending_headless: bool,
+}
+
+impl Recovery {
+    pub(super) fn verified(&mut self, returning: Option<String>) {
+        self.returning = returning;
+        self.pending_headless = false;
+    }
+
+    fn headless_action(
+        &self,
+        eligible: bool,
+        auto_reconnect: bool,
+    ) -> Result<HeadlessAction, String> {
+        if self.pending_headless {
+            if !eligible || !auto_reconnect {
+                return Err("主机桌面或输出已改变，已停止恢复临时虚拟屏。".into());
+            }
+            return Ok(HeadlessAction::VerifyExisting);
+        }
+        Ok(if eligible && auto_reconnect {
+            HeadlessAction::Probe
+        } else {
+            HeadlessAction::Skip
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum HeadlessAction {
+    Skip,
+    Probe,
+    VerifyExisting,
 }
 
 fn may_request_headless(id: Option<&str>, state: &str, current: Option<u32>, desktop: u32) -> bool {
@@ -23,7 +62,7 @@ pub(super) fn prepare(
     host: &hosts::Prepared,
     cfg: &Value,
     options: &mut LaunchOptions,
-    returning: Option<&str>,
+    recovery: &mut Recovery,
 ) -> Result<Plan, String> {
     let requested = cfg["displayId"].as_str().unwrap_or_default();
     let pin = host.info.capture_output_id.as_deref();
@@ -33,20 +72,35 @@ pub(super) fn prepare(
         return Err("固定采集实例不支持切换到该输出。".into());
     }
     let id = if requested.is_empty() {
-        pin.or(returning)
+        pin.or(recovery.returning.as_deref())
     } else {
         Some(requested)
     };
-    // Stock Sunshine may not implement /displays. Keep its default launch
-    // intact. Never infer an empty inventory from a transport or parse error.
-    if may_request_headless(id, &host.info.state, host.info.current_app, host.desktop)
+    let action = recovery.headless_action(
+        may_request_headless(id, &host.info.state, host.info.current_app, host.desktop),
+        cfg["autoReconnect"] == true,
+    )?;
+    // A deferred request can already have attached a VDD. Never repeat it
+    // or fall through to an unverified default on a failed inventory read.
+    if action == HeadlessAction::VerifyExisting {
+        let layout = host.client.observe_display_layout().map_err(error)?;
+        let target = layout
+            .sole_virtual_output_id()
+            .ok_or("无法确认临时虚拟屏是唯一活动屏幕，已停止自动恢复。")?;
+        options.display = DisplayTarget::Named(target.to_owned());
+        return Ok(Plan::ResumeHeadless(target.to_owned()));
+    }
+    // Stock Sunshine may not implement /displays or have a VDD driver.
+    // Keep its ordinary default launch intact in either case.
+    if action == HeadlessAction::Probe
         && let Ok(list) = host.client.displays()
         && let Some(before) = list.into_headless_layout()
+        && before.can_use_virtual_without_physical_display()
     {
-        before.check_virtual_secondary().map_err(error)?;
         // Foundation owns the temporary output. Use the configured mode even
         // for "follow remote" since there is no physical mode to follow yet.
         options.display = DisplayTarget::VirtualSecondary;
+        recovery.pending_headless = true;
         return Ok(Plan::Headless(Box::new(before)));
     }
     if id.is_none() && cfg["resolution"] != "remote" {
@@ -112,6 +166,14 @@ impl Plan {
             let captured = match self {
                 Self::Default => unreachable!(),
                 Self::Named(id) => after.verified_capture(id),
+                Self::ResumeHeadless(id) => {
+                    if after.sole_virtual_output_id() == Some(id.as_str())
+                        && after.verified_capture(id).is_some()
+                    {
+                        return Ok(None);
+                    }
+                    None
+                }
                 Self::Extension(before) => after.verified_virtual_secondary(before).ok(),
                 Self::Headless(before) => {
                     // The cached inventory may predate VDD creation. In that
@@ -143,7 +205,7 @@ impl Plan {
             }
             std::thread::sleep(Duration::from_millis(350));
         }
-        if matches!(self, Self::Headless(_)) {
+        if matches!(self, Self::Headless(_) | Self::ResumeHeadless(_)) {
             return Err("未能确认主机正在采集临时虚拟屏。请检查基地版虚拟显示器驱动、控制台登录状态和 RDP 连接。".into());
         }
         Err("无法确认采集的是所选屏幕，已停止串流。".into())
@@ -153,6 +215,21 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_headless_retry_cannot_recreate_or_silently_use_default() {
+        use HeadlessAction::*;
+        let mut state = Recovery::default();
+        assert_eq!(state.headless_action(true, false).unwrap(), Skip);
+        assert_eq!(state.headless_action(false, true).unwrap(), Skip);
+        assert_eq!(state.headless_action(true, true).unwrap(), Probe);
+        state.pending_headless = true;
+        assert_eq!(state.headless_action(true, true).unwrap(), VerifyExisting);
+        assert!(state.headless_action(false, true).is_err());
+        assert!(state.headless_action(true, false).is_err());
+        state.verified(None);
+        assert_eq!(state.headless_action(true, true).unwrap(), Probe);
+    }
 
     #[test]
     fn macos_headless_requires_default_output_and_consistent_desktop_state() {

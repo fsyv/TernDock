@@ -354,11 +354,14 @@ impl DisplayTopology {
     /// reports exactly one stable active output and it is the Zako screen.
     /// This does not prove which screen a previous connection was capturing.
     pub fn has_only_stable_virtual_display(&self) -> bool {
-        self.can_use_virtual_without_physical_display()
-            && self
-                .active_displays()
-                .next()
-                .is_some_and(|display| self.confirms_exclusive_output(&display.id))
+        self.sole_virtual_output_id().is_some()
+    }
+
+    /// A stable resume target. Call verified_capture after opening the stream.
+    pub fn sole_virtual_output_id(&self) -> Option<&str> {
+        let id = self.active_displays().next()?.id.as_str();
+        (self.can_use_virtual_without_physical_display() && self.confirms_exclusive_output(id))
+            .then_some(id)
     }
 
     /// Re-read before each negotiation, including Resume. In particular, do not
@@ -929,7 +932,13 @@ mod tests {
     fn default_resume_requires_one_live_stable_zako_and_never_implies_capture() {
         let layout = snapshot(virtual_only(), None);
         assert!(layout.has_only_stable_virtual_display());
+        assert_eq!(layout.sole_virtual_output_id(), Some("zako"));
         assert!(layout.verified_capture("zako").is_none());
+        assert!(
+            snapshot(virtual_only(), Some("zako"))
+                .verified_capture("zako")
+                .is_some()
+        );
         assert!(!snapshot(vec![], None).has_only_stable_virtual_display());
         assert!(!snapshot(physical(), None).has_only_stable_virtual_display());
         let mut mixed = physical();
