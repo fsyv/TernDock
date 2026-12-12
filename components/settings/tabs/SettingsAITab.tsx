@@ -53,6 +53,7 @@ import { CopilotCliCard } from "./ai/CopilotCliCard";
 import { CodebuddyCard } from "./ai/CodebuddyCard";
 import { SafetySettings } from "./ai/SafetySettings";
 import { ExternalMcpCard } from "./ai/ExternalMcpCard";
+import { netcattyBridge } from "../../../infrastructure/services/netcattyBridge";
 import { AIPrivacySection } from "./ai/AIPrivacySection";
 import { ToolAccessGuidance } from "./ai/ToolAccessGuidance";
 import { PermissionGrantsSettings } from "./ai/PermissionGrantsSettings";
@@ -1386,7 +1387,7 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
             </SettingCard>
           </SettingsSection>
 
-          <ExternalMcpCard />
+          {netcattyBridge.get()?.externalMcpGetStatus && <ExternalMcpCard />}
 
           <AIPrivacySection />
 

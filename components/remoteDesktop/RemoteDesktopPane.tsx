@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, KeyRound, Loader2, Plug, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
+import { useVncDisplays } from '../../application/state/useVncDisplays';
 import { getConnectionLogsSnapshot } from '../../application/state/connectionLogsStore';
 import {
   registerSessionLogFinalizer,
@@ -24,6 +25,7 @@ import {
   computeMonitorLayoutEntries,
   formatStandardRdpSecurityBadge,
   resolveEffectiveRdpSecurityMode,
+  resolveRdpViewport,
   resolveRemoteDesktopConnectionSpec,
   type MonitorLayoutSpec,
   type RdpAutoFallbackStage,
@@ -57,15 +59,14 @@ import {
 } from '../../infrastructure/remoteDesktop/remoteDesktopTelemetryStore';
 import {
   captureRemoteDesktopFrame,
-  clearCapturedRemoteDesktopFramesForSession,
   clearRemoteDesktopSessionState,
   getCapturedRemoteDesktopFrame,
   isRemoteDesktopAiReadBlocked,
-  registerRemoteDesktopSnapshotProvider,
   setRemoteDesktopAiReadBlocked,
   subscribeRemoteDesktopAiReadBlocked,
   subscribeRemoteDesktopCaptureEvents,
   type RemoteDesktopCropRect,
+  type RemoteDesktopSnapshotProvider,
 } from '../../infrastructure/remoteDesktop/remoteDesktopSnapshotRegistry';
 import { cn } from '../../lib/utils';
 import type { RemoteDesktopScreenshotDraftPayload } from '../ai/remoteDesktopAiDraft';
@@ -111,6 +112,7 @@ import {
 } from './RemoteDesktopSnipOverlay';
 import { RemoteDesktopToolbar } from './RemoteDesktopToolbar';
 import { useRemoteDesktopRecorder } from './useRemoteDesktopRecorder';
+import { useRemoteDesktopSnapshotProvider } from './useRemoteDesktopSnapshotProvider';
 import { VncCanvasView, type VncCapabilities } from './VncCanvasView';
 import type { RemoteDesktopSpecialKeyId } from './vncKeymap';
 
@@ -290,6 +292,8 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   const [encrypted, setEncrypted] = useState<boolean>(false);
   const [rdpSecurityInfo, setRdpSecurityInfo] = useState<RdpNegotiatedSecurityInfo | null>(null);
   const [desktopTitle, setDesktopTitle] = useState<string | null>(null);
+  const vncDisplays = useVncDisplays(host, !isRdp, resolution, desktopTitle);
+  const effectiveDisplayMode = vncDisplays.disableRemoteResize && displayMode === 'dynamic' ? 'fit' : displayMode;
   // Resolution presets, multi-monitor, RDPDR local shared folders, and live telemetry
   const [fixedResolution, setFixedResolution] = useState<{ width: number; height: number } | null>(null);
   const [multiMonitorMode, setMultiMonitorMode] = useState<RdpMultiMonitorMode>(
@@ -297,6 +301,10 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   );
   const [monitorLayout, setMonitorLayout] = useState<MonitorLayoutSpec[]>([]);
   const [activeMonitorIndex, setActiveMonitorIndex] = useState<'all' | number>('all');
+  const rdpViewport = useMemo(() => (
+    isRdp && resolution ? resolveRdpViewport(resolution, monitorLayout, activeMonitorIndex) : null
+  ), [activeMonitorIndex, isRdp, monitorLayout, resolution]);
+  const visibleSize = isRdp ? rdpViewport : vncDisplays.viewport ?? resolution;
   const [localDisplays, setLocalDisplays] = useState<RemoteDesktopLocalDisplay[]>([]);
   const [displayControlCaps, setDisplayControlCaps] = useState<RdpDisplayControlCaps | null>(null);
   const [sharedFolders, setSharedFolders] = useState<RemoteDesktopSharedFolder[]>(() => (
@@ -340,6 +348,17 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   const resizeEventTimerRef = useRef<number | null>(null);
   const thumbnailTimerRef = useRef<number | null>(null);
   const lastLoggedResolutionRef = useRef<string | null>(null);
+
+  // Do not count locally inferred or manually split areas as physical monitors.
+  const reportedCount = vncDisplays.reportedCount;
+  useEffect(() => {
+    if (isRdp || status !== 'connected' || !reportedCount) return;
+    void updateRemoteDesktopConnectionLogActivity(sessionId, ({ meta }) => (
+      meta?.monitorCount === reportedCount ? {} : {
+        meta: mergeRemoteDesktopSessionMetadata(meta, { monitorCount: reportedCount }),
+      }
+    ));
+  }, [isRdp, reportedCount, sessionId, status]);
 
   const appendSessionEvent = useCallback(
     (
@@ -603,8 +622,8 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     protocol,
     hostLabel: effectiveLabel,
     hostname: spec.hostHostname,
-    desktopWidth: resolution?.width || 1280,
-    desktopHeight: resolution?.height || 800,
+    desktopWidth: visibleSize?.width || 1280,
+    desktopHeight: visibleSize?.height || 800,
   });
   aiControllerStateRef.current = {
     connected: status === 'connected',
@@ -612,8 +631,8 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     protocol,
     hostLabel: effectiveLabel,
     hostname: spec.hostHostname,
-    desktopWidth: resolution?.width || 1280,
-    desktopHeight: resolution?.height || 800,
+    desktopWidth: visibleSize?.width || 1280,
+    desktopHeight: visibleSize?.height || 800,
   };
 
   useEffect(() => {
@@ -628,7 +647,10 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       releaseAllInputs: () => {
         canvasHandleRef.current?.releaseAllInputs();
       },
-      getState: () => ({ ...aiControllerStateRef.current }),
+      getState: () => ({
+        ...aiControllerStateRef.current,
+        localInputHeld: canvasHandleRef.current?.isLocalInputHeld?.() ?? false,
+      }),
     });
   }, [sessionId]);
 
@@ -677,8 +699,8 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   useEffect(() => {
     setAiControlActive(isRemoteDesktopAiControlling(sessionId));
     return subscribeRemoteDesktopAiControlState(sessionId, (state) => {
-      setAiControlActive(state.controlling);
-      if (state.controlling) {
+      setAiControlActive(state.aiControlling);
+      if (state.aiControlling) {
         refreshAiOverlayRect();
       }
     });
@@ -697,11 +719,10 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       observer?.disconnect();
       window.removeEventListener('resize', refreshAiOverlayRect);
     };
-  }, [activeMonitorIndex, aiControlActive, displayMode, refreshAiOverlayRect, resolution, status]);
+  }, [activeMonitorIndex, aiControlActive, effectiveDisplayMode, refreshAiOverlayRect, visibleSize, status]);
 
   const handleAiPreemptStop = useCallback(
     (reason: 'stop-button' | 'escape' | 'pointer') => {
-      canvasHandleRef.current?.releaseAllInputs();
       toast.info(
         reason === 'stop-button' || reason === 'escape'
           ? tr(t, 'remoteDesktop.ai.preemptedStopped', 'AI control stopped — you have taken over')
@@ -711,15 +732,14 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     [t],
   );
 
-  const handleCanvasAreaPointerDownCapture = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleCanvasAreaPointerCapture = useCallback(
+    (e: React.PointerEvent<HTMLDivElement> | React.WheelEvent<HTMLDivElement>) => {
       if (!isRemoteDesktopAiControlling(sessionId)) return;
       const targetEl = e.target as HTMLElement | null;
       if (targetEl?.closest?.('[data-testid="remote-desktop-ai-control-banner"]')) {
         return;
       }
       if (preemptRemoteDesktopControl(sessionId, 'pointer')) {
-        canvasHandleRef.current?.releaseAllInputs();
         toast.info(tr(t, 'remoteDesktop.ai.preempted', 'AI control paused — you have taken over'));
       }
     },
@@ -732,7 +752,6 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       const isEscape = e.key === 'Escape';
       const chatSessionId = getRemoteDesktopAiControlState(sessionId).chatSessionId || sessionId;
       if (preemptRemoteDesktopControl(sessionId, isEscape ? 'escape' : 'keyboard')) {
-        canvasHandleRef.current?.releaseAllInputs();
         if (isEscape) {
           e.preventDefault();
           e.stopPropagation();
@@ -749,28 +768,27 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     [sessionId, t],
   );
 
-  // P2-AI: Register/unregister snapshot provider while connected; purge LRU cache on disconnect/unmount
-  useEffect(() => {
-    if (status !== 'connected') {
-      clearCapturedRemoteDesktopFramesForSession(sessionId);
-      setIsSnipping(false);
-      return undefined;
-    }
-    const unregister = registerRemoteDesktopSnapshotProvider(sessionId, (req) => {
-      const handle = canvasHandleRef.current;
-      if (!handle?.captureFrame) return null;
-      return handle.captureFrame({
-        ...req,
-        protocol,
-        hostLabel: effectiveLabel,
-        hostname: spec.hostHostname,
-      });
+  const captureFrame = useCallback<RemoteDesktopSnapshotProvider>((req) => {
+    const handle = canvasHandleRef.current;
+    if (!handle?.captureFrame) return null;
+    return handle.captureFrame({
+      ...req,
+      protocol,
+      hostLabel: effectiveLabel,
+      hostname: spec.hostHostname,
     });
-    return () => {
-      unregister();
-      clearCapturedRemoteDesktopFramesForSession(sessionId);
-    };
-  }, [effectiveLabel, protocol, sessionId, spec.hostHostname, status]);
+  }, [effectiveLabel, protocol, spec.hostHostname]);
+  const resetCaptureSelection = useCallback(() => {
+    setIsSnipping(false);
+    setAiCropHighlight(null);
+  }, []);
+  useRemoteDesktopSnapshotProvider(sessionId, captureFrame, status === 'connected' && visibleSize ? {
+    id: isRdp ? activeMonitorIndex : vncDisplays.viewport?.id ?? 'all',
+    left: rdpViewport?.left ?? vncDisplays.viewport?.x ?? 0,
+    top: rdpViewport?.top ?? vncDisplays.viewport?.y ?? 0,
+    width: visibleSize.width,
+    height: visibleSize.height,
+  } : null, resetCaptureSelection);
 
   // P2-AI: Subscribe to AI screen capture events for 280ms shutter pulse, crop highlight & 2s pill
   useEffect(() => {
@@ -1019,6 +1037,12 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     publishRemoteDesktopNetworkStats(sessionId, null);
     publishRemoteDesktopFps(sessionId, 0);
     setDisplayControlCaps(null);
+    if (!isRdp) {
+      setResolution(null);
+      setDesktopTitle(null);
+      vncDisplays.setReported([]);
+      setSupportsDynamicResize(false);
+    }
     setSupportsXvp(false);
     appliedAllLocalRef.current = false;
     updateStatus('connecting');
@@ -1368,9 +1392,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   }, []);
 
   const handleVncCapabilitiesChange = useCallback((caps: VncCapabilities) => {
-    if (caps.extendedDesktopSize) {
-      setSupportsDynamicResize(true);
-    }
+    setSupportsDynamicResize(Boolean(caps.extendedDesktopSize));
     if (caps.xvp) {
       setSupportsXvp(true);
     }
@@ -1771,15 +1793,16 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         tunneled={tunneled}
         encrypted={encrypted}
         legacySecurityBadge={isRdp ? formatStandardRdpSecurityBadge(rdpSecurityInfo) : null}
-        resolution={resolution}
+        resolution={visibleSize}
+        vncDisplays={!isRdp && status === 'connected' ? vncDisplays : undefined}
         isFullscreen={isFullscreen}
         keyboardGrabActive={keyboardGrabActive}
         onToggleKeyboardGrab={handleToggleKeyboardGrab}
         onSendSpecialKey={handleSendSpecialKey}
         onTypeClipboard={handleTypeClipboardClick}
-        displayMode={displayMode}
+        displayMode={effectiveDisplayMode}
         onChangeDisplayMode={handleChangeDisplayMode}
-        supportsDynamicResize={isRdp || supportsDynamicResize}
+        supportsDynamicResize={isRdp || (supportsDynamicResize && !vncDisplays.disableRemoteResize)}
         highDpi={highDpi}
         onToggleHighDpi={isRdp ? setHighDpi : undefined}
         mapCmdToCtrl={mapCmdToCtrl}
@@ -1883,7 +1906,8 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       <div
         ref={canvasAreaRef}
         className="relative flex min-h-0 flex-1 overflow-hidden"
-        onPointerDownCapture={handleCanvasAreaPointerDownCapture}
+        onPointerDownCapture={handleCanvasAreaPointerCapture}
+        onWheelCapture={handleCanvasAreaPointerCapture}
         onKeyDownCapture={handleCanvasAreaKeyDownCapture}
       >
         {wsUrl && !isRdp && (
@@ -1891,7 +1915,10 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
             ref={canvasHandleRef}
             wsUrl={wsUrl}
             isVisible={isVisible}
-            displayMode={displayMode}
+            viewport={vncDisplays.viewport}
+            disableRemoteResize={vncDisplays.disableRemoteResize}
+            onScreensChange={vncDisplays.setReported}
+            displayMode={effectiveDisplayMode}
             viewOnly={viewOnly}
             clipboardSyncEnabled={clipboardSyncEnabled}
             showRemoteCursor={showRemoteCursor}
@@ -1922,6 +1949,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
             rdpConfig={spec.rdpConfig}
             autoFallbackStage={autoFallbackStage}
             isVisible={isVisible}
+            isFocused={isFocused}
             displayMode={displayMode}
             highDpi={highDpi}
             mapCmdToCtrl={mapCmdToCtrl}
@@ -1984,8 +2012,8 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         {/* P2-AI: Region Snip Overlay */}
         <RemoteDesktopSnipOverlay
           open={isSnipping && status === 'connected'}
-          naturalWidth={resolution?.width || 1280}
-          naturalHeight={resolution?.height || 800}
+          naturalWidth={visibleSize?.width || 1280}
+          naturalHeight={visibleSize?.height || 800}
           getCanvasRect={handleGetSnipCanvasRect}
           onSelect={handleSnipSelectClick}
           onCancel={handleSnipCancel}
@@ -1994,6 +2022,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         {/* AI Computer Use Visual Feedback & Preemption Overlay */}
         <RemoteDesktopAiOverlay
           sessionId={sessionId}
+          ownsEscape={isVisible && isFocused}
           canvasRect={aiOverlayCanvasRect}
           onPreemptStop={handleAiPreemptStop}
         />

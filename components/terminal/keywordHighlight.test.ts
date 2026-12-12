@@ -745,6 +745,8 @@ test("row-sized Mosh repaint writes do not rescan the viewport for every row", a
     const highlighter = new KeywordHighlighter(term);
     highlighter.setRules(rule(), true);
     await write(term, Array.from({ length: rows }, (_, index) => `old-${index} ERROR`).join("\r\n"));
+    // Keep the initial bulk write's deferred recoloring out of the row update measurement.
+    await highlighter.whenSettled();
 
     const internal = highlighter as unknown as {
       recolorRange(startY: number, endY: number, refresh: boolean, force: boolean): void;
@@ -782,6 +784,7 @@ test("cursor-restoring Mosh row writes keep repaint work linear", async () => {
     const highlighter = new KeywordHighlighter(term);
     highlighter.setRules(rule(), true);
     await write(term, Array.from({ length: rows }, (_, index) => `old-${index} ERROR`).join("\r\n"));
+    await highlighter.whenSettled();
     const internal = highlighter as unknown as {
       recolorRange(startY: number, endY: number, refresh: boolean, force: boolean): void;
     };

@@ -1,0 +1,148 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import React from "react";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { I18nProvider } from "../application/i18n/I18nProvider";
+import type { Host } from "../types";
+import { getHostEnabledProtocols, resolveHostDefaultConnectProtocol } from "../domain/remoteDesktop";
+import { installDomEnvironment } from "./test-support/renderReactDom";
+import HostDetailsPanel from "./HostDetailsPanel";
+import { HostDetailsConnectionSections } from "./HostDetailsConnectionSections";
+import { SunshineSelect } from "./sunshine/SunshineSelect";
+import { Input } from "./ui/input";
+import { Button } from "./ui/button";
+import { TooltipProvider } from "./ui/tooltip";
+
+function installEditorDom() {
+  const dom = installDomEnvironment();
+  const previousRaf = globalThis.requestAnimationFrame;
+  const previousCancelRaf = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = (callback) => setTimeout(() => callback(0), 0) as unknown as number;
+  globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
+  return {
+    window: dom.window,
+    cleanup() {
+      globalThis.requestAnimationFrame = previousRaf;
+      globalThis.cancelAnimationFrame = previousCancelRaf;
+      dom.cleanup();
+    },
+  };
+}
+
+test("editing a synced host without a player preserves the profile and offers no pairing or launch", async (t) => {
+  const dom = installEditorDom();
+  Object.defineProperty(dom.window, "netcatty", { value: { sunshineAvailable: false } });
+  let renderer: ReactTestRenderer | undefined;
+  t.after(async () => {
+    if (renderer) await act(async () => { renderer!.unmount(); });
+    dom.cleanup();
+  });
+  const saved: Host[] = [];
+  const host: Host = {
+    id: "synced", label: "Work", hostname: "work.example.com", username: "", os: "windows",
+    protocol: "sunshine", port: 48989, tags: [],
+    sunshineConfig: { enabled: true, port: 48989, width: 2560, height: 1440, fps: 120 },
+  };
+  await act(async () => {
+    renderer = create(
+      <I18nProvider locale="en"><TooltipProvider>
+        <HostDetailsPanel initialData={host} availableKeys={[]} identities={[]} groups={[]}
+          terminalThemeId="default" terminalFontSize={14} layout="inline"
+          onSave={value => saved.push(value)} onCancel={() => {}}
+          onConnectSunshine={() => assert.fail("streaming is unavailable")} />
+      </TooltipProvider></I18nProvider>,
+    );
+  });
+  const root = renderer!.root;
+  const buttons = root.findAllByType(Button);
+  assert.ok(!buttons.some(button => button.props.children === "Save & connect"));
+  assert.match(JSON.stringify(renderer!.toJSON()), /Sunshine currently requires Windows/);
+  const save = buttons.find(button => button.props.children === "Save");
+  assert.ok(save);
+  await act(async () => save.props.onClick());
+  assert.equal(saved[0].protocol, "sunshine");
+  assert.equal(saved[0].port, 48989);
+  assert.equal(saved[0].sunshineConfig?.port, 48989);
+  assert.equal(saved[0].sunshineConfig?.fps, 120);
+  assert.equal(saved[0].sunshineConfig?.width, 2560);
+});
+
+for (const primary of ["sunshine", "ssh", "rdp"] as const) {
+  test("Sunshine host editor preserves " + primary + " and dispatches only the selected desktop", async () => {
+    const dom = installEditorDom();
+    let renderer: ReactTestRenderer | undefined;
+    const saved: Host[] = [];
+    const connected: Host[] = [];
+    const standalone = primary === "sunshine";
+    const host: Host = {
+      id: "example", label: "Work", hostname: "work.example.com", username: "dev", password: "example",
+      os: "windows", tags: [], protocol: primary, port: 2222,
+    };
+    try {
+      await act(async () => {
+        renderer = create(
+          <I18nProvider locale="en"><TooltipProvider>
+            <HostDetailsPanel
+              initialProtocol={primary}
+              initialData={standalone ? undefined : host}
+              availableKeys={[]} identities={[]} groups={[]}
+              terminalThemeId="default" terminalFontSize={14} layout="inline"
+              onSave={(value) => saved.push(value)} onCancel={() => {}}
+              onConnectSunshine={(value) => connected.push(value)}
+            />
+          </TooltipProvider></I18nProvider>,
+        );
+      });
+      const section = () => renderer!.root.findByType(HostDetailsConnectionSections).props;
+      if (standalone) {
+        assert.deepEqual(getHostEnabledProtocols(section().form), ["sunshine"]);
+        const field = renderer!.root.findAllByType(Input).find((input) => input.props.placeholder === "IP or Hostname");
+        assert.ok(field);
+        await act(async () => field.props.onChange({ target: { value: host.hostname } }));
+      } else {
+        await act(async () => section().onEnableSecondaryProtocol("sunshine"));
+        assert.equal(resolveHostDefaultConnectProtocol(section().form), primary);
+        await act(async () => section().onSetConnectBehavior("sunshine"));
+      }
+      const root = renderer!.root;
+      const select = (label: string) => root.findAllByType(SunshineSelect).find((field) => field.props.label === label)!;
+      assert.equal(select("Resolution").props.value, "1920×1080");
+      assert.equal(select("Frame rate").props.value, "60");
+      await act(async () => select("Frame rate").props.onChange("120", null));
+      await act(async () => select("Resolution").props.onChange("2560×1440", null));
+      const id = section().form.id;
+      const save = root.findAllByType(Button).find((button) => button.props.children === "Save & connect");
+      assert.ok(save);
+      await act(async () => save.props.onClick());
+      assert.equal(saved.length, 1);
+      assert.equal(saved[0].protocol, primary);
+      assert.equal(saved[0].port, standalone ? 47989 : 2222);
+      assert.equal(saved[0].username, standalone ? "" : "dev");
+      assert.equal(saved[0].sunshineConfig?.fps, 120);
+      assert.equal(saved[0].sunshineConfig?.width, 2560);
+      assert.equal(saved[0].sunshineConfig?.height, 1440);
+      assert.equal(resolveHostDefaultConnectProtocol(saved[0]), "sunshine");
+      assert.equal(saved[0].id, id);
+      assert.equal(connected.length, 1);
+      assert.equal(connected[0].id, id);
+      assert.equal(connected[0].protocol, "sunshine");
+      assert.equal(connected[0].port, 47989);
+      if (standalone) {
+        await act(async () => section().onEnableSecondaryProtocol("ssh"));
+        assert.equal(section().form.port, 22);
+        assert.equal(resolveHostDefaultConnectProtocol(section().form), "sunshine");
+        await act(async () => section().onRemoveProtocol("ssh"));
+        assert.deepEqual(getHostEnabledProtocols(section().form), ["sunshine"]);
+        assert.equal(section().form.sunshineConfig.fps, 120);
+      } else {
+        await act(async () => section().onRemoveProtocol("sunshine"));
+        assert.equal(resolveHostDefaultConnectProtocol(section().form), primary);
+        assert.equal(section().form.port, 2222);
+      }
+    } finally {
+      if (renderer) await act(async () => { renderer!.unmount(); });
+      dom.cleanup();
+    }
+  });
+}
+

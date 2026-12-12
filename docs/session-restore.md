@@ -50,12 +50,16 @@ The implementation follows the project layering from `AGENTS.md`.
 
 ### Domain
 
-`domain/sessionRestore.ts` owns pure restore logic:
+`domain/sessionSnapshot.ts` owns the protocol settings allowlist, ID filtering
+and workspace tree pruning shared by restart and reopen. Add new settings
+there and test both paths in `domain/sessionSnapshot.test.ts`. Keep one-shot
+commands, credentials and live transport handles out of both snapshots.
+
+`domain/sessionRestore.ts` owns restart-specific logic:
 
 - Payload sanitization.
 - Restore payload construction.
-- Workspace tree pruning and allowlisting.
-- Session allowlisting.
+- Session and workspace eligibility.
 - Cwd restore eligibility.
 - Shell-safe cwd command formatting.
 

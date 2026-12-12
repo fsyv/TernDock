@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import React from 'react';
+import { useSunshineDesktop } from '../../application/state/useSunshineDesktop';
+import { handleRemoteDesktopActionRequest } from '../../infrastructure/ai/remoteDesktopMcpActions';
+import { getRemoteDesktopControllerState } from '../../infrastructure/remoteDesktop/remoteDesktopControlRegistry';
+import { sunshine } from '../../infrastructure/sunshine/bridge';
+import { createDomRenderer, dispatchDomEvent, installDomEnvironment, runWithAct } from '../test-support/renderReactDom';
+import { useSunshineLayout } from './useSunshineLayout';
+
+test('minimizing without an animation frame releases Sunshine focus and keeps only remote input active', async t => {
+  const env = installDomEnvironment();
+  const renderer = await createDomRenderer(env.document);
+  const id = 'sunshine-hidden';
+  const overrides = {
+    localStorage: env.window.localStorage,
+    MutationObserver: env.window.MutationObserver,
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  };
+  const previous = Object.keys(overrides).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  t.after(async () => {
+    await renderer.unmount();
+    env.cleanup();
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  for (const [key, value] of Object.entries(overrides)) {
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
+  let hidden = false;
+  Object.defineProperty(env.document, 'hidden', { get: () => hidden });
+  t.mock.method(env.window.HTMLElement.prototype, 'getBoundingClientRect', () => new env.window.DOMRect(0, 0, 960, 540));
+  t.mock.method(sunshine, 'subscribe', () => () => {});
+  const layout = t.mock.method(sunshine, 'layout', async () => {});
+  const request = t.mock.method(sunshine, 'desktopRequest', async () => ({ ok: true }));
+  const onError = (message: string) => assert.fail(message);
+  function Probe({ visible, playing, viewOnly = false }: { visible: boolean; playing: boolean; viewOnly?: boolean }) {
+    const surface = useSunshineLayout({ sessionId: id, visible, focused: visible, fullscreen: false, onError });
+    useSunshineDesktop(id, playing, 'PC', 'test.invalid', 1920, 1080, false, viewOnly);
+    return <div ref={surface} />;
+  }
+  const focus = () => layout.mock.calls.at(-1)?.arguments[1].focused;
+  await renderer.render(<Probe visible playing />);
+  assert.equal(focus(), true);
+  // A portalled list initially has no measured area. When positioned, its
+  // wrapper has the final bounds while the menu is still animating.
+  const wrapper = env.document.createElement('div');
+  wrapper.setAttribute('data-radix-popper-content-wrapper', '');
+  wrapper.innerHTML = '<div data-sunshine-select data-native-view-occluder role="listbox"></div>';
+  const list = wrapper.firstElementChild!;
+  list.getBoundingClientRect = () => new env.window.DOMRect(25, 35, 80, 40);
+  wrapper.getBoundingClientRect = () => new env.window.DOMRect(0, 0, 0, 0);
+  Object.defineProperty(env.window, 'devicePixelRatio', { configurable: true, value: 1.5 });
+  env.document.body.append(wrapper);
+  const measure = () => dispatchDomEvent(env.document, new env.window.Event('visibilitychange'));
+  await measure();
+  assert.equal(focus(), false);
+  wrapper.getBoundingClientRect = () => new env.window.DOMRect(20, 30, 120, 160);
+  await measure();
+  assert.deepEqual(layout.mock.calls.at(-1)?.arguments[1].cutouts, [
+    { x: 30, y: 45, width: 180, height: 240 },
+  ]);
+  wrapper.remove();
+  await measure();
+  assert.equal(focus(), true);
+  assert.deepEqual(layout.mock.calls.at(-1)?.arguments[1].cutouts, []);
+  await dispatchDomEvent(env.window, new env.window.Event('resize'));
+  hidden = true;
+  await dispatchDomEvent(env.document, new env.window.Event('visibilitychange'));
+  assert.equal(focus(), false);
+  await renderer.render(<Probe visible={false} playing />);
+  const count = layout.mock.callCount();
+  await runWithAct(async () => {
+    const result = await handleRemoteDesktopActionRequest('remoteDesktop.act', {
+      sessionId: id, actions: JSON.stringify([{ type: 'type', text: '后台' }]),
+      runId: 'hidden', expiresAt: Date.now() + 10000,
+    });
+    assert.equal(result.completedActions, 1);
+  });
+  assert.deepEqual(request.mock.calls[0].arguments, [id, 'input', { type: 'text', text: '后台' }]);
+  await renderer.render(<Probe visible={false} playing viewOnly />);
+  assert.equal(getRemoteDesktopControllerState(id)?.viewOnly, true);
+  const denied = await handleRemoteDesktopActionRequest('remoteDesktop.act', {
+    sessionId: id, actions: JSON.stringify([{ type: 'type', text: 'blocked' }]),
+    runId: 'view-only', expiresAt: Date.now() + 10000,
+  });
+  assert.equal(denied.code, 'SESSION_VIEW_ONLY');
+  assert.equal(request.mock.callCount(), 1);
+  await renderer.render(<Probe visible={false} playing />);
+  assert.equal(getRemoteDesktopControllerState(id)?.viewOnly, false);
+  assert.equal(layout.mock.callCount(), count);
+  hidden = false;
+  await dispatchDomEvent(env.document, new env.window.Event('visibilitychange'));
+  assert.equal(focus(), false);
+  await renderer.render(<Probe visible playing />);
+  assert.equal(focus(), true);
+  await renderer.render(<Probe visible={false} playing={false} />);
+  assert.equal(getRemoteDesktopControllerState(id), null);
+});

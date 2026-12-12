@@ -1,0 +1,153 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import console from "node:console";
+import { accessSync, chmodSync, constants, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import process from "node:process";
+import { fileURLToPath, URL } from "node:url";
+import { packageVersion } from "./release-version.mjs";
+import { prepareMacosResources } from "./prepare-rust-macos-resources.mjs";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const appRoot = join(root, "rust/app");
+const targets = new Map([
+  ["arm64", "aarch64-apple-darwin"],
+  ["x64", "x86_64-apple-darwin"],
+  ["universal", "universal-apple-darwin"],
+]);
+const clients = ["mosh/mosh-client", "et/et"];
+
+export function macBuildPlan(args, hostArch = process.arch) {
+  let tag, arch, smoke = false;
+  for (const arg of args) {
+    if (arg === "--smoke" && !smoke) smoke = true;
+    else if (arg.startsWith("--arch=") && arch === undefined) arch = arg.slice(7);
+    else if (arg.startsWith("v") && tag === undefined) tag = arg;
+    else throw new Error("Usage: npm run pack:rust:macos -- vX.Y.Z [--arch=universal|arm64|x64]");
+  }
+  if (smoke && arch !== undefined) throw new Error("The smoke test always runs on the native architecture.");
+  arch ??= smoke ? hostArch : "universal";
+  const target = targets.get(arch);
+  if (!target) throw new Error("Unsupported macOS architecture: " + arch);
+  const version = smoke && tag === undefined ? "0.0.0" : packageVersion(tag, root);
+  return {
+    target, arch, smoke, version,
+    identifier: smoke ? "app.terndock.smoke" : "app.terndock.desktop",
+    architectures: arch === "universal" ? ["arm64", "x86_64"] : [arch === "arm64" ? "arm64" : "x86_64"],
+    image: smoke ? null : "TernDock_" + version + "_" + arch + ".dmg",
+  };
+}
+
+export function verifyMacBundle(app, plan, output = readCommand, checkAccess = accessSync) {
+  const contents = join(app, "Contents");
+  const plist = join(contents, "Info.plist");
+  const expected = {
+    CFBundleIdentifier: plan.identifier,
+    CFBundleShortVersionString: plan.version,
+    CFBundleExecutable: "terndock",
+  };
+  for (const [key, value] of Object.entries(expected)) {
+    if (output("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", plist]) !== value) {
+      throw new Error("Unexpected " + key + " in " + app);
+    }
+  }
+  const executable = join(contents, "MacOS/terndock");
+  const verify = (file, archs) => {
+    checkAccess(file, constants.X_OK);
+    output("/usr/bin/lipo", [file, "-verify_arch", ...archs]);
+    output("/usr/bin/codesign", ["--verify", "--strict", file]);
+  };
+  for (const client of clients) verify(join(contents, "Resources", client), ["arm64", "x86_64"]);
+  verify(executable, plan.architectures);
+  output("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
+  return executable;
+}
+
+function readCommand(command, args) {
+  return execFileSync(command, args, { encoding: "utf8" }).trim();
+}
+
+// Local builds have no distribution credentials. Sign nested executables first.
+function signLocalBundle(app) {
+  for (const client of clients) {
+    const file = join(app, "Contents/Resources", client);
+    chmodSync(file, 0o755);
+    readCommand("/usr/bin/codesign", ["--force", "--timestamp=none", "--sign", "-", file]);
+  }
+  readCommand("/usr/bin/codesign", ["--force", "--timestamp=none", "--sign", "-", app]);
+}
+
+export function smokeCheck(executable, env, run = spawnSync) {
+  const result = run(executable, [], {
+    encoding: "utf8", timeout: 90000, killSignal: "SIGKILL",
+    env: { ...env, TERNDOCK_MACOS_SMOKE: "1" },
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0 || !result.stderr?.split(/\r?\n/).includes("TERNDOCK_MACOS_MAIN_RENDERER_READY")) {
+    throw new Error("Main WebView did not report readiness and exit normally. " + (result.stderr ?? "").slice(-1500));
+  }
+}
+
+function buildImage(app, plan) {
+  const directory = join(root, "release/macos");
+  mkdirSync(directory, { recursive: true });
+  const temp = mkdtempSync(join(directory, ".package-"));
+  const payload = join(temp, "payload");
+  const mount = join(temp, "mount");
+  const image = join(temp, plan.image);
+  const destination = join(directory, plan.image);
+  let mounted = false;
+  try {
+    mkdirSync(payload);
+    mkdirSync(mount);
+    readCommand("/usr/bin/ditto", [app, join(payload, "TernDock.app")]);
+    symlinkSync("/Applications", join(payload, "Applications"));
+    readCommand("/usr/bin/hdiutil", ["create", "-volname", "TernDock", "-format", "UDZO", "-srcfolder", payload, image]);
+    readCommand("/usr/bin/hdiutil", ["verify", image]);
+    readCommand("/usr/bin/hdiutil", ["attach", "-readonly", "-nobrowse", "-mountpoint", mount, image]);
+    mounted = true;
+    verifyMacBundle(join(mount, "TernDock.app"), plan);
+    readCommand("/usr/bin/hdiutil", ["detach", mount]);
+    mounted = false;
+    renameSync(image, destination);
+    console.log("Verified local macOS disk image " + destination);
+  } finally {
+    if (mounted) readCommand("/usr/bin/hdiutil", ["detach", mount]);
+    if (dirname(realpathSync(temp)) === realpathSync(directory)) rmSync(temp, { recursive: true });
+  }
+}
+
+async function main() {
+  if (process.platform !== "darwin") throw new Error("Use npm run check:rust:macos on this host. AppKit and the Apple SDK are required to build the app.");
+  const plan = macBuildPlan(process.argv.slice(2));
+  const env = { ...process.env, CARGO_TARGET_DIR: resolve(process.env.CARGO_TARGET_DIR || join(appRoot, "target")) };
+  for (const key of Object.keys(env)) {
+    if (/^(APPLE_|TAURI_SIGNING_|TERNDOCK_MACOS_SMOKE$)/.test(key)) delete env[key];
+  }
+  readCommand("/usr/bin/xcrun", ["--sdk", "macosx", "--show-sdk-path"]);
+  const installed = new Set(readCommand("rustup", ["target", "list", "--installed"]).split(/\s+/));
+  const required = plan.architectures.map(arch => (arch === "arm64" ? "aarch64" : arch) + "-apple-darwin");
+  const missing = required.filter(triple => !installed.has(triple));
+  if (missing.length) throw new Error("Missing Rust targets. Run rustup target add " + missing.join(" "));
+  await prepareMacosResources(root, env);
+  execFileSync(process.execPath, [env.npm_execpath, "run", "build:rust:frontend"], { cwd: root, env, stdio: "inherit" });
+  const tauri = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
+  const overlay = JSON.stringify({ version: plan.version, identifier: plan.identifier });
+  execFileSync(process.execPath, [
+    tauri, "build", ...(plan.smoke ? ["--debug"] : []), "--target", plan.target,
+    "--config", overlay, "--bundles", "app", "--", "--locked",
+  ], { cwd: appRoot, env, stdio: "inherit" });
+  const app = join(env.CARGO_TARGET_DIR, plan.target, plan.smoke ? "debug" : "release", "bundle/macos/TernDock.app");
+  signLocalBundle(app);
+  const executable = verifyMacBundle(app, plan);
+  if (plan.smoke) {
+    smokeCheck(executable, env);
+    console.log("TernDock main WebView mounted in a separate macOS test profile and exited cleanly.");
+  } else {
+    buildImage(app, plan);
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}

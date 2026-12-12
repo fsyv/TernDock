@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { z } = require('zod');
-const { listMcpTools } = require('../electron/capabilities/codegen/toolSurfaces.cjs');
+const { listMcpTools, listCattyToolSpecs } = require('../electron/capabilities/codegen/toolSurfaces.cjs');
 const { buildZodSchema } = require('../electron/capabilities/codegen/mcpToolRegistry.cjs');
 const globalTools = require('../infrastructure/ai/harness/generated/globalAgentToolSpecs.json');
 
@@ -52,13 +52,20 @@ const vaultWrites = {
 };
 
 const nativeTools = [
-  'get_environment', 'terminal_read_context', 'terminal_execute', 'remote_desktop_read_screen', 'vault_hosts_list', 'sftp_list', 'sftp_read_file',
+  'get_environment', 'terminal_read_context', 'terminal_execute', 'remote_desktop_read_screen', 'remote_desktop_act', 'vault_hosts_list', 'sftp_list', 'sftp_read_file',
   'sftp_stat', 'sftp_home', 'sftp_write_file', 'sftp_download', 'sftp_upload', 'sftp_mkdir', 'sftp_delete', 'sftp_rename', 'sftp_chmod',
   'host_open', 'session_close', 'session_reconnect', 'session_recover', 'portforward_rules_list', 'portforward_tunnels_list',
 ];
 
 function writeRustMcpCatalog(destination) {
   const original = new Map(listMcpTools().map((tool) => [tool.mcpTool, tool]));
+  // The native server routes this renderer-local capability itself. Keep the
+  // Electron RPC surface and the separate read-only agent catalog unchanged.
+  const act = listCattyToolSpecs().find((tool) => tool.capabilityId === 'harness.remote_desktop.act');
+  if (act?.toolName !== 'remote_desktop_act' || !act.policy.write || act.policy.bypassesApproval || act.policy.bypassesObserverBlock) {
+    throw new Error('Unexpected remote desktop control capability policy');
+  }
+  original.set(act.toolName, act);
   const globalMethods = new Map(globalTools.map(({ toolName, rpcMethod }) => [toolName, rpcMethod]));
   const tools = [...nativeTools, ...Object.keys(vaultReads), ...Object.keys(vaultWrites)].map((name) => {
     const tool = original.get(name);
@@ -69,7 +76,10 @@ function writeRustMcpCatalog(destination) {
       throw new Error(`Native MCP tool permissions changed in the original catalog: ${name}`);
     }
     const inputSchema = z.toJSONSchema(buildZodSchema(tool.inputShape), { io: 'input' });
-    return { info: { name, description: tool.description, inputSchema }, vaultOperation, vaultWrite,
+    const description = name.startsWith('remote_desktop_')
+      ? tool.description.replaceAll('VNC or RDP', 'RDP, VNC or Sunshine')
+      : tool.description;
+    return { info: { name, description, inputSchema }, vaultOperation, vaultWrite,
       globalRpc: globalMethods.get(name) };
   });
   fs.mkdirSync(path.dirname(destination), { recursive: true });

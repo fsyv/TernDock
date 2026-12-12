@@ -1,13 +1,124 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { createServer } from "node:net";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 
 const rpc = (id, method, params = {}) => ({ jsonrpc: "2.0", id, method, params });
+
+// WebView2's document.hidden does not prove that the native parent minimized.
+// Target just this debug fixture's random title. SW_SHOWNOACTIVATE restores the
+// window without stealing the operator's foreground window or sending input.
+async function checkMinimizedFixture(title, restore = false) {
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class RdpFixture {
+  // PowerShell coerces $null to the empty string for a string parameter.
+  // Pass a real null pointer to allow any native class for the random title.
+  [DllImport("user32", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(IntPtr cls, string title);
+  [DllImport("user32")] public static extern bool IsIconic(IntPtr hwnd);
+  [DllImport("user32")] public static extern bool ShowWindowAsync(IntPtr hwnd, int mode);
+}
+'@
+    $handle = [RdpFixture]::FindWindow([IntPtr]::Zero, $env:TD_MCP_FIXTURE_TITLE)
+    if ($handle -eq [IntPtr]::Zero) { throw 'Missing RDP test window' }
+    if (-not [RdpFixture]::IsIconic($handle)) { throw 'RDP test window did not remain minimized' }
+    if ($env:TD_MCP_RESTORE -eq '1') {
+      [void][RdpFixture]::ShowWindowAsync($handle, 4)
+      for ($i=0; $i -lt 50 -and [RdpFixture]::IsIconic($handle); $i++) { Start-Sleep -Milliseconds 50 }
+      if ([RdpFixture]::IsIconic($handle)) { throw 'RDP test window did not restore' }
+    }`;
+  await promisify(execFile)("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"),
+  ], {
+    windowsHide: true, timeout: 10000,
+    env: { ...process.env, TD_MCP_FIXTURE_TITLE: title, TD_MCP_RESTORE: restore ? "1" : "0" },
+  });
+}
+
+async function checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act }) {
+  // Only the dedicated debug fixture runs this. Its shell is an isolated navy
+  // xterm. Change its background with the actual MCP type action and decode the
+  // returned image, not the local window, the live canvas or a success receipt.
+  const id = JSON.stringify(sessionId);
+  const tab = `document.querySelector('[data-tab-id="' + CSS.escape(${id}) + '"]')`;
+  const inactive = `!!document.querySelector('[data-section="terminal-split-pane"][inert][data-session-id="'
+    + CSS.escape(${id}) + '"] textarea[aria-label="RDP keyboard input"]')`;
+  assert.equal(await evaluate(`${tab}?.textContent.includes('Netcatty RDP Fixture')`), true);
+  const title = "TernDock xrdp " + randomUUID();
+  const palette = async (image) => {
+    assert.equal(image?.type, "image", "missing external MCP screenshot");
+    return evaluate(`(async () => {
+      const bytes = Uint8Array.from(atob(${JSON.stringify(image.data)}), ch => ch.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes], {type:${JSON.stringify(image.mimeType)}}));
+      const canvas = document.createElement('canvas');
+      canvas.width = 48; canvas.height = 32;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(bitmap, 0, 0, 48, 32);
+      bitmap.close();
+      const data = ctx.getImageData(0, 0, 48, 32).data;
+      let red = 0, blue = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i] > Math.max(data[i+1], data[i+2]) + 55) red++;
+        if (data[i+2] > Math.max(data[i], data[i+1]) + 55) blue++;
+      }
+      return { red, blue };
+    })()`);
+  };
+  const read = async () => {
+    const response = await tool({ sessionId });
+    assert.equal(response.error, undefined, response.error?.message);
+    return palette(response.result.content[1]);
+  };
+  const type = async (text) => {
+    const response = await act({ actions: JSON.stringify([{ type: "type", text }]), settleMs: 600 });
+    assert.equal(response.error, undefined, response.error?.message);
+    const result = JSON.parse(response.result.content[0].text);
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.completedActions, 1);
+    assert.equal(await evaluate(inactive), true, "MCP brought the RDP tab to the front");
+    return palette(response.result.content[1]);
+  };
+  const before = await read();
+  assert.ok(before.blue > 10, "expected the navy xterm");
+  const previousTitle = await evaluate("document.title");
+  let minimized = false;
+  try {
+    await evaluate(`document.querySelector('[data-tab-id="vault"]').click()`);
+    for (let i = 0; i < 40 && !await evaluate(inactive); ++i) await delay(75);
+    assert.equal(await evaluate(inactive), true, "RDP tab did not park");
+    await invoke("setWindowTitle", title);
+    await invoke("windowMinimize");
+    minimized = true;
+    await checkMinimizedFixture(title);
+    try {
+      const changed = await type("tput setab 1\nclear\n");
+      assert.ok(changed.red > before.red + 10, "stale post-action frame: " + JSON.stringify({ before, changed }));
+      const reread = await read();
+      assert.ok(reread.red > before.red + 10, "independent background MCP screenshot missed xterm repaint");
+    } finally {
+      const restored = await type("tput sgr0\nclear\n");
+      assert.ok(restored.blue > 10 && restored.red < before.red + 10, "failed to restore navy xterm");
+    }
+  } finally {
+    try {
+      if (minimized) await checkMinimizedFixture(title, true);
+    } finally {
+      await invoke("setWindowTitle", previousTitle);
+      await evaluate(`${tab}.click()`);
+    }
+  }
+  console.log("MCP typed in an inactive xrdp tab and returned both red and navy xterm frames while the Windows client stayed minimized.");
+}
 
 export async function checkExternalMcpDesktop(evaluate, sessionId) {
   const invoke = (name, ...args) => evaluate(`window.netcatty.${name}(...${JSON.stringify(args)})`);
@@ -17,16 +128,27 @@ export async function checkExternalMcpDesktop(evaluate, sessionId) {
   const httpPort = probe.address().port;
   await new Promise((resolve) => probe.close(resolve));
   const setup = await invoke("externalMcpSetConfig", { httpEnabled: true, httpPort,
+    mode: "temporary", idleTimeoutMinutes: 1, sessionIdleTimeoutMinutes: 23,
     redaction: { enabled: true, redactPrivateIps: true, cidrs: [], patterns: [] } });
   assert.equal(setup.ok, true, setup.error);
   await invoke("aiMcpSetPermissionMode", "observer");
   const status = await invoke("externalMcpSetEnabled", true);
   assert.equal(status.http.listening, true, status.http.error);
-  const tool = async (args) => {
+  for (const mode of ["persistent", "temporary"]) {
+    const changed = await invoke("externalMcpSetConfig", { mode });
+    assert.equal(changed.mode, mode);
+    assert.equal(changed.enabled, true);
+    assert.equal(changed.idleTimeoutMinutes, 0);
+    assert.equal(changed.idleExpiresAt, null);
+    assert.equal(changed.sessionIdleTimeoutMinutes, 23);
+    assert.equal(changed.port, status.port);
+    assert.ok(changed.http.bearerToken === status.http.bearerToken, "Mode switch rotated the live token");
+  }
+  const tool = async (args, name = "remote_desktop_read_screen") => {
     const response = await fetch(status.http.url, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + status.http.bearerToken },
-      body: JSON.stringify(rpc(41, "tools/call", { name: "remote_desktop_read_screen", arguments: args })),
+      body: JSON.stringify(rpc(41, "tools/call", { name, arguments: args })),
       signal: AbortSignal.timeout(20000),
     });
     return response.json();
@@ -48,8 +170,34 @@ export async function checkExternalMcpDesktop(evaluate, sessionId) {
     assert.equal(image.mimeType, metadata.mediaType);
     assert.equal(Buffer.from(image.data, "base64").length, metadata.byteLength);
     console.log("External MCP returned a real scoped RDP screenshot as separate metadata and image content.");
+    const act = (args) => tool({sessionId, ...args}, "remote_desktop_act");
+    const actions = JSON.stringify([{type:"move", x:500, y:500}, {type:"wait",ms:100}]);
+    assert.match((await act({actions})).error.message, /Observer/);
+    await invoke("aiMcpSetPermissionMode", "auto");
+    assert.match((await act({sessionId:"outside-desktop-scope", actions})).error.message, /remote desktop session in this scope/);
+    const invalid = await act({actions:"[]"});
+    assert.equal(invalid.result.isError, true);
+    assert.equal(JSON.parse(invalid.result.content[0].text).completedActions, 0);
+    const moved = await act({actions, grid:"true"});
+    assert.equal(moved.error, undefined, moved.error?.message);
+    const [receipt, after] = moved.result.content;
+    const resultMeta = JSON.parse(receipt.text);
+    assert.equal(resultMeta.ok, true, resultMeta.error);
+    assert.equal(resultMeta.completedActions, 2);
+    assert.equal(resultMeta.sessionId, sessionId);
+    assert.equal(resultMeta.capture.sessionId, sessionId);
+    assert.equal(after.type, "image");
+    assert.equal(Buffer.from(after.data, "base64").length, resultMeta.capture.byteLength);
+    const noImage = await act({actions, captureAfter:"false"});
+    assert.equal(noImage.result.content.length, 1);
+    assert.equal(JSON.parse(noImage.result.content[0].text).ok, true);
+    console.log("Scoped RDP input rejected observer/out-of-scope calls and returned a post-action frame.");
+    if (process.argv.includes("--external-mcp-rdp-only")) {
+      await checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act });
+    }
   } finally {
     await invoke("externalMcpSetEnabled", false);
+    await invoke("aiMcpSetPermissionMode", "observer");
   }
 }
 

@@ -225,12 +225,6 @@ async fn open(window: &WebviewWindow, mut payload: PopupRequest) -> Result<(Stri
             .inner_size(920.0, 580.0)
             .min_inner_size(480.0, 320.0)
     };
-    #[cfg(target_os = "macos")]
-    let builder = builder
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true)
-        .traffic_light_position(tauri::LogicalPosition::new(12.0, 12.0));
-
     let popup = match builder.build() {
         Ok(popup) => popup,
         Err(error) => {

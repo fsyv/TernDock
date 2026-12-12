@@ -27,6 +27,8 @@ export interface RemoteDesktopAiOverlayRect {
 
 export interface RemoteDesktopAiOverlayProps {
   sessionId: string;
+  /** Only the foreground desktop can consume an app-wide Escape. */
+  ownsEscape?: boolean;
   /**
    * Optional bounding rect of the live `<canvas>` relative to the overlay's
    * positioned container (in CSS pixels). When omitted, coordinates map across
@@ -58,6 +60,7 @@ const MAX_CONCURRENT_CUES = 12;
 
 export const RemoteDesktopAiOverlay: React.FC<RemoteDesktopAiOverlayProps> = React.memo(({
   sessionId,
+  ownsEscape = true,
   canvasRect,
   onPreemptStop,
 }) => {
@@ -157,7 +160,10 @@ export const RemoteDesktopAiOverlay: React.FC<RemoteDesktopAiOverlayProps> = Rea
     };
 
     const unsubControl = subscribeRemoteDesktopAiControlState(sessionId, (nextState) => {
-      setControlState(nextState);
+      // Keep the initiator label while the pointer fades after the last action.
+      setControlState((previous) => nextState.aiControlling
+        ? nextState
+        : { ...nextState, chatSessionId: previous.chatSessionId });
       if (nextState.aiControlling) {
         if (auroraFadeTimerRef.current) {
           clearTimeout(auroraFadeTimerRef.current);
@@ -298,7 +304,7 @@ export const RemoteDesktopAiOverlay: React.FC<RemoteDesktopAiOverlayProps> = Rea
   );
 
   useEffect(() => {
-    if (!controlState.aiControlling) return;
+    if (!ownsEscape || !controlState.aiControlling) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -310,7 +316,7 @@ export const RemoteDesktopAiOverlay: React.FC<RemoteDesktopAiOverlayProps> = Rea
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [controlState.aiControlling, handlePreemptAndStop]);
+  }, [ownsEscape, controlState.aiControlling, handlePreemptAndStop]);
 
   const canvasLayerStyle = useMemo<React.CSSProperties>(() => {
     if (canvasRect && canvasRect.width > 0 && canvasRect.height > 0) {
@@ -355,11 +361,14 @@ export const RemoteDesktopAiOverlay: React.FC<RemoteDesktopAiOverlayProps> = Rea
     return null;
   }
 
+  const initiator = controlState.chatSessionId === '__external_mcp__'
+    ? tr(t, 'ai.externalMcp.title', isZh ? '外部 MCP' : 'External MCP')
+    : 'Catty';
   const bannerText = tr(
     t,
     'remoteDesktop.ai.controllingBanner',
     isZh ? 'Catty 控制中 · 点击桌面或按 Esc 立即接管' : 'Catty controlling · Click desktop or press Esc to take over',
-  );
+  ).replace('Catty', initiator);
   const stopLabel = tr(t, 'remoteDesktop.ai.stopControl', isZh ? '停止' : 'Stop');
   const stepBadge =
     controlState.aiControlling
@@ -614,7 +623,7 @@ export const RemoteDesktopAiOverlay: React.FC<RemoteDesktopAiOverlayProps> = Rea
               </svg>
               <span className="absolute left-4 top-4 inline-flex items-center gap-1 rounded-full border border-cyan-300/50 bg-zinc-950/90 px-1.5 py-0.5 text-[9.5px] font-semibold tracking-wide text-cyan-100 shadow-md backdrop-blur-sm whitespace-nowrap">
                 <CattyIcon size={10} className="shrink-0 text-cyan-300" />
-                <span>Catty</span>
+                <span>{initiator}</span>
               </span>
             </div>
           </div>

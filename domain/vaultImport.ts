@@ -340,6 +340,7 @@ const normalizeProtocol = (
   if (s === "local") return "local";
   if (s === "rdp") return "rdp";
   if (s === "vnc") return "vnc";
+  if (s === "sunshine") return "sunshine";
   return undefined;
 };
 
@@ -381,6 +382,7 @@ const createHost = (input: {
   notes?: string;
   rdpConfig?: RdpConfig;
   vncConfig?: VncConfig;
+  sunshineConfig?: unknown;
 }): Host => {
   const built = buildVaultHostFromDraft(input);
   if (!built.ok) {
@@ -483,7 +485,7 @@ const parseTarget = (
   }
 
   // host:proto form (seen in some CSV exports)
-  const protoSuffixMatch = trimmed.match(/^(.*?)(?::|\s+)(ssh|ssh2|telnet|local|rdp|vnc)$/i);
+  const protoSuffixMatch = trimmed.match(/^(.*?)(?::|\s+)(ssh|ssh2|telnet|local|rdp|vnc|sunshine)$/i);
   if (protoSuffixMatch) {
     const left = protoSuffixMatch[1].trim();
     const protocol = normalizeProtocol(protoSuffixMatch[2]);
@@ -694,6 +696,7 @@ const importFromCsv = (
   const proxyJumpIdx = findExactHeaderIndex(header, ["proxyjump"]);
   const localShellIdx = findExactHeaderIndex(header, ["localshell"]);
   const inputCompatibilityIdx = findExactHeaderIndex(header, ["sshinputcompatibility"]);
+  const sunshineConfigIdx = findExactHeaderIndex(header, ["sunshineconfig"]);
   const passphraseIdx = keyPathIdx >= 0 ? explicitPassphraseIdx : -1;
   const exactPasswordIdx = findExactHeaderIndex(header, ["password", "pass", "passwd"]);
   const fuzzyNamedPasswordIdx = findHeaderIndex(header, ["password", "passwd"]);
@@ -825,6 +828,14 @@ const importFromCsv = (
       });
     }
 
+    let sunshineConfig: unknown;
+    if (sunshineConfigIdx >= 0 && row[sunshineConfigIdx]?.trim()) {
+      try {
+        sunshineConfig = JSON.parse(row[sunshineConfigIdx]);
+      } catch {
+        issues.push({ level: "warning", message: "Invalid SunshineConfig on CSV row " + (i + 2) + "." });
+      }
+    }
     const host = createHost({
       label,
       hostname: target.hostname,
@@ -838,6 +849,7 @@ const importFromCsv = (
       notes,
       rdpConfig,
       vncConfig,
+      sunshineConfig,
     });
     if (inputCompatibilityIdx >= 0 && (protocol === undefined || protocol === "ssh")) {
       const choice = row[inputCompatibilityIdx]?.trim().toLowerCase();

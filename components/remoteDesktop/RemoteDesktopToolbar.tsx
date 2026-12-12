@@ -56,6 +56,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
+import type { VncDisplayControls } from '../../application/state/useVncDisplays';
+import { VncLayoutOptions, VncScreenSwitcher } from './VncDisplayControls';
 import type { RdpMultiMonitorMode } from '../../domain/models/connection';
 import {
   classifyNetworkQualityTier,
@@ -133,6 +135,7 @@ export interface RemoteDesktopToolbarProps {
   localDisplayCount?: number;
   activeMonitorIndex?: 'all' | number;
   onSelectActiveMonitor?: (index: 'all' | number) => void;
+  vncDisplays?: VncDisplayControls;
   // RDPDR Shared Folders (RDP only, local-only)
   sharedFolders?: readonly RemoteDesktopSharedFolder[];
   onAddSharedFolder?: () => void;
@@ -421,9 +424,9 @@ const NetworkSignalBars: React.FC<{ tier: NetworkQualityTier }> = ({ tier }) => 
 
 type ToolbarBarDensity = 'wide' | 'compact' | 'narrow';
 
-function resolveBarDensity(width: number): ToolbarBarDensity {
-  if (width < 540) return 'narrow';
-  if (width < 820) return 'compact';
+function resolveBarDensity(width: number, hasVncScreens: boolean): ToolbarBarDensity {
+  if (width < (hasVncScreens ? 640 : 540)) return 'narrow';
+  if (width < (hasVncScreens ? 1080 : 820)) return 'compact';
   return 'wide';
 }
 
@@ -664,6 +667,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
   localDisplayCount = 1,
   activeMonitorIndex = 'all',
   onSelectActiveMonitor,
+  vncDisplays,
   sharedFolders = [],
   onAddSharedFolder,
   onRemoveSharedFolder,
@@ -906,12 +910,14 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
     };
   }, [cancelHoverDwellTimer, cancelHoverHideTimer, isFullscreen, pinnedFullscreen, scheduleHoverHide]);
 
+  const hasVncScreens = !isRdp && (vncDisplays?.screens.length ?? 0) > 1;
   useEffect(() => {
-    const el = barRef.current;
-    if (!el || isFullscreen || typeof ResizeObserver === 'undefined') return undefined;
+    const el = isFullscreen ? fullscreenWrapperRef.current : barRef.current;
+    if (!el || (isFullscreen && !hasVncScreens) || typeof ResizeObserver === 'undefined') return undefined;
     const applyWidth = (w: number) => {
       if (w > 0) {
-        const next = resolveBarDensity(w);
+        // Leave space for the screen strip without hiding the disconnect button.
+        const next = resolveBarDensity(w, hasVncScreens);
         setBarDensity((prev) => (prev === next ? prev : next));
       }
     };
@@ -923,11 +929,11 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [isFullscreen]);
+  }, [hasVncScreens, isFullscreen]);
 
   // Responsive container breakpoints (discretized into 3 tiers so drag-resizing causes 0 idle re-renders)
-  const compactLabels = !isFullscreen && barDensity !== 'wide';
-  const narrowMode = !isFullscreen && barDensity === 'narrow';
+  const compactLabels = (!isFullscreen || hasVncScreens) && barDensity !== 'wide';
+  const narrowMode = (!isFullscreen || hasVncScreens) && barDensity === 'narrow';
   const specialKeyItems = isRdp ? RDP_SPECIAL_KEY_ITEMS : VNC_SPECIAL_KEY_ITEMS;
 
   const statusDotClass =
@@ -949,6 +955,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
       ref={barRef}
       className={cn(
         'flex items-center gap-1 text-xs select-none overflow-hidden',
+        hasVncScreens && 'overflow-x-auto [scrollbar-width:none]',
         isFullscreen
           ? 'h-9 rounded-full border border-border/70 bg-background/95 px-3 shadow-xl ring-1 ring-black/10 backdrop-blur-md'
           : 'h-9 w-full min-w-0 shrink-0 border-b border-border/60 bg-background px-2',
@@ -1257,6 +1264,8 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
             })}
           </div>
 
+          {!isRdp && vncDisplays && <VncLayoutOptions view={vncDisplays} />}
+
           {/* Resolution Presets + Custom W x H */}
           {canPickResolution && (
             <>
@@ -1408,6 +1417,8 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
           )}
         </PopoverContent>
       </Popover>
+
+      {!isRdp && vncDisplays && <VncScreenSwitcher view={vncDisplays} compact={compactLabels} />}
 
       {/* Active Monitor Switcher Pill (RDP Multi-Monitor >1) */}
       {isRdp && monitorCount > 1 && onSelectActiveMonitor && (
@@ -2529,6 +2540,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
         data-revealed={pinnedFullscreen || hoverReveal ? 'true' : 'false'}
         className={cn(
           'transition-all duration-150',
+          hasVncScreens && 'min-w-0 max-w-full',
           pinnedFullscreen || hoverReveal
             ? 'translate-y-0 opacity-100 pointer-events-auto'
             : '-translate-y-full opacity-0 pointer-events-none',

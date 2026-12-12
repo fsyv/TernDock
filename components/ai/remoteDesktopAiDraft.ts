@@ -1,4 +1,5 @@
 import type { UploadedFile } from '../../infrastructure/ai/types';
+import type { DesktopControlProtocol } from '../../domain/remoteDesktopActionCodec';
 import type {
   RemoteDesktopCropRect,
   RemoteDesktopImageMediaType,
@@ -21,7 +22,7 @@ export interface RemoteDesktopScreenshotDraftPayload {
   naturalHeight?: number;
   crop?: RemoteDesktopCropRect;
   hostLabel?: string;
-  protocol?: 'vnc' | 'rdp';
+  protocol?: DesktopControlProtocol;
 }
 
 export interface RemoteDesktopQuickPromptSpec {

@@ -1,4 +1,5 @@
 import type { Host, SerialConfig, TerminalSession } from "../../domain/models";
+import { getSunshinePort, normalizeSunshineConfig } from "../../domain/sunshine";
 import {
   DEFAULT_RDP_PORT,
   DEFAULT_VNC_PORT,
@@ -101,6 +102,14 @@ export const createHostTerminalSession = (
   sessionId: string,
   host: Host,
 ): TerminalSession => {
+  if (host.protocol === "sunshine") {
+    const port = getSunshinePort(host);
+    return {
+      id: sessionId, hostId: host.id, hostLabel: host.label || host.hostname,
+      hostname: host.hostname, username: "", protocol: "sunshine", port, status: "connecting",
+      sunshineConfig: normalizeSunshineConfig({ ...host.sunshineConfig, port }),
+    };
+  }
   if (host.protocol === "serial") {
     const serialConfig = snapshotSerialConfig(
       host.serialConfig || {

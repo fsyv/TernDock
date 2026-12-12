@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { EOL } from "node:os";
 import test from "node:test";
 import type { Terminal as XTermType } from "@xterm/xterm";
 import {
@@ -252,7 +253,7 @@ test("joins soft-wrapped rows and collapses prose padding to one space", () => {
 
   assert.equal(
     getNormalizedTerminalSelection(term),
-    "Pi: use /copy is the most reliable option\nnext hard line",
+    ["Pi: use /copy is the most reliable option", "next hard line"].join(EOL),
   );
 });
 
@@ -316,7 +317,7 @@ test("checks each previous physical row instead of the accumulated logical line"
     ],
     { start: { x: 0, y: 0 }, end: { x: 5, y: 2 } },
   );
-  assert.equal(getNormalizedTerminalSelection(term), "12345678\ndone");
+  assert.equal(getNormalizedTerminalSelection(term), ["12345678", "done"].join(EOL));
 });
 
 test("does not treat empty cells or written whitespace padding as full-width content", () => {
@@ -329,7 +330,7 @@ test("does not treat empty cells or written whitespace padding as full-width con
       [first, { text: "echo two", emptyCells: 5 }],
       { start: { x: 0, y: 0 }, end: { x: 13, y: 1 } },
     );
-    assert.equal(getNormalizedTerminalSelection(term), "echo one\necho two");
+    assert.equal(getNormalizedTerminalSelection(term), ["echo one", "echo two"].join(EOL));
   }
 });
 
@@ -354,7 +355,7 @@ test("preserves hard line breaks between non-wrapped rows while trimming padding
     { start: { x: 0, y: 0 }, end: { x: 11, y: 2 } },
   );
 
-  assert.equal(getNormalizedTerminalSelection(term), "line one\nline two\nline three");
+  assert.equal(getNormalizedTerminalSelection(term), ["line one", "line two", "line three"].join(EOL));
 });
 
 test("preserves explicitly selected trailing spaces on a partial last row", () => {
@@ -416,7 +417,7 @@ test("returns empty string for empty range and normalizes inverted ranges", () =
     ],
     { start: { x: 6, y: 1 }, end: { x: 0, y: 0 } },
   );
-  assert.equal(getNormalizedTerminalSelection(inverted), "alpha\nbeta");
+  assert.equal(getNormalizedTerminalSelection(inverted), ["alpha", "beta"].join(EOL));
 });
 
 test("handles multi-row soft wrap chains", () => {
@@ -430,7 +431,7 @@ test("handles multi-row soft wrap chains", () => {
     { start: { x: 0, y: 0 }, end: { x: 3, y: 3 } },
   );
 
-  assert.equal(getNormalizedTerminalSelection(term), "aaabbbccc\nddd");
+  assert.equal(getNormalizedTerminalSelection(term), ["aaabbbccc", "ddd"].join(EOL));
 });
 
 test("preserves rectangular column selection including right-edge spaces", () => {
@@ -445,7 +446,7 @@ test("preserves rectangular column selection including right-edge spaces", () =>
   );
 
   // Columns 2..5 include the intentional spaces.
-  assert.equal(getNormalizedTerminalSelection(term), "  e\n  5\n  E");
+  assert.equal(getNormalizedTerminalSelection(term), ["  e", "  5", "  E"].join(EOL));
 });
 
 test("converts non-breaking spaces to regular spaces", () => {

@@ -463,6 +463,37 @@ test('RdpCanvasView DOM integration: focus routing, letterbox click, IME bypass 
     assert.equal(env.document.activeElement, textarea);
     assert.equal(canvas.tabIndex, -1);
     assert.equal(textarea.readOnly, false);
+
+    // Actual size must scroll from the top left, with no flex shrinking.
+    // Keep the WASM-bound canvas mounted through single-monitor crops.
+    const viewport = canvas.parentElement!;
+    await renderRdp({ displayMode: 'actual' });
+    assert.ok(container.classList.contains('overflow-auto'));
+    assert.ok(container.classList.contains('justify-start'));
+    assert.ok(container.classList.contains('items-start'));
+    assert.equal(viewport.style.margin, 'auto');
+    assert.equal(viewport.style.flexShrink, '0');
+    assert.equal(viewport.style.width, canvas.style.width);
+    assert.equal(viewport.style.height, canvas.style.height);
+    container.scrollLeft = 215;
+    container.scrollTop = 310;
+    await renderRdp({
+      displayMode: 'actual', activeMonitorIndex: 1,
+      monitorLayout: [0, 1].map(i => ({
+        left: i * 1280, top: 0, width: 1280, height: 800, scaleFactor: 1, isPrimary: i === 0,
+      })),
+    });
+    assert.equal(container.scrollLeft, 0);
+    assert.equal(container.scrollTop, 0);
+    assert.equal(viewport.style.margin, 'auto');
+    assert.equal(viewport.style.flexShrink, '0');
+    assert.equal(canvas.style.width, '200%');
+    container.scrollTop = 125;
+    await renderRdp({ displayMode: 'fit' });
+    assert.equal(container.scrollTop, 0);
+    assert.equal(viewport.style.width, '100%');
+    assert.equal(viewport.style.margin, '');
+    assert.equal(env.document.querySelector('canvas'), canvas);
   } finally {
     await renderer.unmount();
     mocks.restore();

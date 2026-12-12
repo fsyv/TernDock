@@ -46,7 +46,8 @@ import { STORAGE_KEY_AI_SHOW_TERMINAL_SELECTION_ACTION } from '../../infrastruct
 import { cn } from '../../lib/utils';
 import { LazyLoadBoundary } from '../ui/lazy-load-boundary';
 import type { DropEntry } from '../../lib/sftpFileUtils';
-import type { GroupConfig, Host, Identity, KnownHost, ProxyProfile, SSHKey, Snippet, TerminalSession, VaultNote, Workspace } from '../../types';
+import type { GroupConfig, Host, Identity, KnownHost, ProxyProfile, SSHKey, Snippet, TerminalSession, TerminalTheme, VaultNote, Workspace } from '../../types';
+import type { ProgrammaticCommandLogRewrite } from '../terminal/programmaticCommandLog';
 import type { ExecutorContext } from '../../infrastructure/ai/cattyAgent/executor';
 import type { AISession } from '../../infrastructure/ai/types';
 import Terminal from '../Terminal';
@@ -84,6 +85,7 @@ const LazyAIChatSidePanel = lazy(() =>
 const LazyRemoteDesktopPane = lazy(() =>
   import('../remoteDesktop/RemoteDesktopPane').then((module) => ({ default: module.RemoteDesktopPane })),
 );
+const LazySunshinePane = lazy(() => import('../sunshine/SunshinePane'));
 
 // AIChatSidePanel (along with vendor-ai, globalAgentRuntime, and capability
 // tool specs) is loaded on demand via LazyAIChatSidePanel when the user opens
@@ -1079,7 +1081,7 @@ const getPaneRenderedWorkspaceRect = (props: Pick<TerminalPaneProps, 'session' |
   const workspace = props.workspaceById.get(workspaceId);
   if (!workspace) return null;
   if (
-    !isRemoteDesktopProtocol(props.session.protocol)
+    props.session.protocol !== 'sunshine' && !isRemoteDesktopProtocol(props.session.protocol)
     && resolveTerminalHibernateEnabledForProtocol(props.terminalSettings, props.host.protocol)
     && activeTabStore.getActiveTabId() !== workspaceId
   ) {
@@ -1103,6 +1105,7 @@ const terminalPanePropsAreEqual = (
 ): boolean => (
   prev.session === next.session &&
   prev.host === next.host &&
+  (prev.session.protocol !== 'sunshine' || prev.hostMap.get(prev.session.hostId) === next.hostMap.get(next.session.hostId)) &&
   prev.sessionHostResolved === next.sessionHostResolved &&
   prev.chainHosts === next.chainHosts &&
   prev.sudoAutofillPassword === next.sudoAutofillPassword &&
@@ -1515,7 +1518,8 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
     setPaneVisible(session.id, isVisible);
   }, [session.id, isVisible]);
   useEffect(() => () => removePaneVisible(session.id), [session.id]);
-  const isRemoteDesktop = isRemoteDesktopProtocol(session.protocol);
+  const isSunshine = session.protocol === 'sunshine';
+  const isRemoteDesktop = isSunshine || isRemoteDesktopProtocol(session.protocol);
   const inActiveWorkspace = !!activeWorkspaceId;
   const isFocusMode = paneState.mode === 'focus';
   const isSplitViewVisible = paneState.mode === 'split';
@@ -1873,7 +1877,25 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
       onClick={handlePaneClick}
       onFocusCapture={handlePaneClick}
     >
-      {isRemoteDesktop && isRemoteDesktopProtocol(session.protocol) ? (
+      {isSunshine ? (
+        !session.poppedOut && (
+          <LazyLoadBoundary name="Sunshine" resetKey={session.id}>
+            <Suspense fallback={<div className="h-full w-full bg-black" aria-hidden="true" />}>
+              <LazySunshinePane
+                sessionId={session.id}
+                host={hostMap.get(session.hostId) ?? host}
+                isVisible={isVisible && !isCoveredByMagnification}
+                isFocused={paneState.mode !== 'split' || isFocusedPane}
+                resumeExisting={session.status === 'connected'}
+                restoredDisconnected={session.restoreState === 'restored-disconnected'}
+                onStatusChange={(status) => handleRemoteDesktopStatusChange(session.id, status)}
+                onCloseSession={onCloseSession}
+                onFocus={handlePaneClick}
+              />
+            </Suspense>
+          </LazyLoadBoundary>
+        )
+      ) : isRemoteDesktopProtocol(session.protocol) ? (
         <LazyLoadBoundary name="Remote desktop" resetKey={session.id}>
           <Suspense fallback={<div className="h-full w-full bg-black" aria-hidden="true" />}>
             <LazyRemoteDesktopPane
@@ -1885,7 +1907,7 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
               keys={keys}
               identities={identities}
               knownHosts={knownHosts}
-              isVisible={isVisible}
+              isVisible={isVisible && !isCoveredByMagnification}
               isFocused={paneState.mode === 'split' ? isFocusedPane : true}
               inWorkspace={keepsWorkspacePresentation}
               onStatusChange={handleRemoteDesktopStatusChange}
@@ -2252,6 +2274,7 @@ const terminalPanesHostPropsAreEqual = (
   return prev.sessions.every((session) => {
     const isLocalOrRemoteDesktop =
       next.sessionHostsMap.get(session.id)?.protocol === 'local'
+      || session.protocol === 'sunshine'
       || isRemoteDesktopProtocol(session.protocol);
     const isInVisibleSplitWorkspace = activeWorkspace?.viewMode !== 'focus'
       && session.workspaceId === activeWorkspace?.id;

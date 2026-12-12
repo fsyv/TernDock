@@ -225,8 +225,11 @@ describe("externalMcpController", () => {
     const result = await controller.getUniversalSetupPrompt();
 
     assert.equal(result.ok, true);
-    assert.match(result.prompt, /\/fake\/netcatty-external-mcp/);
-    assert.match(result.prompt, new RegExp(discoveryPath.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")));
+    const config = result.prompt.match(/```json\s*([\s\S]*?)```/);
+    assert.ok(config, "Expected a JSON configuration block");
+    const server = JSON.parse(config[1]).mcpServers["netcatty-external"];
+    assert.equal(server.command, "/fake/netcatty-external-mcp");
+    assert.equal(server.env.NETCATTY_EXTERNAL_MCP_DISCOVERY_FILE, discoveryPath);
     assert.match(result.prompt, /managed-by: netcatty/);
     assert.match(result.prompt, /get_environment/);
   });

@@ -17,6 +17,8 @@ import {
 } from '../domain/hostClickBehavior';
 import { sortByVaultOrder } from '../domain/vaultOrder';
 import { getVaultHostRowSubtitle } from '../domain/localShellHost';
+import { getSunshinePort, hasSunshine } from '../domain/sunshine';
+import { SunshineBadge } from './host/SunshineBadge';
 import {
   DEFAULT_RDP_PORT,
   DEFAULT_VNC_PORT,
@@ -25,6 +27,7 @@ import {
   isRdpProtocol,
   isRemoteDesktopProtocol,
   isVncProtocol,
+  resolveHostDefaultConnectProtocol,
   type RemoteDesktopProtocol,
 } from '../domain/remoteDesktop';
 import { isVaultHostDraggable } from '../domain/vaultHostDrag';
@@ -737,7 +740,7 @@ export const getHostTreeDisplayDetails = (
     ? applyGroupDefaults(host, groupDefaultsByPath?.get(host.group) ?? resolveGroupDefaults(host.group, groupConfigs))
     : host;
   const isTelnet = displayHost.protocol === 'telnet';
-  const defaultPort = isTelnet
+  const defaultPort = displayHost.protocol === 'sunshine' ? getSunshinePort(displayHost) : isTelnet
     ? resolveTelnetPort(displayHost)
     : isRdpProtocol(displayHost.protocol)
       ? (displayHost.port ?? displayHost.rdpConfig?.port ?? DEFAULT_RDP_PORT)
@@ -796,7 +799,8 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
   const companionRdp = !isStandaloneRdp && hasCompanionRdp(safeHost);
   const companionVnc = !isStandaloneVnc && hasCompanionVnc(safeHost);
   const isMultiSelected = Boolean(isMultiSelectMode && selectedHostIds?.has(host.id));
-  const isFocusSelected = !isMultiSelectMode && hostClickBehavior === 'select' && focusedHostId === host.id;
+  const desktop = !isMultiSelectMode && resolveHostDefaultConnectProtocol(safeHost) === 'sunshine';
+  const isFocusSelected = !isMultiSelectMode && (desktop || hostClickBehavior === 'select') && focusedHostId === host.id;
   const isSelected = isMultiSelected || isFocusSelected;
   const normalizedHostClickBehavior: HostClickBehavior = hostClickBehavior === 'select'
     ? 'select'
@@ -848,12 +852,15 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
               toggleHostSelection?.(host.id);
               return;
             }
-            if (activation === 'select') {
+            if (desktop || activation === 'select') {
               onFocusHost?.(host.id);
               return;
             }
             onConnect(safeHost);
           }}
+          onDoubleClick={desktop ? (event) => {
+            if (!(event.target as HTMLElement).closest("button")) onConnect(safeHost);
+          } : undefined}
           onKeyDown={(event) => {
             if (event.key !== 'Enter' && event.key !== ' ') return;
             event.preventDefault();
@@ -861,7 +868,7 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
               toggleHostSelection?.(host.id);
               return;
             }
-            if (activation === 'select') {
+            if (!desktop && activation === 'select') {
               onFocusHost?.(host.id);
               return;
             }
@@ -901,8 +908,9 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
                   <Edit2 size={12} />
                 </button>
                 <HostNotesIndicator notes={host.notes} />
-                {(isStandaloneRdp || isStandaloneVnc || companionRdp || companionVnc) && (
+                {(isStandaloneRdp || isStandaloneVnc || companionRdp || companionVnc || hasSunshine(safeHost)) && (
                   <span className="ml-auto flex shrink-0 items-center gap-1">
+                    {hasSunshine(safeHost) && <SunshineBadge host={safeHost} onConnect={isMultiSelectMode ? undefined : onConnect} />}
                     {isStandaloneRdp && (
                       <span
                         className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0 text-[10px] font-semibold leading-4 shrink-0 ${getProtocolBadgeClass('rdp')}`}
@@ -951,7 +959,7 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
                 )}
               </div>
               <div className="truncate text-[11px] leading-4 text-muted-foreground">
-                {displayProtocol === 'local' || isRemoteDesktopProtocol(displayProtocol)
+                {displayProtocol === 'local' || isRemoteDesktopProtocol(displayProtocol) || safeHost.protocol === 'sunshine' || safeHost.sunshineConfig?.defaultConnect
                   ? getVaultHostRowSubtitle(safeHost, { localFallback: t('localShell.subtitle') })
                   : `${displayUsername}@${host.hostname}:${displayPort}`}
               </div>
@@ -975,7 +983,7 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
         />
       </ContextMenuTrigger>
       <HostTreeHostContextMenuContent
-        enterConnects={activation === 'connect'}
+        enterConnects={desktop || activation === 'connect'}
         host={host}
         onConnect={onConnect}
         onConnectRemoteDesktop={onConnectRemoteDesktop}

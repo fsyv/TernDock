@@ -419,7 +419,7 @@ function isWindowsPlatform(): boolean {
   if (typeof navigator !== "undefined") {
     const platform = navigator.platform || "";
     const ua = navigator.userAgent || "";
-    if (/Win/i.test(platform) || /Windows/i.test(ua)) return true;
+    if (/^Win/i.test(platform) || /Windows/i.test(ua)) return true;
   }
   if (typeof process !== "undefined" && typeof process.platform === "string") {
     return process.platform === "win32";

@@ -1,3 +1,4 @@
+import type { MonitorVirtualRect } from '../../domain/remoteDesktop';
 import type { RemoteDesktopRecordingCaptureHandle } from './remoteDesktopHelpers';
 
 export const MAX_RECORDING_VIDEO_WIDTH = 1920;
@@ -5,6 +6,29 @@ export const MAX_RECORDING_VIDEO_HEIGHT = 1080;
 export const DEFAULT_THUMBNAIL_MAX_WIDTH = 320;
 export const DEFAULT_THUMBNAIL_MAX_HEIGHT = 240;
 export const DEFAULT_THUMBNAIL_JPEG_QUALITY = 0.72;
+
+/** Keep IronRDP's render target mounted. Allocate a temporary canvas only
+ * for a cropped PNG, and release it as soon as encoding completes. */
+export async function captureCanvasPng(
+  source: HTMLCanvasElement,
+  viewport: MonitorVirtualRect,
+): Promise<Blob | null> {
+  const { left, top, width, height } = viewport;
+  const full = left === 0 && top === 0 && width === source.width && height === source.height;
+  const target = full ? source : source.ownerDocument.createElement('canvas');
+  try {
+    if (!full) {
+      target.width = width;
+      target.height = height;
+      const ctx = target.getContext('2d', { alpha: false });
+      if (!ctx) return null;
+      ctx.drawImage(source, left, top, width, height, 0, 0, width, height);
+    }
+    return await new Promise<Blob | null>(resolve => target.toBlob(resolve, 'image/png'));
+  } finally {
+    if (!full) target.width = target.height = 0;
+  }
+}
 
 /**
  * Compute even-aligned output dimensions capped within `maxWidth x maxHeight`
@@ -69,6 +93,7 @@ export function createStableCanvasCaptureStream(
   options?: {
     audioStream?: MediaStream | null;
     onReleaseAudio?: () => void;
+    readViewport?: () => MonitorVirtualRect | null;
     maxWidth?: number;
     maxHeight?: number;
   },
@@ -84,9 +109,17 @@ export function createStableCanvasCaptureStream(
     return null;
   }
 
+  const readViewport = options?.readViewport ?? (() => ({
+    left: 0, top: 0, width: sourceCanvas.width, height: sourceCanvas.height,
+  }));
+  const initial = readViewport();
+  if (!initial) {
+    options?.onReleaseAudio?.();
+    return null;
+  }
   const { width, height } = computeRecordingCanvasDimensions(
-    sourceCanvas.width,
-    sourceCanvas.height,
+    initial.width,
+    initial.height,
     options?.maxWidth,
     options?.maxHeight,
   );
@@ -109,11 +142,23 @@ export function createStableCanvasCaptureStream(
 
   const drawCurrentFrame = () => {
     if (disposed) return;
-    const sw = sourceCanvas.width;
-    const sh = sourceCanvas.height;
-    if (sw <= 0 || sh <= 0) return;
+    // The user can switch monitors without recreating the encoder. A missing
+    // selection must not silently fall back to recording all monitors.
+    const source = readViewport();
+    if (!source) {
+      // Do not leave a previous overview visible while a monitor is unavailable.
+      if (lastSrcW > 0) {
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, width, height);
+        lastSrcW = lastSrcH = 0;
+      }
+      return;
+    }
+    if (source.width <= 0 || source.height <= 0) return;
+    const { left, top, width: sw, height: sh } = source;
     try {
-      if (sw === width && sh === height) {
+      if (left === 0 && top === 0 && sourceCanvas.width === width && sourceCanvas.height === height
+        && sw === width && sh === height) {
         ctx.drawImage(sourceCanvas, 0, 0, width, height);
         lastSrcW = sw;
         lastSrcH = sh;
@@ -125,7 +170,7 @@ export function createStableCanvasCaptureStream(
         ctx.fillStyle = '#000000';
         ctx.fillRect(0, 0, width, height);
       }
-      ctx.drawImage(sourceCanvas, 0, 0, sw, sh, dx, dy, dw, dh);
+      ctx.drawImage(sourceCanvas, left, top, sw, sh, dx, dy, dw, dh);
       lastSrcW = sw;
       lastSrcH = sh;
     } catch {
@@ -225,7 +270,7 @@ export function createStableCanvasCaptureStream(
  */
 export async function captureCanvasThumbnailJpeg(
   sourceCanvas: HTMLCanvasElement,
-  options?: { maxWidth?: number; maxHeight?: number; quality?: number },
+  options?: { maxWidth?: number; maxHeight?: number; quality?: number; viewport?: MonitorVirtualRect },
 ): Promise<Uint8Array | null> {
   if (!sourceCanvas || sourceCanvas.width <= 0 || sourceCanvas.height <= 0) return null;
   if (typeof document === 'undefined') return null;
@@ -233,9 +278,12 @@ export async function captureCanvasThumbnailJpeg(
   const maxWidth = options?.maxWidth ?? DEFAULT_THUMBNAIL_MAX_WIDTH;
   const maxHeight = options?.maxHeight ?? DEFAULT_THUMBNAIL_MAX_HEIGHT;
   const quality = options?.quality ?? DEFAULT_THUMBNAIL_JPEG_QUALITY;
-  const scale = Math.min(1, maxWidth / sourceCanvas.width, maxHeight / sourceCanvas.height);
-  const w = Math.max(2, Math.round(sourceCanvas.width * scale));
-  const h = Math.max(2, Math.round(sourceCanvas.height * scale));
+  const { left, top, width, height } = options?.viewport ?? {
+    left: 0, top: 0, width: sourceCanvas.width, height: sourceCanvas.height,
+  };
+  const scale = Math.min(1, maxWidth / width, maxHeight / height);
+  const w = Math.max(2, Math.round(width * scale));
+  const h = Math.max(2, Math.round(height * scale));
 
   const thumbCanvas = document.createElement('canvas');
   thumbCanvas.width = w;
@@ -245,7 +293,7 @@ export async function captureCanvasThumbnailJpeg(
     if (!ctx) return null;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'medium';
-    ctx.drawImage(sourceCanvas, 0, 0, sourceCanvas.width, sourceCanvas.height, 0, 0, w, h);
+    ctx.drawImage(sourceCanvas, left, top, width, height, 0, 0, w, h);
 
     const blob = await new Promise<Blob | null>((resolve) => {
       try {

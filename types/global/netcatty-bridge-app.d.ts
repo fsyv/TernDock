@@ -2,7 +2,8 @@
 declare global {
   interface NetcattyBridge {
     // Auto-update
-    updateSource?: 'native';
+    updateSource?: 'native' | 'manual';
+    readonly sunshineAvailable?: boolean;
     checkForUpdate?(): Promise<{
       available: boolean;
       supported?: boolean;

@@ -107,6 +107,8 @@ fn hex_fingerprint(value: &str) -> String {
 }
 
 struct Session {
+    #[cfg(windows)]
+    connection_id: Uuid,
     id: String,
     window: WebviewWindow,
     config: Config,
@@ -167,9 +169,17 @@ pub struct RemoteDesktops(
     Mutex<HashMap<OwnerKey, Arc<CancellationToken>>>,
 );
 
+// Bind an approval to one transport, even when a reconnect reuses the same tab.
+#[cfg(windows)]
+#[derive(PartialEq, Eq)]
+pub(crate) struct DesktopTarget {
+    pub(crate) owner: String,
+    pub(crate) connection_id: Uuid,
+}
+
 impl RemoteDesktops {
     #[cfg(windows)]
-    pub(crate) fn capability_owner(&self, origin: &str, id: &str) -> Option<String> {
+    pub(crate) fn capability_target(&self, origin: &str, id: &str) -> Option<DesktopTarget> {
         let sessions = self.0.lock().ok()?;
         // The original renderer registers screenshots under the tab ID and
         // opens each transport as tabId:connectAttempt:nonce.
@@ -187,18 +197,16 @@ impl RemoteDesktops {
                             })
                         }))
         };
-        if sessions
+        let mut candidates = sessions
             .iter()
-            .any(|((owner, _), session)| owner == origin && belongs_to_tab(session))
-        {
-            return Some(origin.to_owned());
-        }
-        if origin != "main" {
-            return None;
-        }
-        sessions.iter().find_map(|((owner, _), session)| {
-            (owner.starts_with("session-window-") && belongs_to_tab(session))
-                .then(|| owner.clone())
+            .filter(|((owner, _), session)| {
+                (owner == origin || (origin == "main" && owner.starts_with("session-window-")))
+                    && belongs_to_tab(session)
+            });
+        let ((owner, _), session) = candidates.next()?;
+        candidates.next().is_none().then(|| DesktopTarget {
+            owner: owner.clone(),
+            connection_id: session.connection_id,
         })
     }
 
@@ -353,6 +361,8 @@ pub async fn start_remote_desktop(
     );
     let protocol = config.protocol.clone();
     let session = Arc::new(Session {
+        #[cfg(windows)]
+        connection_id: Uuid::new_v4(),
         id: id.clone(),
         window: window.clone(),
         config,

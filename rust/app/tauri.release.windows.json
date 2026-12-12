@@ -8,6 +8,9 @@
     }
   },
   "bundle": {
+    "resources": {
+      "../sunshine-player/target/bundle/": "sunshine/"
+    },
     "windows": {
       "nsis": {
         "installMode": "currentUser"

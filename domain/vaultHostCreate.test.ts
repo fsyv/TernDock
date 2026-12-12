@@ -171,7 +171,7 @@ test('buildVaultHostFromDraft rejects an unsupported protocol instead of using S
 
   assert.equal(built.ok, false);
   if (built.ok) return;
-  assert.match(built.error, /ssh, telnet, local, rdp, or vnc/i);
+  assert.match(built.error, /ssh, telnet, local, rdp, vnc, or sunshine/i);
 });
 
 test('buildVaultHostFromDraft rejects hostnames containing internal whitespace', () => {

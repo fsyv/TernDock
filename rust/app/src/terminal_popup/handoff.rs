@@ -28,7 +28,7 @@ use crate::{
 
 const SNAPSHOT_EVENT: &str = "netcatty:terminal:snapshot-request";
 #[cfg(windows)]
-const VAULT_AGENT_EVENT: &str = "netcatty:ai:vault-agent:request";
+pub(crate) const VAULT_AGENT_EVENT: &str = "netcatty:ai:vault-agent:request";
 const APPLY_EVENT: &str = "netcatty:terminal:apply-snapshot";
 const PREPARE_CLOSE_EVENT: &str = "netcatty:terminal-popup:prepare-close";
 const ATTACH_CLOSED_EVENT: &str = "netcatty:terminal-popup:attach-closed";
@@ -276,7 +276,7 @@ pub(crate) async fn renderer_request(
     params: Value,
 ) -> Result<Value, String> {
     let state = app.state::<TerminalPopups>();
-    let deadline = if operation == "portforward.start" {
+    let deadline = if matches!(operation, "portforward.start" | "remoteDesktop.act") {
         Duration::from_secs(75)
     } else {
         Duration::from_secs(15)

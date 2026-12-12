@@ -5,7 +5,7 @@ import { hostCardFocusClassName } from "../../domain/hostClickBehavior";
 import { getVaultHostRowSubtitle } from "../../domain/localShellHost";
 import type { Host } from "../../domain/models";
 import { isPluginHostProtocol } from "../../domain/pluginConnection";
-import { type RemoteDesktopProtocol } from "../../domain/remoteDesktop";
+import { resolveHostDefaultConnectProtocol, type RemoteDesktopProtocol } from "../../domain/remoteDesktop";
 import { isVaultHostDraggable } from "../../domain/vaultHostDrag";
 import { HostNotesIndicator } from "../host/HostNotesIndicator";
 import { HostRemoteDesktopIndicators } from "../host/HostRemoteDesktopIndicators";
@@ -123,9 +123,9 @@ export const VaultHostContextMenu: React.FC<VaultHostContextMenuProps> = ({
           <Copy className="mr-2 h-4 w-4" /> {t("terminal.statusbar.copyHostname.label")}
         </ContextMenuItem>
       ) : null}
-      <ContextMenuItem onClick={() => onCopyCredentials(host)}>
+      {host.protocol !== "sunshine" && <ContextMenuItem onClick={() => onCopyCredentials(host)}>
         <ClipboardCopy className="mr-2 h-4 w-4" /> {t("vault.hosts.copyCredentials")}
-      </ContextMenuItem>
+      </ContextMenuItem>}
       <ContextMenuItem onClick={() => onTogglePinned(host.id)}>
         <Pin className="mr-2 h-4 w-4" /> {pinLabel}
       </ContextMenuItem>
@@ -154,6 +154,7 @@ export interface VaultHostCardProps {
   renderEditButton: (host: Host, compact?: boolean) => React.ReactNode;
   onDragStart: (e: React.DragEvent, hostId: string) => void;
   onActivate: (safeHost: Host) => void;
+  onFocusHost?: (host: Host) => void;
   onConnect: (host: Host) => void;
   onConnectRemoteDesktop?: (host: Host, protocol: RemoteDesktopProtocol) => void;
   onOpenSystemRemoteDesktop?: (host: Host, protocol: RemoteDesktopProtocol) => void;
@@ -186,6 +187,7 @@ export const VaultHostCard: React.FC<VaultHostCardProps> = ({
   renderEditButton,
   onDragStart,
   onActivate,
+  onFocusHost,
   onConnect,
   onConnectRemoteDesktop,
   onOpenSystemRemoteDesktop,
@@ -211,6 +213,7 @@ export const VaultHostCard: React.FC<VaultHostCardProps> = ({
   } = primitives;
 
   const safeHost = sanitizeHost(host);
+  const desktop = !isMultiSelectMode && resolveHostDefaultConnectProtocol(safeHost) === "sunshine";
   const effectiveDistro = getEffectiveHostDistro(safeHost);
   const distroBadge = {
     text: (safeHost.os || "L")[0].toUpperCase(),
@@ -253,12 +256,17 @@ export const VaultHostCard: React.FC<VaultHostCardProps> = ({
           draggable={isVaultHostDraggable(Boolean(isMultiSelectMode), selectedHostIds, host.id)}
           onDragStart={(e) => onDragStart(e, host.id)}
           onClick={() => {
-            onActivate(safeHost);
+            if (desktop) onFocusHost?.(safeHost);
+            else onActivate(safeHost);
           }}
+          onDoubleClick={desktop ? (event) => {
+            if (!(event.target as HTMLElement).closest("button")) onConnect(safeHost);
+          } : undefined}
           onKeyDown={(event) => {
             if (event.key !== "Enter" && event.key !== " ") return;
             event.preventDefault();
-            onActivate(safeHost);
+            if (desktop) onConnect(safeHost);
+            else onActivate(safeHost);
           }}
         >
           {showGridStar && (
@@ -279,6 +287,7 @@ export const VaultHostCard: React.FC<VaultHostCardProps> = ({
               <div className="flex items-center gap-1.5 min-w-0">
                 <HostRemoteDesktopIndicators
                   host={safeHost}
+                  onConnect={isMultiSelectMode ? undefined : onConnect}
                   size={14}
                   onConnectRemoteDesktop={onConnectRemoteDesktop}
                 />

@@ -1,5 +1,6 @@
 mod auth;
 mod input;
+mod layout;
 mod wire;
 
 use std::{sync::Arc, time::Duration};
@@ -27,6 +28,7 @@ use input::Input;
 use wire::{Counts, Event, Meter};
 
 const PIXEL: PixelFormat = PixelFormat::bgra8888();
+const SCREEN_LAYOUT: u8 = 0x0d;
 
 #[derive(Default, Serialize, PartialEq, Eq, Clone, Copy)]
 #[serde(rename_all = "camelCase")]
@@ -255,7 +257,7 @@ async fn send_clipboard(
 
 struct Client {
     area: Rect,
-    screens: Vec<Screen>,
+    layout: layout::Layout,
     capabilities: Capabilities,
     read_only: bool,
     paused: bool,
@@ -273,7 +275,7 @@ impl Client {
     fn new(width: u16, height: u16, read_only: bool) -> Self {
         Self {
             area: Rect::new(0, 0, width, height),
-            screens: Vec::new(),
+            layout: layout::Layout::default(),
             capabilities: Capabilities::default(),
             read_only,
             paused: false,
@@ -386,19 +388,31 @@ impl Client {
         &mut self,
         width: u16,
         height: u16,
+        screens: Option<Vec<Screen>>,
         ws: &mut Socket,
         writer: &mut (impl AsyncWrite + Unpin),
     ) -> Result<(), String> {
-        if (width, height) != (self.area.width, self.area.height) {
+        let changed = (width, height) != (self.area.width, self.area.height);
+        if changed {
             self.area = Rect::new(0, 0, width, height);
             ws.send(frame(0x06, &[width, height], &[]))
                 .await
                 .map_err(display)?;
-            if self.continuous {
-                self.enable_continuous(writer).await?;
-            }
+        }
+        if self.layout.update(self.area, changed, screens) {
+            self.publish_layout(ws).await?;
+        }
+        if changed && self.continuous {
+            self.enable_continuous(writer).await?;
         }
         Ok(())
+    }
+
+    async fn publish_layout(&mut self, ws: &mut Socket) -> Result<(), String> {
+        // The renderer only knows how to send single-output SetDesktopSize.
+        // Never let dynamic mode replace the server's multi-monitor geometry.
+        self.capabilities.extended_desktop_size = self.layout.resize_target().is_some();
+        emit(ws, SCREEN_LAYOUT, self.layout.payload(self.area)).await
     }
 
     async fn pseudo(
@@ -409,7 +423,7 @@ impl Client {
     ) -> Result<(), String> {
         match value {
             PseudoRect::DesktopSize { width, height } => {
-                self.resize(width, height, ws, writer).await?;
+                self.resize(width, height, None, ws, writer).await?;
                 if !self.paused {
                     send(writer, &rfb::framebuffer_update_request(false, self.area)).await?;
                 }
@@ -421,10 +435,16 @@ impl Client {
                 height,
                 screens,
             } => {
-                self.capabilities.extended_desktop_size = true;
-                if reason != 1 || status == 0 {
-                    self.screens = screens;
-                    self.resize(width, height, ws, writer).await?;
+                // Use the same acceptance rules as the wire decoder. A failed
+                // SetDesktopSize reply describes the rejected configuration.
+                if matches!((reason, status), (0 | 2, _) | (1, 0)) {
+                    self.resize(width, height, Some(screens), ws, writer)
+                        .await?;
+                }
+            }
+            PseudoRect::AppleLayout(layout) => {
+                if self.layout.apple(self.area, &layout) {
+                    self.publish_layout(ws).await?;
                 }
             }
             PseudoRect::DesktopName(name) => ws
@@ -500,17 +520,16 @@ impl Client {
                     send(writer, &rfb::key_event(keysym, down)).await?;
                 }
             }
-            Input::Resize { width, height } if self.capabilities.extended_desktop_size => {
+            Input::Resize { width, height } => {
+                let Some(target) = self.layout.resize_target() else {
+                    return Ok(());
+                };
                 let width = width.clamp(1, 8192);
                 let height = height.clamp(1, 8192);
                 let screen = Screen {
-                    id: self.screens.first().map_or(0, |entry| entry.id),
-                    flags: self.screens.first().map_or(0, |entry| entry.flags),
-                    x: 0,
-                    y: 0,
                     width,
                     height,
-                    primary: false,
+                    ..target
                 };
                 send(writer, &rfb::set_desktop_size(width, height, &[screen])).await?;
             }
@@ -694,6 +713,62 @@ impl Telemetry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn resize_only_sends_a_confirmed_single_output_and_keeps_its_id_and_flags() {
+        let config =
+            serde_json::from_value(json!({"protocol": "vnc", "hostname": "localhost"})).unwrap();
+        let mut client = Client::new(7680, 2160, false);
+        let mut wire = Vec::new();
+        let request = || Input::Resize {
+            width: 1920,
+            height: 1080,
+        };
+        let left = Screen {
+            id: 18,
+            flags: 9,
+            x: 0,
+            y: 0,
+            width: 3840,
+            height: 2160,
+            primary: false,
+        };
+        client.layout.update(
+            client.area,
+            false,
+            Some(vec![
+                left,
+                Screen {
+                    id: 20,
+                    x: 3840,
+                    ..left
+                },
+            ]),
+        );
+        client.input(request(), &mut wire, &config).await.unwrap();
+        assert!(wire.is_empty());
+        client.layout.update(
+            client.area,
+            false,
+            Some(vec![Screen {
+                width: 7680,
+                ..left
+            }]),
+        );
+        client.input(request(), &mut wire, &config).await.unwrap();
+        assert_eq!(
+            wire,
+            rfb::set_desktop_size(
+                1920,
+                1080,
+                &[Screen {
+                    width: 1920,
+                    height: 1080,
+                    ..left
+                }]
+            )
+        );
+    }
 
     #[tokio::test]
     async fn continuous_updates_skip_incremental_refresh_but_allow_a_full_refresh() {

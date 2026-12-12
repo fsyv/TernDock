@@ -13,7 +13,7 @@ import type { ExternalAgentConfig } from "../../../infrastructure/ai/types";
 
 // Exercise the production lifecycle and asynchronous resolver together, without
 // loading the unrelated provider forms or making real CLI/authentication calls.
-const source = readFileSync(new URL("./SettingsAITab.tsx", import.meta.url), "utf8");
+const source = readFileSync(new URL("./SettingsAITab.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const lifecycleStart = source.indexOf("  const mountedRef = useRef(true);");
 const lifecycleEnd = source.indexOf("\n  const applyResolvedAgentPath", lifecycleStart);
 const resolverStart = source.indexOf("  const resolveAgentPath = useCallback");

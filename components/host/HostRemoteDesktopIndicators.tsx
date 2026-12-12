@@ -1,4 +1,6 @@
 import React from "react";
+import { hasSunshine } from "../../domain/sunshine";
+import { SunshineBadge } from "./SunshineBadge";
 
 import { useI18n } from "../../application/i18n/I18nProvider";
 import type { Host } from "../../domain/models";
@@ -15,12 +17,14 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 export interface HostRemoteDesktopIndicatorsProps {
   host: Host;
   size?: number;
+  onConnect?: (host: Host) => void;
   onConnectRemoteDesktop?: (host: Host, protocol: RemoteDesktopProtocol) => void;
 }
 
 export const HostRemoteDesktopIndicators: React.FC<HostRemoteDesktopIndicatorsProps> = ({
   host,
   size = 14,
+  onConnect,
   onConnectRemoteDesktop,
 }) => {
   const { t } = useI18n();
@@ -29,7 +33,7 @@ export const HostRemoteDesktopIndicators: React.FC<HostRemoteDesktopIndicatorsPr
   const companionRdp = !isStandaloneRdp && hasCompanionRdp(host);
   const companionVnc = !isStandaloneVnc && hasCompanionVnc(host);
 
-  if (!isStandaloneRdp && !isStandaloneVnc && !companionRdp && !companionVnc) {
+  if (!isStandaloneRdp && !isStandaloneVnc && !companionRdp && !companionVnc && !hasSunshine(host)) {
     return null;
   }
 
@@ -82,6 +86,7 @@ export const HostRemoteDesktopIndicators: React.FC<HostRemoteDesktopIndicatorsPr
 
   return (
     <>
+      {hasSunshine(host) && <SunshineBadge host={host} onConnect={onConnect} iconSize={size} />}
       {isStandaloneRdp && renderIndicator("rdp", "rdp", "RDP", false)}
       {isStandaloneVnc && renderIndicator("vnc", "vnc", "VNC", false)}
       {companionRdp && renderIndicator("companion-rdp", "rdp", t("vault.hosts.connectRdp"), true)}

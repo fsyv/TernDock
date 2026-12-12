@@ -14,6 +14,7 @@ use tokio::{
     sync::mpsc,
 };
 use vnc_core::{
+    apple::wire as apple,
     encodings::{DecoderState, decode_rect},
     proto::{
         handshake::check_framebuffer_size,
@@ -71,6 +72,18 @@ pub(super) async fn read(
                         }
                         enc::PSEUDO_VMWARE_CURSOR => {
                             Event::Pseudo(PseudoRect::Cursor(vmware_cursor(reader, rect).await?))
+                        }
+                        apple::encoding::DISPLAY_LAYOUT => {
+                            // Apple monitor metadata is advisory. Once a complete
+                            // length-delimited record was read, an unknown format
+                            // must not tear down the desktop or discard valid EDS.
+                            let body = apple::read_u16_prefixed(reader, "display layout")
+                                .await
+                                .map_err(display)?;
+                            let Ok(layout) = apple::parse_display_layout(&body) else {
+                                continue;
+                            };
+                            Event::Pseudo(PseudoRect::AppleLayout(layout))
                         }
                         kind if pseudo::is_pseudo(kind) => {
                             let value =
@@ -298,6 +311,41 @@ mod tests {
     use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 
     use super::*;
+
+    #[tokio::test]
+    async fn unsupported_mac_metadata_preserves_rfb_layout_and_frame_boundary() {
+        let mut packet = vec![0, 0, 0, 2];
+        packet.extend([0, 0, 0, 0, 0x1e, 0, 0x08, 0x70]);
+        packet.extend(enc::PSEUDO_EXTENDED_DESKTOP_SIZE.to_be_bytes());
+        packet.extend([2, 0, 0, 0]);
+        for (id, x) in [(4_u32, 0_u16), (8, 3840)] {
+            packet.extend(id.to_be_bytes());
+            packet.extend(x.to_be_bytes());
+            packet.extend([0, 0, 0x0f, 0, 0x08, 0x70, 0, 0, 0, 0]);
+        }
+        packet.extend([0; 8]);
+        packet.extend(apple::encoding::DISPLAY_LAYOUT.to_be_bytes());
+        packet.extend([0, 2, 0, 1]); // short but complete Apple payload
+        packet.push(2); // Bell, outside the framebuffer update
+        let (tx, mut rx) = mpsc::channel(6);
+        read(
+            Cursor::new(packet),
+            PixelFormat::bgra8888(),
+            7680,
+            2160,
+            &tx,
+        )
+        .await
+        .unwrap();
+        let Some(Event::Pseudo(PseudoRect::ExtendedDesktopSize { screens, .. })) = rx.recv().await
+        else {
+            panic!("missing desktop layout")
+        };
+        assert_eq!(screens.len(), 2);
+        assert_eq!((screens[1].id, screens[1].x), (8, 3840));
+        assert!(matches!(rx.recv().await, Some(Event::Frame)));
+        assert!(matches!(rx.recv().await, Some(Event::Bell)));
+    }
 
     #[tokio::test]
     async fn tight_png_decodes_pixels_and_preserves_the_next_rectangle() {

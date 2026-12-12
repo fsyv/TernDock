@@ -208,8 +208,6 @@ interface TopTabsProps {
   onOpenSettings: () => void;
   onLockApp?: () => void;
   appLockEnabled?: boolean;
-  externalMcpEnabled: boolean;
-  onToggleExternalMcp: (enabled: boolean) => void;
   showExternalMcpToggle?: boolean;
   windowOpacity: number;
   setWindowOpacity: (opacity: number) => void;
@@ -266,8 +264,6 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
   onOpenSettings,
   onLockApp,
   appLockEnabled,
-  externalMcpEnabled,
-  onToggleExternalMcp,
   showExternalMcpToggle = true,
   windowOpacity,
   setWindowOpacity,
@@ -1350,8 +1346,6 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
             theme={theme}
             themePreference={themePreference}
             onThemeChange={onThemeChange}
-            externalMcpEnabled={externalMcpEnabled}
-            onToggleExternalMcp={onToggleExternalMcp}
             showExternalMcpToggle={showExternalMcpToggle}
             windowOpacity={windowOpacity}
             setWindowOpacity={setWindowOpacity}
@@ -1416,8 +1410,6 @@ export const topTabsAreEqual = (prev: TopTabsProps, next: TopTabsProps): boolean
     prev.onOpenSettings === next.onOpenSettings &&
     prev.onLockApp === next.onLockApp &&
     prev.appLockEnabled === next.appLockEnabled &&
-    prev.externalMcpEnabled === next.externalMcpEnabled &&
-    prev.onToggleExternalMcp === next.onToggleExternalMcp &&
     prev.showExternalMcpToggle === next.showExternalMcpToggle &&
     prev.windowOpacity === next.windowOpacity &&
     prev.setWindowOpacity === next.setWindowOpacity &&

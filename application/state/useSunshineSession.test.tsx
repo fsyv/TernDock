@@ -1,0 +1,401 @@
+import assert from 'node:assert/strict';
+import test, { type TestContext } from 'node:test';
+import React from 'react';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import type { Host } from '../../domain/models';
+import { VIRTUAL_SECONDARY_ID } from '../../domain/sunshine';
+import { sunshine, type SunshineEvent } from '../../infrastructure/sunshine/bridge';
+import { useSunshineSession } from './useSunshineSession';
+import { useSunshineLifecycle } from './useSunshineLifecycle';
+
+const host: Host = {
+  id: 'office', label: 'PC', hostname: 'office.example', username: 'user', port: 22, protocol: 'ssh',
+  sunshineConfig: { enabled: true, port: 51989, fps: 90 }, os: 'windows', tags: [],
+};
+
+function setup(t: TestContext) {
+  const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const previous = { act: environment.IS_REACT_ACT_ENVIRONMENT, window: globalThis.window };
+  environment.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.window = { setTimeout, clearTimeout } as unknown as Window & typeof globalThis;
+  const status: string[] = [];
+  let paired = false;
+  let listener: ((event: SunshineEvent) => void) | undefined;
+  const probe = t.mock.method(sunshine, 'probe', async () => ({ name: host.label, paired, displays: [] }));
+  const start = t.mock.method(sunshine, 'start', async () => {});
+  const command = t.mock.method(sunshine, 'command', async () => {});
+  const configure = t.mock.method(sunshine, 'configure', async () => {});
+  t.mock.method(sunshine, 'subscribe', (_id: string, callback: (event: SunshineEvent) => void) => {
+    listener = callback;
+    return () => { listener = undefined; };
+  });
+  let session!: ReturnType<typeof useSunshineSession>;
+  let renderer: ReactTestRenderer | undefined;
+  function Probe(props: Partial<Parameters<typeof useSunshineSession>[0]>) {
+    session = useSunshineSession({
+      host, sessionId: 'desktop', isVisible: true, onAction: () => {},
+      onStatusChange: value => status.push(value), ...props,
+    });
+    return null;
+  }
+  t.after(async () => {
+    await act(async () => { renderer?.unmount(); });
+    globalThis.window = previous.window;
+    environment.IS_REACT_ACT_ENVIRONMENT = previous.act;
+    assert.equal(listener, undefined);
+    assert.ok(command.mock.calls.every(call => call.arguments[1] !== 'stop'));
+  });
+  return {
+    get current() { return session; },
+    probe, start, command, configure, status,
+    paired: () => { paired = true; },
+    render: (props: Partial<Parameters<typeof useSunshineSession>[0]>) => act(async () => {
+      const node = <React.StrictMode><Probe {...props} /></React.StrictMode>;
+      if (renderer) renderer.update(node);
+      else renderer = create(node);
+    }),
+    emit: (type: SunshineEvent['type'], data: Partial<SunshineEvent> = {}) => act(async () => {
+      listener?.({ type, hostId: host.id, sessionId: 'desktop', ...data });
+    }),
+  };
+}
+
+test('Sunshine starts only when visible, pairs on its own port and waits for video before reporting connected', async t => {
+  const s = setup(t);
+  await s.render({ isVisible: false });
+  assert.equal(s.probe.mock.callCount(), 0);
+  await s.render({});
+  assert.equal(s.probe.mock.callCount(), 1);
+  assert.deepEqual(s.probe.mock.calls[0].arguments, ['office', 'office.example', 51989]);
+  assert.equal(s.current.phase, 'pairing');
+  assert.equal(s.start.mock.callCount(), 0);
+  s.paired();
+  await act(async () => { s.current.reconnect(); });
+  assert.equal(s.start.mock.callCount(), 1);
+  assert.deepEqual(s.status, ['connecting']);
+  await s.emit('ready');
+  assert.deepEqual(s.status, ['connecting', 'connected']);
+  await act(async () => { s.current.configure({ fps: 120 }); });
+  assert.deepEqual(s.configure.mock.calls[0].arguments, ['desktop', 'office', { fps: 120 }, s.current.config]);
+  assert.equal(s.current.config.fps, 120);
+  await act(async () => { s.current.reconnect(); });
+  assert.deepEqual(s.command.mock.calls[0].arguments, ['desktop', 'reconnect']);
+  assert.equal(s.current.playing, false);
+  await s.emit('ready');
+  assert.equal(s.current.playing, true);
+});
+
+test('a lost stream hides device controls until a new frame, an ordinary status does not', async t => {
+  const s = setup(t);
+  s.paired();
+  await s.render({ isVisible: true });
+  await s.emit('ready');
+  await s.emit('status');
+  assert.equal(s.current.playing, true);
+  await s.emit('reconnecting');
+  assert.equal(s.current.playing, false);
+  assert.equal(s.current.reconfiguring, true);
+  await s.emit('ready');
+  assert.equal(s.current.reconfiguring, false);
+  assert.equal(s.current.playing, true);
+  assert.equal(s.start.mock.callCount(), 1);
+  assert.deepEqual(s.status, ['connecting', 'connected', 'connecting', 'connected']);
+});
+
+test('initial connection retries do not expose a settings panel without a stream', async t => {
+  const s = setup(t);
+  s.paired();
+  await s.render({});
+  await s.emit('reconnecting');
+  assert.equal(s.current.reconfiguring, false);
+  await s.emit('ready');
+  await s.emit('reconnecting');
+  await s.emit('error', { message: 'disconnected' });
+  assert.equal(s.current.reconfiguring, false);
+});
+
+test('connection progress belongs to the pending stream and never covers a decoded frame', async t => {
+  const s = setup(t);
+  s.paired();
+  await s.render({});
+  await s.emit('status', { message: 'Opening desktop' });
+  assert.equal(s.current.detail, 'Opening desktop');
+  await s.emit('ready');
+  assert.equal(s.current.notice, '');
+  await s.emit('reconnecting');
+  await s.emit('status', { message: 'Waiting for display' });
+  await s.emit('reconnecting');
+  assert.equal(s.current.detail, 'Waiting for display');
+  assert.equal(s.current.notice, '');
+  await s.emit('ready');
+  assert.equal(s.current.detail, '');
+  assert.equal(s.current.notice, '');
+  await s.emit('status', { message: 'Screenshot saved' });
+  assert.equal(s.current.notice, 'Screenshot saved');
+  await s.emit('error', { message: 'Stream ended' });
+  await s.emit('status', { message: 'Late progress' });
+  await s.emit('ready');
+  assert.equal(s.current.phase, 'failed');
+  assert.equal(s.current.detail, 'Stream ended');
+});
+
+test('double clicking reconnect starts once and a delayed command failure cannot replace player progress', async t => {
+  const s = setup(t);
+  await s.render({ detached: true });
+  await s.emit('ready');
+  let reject!: (reason: Error) => void;
+  s.command.mock.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
+  await act(async () => { s.current.reconnect(); s.current.reconnect(); });
+  assert.equal(s.command.mock.callCount(), 1);
+  await s.emit('reconnecting');
+  await s.emit('status', { message: 'Restoring capture' });
+  await act(async () => { reject(new Error('stale command')); });
+  assert.equal(s.current.detail, 'Restoring capture');
+  assert.equal(s.current.phase, 'starting');
+  await s.emit('ready');
+  s.command.mock.mockImplementationOnce(async () => { throw new Error('offline'); });
+  await act(async () => { s.current.reconnect(); });
+  assert.equal(s.current.phase, 'failed');
+  assert.equal(s.current.detail, 'offline');
+});
+
+test('an existing player becoming ready supersedes a late probe and a late start rejection', async t => {
+  const s = setup(t);
+  const peer = { name: host.label, paired: true, displays: [] };
+  let finish!: (value: typeof peer) => void;
+  s.probe.mock.mockImplementationOnce(() => new Promise<typeof peer>(resolve => { finish = resolve; }));
+  await s.render({});
+  await s.emit('ready');
+  await act(async () => { finish(peer); });
+  assert.equal(s.start.mock.callCount(), 0);
+  assert.equal(s.current.playing, true);
+  await s.emit('error');
+  s.paired();
+  let reject!: (reason: Error) => void;
+  s.start.mock.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
+  await act(async () => { s.current.reconnect(); s.current.reconnect(); });
+  assert.equal(s.start.mock.callCount(), 1);
+  await s.emit('ready');
+  await act(async () => { reject(new Error('late start')); });
+  assert.equal(s.current.playing, true);
+});
+
+test('the main window tracks a detached stream reconnecting without launching a second player', async t => {
+  const s = setup(t);
+  let emit!: (event: SunshineEvent) => void;
+  t.mock.method(sunshine, 'subscribeAll', (handler: typeof emit) => { emit = handler; return () => {}; });
+  const states: string[] = [];
+  const runtime = {
+    sessions: [{ id: 'desktop', hostId: host.id, protocol: 'sunshine', poppedOut: true }],
+    updateSessionStatus: (id: string, status: string) => { assert.equal(id, 'desktop'); states.push(status); },
+  } as unknown as Parameters<typeof useSunshineLifecycle>[1];
+  const vault = { isInitialized: true, hosts: [host] } as Parameters<typeof useSunshineLifecycle>[0];
+  function Shell() {
+    useSunshineLifecycle(vault, runtime, () => assert.fail('unexpected connect'));
+    return null;
+  }
+  let renderer!: ReactTestRenderer;
+  await act(async () => { renderer = create(<Shell />); });
+  try {
+    await act(async () => {
+      for (const type of ['ready', 'reconnecting', 'status', 'ready', 'error'] as const) {
+        emit({ type, sessionId: 'desktop', hostId: host.id });
+      }
+    });
+    assert.deepEqual(states, ['connected', 'connecting', 'connected', 'disconnected']);
+    assert.equal(s.start.mock.callCount(), 0);
+    assert.equal(s.command.mock.callCount(), 0);
+  } finally {
+    await act(async () => { renderer.unmount(); });
+  }
+});
+
+test('queued edits survive older player and host echoes without resending rejected options', async t => {
+  const s = setup(t);
+  s.paired();
+  await s.render({});
+  await s.emit('ready');
+  let resolve!: () => void;
+  s.configure.mock.mockImplementationOnce(() => new Promise<void>(done => { resolve = done; }));
+  await act(async () => {
+    s.current.configure({ fps: 120 });
+    s.current.configure({ volume: 60 });
+    s.current.configure({ volume: 30 });
+  });
+  assert.equal(s.configure.mock.callCount(), 1);
+  await s.emit('config', { config: { fps: 120, volume: 100 }, save: true });
+  await s.render({ host: { ...host, sunshineConfig: { ...host.sunshineConfig, fps: 120 } } });
+  assert.equal(s.current.config.volume, 30);
+  await act(async () => resolve());
+  assert.equal(s.configure.mock.callCount(), 2);
+  assert.deepEqual(s.configure.mock.calls[1].arguments[2], { volume: 30 });
+  s.configure.mock.mockImplementationOnce(async () => { throw new Error('rejected'); });
+  await act(async () => {
+    s.current.configure({ fps: 240 });
+    s.current.configure({ audio: false });
+  });
+  assert.equal(s.configure.mock.calls[3].arguments[3].fps, 120);
+  assert.equal(s.current.config.audio, false);
+  assert.equal(s.current.config.volume, 30);
+  assert.match(s.current.notice, /rejected/);
+});
+
+test('a failed display can switch to a virtual secondary, saving only after verified video', async t => {
+  const s = setup(t);
+  s.paired();
+  s.probe.mock.mockImplementation(async () => ({ name: host.label, paired: true, displays: [], vddState: 'ready' }));
+  await s.render({});
+  await s.emit('error', { startCode: 'DISPLAY_CONFIG_DEFERRED', message: 'resume 503' });
+  assert.equal(s.current.offerVirtual, true);
+  await act(async () => { s.current.retryVirtual(); s.current.retryVirtual(); });
+  assert.equal(s.start.mock.callCount(), 2);
+  assert.equal(s.start.mock.calls[1].arguments[1].sunshineConfig?.displayId, VIRTUAL_SECONDARY_ID);
+  assert.equal(s.start.mock.calls[1].arguments[1].sunshineConfig?.fps, 90);
+  assert.equal(s.configure.mock.callCount(), 0);
+  await s.emit('error', { startCode: 'NO_FIRST_FRAME', message: 'stream failed (-1)' });
+  assert.equal(s.current.config.displayId, '');
+  assert.equal(s.current.offerVirtual, true);
+  await act(async () => { s.current.reconnect(); });
+  assert.equal(s.start.mock.calls[2].arguments[1].sunshineConfig?.displayId, '');
+  await s.emit('error', { startCode: 'NO_ACTIVE_DISPLAY' });
+  await act(async () => { s.current.retryVirtual(); });
+  await s.emit('ready');
+  await s.emit('ready');
+  assert.equal(s.configure.mock.callCount(), 1);
+  assert.deepEqual(s.configure.mock.calls[0].arguments[2], { displayId: VIRTUAL_SECONDARY_ID });
+  assert.equal(s.current.config.displayId, VIRTUAL_SECONDARY_ID);
+});
+
+test('no virtual retry for pinned, missing or changed driver, ordinary failure or automatic fallback', async t => {
+  const s = setup(t);
+  s.paired();
+  await s.render({});
+  await s.emit('error', { startCode: 'NO_FIRST_FRAME' });
+  assert.equal(s.current.offerVirtual, false);
+  await s.emit('displays', { vddState: 'ready', captureOutputId: 'fixed' });
+  assert.equal(s.current.offerVirtual, false);
+  await s.emit('displays', { vddState: 'ready' });
+  await s.emit('error', { message: 'not paired' });
+  assert.equal(s.current.offerVirtual, false);
+  await s.emit('error', { startCode: 'DISPLAY_UNAVAILABLE' });
+  assert.equal(s.current.offerVirtual, true);
+  await act(async () => { s.current.retryVirtual(); });
+  assert.equal(s.current.phase, 'failed');
+  assert.equal(s.current.offerVirtual, false);
+  assert.equal(s.start.mock.callCount(), 1);
+  await act(async () => { s.current.reconnect(); });
+  await s.emit('displays', { vddState: 'ready', displays: [{ id: 'zako', name: 'Virtual', isVirtual: true }] });
+  await s.emit('ready');
+  assert.equal(s.configure.mock.callCount(), 0);
+  assert.equal(s.current.config.displayId, '');
+});
+
+test('a restored disconnected Sunshine tab waits for explicit reconnection', async t => {
+  const s = setup(t);
+  s.paired();
+  await s.render({ restoredDisconnected: true });
+  assert.deepEqual(s.status, ['disconnected']);
+  assert.equal(s.probe.mock.callCount(), 0);
+  await act(async () => { s.current.reconnect(); });
+  assert.equal(s.probe.mock.callCount(), 1);
+  await s.emit('ready');
+  assert.deepEqual(s.status, ['disconnected', 'connecting', 'connected']);
+});
+
+test('reattaching reuses the native player, avoids a second probe and retries a failed stream normally', async t => {
+  const s = setup(t);
+  await s.render({ resumeExisting: true });
+  assert.equal(s.probe.mock.callCount(), 0);
+  assert.equal(s.start.mock.callCount(), 1);
+  await s.emit('ready');
+  await s.render({ resumeExisting: true, host: { ...host, sunshineConfig: { ...host.sunshineConfig, fps: 30 } } });
+  assert.equal(s.current.config.fps, 30);
+  assert.equal(s.start.mock.callCount(), 1);
+  assert.deepEqual(s.status, ['connected']);
+  await s.emit('error');
+  s.paired();
+  await act(async () => { s.current.reconnect(); });
+  assert.equal(s.probe.mock.callCount(), 1);
+  assert.equal(s.start.mock.callCount(), 2);
+  assert.equal(s.start.mock.calls[1].arguments[1].sunshineConfig?.fps, 30);
+});
+
+test('a detached player reconnects with the last confirmed settings rather than the original popup snapshot', async t => {
+  const s = setup(t);
+  await s.render({ detached: true });
+  await s.emit('ready');
+  await act(async () => { s.current.configure({ fps: 120 }); });
+  await s.emit('config', { config: { fps: 120 }, save: true });
+  await s.emit('config', { config: { volume: 45 }, save: false });
+  assert.equal(s.start.mock.callCount(), 1);
+  await s.emit('error');
+  s.paired();
+  await act(async () => { s.current.reconnect(); });
+  const reconnected = s.start.mock.calls[1].arguments[1];
+  assert.equal(reconnected.sunshineConfig?.fps, 120);
+  assert.equal(reconnected.sunshineConfig?.volume, 45);
+  assert.equal(reconnected.sunshineConfig?.port, 51989);
+  assert.equal(host.sunshineConfig?.fps, 90);
+});
+
+test('a rejected setting in a detached window rolls back to the confirmed configuration only', async t => {
+  const s = setup(t);
+  await s.render({ detached: true });
+  await s.emit('ready');
+  await s.emit('config', { config: { fps: 120, volume: 45 } });
+  s.configure.mock.mockImplementationOnce(async () => { throw new Error('setting rejected'); });
+  await act(async () => { s.current.configure({ volume: 5 }); });
+  assert.equal(s.current.config.volume, 45);
+  assert.equal(s.current.config.fps, 120);
+  assert.match(s.current.notice, /setting rejected/);
+  assert.equal(s.start.mock.callCount(), 1);
+  await act(async () => { s.current.configure({ audio: false }); });
+  assert.equal(s.configure.mock.calls[1].arguments[3].volume, 45);
+  assert.equal(s.configure.mock.calls[1].arguments[3].fps, 120);
+});
+
+test('changing the host drops prior settings and ignores delayed events and errors from the old host', async t => {
+  const s = setup(t);
+  await s.render({ detached: true });
+  await s.emit('ready');
+  await s.emit('config', { config: { fps: 120 } });
+  let reject!: (reason: Error) => void;
+  s.configure.mock.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
+  await act(async () => { s.current.configure({ fps: 144 }); });
+  const second: Host = { ...host, id: 'gaming', hostname: 'gaming.example', protocol: 'sunshine', port: 48989,
+    sunshineConfig: { fps: 60 } };
+  await s.render({ detached: true, host: second });
+  await s.emit('config', { hostId: host.id, config: { fps: 80 } });
+  await act(async () => { reject(new Error('old host')); });
+  assert.equal(s.current.config.fps, 60);
+  assert.equal(s.current.notice, '');
+  assert.equal(s.start.mock.calls[1].arguments[1].id, second.id);
+  assert.equal(s.start.mock.calls[1].arguments[1].sunshineConfig?.port, second.port);
+  await act(async () => { s.current.configure({ volume: 50 }); });
+  assert.equal(s.configure.mock.calls[1].arguments[3].fps, 60);
+  assert.equal(s.configure.mock.calls[1].arguments[3].port, 48989);
+});
+
+test('rapid edits compose before rendering, and the next native request respects player rollback', async t => {
+  const s = setup(t);
+  await s.render({ detached: true });
+  await s.emit('ready');
+  s.configure.mock.restore();
+  const requests: { preferences: Host['sunshineConfig']; patch: Host['sunshineConfig'] }[] = [];
+  Object.assign(window, { __TAURI__: { core: { invoke: async (_cmd: string, args: { input: typeof requests[number] }) => {
+    requests.push(args.input);
+  } } } });
+  await act(async () => {
+    s.current.configure({ fps: 120 });
+    s.current.configure({ volume: 35 });
+  });
+  assert.equal(requests[1].preferences?.fps, 120);
+  assert.equal(requests[1].preferences?.volume, 35);
+  assert.deepEqual(requests[1].patch, { volume: 35 });
+  await s.emit('config', { config: requests[1].preferences });
+  await s.emit('patch', { patch: { fps: 90 } });
+  await act(async () => { s.current.configure({ audio: false }); });
+  assert.equal(requests[2].preferences?.fps, 90);
+  assert.equal(requests[2].preferences?.volume, 35);
+  assert.equal(requests[2].preferences?.port, 51989);
+});

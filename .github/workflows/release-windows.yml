@@ -6,8 +6,8 @@ on:
       - "v[0-9]*"
   workflow_dispatch:
     inputs:
-      upstream_tag:
-        description: "Stable upstream tag for the Windows build check"
+      release_tag:
+        description: "TernDock release tag, e.g. v1.2.3.1 for upstream v1.2.3"
         required: true
         type: string
 
@@ -24,7 +24,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 50
     env:
-      RELEASE_TAG: ${{ inputs.upstream_tag || github.ref_name }}
+      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/rust/app/target
       CARGO_TERM_COLOR: never
     steps:
@@ -34,36 +34,42 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
       - name: Verify the upstream release and prepare release notes
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          if ($env:RELEASE_TAG -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
-            throw 'Expected a stable upstream tag vX.Y.Z.'
-          }
-          $upstream = gh api "repos/binaricat/Netcatty/releases/tags/$env:RELEASE_TAG" | ConvertFrom-Json
-          if ($LASTEXITCODE -or $upstream.draft -or $upstream.prerelease -or $upstream.tag_name -cne $env:RELEASE_TAG) {
+          $release = node --input-type=module -e 'import { windowsRelease } from "./scripts/windows-release.mjs"; console.log(JSON.stringify(windowsRelease(process.env.RELEASE_TAG)))' | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$release) { throw 'Expected a stable TernDock tag vX.Y.Z.R.' }
+          $upstreamTag = $release.upstreamTag
+          $upstream = gh api "repos/binaricat/Netcatty/releases/tags/$upstreamTag" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $upstream.draft -or $upstream.prerelease -or $upstream.tag_name -cne $upstreamTag) {
             throw 'The tag must match a published stable Netcatty release.'
           }
-          git fetch --no-tags https://github.com/binaricat/Netcatty.git "refs/tags/$env:RELEASE_TAG"
+          git fetch --no-tags https://github.com/binaricat/Netcatty.git "refs/tags/$upstreamTag"
           if ($LASTEXITCODE) { throw 'Cannot resolve the upstream source tag.' }
           git merge-base --is-ancestor 'FETCH_HEAD^{commit}' HEAD
           if ($LASTEXITCODE) { throw 'Sync the source of this upstream release into TernDock before building.' }
           git merge-base --is-ancestor HEAD refs/remotes/origin/main
           if ($LASTEXITCODE) { throw 'The release commit must be on the fork main branch.' }
-          $version = $env:RELEASE_TAG.Substring(1)
+          $version = $release.version
           $released = gh release list -R $env:GITHUB_REPOSITORY --exclude-drafts --exclude-pre-releases --limit 100 --json tagName | ConvertFrom-Json
           if ($LASTEXITCODE) { throw 'Could not check existing TernDock releases.' }
           if ($env:GITHUB_EVENT_NAME -eq 'push' -and @($released | Where-Object {
-            $_.tagName -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -and [version]$_.tagName.Substring(1) -ge [version]$version
+            $_.tagName -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$' -and [version]$_.tagName.Substring(1) -ge [version]$version
           }).Count) { throw 'TernDock already published this version or a newer version.' }
           "version=$version" >> $env:GITHUB_OUTPUT
+          "tauri_version=$($release.tauriVersion)" >> $env:GITHUB_OUTPUT
           $notes = @(
             "TernDock $env:RELEASE_TAG for Windows x64."
             ""
-            "Includes the upstream Netcatty $env:RELEASE_TAG release. Upstream release notes: $($upstream.html_url)"
+            "Includes the upstream Netcatty $upstreamTag release. Upstream release notes: $($upstream.html_url)"
             ""
             "Download the NSIS setup for a first installation. Once using a TernDock release with the signed update channel, check for updates from Settings."
           )
@@ -75,11 +81,6 @@ jobs:
             $notes += "", "TernDock changes: https://github.com/$env:GITHUB_REPOSITORY/compare/$previous...$env:RELEASE_TAG"
           }
           Set-Content -LiteralPath release-notes.md -Value $notes -Encoding utf8
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
 
       - name: Look for an installer already built from this commit and version
         id: installer-cache
@@ -93,6 +94,13 @@ jobs:
         run: |
           rustup default stable-x86_64-pc-windows-msvc
           rustc --version
+
+      - name: Prepare Windows Sunshine dependencies
+        if: steps.installer-cache.outputs.cache-hit != 'true'
+        run: |
+          vcpkg install openssl:x64-windows
+          if ($LASTEXITCODE) { throw 'Could not install the x64 OpenSSL SDK' }
+          "DESKFERRY_OPENSSL_ROOT=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows" >> $env:GITHUB_ENV
 
       - name: Restore Rust build cache
         if: steps.installer-cache.outputs.cache-hit != 'true'
@@ -140,6 +148,7 @@ jobs:
       - name: Sign the accepted NSIS installer
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          TAURI_VERSION: ${{ steps.version.outputs.tauri_version }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         shell: pwsh
@@ -148,7 +157,7 @@ jobs:
             throw 'Configure both Tauri updater signing secrets.'
           }
           $installer = "release/windows-x64/TernDock_$($env:VERSION)_x64-setup.exe"
-          node node_modules/@tauri-apps/cli/tauri.js signer sign --app-version $env:VERSION $installer
+          node node_modules/@tauri-apps/cli/tauri.js signer sign --app-version $env:TAURI_VERSION $installer
           if ($LASTEXITCODE) { throw 'Windows update signing failed.' }
 
       - name: Generate the signed update manifest and checksums

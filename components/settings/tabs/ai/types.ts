@@ -174,8 +174,6 @@ export interface NetcattyAiBridge {
   externalMcpGetStatus?: () => Promise<Record<string, unknown>>;
   externalMcpSetEnabled?: (enabled: boolean) => Promise<Record<string, unknown>>;
   externalMcpSetConfig?: (config: {
-    mode?: 'temporary' | 'persistent';
-    idleTimeoutMinutes?: number;
     sessionIdleTimeoutMinutes?: number;
     redaction?: import("../../../../application/state/useExternalMcpToggleState").ExternalMcpRedactionSettings;
     httpEnabled?: boolean;

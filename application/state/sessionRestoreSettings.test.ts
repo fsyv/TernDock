@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { settingsForWindow, windowRoute } from "../windowRoute";
 
 import {
   DEFAULT_RESTORE_TERMINAL_CWD,
@@ -78,7 +79,6 @@ test("session restore persistence can be disabled for non-main windows", () => {
   const hookSource = readFileSync(new URL("./useSessionState.ts", import.meta.url), "utf8");
   const traySource = readFileSync(new URL("../../components/TrayPanel.tsx", import.meta.url), "utf8");
   const appSource = readFileSync(new URL("../../App.tsx", import.meta.url), "utf8");
-  const indexSource = readFileSync(new URL("../../index.tsx", import.meta.url), "utf8");
   const registerBridgesSource = readFileSync(new URL("../../electron/main/registerBridges.cjs", import.meta.url), "utf8");
   const mainWindowSource = readFileSync(new URL("../../electron/bridges/windowManager/mainWindow.cjs", import.meta.url), "utf8");
 
@@ -87,7 +87,7 @@ test("session restore persistence can be disabled for non-main windows", () => {
   assert.match(hookSource, /payload: persistSessionRestore \? sessionRestoreStorage\.read\(\) : null/);
   assert.match(hookSource, /if \(!persistSessionRestore\) return;/);
   assert.match(traySource, /useSessionState\(\{ persistSessionRestore: false \}\)/);
-  assert.match(appSource, /window\.location\.hash\.startsWith\('#\/session-window'\)/);
+  assert.equal(windowRoute("#/session-window?pane=1"), "session-window");
   // App no longer calls useSessionState; SessionPublisher owns the hook and
   // App passes the peer-window flag down to it.
   assert.match(appSource, /<SessionPublisher persistSessionRestore=\{!isPeerSessionWindow\}>/);
@@ -95,7 +95,7 @@ test("session restore persistence can be disabled for non-main windows", () => {
     readFileSync(new URL("../app/publishers/SessionPublisher.tsx", import.meta.url), "utf8"),
     /useSessionState\(\{ persistSessionRestore \}\)/,
   );
-  assert.match(indexSource, /hash === '#\/session-window'/);
+  assert.equal(windowRoute(""), "main");
   assert.match(registerBridgesSource, /route: "session-window"/);
   assert.match(registerBridgesSource, /registerAsMainWindow: false/);
   assert.match(mainWindowSource, /const rendererHash = typeof route === "string"/);
@@ -120,11 +120,10 @@ test("session peer windows do not run main-window startup effects", () => {
   const trayFocusIndex = appSource.indexOf("onTrayFocusSession");
   const trayPanelJumpIndex = appSource.indexOf("onTrayPanelJumpToSession");
 
-  assert.match(appSource, /const isPeerSessionWindow = typeof window !== 'undefined' && window\.location\.hash\.startsWith\('#\/session-window'\)/);
+  assert.match(appSource, /const isPeerSessionWindow = windowRoute\(\) === 'session-window'/);
   assert.match(appLockGateSource, /settingsOptions\?: Parameters<typeof useSettingsState>\[0\]/);
   assert.match(appLockGateSource, /deps\.useSettingsState\(settingsOptions\)/);
-  assert.match(indexSource, /const isPeerSessionWindow = window\.location\.hash\.startsWith\('#\/session-window'\)/);
-  assert.match(indexSource, /const settingsOptions = isPeerSessionWindow\s*\?\s*\{ enableSettingsSync: false, enableSystemEffects: false \}/);
+  assert.match(indexSource, /settingsForWindow\(route\)/);
   assert.match(indexSource, /<AppLockGate settingsOptions=\{settingsOptions\}>/);
   // AppLockGate owns useSettingsState; App forwards the gate's instance into
   // SettingsPublisher so the runtime slot/context still publish it.
@@ -211,12 +210,14 @@ test("restore terminal cwd setting participates in cross-window settings sync", 
   assert.match(ipcSyncSource, /key === STORAGE_KEY_RESTORE_TERMINAL_CWD/);
 });
 
-test("editor route keeps IPC/storage synchronization while disabling system effects", () => {
-  const source = readFileSync(new URL("../../index.tsx", import.meta.url), "utf8");
-  const expression = source.match(/const settingsOptions =\s*([^;]+);/s)?.[1];
-  assert.ok(expression, "renderer settings options must be explicit");
-  const resolveOptions = new Function("isPeerSessionWindow", "isEditorWindow", `return (${expression});`);
-  assert.deepEqual(resolveOptions(false, true), { enableSystemEffects: false });
-  assert.deepEqual(resolveOptions(true, false), { enableSettingsSync: false, enableSystemEffects: false });
-  assert.equal(resolveOptions(false, false), undefined);
+test("peer windows follow the main window without duplicating system effects", () => {
+  for (const hash of ["#/editor-window", "#/sunshine"]) {
+    assert.deepEqual(settingsForWindow(windowRoute(hash)), { enableSystemEffects: false });
+  }
+  assert.deepEqual(settingsForWindow(windowRoute("#/session-window")), {
+    enableSettingsSync: false, enableSystemEffects: false,
+  });
+  for (const hash of ["", "#/", "#/settings", "#/tray", "#/terminal-popup"]) {
+    assert.equal(settingsForWindow(windowRoute(hash)), undefined);
+  }
 });

@@ -38,7 +38,7 @@ test("buildSessionRestorePayload stores restored sessions as disconnected and dr
   assert.equal(payload.version, 1);
   assert.equal(payload.savedAt, 123);
   assert.equal(payload.sessions[0].status, "disconnected");
-  assert.equal(payload.sessions[0].reuseConnectionFromSessionId, undefined);
+  assert.equal("reuseConnectionFromSessionId" in payload.sessions[0], false);
   assert.equal(payload.sessions[0].restoreState, "restored-disconnected");
 });
 
@@ -312,8 +312,8 @@ test("buildSessionRestorePayload drops startup commands from restored sessions",
     now: 123,
   });
 
-  assert.equal(payload.sessions[0].startupCommand, undefined);
-  assert.equal(payload.sessions[0].noAutoRun, undefined);
+  assert.equal("startupCommand" in payload.sessions[0], false);
+  assert.equal("noAutoRun" in payload.sessions[0], false);
 });
 
 test("sanitizeSessionRestorePayload prunes invalid workspace panes and drops empty workspaces", () => {

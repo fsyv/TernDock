@@ -5,7 +5,7 @@ import { JSDOM } from 'jsdom';
 import { installAiToolAccessFixture } from '../../../../scripts/fixtures/ai-tool-access/bridge.cjs';
 
 const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/#/settings' });
-for (const key of ['window', 'document', 'location', 'navigator', 'HTMLElement', 'HTMLInputElement', 'Element', 'Node', 'NodeFilter', 'MutationObserver', 'CustomEvent', 'Event', 'KeyboardEvent', 'MouseEvent', 'FocusEvent', 'getComputedStyle', 'localStorage'] as const) {
+for (const key of ['window', 'document', 'location', 'navigator', 'HTMLElement', 'HTMLInputElement', 'DocumentFragment', 'Element', 'Node', 'NodeFilter', 'MutationObserver', 'CustomEvent', 'Event', 'KeyboardEvent', 'MouseEvent', 'FocusEvent', 'getComputedStyle', 'localStorage'] as const) {
   Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true });
 }
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, requestAnimationFrame: (fn: () => void) => setTimeout(fn, 0), cancelAnimationFrame: clearTimeout });
@@ -13,14 +13,24 @@ const { createRoot } = await import('react-dom/client');
 const { I18nProvider } = await import('../../../../application/i18n/I18nProvider');
 const { TooltipProvider } = await import('../../../ui/tooltip');
 const { ExternalMcpCard } = await import('./ExternalMcpCard');
+const { TopTabsQuickControls } = await import('../../../TopTabsQuickControls');
 
 type FixtureControl = { rejectHttp: boolean; throwHttp: boolean; holdHttp: boolean; pendingHttp: (() => void)[]; pendingClients: (() => void)[]; rejectRotate: boolean; throwRotate: boolean; calls: { name: string; args: unknown[] }[] };
-async function mount(options: { enabled?: boolean; holdClients?: boolean } = {}, openHttp = true) {
+async function mount(options: { enabled?: boolean; holdClients?: boolean; quickControls?: boolean } = {}, openHttp = true) {
   installAiToolAccessFixture({ locale: 'en', enabled: true, ...options });
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } });
   const qa = (window as unknown as { __aiToolQa: FixtureControl }).__aiToolQa;
   const root = createRoot(document.getElementById('root')!);
-  await act(async () => root.render(<I18nProvider locale="en"><TooltipProvider><ExternalMcpCard /></TooltipProvider></I18nProvider>));
+  await act(async () => root.render(
+    <I18nProvider locale="en">
+      <TooltipProvider>
+        {options.quickControls && (
+          <TopTabsQuickControls theme="dark" themePreference="system" onThemeChange={() => {}} windowOpacity={1} setWindowOpacity={() => {}} />
+        )}
+        <ExternalMcpCard />
+      </TooltipProvider>
+    </I18nProvider>,
+  ));
   if (openHttp) await click('Configure HTTP');
   return { qa, close: async () => { await act(async () => root.unmount()); } };
 }
@@ -117,17 +127,88 @@ for (const failure of ['returned', 'thrown'] as const) {
   });
 }
 
+function activationRadio(value: 'off' | 'temporary' | 'persistent', scope: ParentNode = document) {
+  return scope.querySelector<HTMLInputElement>(
+    '[role="radiogroup"][aria-label="External MCP"] input[type="radio"][value="' + value + '"]',
+  )!;
+}
+
 test('completed MCP enable can be turned off while unrelated client discovery is still pending', async () => {
   const h = await mount({ enabled: false, holdClients: true }, false);
   try {
-    const toggle = document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="External MCP"]')!;
-    await act(async () => toggle.click());
-    assert.equal(toggle.getAttribute('aria-checked'), 'true');
+    assert.equal(activationRadio('off').checked, true);
+    await act(async () => activationRadio('temporary').click());
+    assert.equal(activationRadio('temporary').checked, true);
     assert.ok(h.qa.pendingClients.length > 0, 'client discovery remains intentionally unresolved');
-    assert.equal(toggle.disabled, false, 'successful enable must release the switch before client discovery finishes');
-    await act(async () => toggle.click());
-    assert.equal(toggle.getAttribute('aria-checked'), 'false');
-    assert.equal(toggle.disabled, false);
+    assert.equal(activationRadio('off').disabled, false, 'client discovery should not block the picker');
+    await act(async () => activationRadio('off').click());
+    assert.equal(activationRadio('off').checked, true);
     assert.deepEqual(h.qa.calls.filter((call) => call.name === 'enable').map((call) => call.args[0]), [true, false]);
+  } finally { await h.close(); }
+});
+
+test('quick controls and settings share all three MCP modes without restarting a live endpoint', async () => {
+  const h = await mount({ enabled: false, quickControls: true }, false);
+  try {
+    const settings = document.querySelector('[data-settings-anchor="ai-external-mcp"]')!;
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-section="top-tabs-quick-controls"]')!.click());
+    const panel = dialog();
+    for (const scope of [settings, panel]) {
+      assert.equal(activationRadio('off', scope).checked, true);
+      assert.deepEqual([...scope.querySelectorAll('[role="radiogroup"] label')].map(label => label.textContent),
+        ['Off', 'Until exit', 'Always on']);
+    }
+    await act(async () => activationRadio('temporary', panel).click());
+    assert.equal(activationRadio('temporary', settings).checked, true);
+    await act(async () => activationRadio('persistent', settings).click());
+    assert.equal(activationRadio('persistent', panel).checked, true);
+    await act(async () => activationRadio('off', panel).click());
+    assert.equal(activationRadio('off', settings).checked, true);
+    assert.deepEqual(h.qa.calls.filter(call => call.name === 'enable').map(call => call.args[0]), [true, false]);
+  } finally { await h.close(); }
+});
+
+test('MCP behavior only exposes the separate AI session idle timer', async () => {
+  const h = await mount({ enabled: false }, false);
+  try {
+    await act(async () => activationRadio('temporary').click());
+    await click('Configure behavior');
+    const fields = dialog().querySelectorAll<HTMLInputElement>('input[type="number"]');
+    assert.equal(fields.length, 1);
+    assert.equal(fields[0].getAttribute('aria-label'), 'Opened session idle timeout');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(fields[0], '25');
+      fields[0].dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    assert.deepEqual(h.qa.calls.filter(call => call.name === 'config').at(-1)?.args, [{ sessionIdleTimeoutMinutes: 25 }]);
+  } finally { await h.close(); }
+});
+
+test('both MCP pickers show a pending change and keep the old selection when startup fails', async () => {
+  const h = await mount({ enabled: false, quickControls: true }, false);
+  try {
+    const settings = document.querySelector('[data-settings-anchor="ai-external-mcp"]')!;
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-section="top-tabs-quick-controls"]')!.click());
+    const panel = dialog();
+    h.qa.holdHttp = true;
+    h.qa.rejectHttp = true;
+    await act(async () => activationRadio('persistent', settings).click());
+    assert.equal(h.qa.pendingHttp.length, 1);
+    for (const scope of [settings, panel]) {
+      assert.equal(activationRadio('temporary', scope).disabled, true);
+      assert.equal(activationRadio('off', scope).checked, true);
+    }
+    await act(async () => h.qa.pendingHttp.splice(0).forEach(resolve => resolve()));
+    for (const scope of [settings, panel]) {
+      assert.equal(activationRadio('temporary', scope).disabled, false);
+      assert.equal(activationRadio('off', scope).checked, true);
+      assert.match(scope.querySelector('[role="alert"]')!.textContent!, /port unavailable/);
+    }
+    h.qa.holdHttp = false;
+    h.qa.rejectHttp = false;
+    await act(async () => activationRadio('temporary', panel).click());
+    assert.equal(activationRadio('temporary', settings).checked, true);
+    assert.equal(settings.querySelector('[role="alert"]'), null);
+    assert.equal(panel.querySelector('[role="alert"]'), null);
   } finally { await h.close(); }
 });

@@ -56,6 +56,7 @@ import {
   nextFormAfterRemoveHostFromChain,
   resolveFormHostChainIds,
   resolveDisplayProxyProfileId,
+  standaloneSunshineHost,
 } from "./HostDetailsPanel.helpers";
 export { parseOptionalPortInput } from "./HostDetailsPanel.helpers";
 import { Button } from "./ui/button";
@@ -92,13 +93,16 @@ import {
   sanitizeVncConfig,
   shouldPromptHostProtocolOnConnect,
   type RdpResolutionDraft,
+  type EditableHostProtocol,
 } from "../domain/remoteDesktop";
+import { getSunshinePort, hasSunshine, normalizeSunshineConfig, sunshineConnection } from "../domain/sunshine";
+import { sunshine } from "../infrastructure/sunshine/bridge";
+import { isSunshineAvailable } from "../infrastructure/sunshine/availability";
+import { useSunshineText } from "./sunshine/useSunshineText";
 import { PluginConnectionSection } from "./PluginConnectionSection";
 import { useHostConnectionTest } from "../application/state/useHostConnectionTest";
 import { HostConnectionTestDialog } from "./host-details/HostConnectionTestDialog";
 import { RemoteDesktopOptionsSection } from "./host-details/RemoteDesktopOptionsSection";
-
-type EditableHostProtocol = "ssh" | "rdp" | "vnc" | "telnet";
 
 type CredentialType = "sshid" | "key" | "certificate" | "localKeyFile" | null;
 type SubPanel =
@@ -112,7 +116,7 @@ type SubPanel =
 
 interface HostDetailsPanelProps {
   initialData?: Host | null;
-  initialProtocol?: "ssh" | "rdp" | "vnc";
+  initialProtocol?: "ssh" | "rdp" | "vnc" | "sunshine";
   availableKeys: SSHKey[];
   identities: Identity[];
   onCreateIdentity?: (identity: Identity) => void;
@@ -125,6 +129,7 @@ interface HostDetailsPanelProps {
   terminalThemeId: string;
   terminalFontSize: number;
   onSave: (host: Host) => void;
+  onConnectSunshine?: (host: Host) => void;
   onCancel: () => void;
   onCreateGroup?: (groupPath: string) => void; // Callback to create a new group
   onCreateTag?: (tag: string) => void; // Callback to create a new tag
@@ -158,6 +163,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
   terminalThemeId,
   terminalFontSize,
   onSave,
+  onConnectSunshine,
   onCancel,
   onCreateGroup,
   onCreateTag,
@@ -177,6 +183,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
   resizeAriaLabel,
 }) => {
   const { t } = useI18n();
+  const text = useSunshineText();
   const asideResizeProps = {
     resizable,
     persistWidthStorageKey,
@@ -192,6 +199,9 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     () => {
       if (initialData) return normalizePrimaryTelnetState(initialData);
       const startProto = initialProtocol ?? "ssh";
+      if (startProto === "sunshine") {
+        return standaloneSunshineHost({ id: crypto.randomUUID(), group: defaultGroup || undefined });
+      }
       if (startProto === "rdp") {
         return {
           id: crypto.randomUUID(),
@@ -248,6 +258,10 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     },
   );
 
+  const unsavedPairing = useRef<string | undefined>(undefined);
+  useEffect(() => () => {
+    if (unsavedPairing.current) void sunshine.forget(unsavedPairing.current).catch(() => undefined);
+  }, []);
   const hasRdpProtocol = form.protocol === "rdp" || form.rdpConfig?.enabled === true;
   const [resolutionDraft, setResolutionDraft] = useState<RdpResolutionDraft>({});
   useEffect(() => {
@@ -631,7 +645,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     });
   };
   const pluginProtocolActive = isPluginHostProtocol(form.protocol);
-  const isRemoteDesktopPrimary = isRemoteDesktopProtocol(form.protocol);
+  const isRemoteDesktopPrimary = isRemoteDesktopProtocol(form.protocol) || form.protocol === "sunshine";
   const hasHostname = form.hostname.trim().length > 0;
   const canSaveHost = pluginProtocolActive
     ? pluginConnectionValid && Boolean(sanitizePluginConnection(form.pluginConnection, form.protocol))
@@ -644,11 +658,10 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
       rdp: list.includes("rdp"),
       vnc: list.includes("vnc"),
       telnet: list.includes("telnet"),
+      sunshine: list.includes("sunshine"),
     };
   }, [form]);
-  const enabledProtocolCount = (["ssh", "rdp", "vnc", "telnet"] as const).filter(
-    (proto) => enabledProtocols[proto],
-  ).length;
+  const enabledProtocolCount = Object.values(enabledProtocols).filter(Boolean).length;
   const isCurrentTabEnabled = enabledProtocols[activeProtocolTab];
   const defaultConnectProtocol = resolveHostDefaultConnectProtocol(form);
   const effectiveConnectBehavior: "ask" | EditableHostProtocol =
@@ -659,7 +672,11 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
   const handleSwitchOnlyProtocol = useCallback(
     (nextProtocol: EditableHostProtocol) => {
       setActiveProtocolTab(nextProtocol);
-      setForm((prev) => {
+      setForm((host) => {
+        if (nextProtocol === "sunshine") return standaloneSunshineHost(host);
+        const prev = hasSunshine(host)
+          ? { ...host, sunshineConfig: undefined, port: host.protocol === "sunshine" ? undefined : host.port }
+          : host;
         const nextPort = resolvePrimaryProtocolSwitchPort(
           prev.port,
           nextProtocol,
@@ -754,7 +771,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     && enabledProtocolCount === 1
     && !form.password
     && !form.identityId
-    && !form.keyId
+    && !form.identityFileId
     && !form.identityFilePaths?.length
     && !form.telnetPassword
     && !form.telnetIdentityId;
@@ -774,6 +791,30 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     (proto: EditableHostProtocol) => {
       setActiveProtocolTab(proto);
       setForm((prev) => {
+        if (proto === "sunshine") {
+          return {
+            ...prev,
+            sunshineConfig: normalizeSunshineConfig({ ...prev.sunshineConfig, enabled: true, defaultConnect: false }),
+          };
+        }
+        if (prev.protocol === "sunshine") {
+          const port = resolvePrimaryProtocolSwitchPort(
+            undefined, proto, Boolean(effectiveGroupDefaults?.telnetPort), Boolean(effectiveGroupDefaults?.port),
+            Boolean(effectiveGroupDefaults?.rdpConfig?.port), Boolean(effectiveGroupDefaults?.vncConfig?.port),
+          );
+          return {
+            ...prev,
+            protocol: proto,
+            port,
+            username: proto === "ssh" && !effectiveGroupDefaults?.username ? "root" : "",
+            ...(proto === "rdp" ? { rdpConfig: {} } : {}),
+            ...(proto === "vnc" ? { vncConfig: {} } : {}),
+            ...(proto === "telnet" ? { telnetEnabled: true, telnetPort: port } : {}),
+            sunshineConfig: normalizeSunshineConfig({
+              ...prev.sunshineConfig, port: getSunshinePort(prev), enabled: true, defaultConnect: true,
+            }),
+          };
+        }
         const hasSsh = !prev.protocol || prev.protocol === "ssh" || prev.protocol === "mosh" || prev.protocol === "et";
         const hasGroupRdpCreds = Boolean(
           effectiveGroupDefaults?.rdpConfig?.identityId
@@ -842,7 +883,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
               rdpConfig: {
                 ...(prev.rdpConfig ?? {}),
                 enabled: true,
-                defaultConnect: true,
+                defaultConnect: !prev.sunshineConfig?.defaultConnect,
                 ...(existingPort !== undefined ? { port: existingPort } : {}),
                 ...(prev.identityId
                   ? { useHostCredentials: false, identityId: prev.identityId }
@@ -868,7 +909,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
               vncConfig: {
                 ...(prev.vncConfig ?? {}),
                 enabled: true,
-                defaultConnect: true,
+                defaultConnect: !prev.sunshineConfig?.defaultConnect,
                 ...(existingPort !== undefined ? { port: existingPort } : {}),
                 ...(prev.identityId
                   ? { useHostCredentials: false, identityId: prev.identityId }
@@ -895,6 +936,9 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     [
       effectiveGroupDefaults?.port,
       effectiveGroupDefaults?.rdpConfig?.identityId,
+      effectiveGroupDefaults?.rdpConfig?.port,
+      effectiveGroupDefaults?.telnetPort,
+      effectiveGroupDefaults?.vncConfig?.port,
       effectiveGroupDefaults?.rdpConfig?.useHostCredentials,
       effectiveGroupDefaults?.rdpConfig?.username,
       effectiveGroupDefaults?.username,
@@ -925,6 +969,16 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
       const clearAskIfSingle = enabledProtocolCount <= 2
         ? { connectProtocolBehavior: undefined }
         : {};
+      if (proto === "sunshine") {
+        const remaining = { ...form, ...clearAskIfSingle, sunshineConfig: undefined };
+        setForm(remaining);
+        setActiveProtocolTab(resolveHostDefaultConnectProtocol(remaining));
+        return;
+      }
+      if (enabledProtocolCount === 2 && hasSunshine(form)) {
+        handleSwitchOnlyProtocol("sunshine");
+        return;
+      }
       if (proto === "vnc") {
         setForm((prev) => ({ ...prev, ...clearAskIfSingle, vncConfig: undefined }));
         setActiveProtocolTab("ssh");
@@ -967,15 +1021,16 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
         handleSwitchOnlyProtocol(nextPrimary);
         setForm((prev) => ({
           ...prev,
+          sunshineConfig: form.sunshineConfig,
           connectProtocolBehavior: undefined,
           protocols: prev.protocols?.filter((p) => p.protocol !== "ssh"),
         }));
       }
     },
-    [enabledProtocolCount, form.rdpConfig?.defaultConnect, form.rdpConfig?.enabled, form.vncConfig?.defaultConnect, form.vncConfig?.enabled, handleSwitchOnlyProtocol],
+    [enabledProtocolCount, form, handleSwitchOnlyProtocol],
   );
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (connectNow = false) => {
     if (savingHostRef.current) return;
     savingHostRef.current = true;
     try {
@@ -1303,7 +1358,13 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
         }
       }
     }
-    onSave(stripBuiltInConnectionFieldsForPluginHost(cleaned));
+    const saved = stripBuiltInConnectionFieldsForPluginHost(cleaned);
+    if (hasSunshine(saved)) {
+      saved.sunshineConfig = normalizeSunshineConfig({ ...saved.sunshineConfig, enabled: true, port: getSunshinePort(saved) });
+      unsavedPairing.current = undefined;
+    }
+    onSave(saved);
+    if (connectNow && hasSunshine(saved) && isSunshineAvailable()) onConnectSunshine?.(sunshineConnection(saved));
     } finally {
       savingHostRef.current = false;
     }
@@ -1655,7 +1716,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
       }
       actions={
         <>
-          {!pluginProtocolActive && form.protocol !== "telnet" && (
+          {!pluginProtocolActive && form.protocol !== "telnet" && activeProtocolTab !== "sunshine" && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <span className="inline-flex">
@@ -1680,7 +1741,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
             variant="ghost"
             size="icon"
             className="h-8 w-8"
-            onClick={handleSubmit}
+            onClick={() => void handleSubmit()}
             disabled={!canSaveHost}
             aria-label={t("hostDetails.saveAria")}
           >
@@ -1754,16 +1815,19 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
           </div>
         </HostDetailsSection>
 
-        <PluginConnectionSection
+        {activeProtocolTab !== "sunshine" && <PluginConnectionSection
           form={form}
           setForm={setForm}
           t={t}
           onValidityChange={setPluginConnectionValid}
           identities={identities}
           keys={availableKeys}
-        />
+        />}
 
         {!pluginProtocolActive ? <HostDetailsConnectionSections
+          onSunshinePaired={() => {
+            if (!initialData || !hasSunshine(initialData)) unsavedPairing.current = form.id;
+          }}
           t={t}
           form={form}
           setForm={setForm}
@@ -1877,7 +1941,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
           ) : null}
         </HostDetailsSection>
 
-        <HostDetailsAdvancedSections
+        {activeProtocolTab !== "sunshine" && <HostDetailsAdvancedSections
           t={t}
           form={form}
           setForm={setForm}
@@ -1907,16 +1971,20 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
           displayDirectProxy={displayDirectProxy}
           proxyInherited={proxyInherited}
           clearProxyConfig={clearProxyConfig}
-        />
+        />}
       </AsidePanelContent>
       <AsidePanelFooter>
-        <Button
-          className="w-full h-10"
-          onClick={handleSubmit}
-          disabled={!canSaveHost}
-        >
-          {t("common.save")}
-        </Button>
+        <div className="flex w-full gap-2">
+          <Button className="h-10 flex-1" onClick={() => void handleSubmit()} disabled={!canSaveHost}
+            variant={activeProtocolTab === "sunshine" && onConnectSunshine && isSunshineAvailable() ? "outline" : "default"}>
+            {t("common.save")}
+          </Button>
+          {activeProtocolTab === "sunshine" && isCurrentTabEnabled && onConnectSunshine && isSunshineAvailable() && (
+            <Button className="h-10 flex-1" onClick={() => void handleSubmit(true)} disabled={!canSaveHost}>
+              {text("保存并连接", "Save & connect")}
+            </Button>
+          )}
+        </div>
       </AsidePanelFooter>
       <HostConnectionTestDialog
         open={testOpen}

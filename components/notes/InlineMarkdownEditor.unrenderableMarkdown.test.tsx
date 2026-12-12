@@ -25,7 +25,8 @@ const NOTE_MARKDOWN_MDX_CANNOT_PARSE = [
 const PLAIN_NOTE_MARKDOWN = ["# Steps", "", "Promote the replica, then restart the agent."].join("\n");
 
 // Public author-supplied note from issue #3205. Commands are inert test content.
-const ISSUE_3205_MARKDOWN = readFileSync(new URL("./test-fixtures/issue-3205.md", import.meta.url), "utf8");
+const ISSUE_3205_MARKDOWN = readFileSync(new URL("./test-fixtures/issue-3205.md", import.meta.url), "utf8")
+  .replace(/\r\n/g, "\n");
 
 const setupDom = () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {

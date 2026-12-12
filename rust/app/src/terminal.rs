@@ -23,7 +23,7 @@ use crate::ssh::system::tmux::TmuxCache;
 pub struct Terminals(Mutex<HashMap<String, Arc<Session>>>);
 
 impl Terminals {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn contains(&self, owner: &str, id: &str) -> bool {
         self.session(owner, id).is_some()
     }
@@ -71,6 +71,8 @@ pub(crate) struct Session {
     tmux: Arc<TmuxCache>,
     #[cfg(windows)]
     process: Option<netcatty_windows_webview::processes::Process>,
+    #[cfg(target_os = "macos")]
+    process: Option<u32>,
     #[cfg(windows)]
     directory: Mutex<Option<Arc<directory::Directory>>>,
 }
@@ -128,7 +130,7 @@ impl Session {
         self.directory.lock().ok()?.clone()
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn can_read_directory(&self, owner: &str) -> bool {
         self.output.owned_by(owner)
             && self
@@ -331,6 +333,8 @@ impl StartedPty {
             tmux: Arc::new(TmuxCache::default()),
             #[cfg(windows)]
             process: child.process_id().and_then(netcatty_windows_webview::processes::Process::open),
+            #[cfg(target_os = "macos")]
+            process: child.process_id().filter(|pid| *pid != 0),
             #[cfg(windows)]
             directory: Mutex::default(),
         });
@@ -546,7 +550,7 @@ pub async fn start_local(
     .map_err(|error| error.to_string())?
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn session_directory_reply_valid(
     window: &WebviewWindow,
     session_id: &str,
@@ -563,7 +567,7 @@ fn session_directory_reply_valid(
             .is_some_and(|current| Arc::ptr_eq(&current, session))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub async fn pty_get_child_processes(window: WebviewWindow, session_id: String) -> Result<Vec<serde_json::Value>, String> {
     window.state::<crate::app_lock::AppLock>().require_unlocked()?;
@@ -571,6 +575,9 @@ pub async fn pty_get_child_processes(window: WebviewWindow, session_id: String) 
     let Some(process) = session.as_ref().and_then(|session| session.process) else {
         return Ok(Vec::new());
     };
+    #[cfg(target_os = "macos")]
+    let entries = crate::macos::children(process).await;
+    #[cfg(windows)]
     let entries = tauri::async_runtime::spawn_blocking(move || process.children())
         .await.map_err(|error| error.to_string())?;
     if window.state::<crate::app_lock::AppLock>().require_unlocked().is_err()
@@ -579,6 +586,29 @@ pub async fn pty_get_child_processes(window: WebviewWindow, session_id: String) 
         return Ok(Vec::new());
     }
     Ok(entries.into_iter().map(|(pid, command)| serde_json::json!({"pid": pid, "command": command})).collect())
+}
+
+#[cfg(target_os = "macos")]
+pub async fn local_session_pwd(
+    window: WebviewWindow,
+    session_id: String,
+) -> Result<serde_json::Value, String> {
+    // Called only through ssh::session_pwd, which already checked the app lock.
+    let missing = || serde_json::json!({"success": false, "error": "Could not determine cwd"});
+    let Some(session) = window
+        .state::<Terminals>()
+        .session(window.label(), &session_id)
+        .filter(|session| session.can_read_directory(window.label()))
+    else {
+        return Ok(missing());
+    };
+    if let Some(pid) = session.process
+        && let Some(cwd) = crate::macos::cwd(pid).await
+        && session_directory_reply_valid(&window, &session_id, &session)
+    {
+        return Ok(serde_json::json!({"success": true, "cwd": cwd}));
+    }
+    Ok(missing())
 }
 
 #[cfg(windows)]

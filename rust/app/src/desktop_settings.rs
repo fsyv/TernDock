@@ -8,6 +8,50 @@ pub fn get_system_info() -> Value {
     serde_json::json!({"username": username, "hostname": hostname})
 }
 
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn get_system_info() -> Value {
+    let (username, hostname) = crate::macos::local_identity().await;
+    serde_json::json!({"username": username, "hostname": hostname})
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn confirm_close_busy(window: WebviewWindow, payload: Value) -> bool {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+    let unlocked = || {
+        window
+            .state::<crate::app_lock::AppLock>()
+            .require_unlocked()
+            .is_ok()
+    };
+    if !unlocked() {
+        return false;
+    }
+    let field = |key: &str| payload[key].as_str().filter(|s| !s.trim().is_empty());
+    let cancel = field("cancelLabel").unwrap_or("Cancel");
+    let close = field("closeLabel").unwrap_or("Close");
+    if cancel == close {
+        return false;
+    }
+    let (sender, reply) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .message(field("message").unwrap_or("A running process will be terminated."))
+        .title(field("title").unwrap_or("Confirm close"))
+        .parent(&window)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            close.into(),
+            cancel.into(),
+        ))
+        .show(move |accepted| {
+            let _ = sender.send(accepted);
+        });
+    reply.await.unwrap_or(false) && unlocked()
+}
+
 #[cfg(windows)]
 #[tauri::command]
 pub async fn confirm_close_busy(window: WebviewWindow, payload: Value) -> bool {

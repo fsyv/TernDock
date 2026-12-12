@@ -1,0 +1,494 @@
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import test from 'node:test';
+import React from 'react';
+import { I18nProvider } from '../../application/i18n/I18nProvider';
+import { normalizeRdpConfig } from '../../domain/remoteDesktop';
+import type { RemoteDesktopAction } from '../../domain/remoteDesktopActionCodec';
+import {
+  executeRemoteDesktopActions,
+  registerRemoteDesktopController,
+} from '../../infrastructure/remoteDesktop/remoteDesktopControlRegistry';
+import { createDomRenderer, dispatchDomEvent, installDomEnvironment, runWithAct } from '../test-support/renderReactDom';
+import { RdpCanvasView, type RdpCanvasViewProps } from './RdpCanvasView';
+import type { RemoteDesktopCanvasHandle } from './remoteDesktopHelpers';
+
+// Observe the transaction boundary without a network connection. Keep the real
+// React bubbling, focus redirection, lock-key synchronizer and animation frames.
+const iron = 'data:text/javascript,' + encodeURIComponent(`
+  export const events = [];
+  export const channel = { fail: false, applied: () => {} };
+  export default async function init() {}
+  export function setup() {}
+  export class Extension {}
+  export class DesktopSize {}
+  export class ClipboardData {
+    addText(mime, text) { this.text = text; }
+    free() {}
+  }
+  export const RotationUnit = { Pixel: 0, Line: 1, Page: 2 };
+  export class InputTransaction {
+    items = [];
+    addEvent(event) { this.items.push(event); }
+  }
+  export const DeviceEvent = {
+    mouseMove: (x, y) => ['move', x, y],
+    mouseButtonPressed: button => ['down', button],
+    mouseButtonReleased: button => ['up', button],
+    wheelRotations: (vertical, amount, unit) => ['wheel', Number(vertical), amount, unit],
+    keyPressed: code => ['keyDown', code],
+    keyReleased: code => ['keyUp', code],
+    unicodePressed: char => ['textDown', char],
+    unicodeReleased: char => ['textUp', char],
+  };
+  export class SessionBuilder {
+    remoteClipboardChangedCallback(receive) {
+      channel.receive = text => receive({ items: () => [{ mimeType: () => 'text/plain', value: () => text }] });
+    }
+    forceClipboardUpdateCallback(update) {
+      channel.update = update;
+    }
+    constructor() {
+      return new Proxy(this, {
+        get(target, key, receiver) {
+          return target[key] ?? (() => receiver);
+        }
+      });
+    }
+    async connect() {
+      return {
+        desktopSize: () => ({ width: 1280, height: 800, free() {} }),
+        synchronizeLockKeys: () => events.push(['sync']),
+        onClipboardPaste: data => events.push(['clipboard', data.text ?? '']),
+        applyInputs: tx => {
+          if (channel.fail || tx.items.length > 255) throw Error('Transport failed');
+          events.push(...tx.items);
+          channel.applied();
+        },
+        releaseAllInputs: () => events.push(['reset']),
+        run: () => new Promise(() => {}),
+        shutdown() {}
+      };
+    }
+  }
+`);
+
+test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => {
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === '@netcatty/ironrdp-wasm') return { url: iron, shortCircuit: true };
+      return next(specifier, context);
+    },
+  });
+  const { events, channel } = await import(iron) as {
+    events: (string | number)[][];
+    channel: { fail: boolean; applied: () => void; update: () => Promise<void>; receive: (text: string) => void };
+  };
+  const ref = React.createRef<RemoteDesktopCanvasHandle>();
+  const env = installDomEnvironment();
+  const renderer = await createDomRenderer(env.document);
+  t.after(async () => {
+    await renderer.unmount();
+    env.cleanup();
+    hooks.deregister();
+  });
+  let frame: FrameRequestCallback | undefined;
+  env.window.requestAnimationFrame = (cb) => { frame = cb; return 1; };
+  env.window.cancelAnimationFrame = () => { frame = undefined; };
+  let ready: () => void;
+  const connected = new Promise<void>((resolve) => { ready = resolve; });
+  const render = (overrides?: Partial<RdpCanvasViewProps>) => renderer.render(
+    <I18nProvider locale="en">
+      <RdpCanvasView
+        ref={ref}
+        sessionId="test-rdp-pointer" wsUrl="ws://localhost" hostname="localhost" port={3389}
+        username="" password="" domain=""
+        rdpConfig={normalizeRdpConfig({ width: 1280, height: 800, audioEnabled: false })}
+        autoFallbackStage="none" isVisible displayMode="fit" viewOnly={false}
+        clipboardSyncEnabled={false} audioMuted audioVolume={0} keyboardGrabActive={false}
+        onRequestReleaseGrab={() => {}} onConnected={() => ready()} onDesktopResize={() => {}}
+        onError={({ message }) => assert.fail(message)} onDisconnected={() => {}} {...overrides}
+      />
+    </I18nProvider>,
+  );
+  await render();
+  await runWithAct(() => connected);
+  const canvas = env.document.querySelector('canvas')!;
+  canvas.getBoundingClientRect = () => new env.window.DOMRect(50, 10, 640, 400);
+  let captured: number | null = null;
+  canvas.setPointerCapture = (id) => { captured = id; };
+  canvas.hasPointerCapture = (id) => captured === id;
+  canvas.releasePointerCapture = () => { captured = null; };
+  const mouse = (type: string, buttons: number, x = 70, target: EventTarget = canvas, button = 0) => {
+    const event = new env.window.MouseEvent(type, {
+      bubbles: true, cancelable: true, clientX: x, clientY: 30, buttons, button,
+    });
+    Object.assign(event, { pointerId: 9, pointerType: 'mouse' });
+    return dispatchDomEvent(target, event);
+  };
+  const press = async () => {
+    events.length = 0;
+    await mouse('pointerdown', 1);
+    await mouse('mousedown', 1);
+  };
+
+  for (const remote of [false, true]) {
+    await t.test(`select text or draw a marquee with keyboard grab ${remote ? 'on' : 'off'}`, async () => {
+      await render({ keyboardGrabActive: remote });
+      await press();
+      await mouse('mousemove', 1, 125);
+      frame?.(0);
+      await mouse('mouseout', 1, 125);
+      await mouse('mouseover', 1, 126);
+      await mouse('mousemove', 1, 130);
+      await mouse('mouseup', 0, 146);
+      assert.equal(frame, undefined);
+      assert.deepEqual(events.slice(events.findIndex(([type]) => type === 'down')), [
+        ['down', 0], ['move', 150, 40], ['move', 192, 40], ['up', 0],
+      ]);
+    });
+  }
+
+  await t.test('mouse capture and an outside release clamp to the edge and release only once', async () => {
+    await press();
+    assert.equal(ref.current!.isLocalInputHeld?.(), true);
+    assert.equal(captured, 9);
+    await mouse('mouseup', 0, 900, env.document.body);
+    assert.equal(ref.current!.isLocalInputHeld?.(), false);
+    await mouse('mouseup', 0, 300);
+    assert.deepEqual(events.slice(-2), [['move', 1279, 40], ['up', 0]]);
+    assert.equal(events.filter(([type]) => type === 'up').length, 1);
+  });
+
+  await t.test('blur clears pending motion, capture and pressed buttons', async () => {
+    await press();
+    await mouse('mousemove', 1, 340);
+    await dispatchDomEvent(env.window, new env.window.Event('blur'));
+    assert.equal(frame, undefined);
+    assert.equal(captured, null);
+    assert.deepEqual(events.at(-1), ['reset']);
+    await mouse('mouseup', 0);
+    assert.deepEqual(events.at(-1), ['reset']);
+  });
+
+  await t.test('Shift + click and Ctrl + drag keep modifiers pressed through mouseup', async () => {
+    for (const key of ['Shift', 'Control']) {
+      events.length = 0;
+      const keyEvent = (type: string) => new env.window.KeyboardEvent(type, {
+        key, code: key + 'Left', bubbles: true, cancelable: true,
+        ctrlKey: key === 'Control' && type === 'keydown', shiftKey: key === 'Shift' && type === 'keydown',
+      });
+      await dispatchDomEvent(canvas, keyEvent('keydown'));
+      await dispatchDomEvent(env.window, new env.window.Event('focus'));
+      await mouse('mouseover', 0);
+      await mouse('pointerdown', 1);
+      await mouse('mousedown', 1);
+      await mouse('mousemove', 1, 120);
+      frame?.(0);
+      await mouse('lostpointercapture', 0);
+      await mouse('mouseup', 0, 135);
+      await dispatchDomEvent(canvas, keyEvent('keyup'));
+      const types = events.map(([kind]) => kind);
+      assert.deepEqual(types.slice(types.indexOf('keyDown')), [
+        'keyDown', 'move', 'down', 'move', 'move', 'up', 'keyUp', 'sync',
+      ]);
+    }
+  });
+
+  await t.test('lock changes during a button chord wait for the last button release', async () => {
+    await press();
+    await mouse('mousedown', 3, 78, canvas, 2);
+    await dispatchDomEvent(canvas, new env.window.KeyboardEvent('keydown', {
+      code: 'CapsLock', key: 'CapsLock', bubbles: true, modifierCapsLock: true,
+    }));
+    await mouse('mouseup', 2, 92);
+    await mouse('mouseup', 0, 110, canvas, 2);
+    const actions = events.filter(([kind]) => kind !== 'move');
+    assert.deepEqual(actions.slice(actions.findIndex(([kind]) => kind === 'down')), [
+      ['down', 0], ['down', 2], ['up', 0], ['up', 2], ['sync'],
+    ]);
+  });
+
+  await t.test('pointer cancellation, lost capture and a missed release reset local input', async () => {
+    for (const [type, buttons] of [['pointercancel', 0], ['lostpointercapture', 1], ['mousemove', 0]] as const) {
+      await press();
+      await mouse(type, buttons);
+      assert.equal(captured, null);
+      assert.equal(events.filter(([kind]) => kind === 'reset').length, 1);
+      await mouse('mouseup', 0);
+      assert.equal(events.filter(([kind]) => kind === 'up').length, 0);
+    }
+  });
+
+  await t.test('wheel targets the position after a layout change instead of a queued move', async () => {
+    events.length = 0;
+    await mouse('mousemove', 0, 123);
+    canvas.getBoundingClientRect = () => new env.window.DOMRect(80, 15, 640, 400);
+    const wheel = new env.window.WheelEvent('wheel', {
+      clientX: 240, clientY: 90, deltaY: 90, cancelable: true,
+    });
+    await dispatchDomEvent(canvas, wheel);
+    assert.equal(wheel.defaultPrevented, true);
+    assert.equal(frame, undefined);
+    assert.deepEqual(events, [['move', 320, 150], ['wheel', 1, -90, 0]]);
+  });
+
+  await t.test('RDP local keyboard accepts insertText without a scancode and leaves IME to compositionend', async () => {
+    await render({ keyboardGrabActive: false });
+    const ime = env.document.querySelector('textarea')!;
+    await mouse('mousedown', 1);
+    await mouse('mouseup', 0);
+    assert.equal(env.document.activeElement, ime);
+    events.length = 0;
+    ime.value = '17';
+    await dispatchDomEvent(ime, new env.window.InputEvent('input', {
+      inputType: 'insertText', data: '17', bubbles: true,
+    }));
+    assert.deepEqual(events, [['textDown', '1'], ['textUp', '1'], ['textDown', '7'], ['textUp', '7']]);
+    assert.equal(ime.value, '');
+    ime.value = '你';
+    await dispatchDomEvent(ime, new env.window.InputEvent('input', {
+      inputType: 'insertCompositionText', isComposing: true, data: '你', bubbles: true,
+    }));
+    assert.equal(events.length, 4);
+    assert.equal(ime.value, '你');
+    ime.value = '';
+  });
+
+  await t.test('RDP AI drag, chord, long Unicode input and rejected transaction', async () => {
+    const act = ref.current!.performAiAction!;
+    ref.current!.releaseAllInputs();
+    events.length = 0;
+    await mouse('mousemove', 0, 220);
+    await act({ type: 'drag', fromX: 0, fromY: 0, toX: 1000, toY: 1000, steps: 6 });
+    assert.equal(frame, undefined);
+    assert.deepEqual(events.slice(-2), [['move', canvas.width - 1, canvas.height - 1], ['up', 0]]);
+    assert.deepEqual(events.filter(([kind]) => kind !== 'move'), [['down', 0], ['up', 0]]);
+    events.length = 0;
+    await act({ type: 'key', key: 'Ctrl+A' });
+    assert.deepEqual(events, [['keyDown', 29], ['keyDown', 30], ['keyUp', 30], ['keyUp', 29]]);
+    events.length = 0;
+    const text = '你好a🚀'.repeat(120);
+    await act({ type: 'type', text });
+    assert.equal(events.filter(([kind]) => kind === 'textDown').map(([, char]) => char).join(''), text);
+    channel.fail = true;
+    try {
+      await assert.rejects(async () => act({ type: 'type', text: 'secret' }), /^Error: RDP input transaction failed\.$/);
+    } finally {
+      channel.fail = false;
+    }
+  });
+
+  await t.test('RDP AI never releases the new human input after a takeover', async () => {
+    for (const action of [
+      { type: 'click', x: 200, y: 300, modifiers: ['ctrl'] },
+      { type: 'drag', fromX: 0, fromY: 0, toX: 1000, toY: 1000 },
+      { type: 'key', key: 'Ctrl+A' },
+    ] satisfies RemoteDesktopAction[]) {
+      const abort = new AbortController();
+      ref.current!.releaseAllInputs();
+      events.length = 0;
+      channel.applied = () => {
+        if (events.at(-1)?.[0] !== (action.type === 'key' ? 'keyDown' : 'down')) return;
+        abort.abort();
+        ref.current!.releaseAllInputs();
+      };
+      await ref.current!.performAiAction!({ ...action }, { signal: abort.signal });
+      assert.equal(abort.signal.aborted, true);
+      assert.deepEqual(events.at(-1), ['reset']);
+    }
+    channel.applied = () => {};
+  });
+
+  await t.test('a background MCP drag survives tab changes and blur without stealing local focus', async (subtest) => {
+    const sessionId = 'test-rdp-pointer';
+    const other = env.document.createElement('input');
+    env.document.body.appendChild(other);
+    subtest.after(() => other.remove());
+    subtest.after(registerRemoteDesktopController(sessionId, {
+      getState: () => ({ connected: true, viewOnly: false, protocol: 'rdp', desktopWidth: 1280, desktopHeight: 800 }),
+      performAction: (action, options) => ref.current!.performAiAction!(action, options),
+      releaseAllInputs: () => ref.current!.releaseAllInputs(),
+    }));
+    ref.current!.releaseAllInputs();
+    env.document.querySelector('textarea')!.focus();
+    events.length = 0;
+    const down = new Promise<void>(resolve => {
+      channel.applied = () => { if (events.at(-1)?.[0] === 'down') resolve(); };
+    });
+    const run = executeRemoteDesktopActions(sessionId, [
+      { type: 'drag', fromX: 0, fromY: 0, toX: 1000, toY: 1000, steps: 6 },
+      { type: 'key', key: 'Ctrl+A' },
+      { type: 'type', text: '测' },
+    ], { chatSessionId: '__external_mcp__' });
+    await down;
+    channel.applied = () => {};
+    await mouse('mouseover', 0);
+    await mouse('mousemove', 0, 205);
+    assert.equal(frame, undefined, 'a passive local hover must not move the remote pointer');
+    other.focus();
+    await render({ isVisible: false, isFocused: false });
+    await dispatchDomEvent(env.window, new env.window.Event('blur'));
+    await dispatchDomEvent(env.document, new env.window.Event('visibilitychange'));
+    const result = await run;
+    assert.equal(result.ok, true);
+    assert.equal(result.completedActions, 3);
+    assert.equal(env.document.activeElement, other);
+    assert.deepEqual(events.filter(([kind]) => kind !== 'move'), [
+      ['down', 0], ['up', 0], ['keyDown', 29], ['keyDown', 30], ['keyUp', 30], ['keyUp', 29],
+      ['textDown', '测'], ['textUp', '测'],
+    ]);
+    await render();
+  });
+
+  await t.test('RDP clipboard sync isolates hidden, unfocused and automated sessions', async (subtest) => {
+    const writes: string[] = [];
+    let reads = 0;
+    let hidden = false;
+    let focused = true;
+    let readText = async () => 'local';
+    Object.defineProperty(env.document, 'hidden', { configurable: true, get: () => hidden });
+    Object.defineProperty(env.document, 'hasFocus', { configurable: true, value: () => focused });
+    Object.defineProperty(env.window.navigator, 'clipboard', { configurable: true, value: {
+      writeText: async (text: string) => { writes.push(text); },
+      readText: () => { reads++; return readText(); },
+      read: async () => [],
+    } });
+    subtest.after(() => {
+      Reflect.deleteProperty(env.document, 'hidden');
+      Reflect.deleteProperty(env.window.navigator, 'clipboard');
+    });
+    await press();
+    await mouse('mouseup', 0);
+    await render({ clipboardSyncEnabled: true });
+    await channel.update();
+    assert.deepEqual(events.at(-1), ['clipboard', 'local']);
+    channel.receive('remote');
+    assert.deepEqual(writes, ['remote']);
+    events.length = 0;
+    reads = 0;
+    for (const state of [{ isVisible: false }, { isFocused: false }, { hidden: true }, { focused: false }]) {
+      hidden = state.hidden ?? false;
+      focused = state.focused ?? true;
+      await render({ clipboardSyncEnabled: true, isVisible: state.isVisible ?? true, isFocused: state.isFocused ?? true });
+      channel.receive('background');
+      await channel.update();
+    }
+    focused = true;
+    assert.equal(reads, 0);
+    assert.deepEqual(events, []);
+    let finish!: (text: string) => void;
+    readText = () => new Promise<string>(resolve => { finish = resolve; });
+    const lateRead = channel.update();
+    await Promise.resolve();
+    await render({ clipboardSyncEnabled: true, isVisible: false });
+    finish('late local');
+    await lateRead;
+    assert.deepEqual(events, []);
+    await render({ clipboardSyncEnabled: true });
+    await ref.current!.performAiAction!({ type: 'key', key: 'Ctrl+C' });
+    channel.receive('late MCP reply');
+    assert.deepEqual(writes, ['remote']);
+    await press();
+    await mouse('mouseup', 0);
+    channel.receive('manual');
+    assert.deepEqual(writes, ['remote', 'manual']);
+    await render();
+  });
+
+  const monitorLayout = [0, 640].map(left => ({
+    left, top: 0, width: 640, height: 800, scaleFactor: 100, isPrimary: left === 0,
+  }));
+  await t.test('RDP local and AI pointer events use the selected monitor and release on switch', async () => {
+    await render({ monitorLayout, activeMonitorIndex: 1 });
+    const viewport = env.document.querySelector<HTMLElement>('[data-testid="rdp-monitor-slice-viewport"]')!;
+    const rect = new env.window.DOMRect(50, 10, 320, 400);
+    viewport.getBoundingClientRect = () => rect;
+    assert.equal(ref.current!.getCanvasRect!(), rect);
+    await press();
+    assert.deepEqual(events.slice(-2), [['move', 680, 40], ['down', 0]]);
+    await render({ monitorLayout, activeMonitorIndex: 0 });
+    assert.equal(captured, null);
+    assert.equal(ref.current!.isLocalInputHeld!(), false);
+    assert.deepEqual(events.at(-1), ['reset']);
+    await render({ monitorLayout, activeMonitorIndex: 1 });
+    events.length = 0;
+    await ref.current!.performAiAction!({ type: 'drag', fromX: 0, fromY: 0, toX: 1000, toY: 1000, steps: 6 });
+    const moves = events.filter(([kind]) => kind === 'move');
+    assert.deepEqual(moves[0], ['move', 640, 0]);
+    assert.deepEqual(moves.at(-1), ['move', 1279, 799]);
+    assert.ok(moves.every(([, x]) => Number(x) >= 640));
+    await render();
+  });
+
+  await t.test('RDP snips, PNG, thumbnails and recording exclude other monitors', async (subtest) => {
+    const draws: number[][] = [];
+    const fills: number[][] = [];
+    const createElement = env.document.createElement.bind(env.document);
+    subtest.mock.method(env.document, 'createElement', (name: string, options?: ElementCreationOptions) => {
+      const element = createElement(name, options);
+      if (name !== 'canvas') return element;
+      return Object.assign(element, {
+        getContext: () => ({
+          drawImage(source: HTMLCanvasElement, ...args: number[]) {
+            assert.equal(source, canvas);
+            draws.push(args);
+          },
+          fillRect: (...args: number[]) => fills.push(args),
+        }),
+        toDataURL: () => 'data:image/png;base64,QUJD',
+        toBlob: (done: BlobCallback, type: string) => done(new Blob(['abc'], { type })),
+        captureStream: () => ({ getTracks: () => [] }),
+      });
+    });
+    await render({ monitorLayout, activeMonitorIndex: 1 });
+    const handle = ref.current!;
+    const snap = await handle.captureFrame!({ crop: { x: 500, y: 250, width: 500, height: 500 } });
+    assert.equal(snap?.naturalWidth, 640);
+    assert.equal(snap?.naturalHeight, 800);
+    assert.deepEqual(draws.pop(), [960, 200, 320, 400, 0, 0, 320, 400]);
+    assert.equal((await handle.captureScreenshot())?.type, 'image/png');
+    assert.deepEqual(draws.pop(), [640, 0, 640, 800, 0, 0, 640, 800]);
+    assert.ok(await handle.captureThumbnailJpeg!());
+    assert.deepEqual(draws.pop(), [640, 0, 640, 800, 0, 0, 192, 240]);
+
+    let tick!: () => void;
+    subtest.mock.method(env.window, 'setInterval', (callback: () => void) => { tick = callback; return 777; });
+    const recording = handle.createRecordingCapture!(10);
+    assert.ok(recording);
+    subtest.after(() => recording.dispose());
+    assert.deepEqual(draws.pop(), [640, 0, 640, 800, 0, 0, 640, 800]);
+    await render({ monitorLayout, activeMonitorIndex: 0 });
+    tick();
+    assert.deepEqual(draws.pop(), [0, 0, 640, 800, 0, 0, 640, 800]);
+    await render({ activeMonitorIndex: 1, monitorLayout: [] });
+    tick();
+    assert.equal(canvas.style.visibility, 'hidden');
+    assert.equal(handle.getCanvasRect!(), null);
+    assert.equal(await handle.captureFrame!(), null);
+    assert.equal(await handle.captureScreenshot(), null);
+    assert.equal(await handle.captureThumbnailJpeg!(), null);
+    assert.equal(handle.createRecordingCapture!(10), null);
+    assert.equal(draws.length, 0);
+    assert.deepEqual(fills, [[0, 0, 640, 800]]);
+    await assert.rejects(async () => handle.performAiAction!({ type: 'click', x: 500, y: 500 }), /unavailable/);
+    await render();
+    tick();
+    assert.deepEqual(draws.pop(), [0, 0, 1280, 800, 0, 200, 640, 400]);
+    assert.equal(env.document.querySelector('canvas'), canvas);
+  });
+
+  await t.test('switching to view only ends a drag and suppresses further inputs', async () => {
+    await press();
+    await mouse('mousemove', 1, 270);
+    await render({ viewOnly: true, keyboardGrabActive: true });
+    assert.equal(frame, undefined);
+    assert.equal(captured, null);
+    assert.deepEqual(events.at(-1), ['reset']);
+    await press();
+    await mouse('mousemove', 1, 270);
+    await mouse('mouseup', 0, 270);
+    await dispatchDomEvent(canvas, new env.window.WheelEvent('wheel', { deltaY: 90 }));
+    assert.deepEqual(events, []);
+  });
+});

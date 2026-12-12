@@ -1,5 +1,7 @@
 import {
   summarizeRemoteDesktopActions,
+  isDesktopControlProtocol,
+  type DesktopControlProtocol,
   validateAndNormalizeRemoteDesktopActions,
   type RemoteDesktopAction,
 } from '../../../domain/remoteDesktopActionCodec';
@@ -26,7 +28,7 @@ export type RemoteDesktopToolArtifact =
       kind: 'remoteDesktop.screen';
       sessionId: string;
       captureId?: string;
-      protocol?: 'vnc' | 'rdp';
+      protocol?: DesktopControlProtocol;
       hostLabel?: string;
       hostname?: string;
       width: number;
@@ -40,7 +42,7 @@ export type RemoteDesktopToolArtifact =
       kind: 'remoteDesktop.act';
       sessionId: string;
       captureId?: string;
-      protocol?: 'vnc' | 'rdp';
+      protocol?: DesktopControlProtocol;
       hostLabel?: string;
       hostname?: string;
       summary: string;
@@ -72,10 +74,10 @@ function readNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-function readProtocol(value: unknown): 'vnc' | 'rdp' | undefined {
+function readProtocol(value: unknown): DesktopControlProtocol | undefined {
   if (typeof value !== 'string') return undefined;
   const lower = value.trim().toLowerCase();
-  return lower === 'vnc' || lower === 'rdp' ? lower : undefined;
+  return isDesktopControlProtocol(lower) ? lower : undefined;
 }
 
 function readCrop(value: unknown): RemoteDesktopArtifactCrop | undefined {

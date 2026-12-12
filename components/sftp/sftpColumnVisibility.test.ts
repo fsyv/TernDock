@@ -36,6 +36,13 @@ test('treats a missing owner preference as visible', () => {
   );
 });
 
+test('builds the default SFTP grid when column preferences are omitted', () => {
+  assert.equal(
+    buildSftpColumnTemplate(widths),
+    'minmax(140px, 56fr) minmax(0, 28fr) minmax(52px, 7fr) minmax(64px, 9fr) minmax(56px, 10fr)',
+  );
+});
+
 test('builds a grid containing only visible SFTP columns', () => {
   const template = buildSftpColumnTemplate(widths, {
     name: true,

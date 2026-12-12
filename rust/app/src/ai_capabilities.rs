@@ -356,7 +356,7 @@ async fn inspect(
                 None => None,
             }
             .ok_or("A terminal session in this scope is required")?;
-            let graphical = matches!(session.protocol(), "rdp" | "vnc");
+            let graphical = matches!(session.protocol(), "rdp" | "vnc" | "sunshine");
             if method == "netcatty/readContext" && !graphical {
                 read_terminal(
                     app,
@@ -367,7 +367,7 @@ async fn inspect(
                 )
                 .await?
             } else if method == "netcatty/readRemoteScreen" && graphical {
-                screen::capture(app, window.label(), session.id(), params).await?
+                screen::capture(app, window.label(), session, params).await?
             } else {
                 return Err("The selected session does not support this read operation".into());
             }

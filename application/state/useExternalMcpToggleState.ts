@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { windowRoute } from '../windowRoute';
 import {
   STORAGE_KEY_AI_EXTERNAL_MCP_APPROVAL_ALERT,
   STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED,
@@ -23,6 +24,7 @@ import { netcattyBridge } from '../../infrastructure/services/netcattyBridge';
 import { AI_STATE_CHANGED_EVENT, emitAIStateChanged } from './aiStateEvents';
 
 export type ExternalMcpMode = 'temporary' | 'persistent';
+export type ExternalMcpActivation = 'off' | ExternalMcpMode;
 export type ExternalMcpApprovalAlertMode = 'off' | 'unfocused' | 'always';
 
 export const DEFAULT_EXTERNAL_MCP_APPROVAL_ALERT_MODE: ExternalMcpApprovalAlertMode = 'unfocused';
@@ -31,7 +33,7 @@ const DEFAULT_EXTERNAL_MCP_IDLE_TIMEOUT_MINUTES = 10;
 const MIN_EXTERNAL_MCP_IDLE_TIMEOUT_MINUTES = 1;
 const MAX_EXTERNAL_MCP_IDLE_TIMEOUT_MINUTES = 24 * 60;
 const DEFAULT_SESSION_IDLE_TIMEOUT_MINUTES = 480;
-/** Keep top-bar / settings switch state aligned with runtime auto-disable. */
+/** Keep the top bar and settings aligned with the running service. */
 export const EXTERNAL_MCP_RUNTIME_STATUS_POLL_MS = 3000;
 
 // Always-mounted top-bar consumers can poll before App finishes startup reconcile.
@@ -42,6 +44,9 @@ let externalMcpStartupReadyWaitResolve: (() => void) | null = null;
 /** Bumps on every intentional enable/disable so stale startup applies lose. */
 let externalMcpEnableGeneration = 0;
 let externalMcpConfigError: string | null = null;
+let externalMcpApplying = false;
+let externalMcpActivationQueue: Promise<void> | undefined;
+let externalMcpStartupFailed = false;
 // Module-level ref-counted runtime status poller so multiple mounted hook
 // instances (AppView + Settings > AI) share a single 3s timer and pause while hidden.
 let externalMcpPollRefs = 0;
@@ -59,14 +64,14 @@ function isExternalMcpDocumentHidden(): boolean {
 }
 
 async function syncExternalMcpRuntimeStatus(): Promise<void> {
-  if (externalMcpPollRefs <= 0 || externalMcpPollInFlight || isExternalMcpDocumentHidden()) {
+  if (externalMcpPollRefs <= 0 || externalMcpPollInFlight || externalMcpApplying || isExternalMcpDocumentHidden()) {
     return;
   }
   const generation = externalMcpPollGeneration;
   externalMcpPollInFlight = true;
   try {
     // Wait until App has finished startup reconcile so a still-disabled runtime
-    // is not mistaken for "user turned it off / idle timeout".
+    // is not mistaken for a manual stop.
     await waitForExternalMcpStartupReady();
     if (generation !== externalMcpPollGeneration || externalMcpPollRefs <= 0 || isExternalMcpDocumentHidden()) {
       return;
@@ -75,10 +80,9 @@ async function syncExternalMcpRuntimeStatus(): Promise<void> {
     if (generation !== externalMcpPollGeneration || externalMcpPollRefs <= 0) {
       return;
     }
-    // Only clear the shared switch for an intentional runtime-off (idle /
-    // explicit disable). Start failures set error and should keep preference.
-    if (status?.ok && !status.enabled && !status.error) {
-      localStorageAdapter.writeBoolean(STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED, false);
+    // A failed restore must keep the user's always-on preference for next launch.
+    if (status?.ok && status.enabled === false && !status.error && !externalMcpStartupFailed) {
+      persistExternalMcpOff();
       emitAIStateChanged(STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED);
     }
   } catch {
@@ -135,26 +139,9 @@ function detachExternalMcpVisibilityListener(): void {
   externalMcpPollVisibilityDocument = null;
 }
 
-function getWindowHash(hash?: string): string {
-  if (typeof hash === 'string') return hash;
-  return typeof window !== 'undefined' ? window.location.hash : '';
-}
-
-function isPeerSessionWindowLocation(hash?: string): boolean {
-  return getWindowHash(hash).startsWith('#/session-window');
-}
-
 /** Only the main App shell runs startup reconcile and owns the ready gate. */
 export function shouldWaitForExternalMcpStartupReady(hash?: string): boolean {
-  const current = getWindowHash(hash);
-  if (!current || current === '#' || current === '#/') return true;
-  // Peer windows never own External MCP lifecycle.
-  if (current.startsWith('#/session-window')) return false;
-  // Settings / tray / popup windows mount the shared hook but never run App reconcile.
-  if (current.startsWith('#/settings')) return false;
-  if (current.startsWith('#/tray')) return false;
-  if (current.startsWith('#/terminal-popup')) return false;
-  return true;
+  return windowRoute(hash) === 'main';
 }
 
 export function markExternalMcpStartupReady(): void {
@@ -164,6 +151,7 @@ export function markExternalMcpStartupReady(): void {
   externalMcpStartupReadyWaitResolve = null;
   externalMcpStartupReadyWaitPromise = null;
   resolve?.();
+  emitAIStateChanged(STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED);
 }
 
 export function resetExternalMcpStartupReadyForTests(): void {
@@ -172,6 +160,9 @@ export function resetExternalMcpStartupReadyForTests(): void {
   externalMcpStartupReadyWaitResolve = null;
   externalMcpEnableGeneration = 0;
   externalMcpConfigError = null;
+  externalMcpApplying = false;
+  externalMcpActivationQueue = undefined;
+  externalMcpStartupFailed = false;
   externalMcpStartupSyncPromise = null;
   if (externalMcpPollIntervalId !== null) {
     clearInterval(externalMcpPollIntervalId);
@@ -268,6 +259,16 @@ function configResponseError(
     return result.error;
   }
   return unverifiedMessage;
+}
+
+function activationResponseError(result: unknown, expected: boolean): string | null {
+  const message = expected ? 'External MCP could not be enabled.' : 'External MCP could not be disabled.';
+  const error = configResponseError(result, message);
+  if (error) return error;
+  const status = result as { enabled?: boolean; error?: string; state?: string };
+  if (status.error) return status.error;
+  if (status.state === 'error' || (status.enabled !== undefined && status.enabled !== expected)) return message;
+  return null;
 }
 
 async function configureMcpPrivacy(bridge: ExternalMcpBridge | undefined, config: ExternalMcpConfig) {
@@ -417,8 +418,24 @@ export function readExternalMcpStoredEnabled(): boolean {
   return localStorageAdapter.readBoolean(STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED) ?? false;
 }
 
+/** Publishing before startup finishes can acknowledge a payload while there is no service to receive it. */
+export function isExternalMcpSessionSyncEnabled(): boolean {
+  return externalMcpStartupReady && !externalMcpStartupFailed && readExternalMcpStoredEnabled();
+}
+
 export function readExternalMcpMode(): ExternalMcpMode {
   return normalizeExternalMcpMode(localStorageAdapter.readString(STORAGE_KEY_AI_EXTERNAL_MCP_MODE));
+}
+
+export function readExternalMcpActivation(): ExternalMcpActivation {
+  return readExternalMcpStoredEnabled() ? readExternalMcpMode() : 'off';
+}
+
+function persistExternalMcpOff(): void {
+  if (!localStorageAdapter.writeBoolean(STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED, false)) {
+    // "false" can exceed a quota where "true" fit. Absence also means off.
+    localStorageAdapter.remove(STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED);
+  }
 }
 
 export function writeExternalMcpMode(mode: ExternalMcpMode): ExternalMcpMode {
@@ -628,7 +645,6 @@ export function readExternalMcpStartupEnabled(): boolean {
 export function createExternalMcpStartupSyncPlan({
   enabled,
   mode,
-  idleTimeoutMinutes,
   sessionIdleTimeoutMinutes,
   redaction = defaultAIPrivacySettings(),
   http = {
@@ -641,7 +657,8 @@ export function createExternalMcpStartupSyncPlan({
 }: {
   enabled: boolean;
   mode: ExternalMcpMode;
-  idleTimeoutMinutes: number;
+  /** Accepted for older callers only. Temporary now lasts until application exit. */
+  idleTimeoutMinutes?: number;
   sessionIdleTimeoutMinutes: number;
   http?: ExternalMcpHttpSettings;
   redaction?: AIPrivacySettings;
@@ -651,7 +668,6 @@ export function createExternalMcpStartupSyncPlan({
   return {
     config: {
       mode,
-      idleTimeoutMinutes,
       sessionIdleTimeoutMinutes,
       redaction,
       ...httpConfigFromSettings(http),
@@ -673,7 +689,6 @@ export function readExternalMcpStartupSyncPlan(): ExternalMcpStartupSyncPlan {
   const plan = createExternalMcpStartupSyncPlan({
     enabled: readExternalMcpStoredEnabled(),
     mode: readExternalMcpMode(),
-    idleTimeoutMinutes: readExternalMcpIdleTimeoutMinutes(),
     sessionIdleTimeoutMinutes: readSessionIdleTimeoutMinutes(),
     http: readExternalMcpHttpSettings(),
     redaction,
@@ -683,8 +698,10 @@ export function readExternalMcpStartupSyncPlan(): ExternalMcpStartupSyncPlan {
 
 export async function syncExternalMcpConfig(
   bridge: ExternalMcpBridge | undefined = netcattyBridge.get(),
+  mode?: ExternalMcpMode,
 ): Promise<void> {
   const plan = readExternalMcpStartupSyncPlan();
+  if (mode) plan.config.mode = mode;
   if (plan.configError) {
     // A corrupt saved policy must block all managed agents, not only External MCP.
     // Keep the original recovery error even if notifying the main process fails.
@@ -755,7 +772,7 @@ export async function syncExternalMcpStartupState(
   externalMcpConfigError = plan.configError ?? null;
   emitAIStateChanged(STORAGE_KEY_AI_PRIVACY);
   if (plan.shouldPersistStoredEnabled) {
-    localStorageAdapter.writeBoolean(STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED, plan.storedEnabled);
+    persistExternalMcpOff();
     emitAIStateChanged(STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED);
   }
 
@@ -764,11 +781,17 @@ export async function syncExternalMcpStartupState(
   if (applyGeneration !== startupGeneration) {
     return plan;
   }
+  let failure: string | null = null;
   try {
-    await Promise.resolve(bridge?.externalMcpSetEnabled?.(plan.runtimeEnabled));
-  } catch {
-    // Keep stored preference on transient enable failure; runtime status + error
-    // surface can recover without wiping always-on intent.
+    const result = await Promise.resolve(bridge?.externalMcpSetEnabled?.(plan.runtimeEnabled));
+    if (plan.runtimeEnabled || result) failure = activationResponseError(result, plan.runtimeEnabled);
+  } catch (error) {
+    failure = error instanceof Error ? error.message : String(error);
+  }
+  if (externalMcpEnableGeneration === applyGeneration) {
+    externalMcpStartupFailed = plan.runtimeEnabled && !!failure;
+    externalMcpConfigError = plan.configError ?? failure;
+    emitAIStateChanged(STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED);
   }
   return plan;
 }
@@ -793,69 +816,135 @@ export function resetExternalMcpStartupSyncOnceForTests(): void {
   externalMcpStartupSyncPromise = null;
 }
 
-export function useExternalMcpToggleState() {
-  // UI mirrors the stored switch. Startup reconcile (App mount, main window only)
-  // decides whether temporary mode should clear/persist and start the runtime.
-  const isPeerSessionWindow = isPeerSessionWindowLocation();
-  const [enabled, setEnabledRaw] = useState<boolean>(() => readExternalMcpStoredEnabled());
+function toggleSnapshot() {
+  const stored = readExternalMcpActivation();
+  // A previous run may have exited without clearing its temporary flag.
+  const stale = !externalMcpStartupReady && !externalMcpEnableGeneration && shouldWaitForExternalMcpStartupReady();
+  const activation: ExternalMcpActivation = stale && stored === 'temporary' ? 'off' : stored;
+  return { activation, applying: externalMcpApplying, error: externalMcpConfigError };
+}
 
-  const persistEnabled = useCallback((nextEnabled: boolean) => {
-    setEnabledRaw(nextEnabled);
-    localStorageAdapter.writeBoolean(STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED, nextEnabled);
-    emitAIStateChanged(STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED);
-  }, []);
-
-  const [error, setError] = useState<string | null>(() => externalMcpConfigError);
-
-  const setEnabled = useCallback(async (nextEnabled: boolean) => {
-    // Peer session windows mirror storage, but never own the main lifecycle.
-    if (isPeerSessionWindow) {
-      persistEnabled(nextEnabled);
-      return;
-    }
-    if (!nextEnabled) persistEnabled(false);
-    const generation = ++externalMcpEnableGeneration;
-    setError(null);
-    externalMcpConfigError = null;
-    const bridge = netcattyBridge.get();
-    try {
-      // Even a manual enable must apply and verify saved privacy settings first.
-      if (nextEnabled) await syncExternalMcpConfig(bridge);
-      if (generation !== externalMcpEnableGeneration) return;
-      const result = await bridge?.externalMcpSetEnabled?.(nextEnabled);
-      if (nextEnabled && result && typeof result === 'object' && 'ok' in result && result.ok === false) {
-        throw new Error('error' in result && typeof result.error === 'string' && result.error
-          ? result.error : 'External MCP could not be enabled.');
+async function applyExternalMcpActivation(next: ExternalMcpActivation, generation: number) {
+  const bridge = netcattyBridge.get();
+  const current = readExternalMcpActivation();
+  const previousMode = readExternalMcpMode();
+  let starting = current === 'off' || externalMcpStartupFailed;
+  let modeApplied = false;
+  const stale = () => generation !== externalMcpEnableGeneration;
+  try {
+    if (next === 'off') {
+      const result = await bridge?.externalMcpSetEnabled?.(false);
+      if (stale()) return;
+      const error = activationResponseError(result, false);
+      if (error) throw new Error(error);
+      persistExternalMcpOff();
+    } else {
+      if (!starting) {
+        // Change only the lifetime of a running endpoint. Re-applying the
+        // privacy policy would invalidate in-flight requests on live sessions.
+        const result = await bridge?.externalMcpSetConfig?.({ mode: next });
+        if (stale()) return;
+        const error = configResponseError(result, 'External MCP mode could not be changed.');
+        if (error || result?.error) throw new Error(error || String(result?.error));
+        if (result?.mode && result.mode !== next) throw new Error('External MCP mode did not change.');
+        starting = result?.enabled === false;
+        modeApplied = true;
       }
-      if (generation === externalMcpEnableGeneration) persistEnabled(nextEnabled);
+      if (starting) {
+        // Validate the saved privacy policy before exposing the service.
+        await syncExternalMcpConfig(bridge, next);
+        if (stale()) return;
+        const result = await bridge?.externalMcpSetEnabled?.(true);
+        if (stale()) return;
+        const error = activationResponseError(result, true);
+        if (error) throw new Error(error);
+      }
+      // Write the mode first. Observers cannot see an enabled flag paired
+      // with an older, potentially persistent, lifetime.
+      if (!localStorageAdapter.writeString(STORAGE_KEY_AI_EXTERNAL_MCP_MODE, next)
+        || !localStorageAdapter.writeBoolean(STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED, true)) {
+        throw new Error('External MCP settings could not be saved.');
+      }
+    }
+    externalMcpStartupFailed = false;
+  } catch (cause) {
+    if (stale()) return;
+    externalMcpConfigError = cause instanceof Error ? cause.message : String(cause);
+    if (next === 'off') return; // Never report a successful stop after a rejected IPC.
+    try {
+      if (starting) {
+        await bridge?.externalMcpSetEnabled?.(false);
+        if (stale()) return;
+        persistExternalMcpOff();
+        if (readExternalMcpMode() !== previousMode) {
+          localStorageAdapter.writeString(STORAGE_KEY_AI_EXTERNAL_MCP_MODE, previousMode);
+        }
+      } else if (modeApplied) {
+        // A failed preference write must leave the live endpoint in the previous mode.
+        await bridge?.externalMcpSetConfig?.({ mode: previousMode });
+      }
+    } catch {
+      // Preserve the original error for the user.
+    }
+  }
+}
+
+function changeExternalMcpActivation(next: ExternalMcpActivation): Promise<void> {
+  const generation = ++externalMcpEnableGeneration;
+  externalMcpPollGeneration += 1;
+  externalMcpConfigError = null;
+  externalMcpApplying = true;
+  emitAIStateChanged(STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED);
+
+  const previous = externalMcpActivationQueue;
+  const task = (async () => {
+    try {
+      // Serialize configuration changes, but never make a stop wait on an
+      // unfinished privacy check. Its generation prevents a late re-enable.
+      if (next !== 'off') {
+        await previous;
+        if (externalMcpStartupSyncPromise) await externalMcpStartupSyncPromise;
+      }
+      if (generation === externalMcpEnableGeneration) await applyExternalMcpActivation(next, generation);
     } catch (cause) {
-      if (generation !== externalMcpEnableGeneration) return;
-      externalMcpConfigError = cause instanceof Error ? cause.message : String(cause);
-      setError(externalMcpConfigError);
-      if (nextEnabled) {
-        persistEnabled(false);
-        await Promise.resolve(bridge?.externalMcpSetEnabled?.(false)).catch(() => undefined);
+      if (generation === externalMcpEnableGeneration) {
+        externalMcpConfigError = cause instanceof Error ? cause.message : String(cause);
       }
     } finally {
-      emitAIStateChanged(STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED);
+      if (generation === externalMcpEnableGeneration) {
+        externalMcpApplying = false;
+        emitAIStateChanged(STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED);
+      }
     }
-  }, [isPeerSessionWindow, persistEnabled]);
+  })();
+  externalMcpActivationQueue = next === 'off' && previous ? Promise.all([previous, task]).then(() => {}) : task;
+  return task;
+}
+
+export function useExternalMcpToggleState() {
+  const isPeerSessionWindow = windowRoute() === 'session-window';
+  const [state, setState] = useState(toggleSnapshot);
+  const enabled = state.activation !== 'off';
+
+  const setActivation = useCallback(async (next: ExternalMcpActivation) => {
+    // Peer windows only mirror storage and never own the service.
+    if (!isPeerSessionWindow) await changeExternalMcpActivation(next);
+  }, [isPeerSessionWindow]);
+
+  const setEnabled = useCallback((value: boolean) => setActivation(value ? readExternalMcpMode() : 'off'), [setActivation]);
 
   useEffect(() => {
-    const syncFromStorage = () => {
-      const nextEnabled = readExternalMcpStoredEnabled();
-      setEnabledRaw(nextEnabled);
-      setError(externalMcpConfigError);
-    };
-
     const handleStorage = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED) return;
-      syncFromStorage();
+      if (event.key !== STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED && event.key !== STORAGE_KEY_AI_EXTERNAL_MCP_MODE) return;
+      externalMcpPollGeneration += 1;
+      externalMcpConfigError = null;
+      externalMcpStartupFailed = false;
+      setState(toggleSnapshot());
     };
     const handleLocalStateChanged = (event: Event) => {
       const key = (event as CustomEvent<{ key?: string }>).detail?.key;
-      if (key !== STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED && key !== STORAGE_KEY_AI_EXTERNAL_MCP_REDACTION) return;
-      syncFromStorage();
+      if (key === STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED || key === STORAGE_KEY_AI_EXTERNAL_MCP_MODE
+        || key === STORAGE_KEY_AI_EXTERNAL_MCP_REDACTION || key === STORAGE_KEY_AI_PRIVACY) setState(toggleSnapshot());
     };
 
     window.addEventListener('storage', handleStorage);
@@ -890,5 +979,5 @@ export function useExternalMcpToggleState() {
     };
   }, [enabled, isPeerSessionWindow]);
 
-  return { enabled, setEnabled, error };
+  return { ...state, enabled, setEnabled, setActivation };
 }

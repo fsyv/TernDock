@@ -59,28 +59,13 @@ export function ExternalEditorSettingsSection() {
   const selectedConfig = settings.editors[selectedEditor];
   const detectedForSelected = detectedEditors[selectedEditor];
 
-  const [executablePathDraft, setExecutablePathDraft] = useState(selectedConfig.executablePath);
-  const [isEditingExecutablePath, setIsEditingExecutablePath] = useState(false);
-
-  useEffect(() => {
-    setIsEditingExecutablePath(false);
-    setExecutablePathDraft(selectedConfig.executablePath);
-  }, [selectedEditor]);
-
-  useEffect(() => {
-    if (!isEditingExecutablePath) {
-      setExecutablePathDraft(selectedConfig.executablePath);
-    }
-  }, [isEditingExecutablePath, selectedConfig.executablePath]);
-
-  const commitExecutablePathDraft = useCallback(
-    (editorId: ExternalEditorPresetId, rawValue: string) => {
-      const normalized = rawValue.trim();
-      setEditorExecutablePath(editorId, normalized);
-      setExecutablePathDraft(normalized);
-    },
-    [setEditorExecutablePath],
-  );
+  // Only uncommitted input belongs to the component. Browsing already updates
+  // the settings for the editor that opened the picker, even across switches.
+  const [pathDraft, setPathDraft] = useState<{ editor: ExternalEditorPresetId; value: string } | null>(null);
+  const executablePathDraft = pathDraft?.editor === selectedEditor
+    ? pathDraft.value
+    : selectedConfig.executablePath;
+  useEffect(() => setPathDraft(null), [selectedEditor]);
 
   const storedCustomArgsText = useMemo(
     () => (settings.editors.custom.customArgs || ['{sshUri}']).join(' '),
@@ -101,13 +86,6 @@ export function ExternalEditorSettingsSection() {
     setCustomEditorArgs(nextTokens);
     setCustomArgsDraft(nextTokens.join(' '));
   }, [setCustomEditorArgs]);
-
-  const handleBrowseExecutable = useCallback(async () => {
-    const pickedPath = await browseExecutable(selectedEditor);
-    if (pickedPath) {
-      setExecutablePathDraft(pickedPath);
-    }
-  }, [browseExecutable, selectedEditor]);
 
   const trustedHostEntries = useMemo(
     () => Object.entries(settings.trustedHosts).sort(([a], [b]) => a.localeCompare(b)),
@@ -176,17 +154,14 @@ export function ExternalEditorSettingsSection() {
           <div className="flex items-center gap-2">
             <Input
               value={executablePathDraft}
-              onFocus={() => setIsEditingExecutablePath(true)}
-              onChange={(e) => setExecutablePathDraft(e.target.value)}
+              onFocus={(e) => setPathDraft({ editor: selectedEditor, value: e.target.value })}
+              onChange={(e) => setPathDraft({ editor: selectedEditor, value: e.target.value })}
               onBlur={(e) => {
-                setIsEditingExecutablePath(false);
-                commitExecutablePathDraft(selectedEditor, e.target.value);
+                setEditorExecutablePath(selectedEditor, e.target.value.trim());
+                setPathDraft(null);
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  commitExecutablePathDraft(selectedEditor, e.currentTarget.value);
-                  e.currentTarget.blur();
-                }
+                if (e.key === 'Enter') e.currentTarget.blur();
               }}
               placeholder={
                 detectedForSelected?.detectedPath
@@ -197,7 +172,7 @@ export function ExternalEditorSettingsSection() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => void handleBrowseExecutable()}
+              onClick={() => void browseExecutable(selectedEditor)}
               disabled={selectingApp}
               className="shrink-0"
             >
@@ -211,8 +186,7 @@ export function ExternalEditorSettingsSection() {
                     size="icon"
                     className="h-8 w-8 shrink-0"
                     onClick={() => {
-                      setIsEditingExecutablePath(false);
-                      setExecutablePathDraft('');
+                      setPathDraft(null);
                       setEditorExecutablePath(selectedEditor, '');
                     }}
                     aria-label={t('settings.externalEditor.resetPath')}

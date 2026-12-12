@@ -177,7 +177,11 @@ test("abortTerminalWriteQueue cancels remaining merged writes while one is in fl
   assert.deepEqual(dropped, [MAX_WRITE_QUEUE_ITEMS * 10]);
 });
 
-test("aborted yield timers do not clear a replacement write queue", async () => {
+test("aborted yield timers do not clear a replacement write queue", async (t) => {
+  // Exercise real timer cancellation while keeping the replacement within
+  // its synchronous drain budget even when a Node timer costs 16 ms.
+  let now = 1;
+  t.mock.method(performance, "now", () => now);
   const term = createFakeTerm();
   const order: string[] = [];
   let releaseReplacement: (() => void) | null = null;
@@ -203,6 +207,7 @@ test("aborted yield timers do not clear a replacement write queue", async () => 
     releaseReplacement = done;
   });
   await waitForQueuedWriteYield();
+  now += 1;
   enqueueTerminalWrite(term, 10, (done) => {
     order.push("replacement-pending");
     done();

@@ -6,7 +6,8 @@ import type { Host, PortForwardingRule, TerminalSession } from '../../types';
 import { STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED } from '../../infrastructure/config/storageKeys';
 import { netcattyBridge } from '../../infrastructure/services/netcattyBridge';
 import { AI_STATE_CHANGED_EVENT } from './aiStateEvents';
-import { readExternalMcpStoredEnabled } from './useExternalMcpToggleState';
+import { isExternalMcpSessionSyncEnabled } from './useExternalMcpToggleState';
+import { windowRoute } from '../windowRoute';
 
 const EXTERNAL_MCP_CHAT_SESSION_ID = '__external_mcp__';
 
@@ -61,13 +62,8 @@ export function createLatestPayloadSync<T>(
 }
 
 function isMainAppWindow(): boolean {
-  if (typeof window === 'undefined') return false;
-  const hash = window.location.hash || '';
-  // Peer session windows and settings-only windows must not own the
-  // app-wide External MCP scope — they only see a partial session set.
-  if (hash.startsWith('#/session-window')) return false;
-  if (hash.startsWith('#/settings')) return false;
-  return true;
+  // Auxiliary windows see only a partial set of live sessions.
+  return typeof window !== 'undefined' && windowRoute() === 'main';
 }
 
 /**
@@ -84,7 +80,7 @@ export function useExternalMcpSessionSync({
   const [enabledTick, setEnabledTick] = useState(0);
   const enabled = useMemo(() => {
     void enabledTick;
-    return readExternalMcpStoredEnabled();
+    return isExternalMcpSessionSyncEnabled();
   }, [enabledTick]);
 
   useEffect(() => {

@@ -100,7 +100,7 @@ test("connect automation reset policy distinguishes manual and automatic reconne
 });
 
 test("manual reconnect resets connect automation before opening a new session", () => {
-  const source = readFileSync(new URL("../Terminal.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../Terminal.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const reconnectIndex = source.indexOf("const startReconnect = ");
   const cancelBatchIndex = source.indexOf(
     "await cancelConnectAutomationBatch(connectAutomationBatch)",

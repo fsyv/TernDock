@@ -14,6 +14,6 @@ export function resolveFallbackSessionProtocol(
 }
 
 export function canUseDirectSessionWriteFallback(session: DirectWriteSessionState): boolean {
-  if (isRemoteDesktopProtocol(session.protocol)) return false;
+  if (session.protocol === 'sunshine' || isRemoteDesktopProtocol(session.protocol)) return false;
   return session.restoreState !== "restored-disconnected";
 }

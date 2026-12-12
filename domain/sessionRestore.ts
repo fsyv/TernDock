@@ -1,19 +1,10 @@
-import type {
-  PluginConnectionConfig,
-  RdpConfig,
-  SerialConfig,
-  TerminalSession,
-  VncConfig,
-  Workspace,
-  WorkspaceNode,
-} from "./models";
-import { createEmptyWorkspaceRoot } from "./workspace";
-import { isPluginHostProtocol, sanitizePluginConnection } from "./pluginConnection";
-import { sanitizeRdpConfig, sanitizeVncConfig } from "./remoteDesktop";
+import type { TerminalSession, Workspace, WorkspaceNode } from "./models";
+import { collectSessionIds, createEmptyWorkspaceRoot } from "./workspace";
+import { pruneSnapshotRoot, snapshotSessionSettings, uniqueSnapshotIds, type SessionSnapshotSettings } from "./sessionSnapshot";
 
 export const SESSION_RESTORE_VERSION = 1 as const;
 
-export type RestoredTerminalSession = {
+export type RestoredTerminalSession = SessionSnapshotSettings & {
   id: string;
   hostId: string;
   hostLabel: string;
@@ -21,31 +12,7 @@ export type RestoredTerminalSession = {
   username: string;
   status: "disconnected";
   workspaceId?: string;
-  protocol?: TerminalSession["protocol"];
-  pluginConnection?: PluginConnectionConfig;
-  port?: number;
-  moshEnabled?: boolean;
-  etEnabled?: boolean;
-  shellType?: TerminalSession["shellType"];
-  charset?: string;
-  serialConfig?: SerialConfig;
-  vncConfig?: VncConfig;
-  rdpConfig?: RdpConfig;
-  remoteDesktopCompanion?: boolean;
-  localShell?: string;
-  localShellArgs?: string[];
-  localShellName?: string;
-  localShellIcon?: string;
-  localStartDir?: string;
-  fontSize?: number;
-  fontSizeOverride?: boolean;
-  customName?: string;
   lastCwd?: string;
-  /**
-   * Duplicate-session marker: the restored clone must dial a fresh connection
-   * (fresh auth) instead of borrowing a pooled transport for this endpoint.
-   */
-  requireFreshConnection?: boolean;
   restoreState: "restored-disconnected";
 };
 
@@ -67,173 +34,23 @@ export type BuildSessionRestorePayloadInput = {
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => (
-  Boolean(value) && typeof value === "object"
+  value !== null && typeof value === "object" && !Array.isArray(value)
 );
 
-const uniqueStrings = (values: readonly string[]): string[] => {
-  const seen = new Set<string>();
-  const next: string[] = [];
-  for (const value of values) {
-    if (!value || seen.has(value)) continue;
-    seen.add(value);
-    next.push(value);
-  }
-  return next;
-};
-
-const readString = (record: Record<string, unknown>, key: string): string | undefined => {
-  const value = record[key];
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-};
-
-const readStringAllowEmpty = (record: Record<string, unknown>, key: string): string | undefined => {
-  const value = record[key];
-  return typeof value === "string" ? value : undefined;
-};
-
-const readBoolean = (record: Record<string, unknown>, key: string): boolean | undefined => {
-  const value = record[key];
-  return typeof value === "boolean" ? value : undefined;
-};
-
-const readNumber = (record: Record<string, unknown>, key: string): number | undefined => {
-  const value = record[key];
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-};
-
-const isOneOf = <T extends string | number>(
-  value: unknown,
-  allowed: readonly T[],
-): value is T => allowed.includes(value as T);
-
-const sanitizeProtocol = (value: unknown): TerminalSession["protocol"] | undefined => {
-  if (isOneOf(value, ["ssh", "telnet", "mosh", "et", "local", "serial", "vnc", "rdp"] as const)) return value;
-  return typeof value === "string" && isPluginHostProtocol(value) ? value : undefined;
-};
-
-const sanitizeShellType = (value: unknown): TerminalSession["shellType"] | undefined => (
-  isOneOf(value, ["posix", "fish", "powershell", "cmd", "unknown"] as const) ? value : undefined
-);
-
-const sanitizeSerialConfig = (value: unknown): SerialConfig | undefined => {
-  if (!isRecord(value)) return undefined;
-  const path = readString(value, "path");
-  const baudRate = readNumber(value, "baudRate");
-  if (!path || baudRate === undefined) return undefined;
+function restoreSession(value: Record<string, unknown>, id: string): RestoredTerminalSession | null {
+  const { hostId, hostLabel, hostname, username, workspaceId, lastCwd } = value;
+  if (typeof hostId !== "string" || !hostId || typeof hostLabel !== "string" || !hostLabel
+    || typeof hostname !== "string" || !hostname || typeof username !== "string") return null;
 
   return {
-    path,
-    baudRate,
-    ...(isOneOf(value.dataBits, [5, 6, 7, 8] as const) ? { dataBits: value.dataBits } : {}),
-    ...(isOneOf(value.stopBits, [1, 1.5, 2] as const) ? { stopBits: value.stopBits } : {}),
-    ...(isOneOf(value.parity, ["none", "even", "odd", "mark", "space"] as const) ? { parity: value.parity } : {}),
-    ...(isOneOf(value.flowControl, ["none", "xon/xoff", "rts/cts"] as const) ? { flowControl: value.flowControl } : {}),
-    ...(readBoolean(value, "localEcho") !== undefined ? { localEcho: readBoolean(value, "localEcho") } : {}),
-    ...(readBoolean(value, "lineMode") !== undefined ? { lineMode: readBoolean(value, "lineMode") } : {}),
-    // A missing value identifies a session saved before serial-specific
-    // Backspace snapshots existed. Keep it missing so a saved-host session can
-    // still pick up its legacy host or group Ctrl+H setting. New sessions
-    // always persist an explicit "default" or "ctrl-h" value.
-    ...(isOneOf(value.backspaceBehavior, ["default", "ctrl-h"] as const)
-      ? { backspaceBehavior: value.backspaceBehavior }
-      : {}),
-    // Missing value = legacy session saved before byte-oriented backspace
-    // existed; the runtime defaults to enabled (byte-oriented deletion).
-    ...(readBoolean(value, "byteOrientedBackspace") !== undefined
-      ? { byteOrientedBackspace: readBoolean(value, "byteOrientedBackspace") }
-      : {}),
-  };
-};
-
-const restoreSession = (session: TerminalSession): RestoredTerminalSession => {
-  const serialConfig = sanitizeSerialConfig(session.serialConfig);
-  const vncConfig = sanitizeVncConfig(session.vncConfig);
-  const rdpConfig = sanitizeRdpConfig(session.rdpConfig);
-  const protocol = sanitizeProtocol(session.protocol);
-  const pluginConnection = sanitizePluginConnection(session.pluginConnection, protocol);
-  const shellType = sanitizeShellType(session.shellType);
-  return {
-    id: session.id,
-    hostId: session.hostId,
-    hostLabel: session.hostLabel,
-    hostname: session.hostname,
-    username: session.username,
-    ...(session.workspaceId ? { workspaceId: session.workspaceId } : {}),
-    ...(protocol ? { protocol } : {}),
-    ...(pluginConnection ? { pluginConnection } : {}),
-    ...(session.port !== undefined ? { port: session.port } : {}),
-    ...(session.moshEnabled !== undefined ? { moshEnabled: session.moshEnabled } : {}),
-    ...(session.etEnabled !== undefined ? { etEnabled: session.etEnabled } : {}),
-    ...(shellType ? { shellType } : {}),
-    ...(session.charset ? { charset: session.charset } : {}),
-    ...(serialConfig ? { serialConfig } : {}),
-    ...(vncConfig ? { vncConfig } : {}),
-    ...(rdpConfig ? { rdpConfig } : {}),
-    ...(session.remoteDesktopCompanion === true ? { remoteDesktopCompanion: true } : {}),
-    ...(session.localShell !== undefined ? { localShell: session.localShell } : {}),
-    ...(session.localShellArgs ? { localShellArgs: [...session.localShellArgs] } : {}),
-    ...(session.localShellName !== undefined ? { localShellName: session.localShellName } : {}),
-    ...(session.localShellIcon !== undefined ? { localShellIcon: session.localShellIcon } : {}),
-    ...(session.localStartDir ? { localStartDir: session.localStartDir } : {}),
-    ...(session.fontSize !== undefined ? { fontSize: session.fontSize } : {}),
-    ...(session.fontSizeOverride !== undefined ? { fontSizeOverride: session.fontSizeOverride } : {}),
-    ...(session.customName ? { customName: session.customName } : {}),
-    ...(session.lastCwd ? { lastCwd: session.lastCwd } : {}),
-    ...(session.requireFreshConnection ? { requireFreshConnection: true } : {}),
+    id, hostId, hostLabel, hostname, username,
+    ...snapshotSessionSettings(value),
+    ...(typeof workspaceId === "string" && workspaceId ? { workspaceId } : {}),
+    ...(typeof lastCwd === "string" && lastCwd ? { lastCwd } : {}),
     status: "disconnected",
     restoreState: "restored-disconnected",
   };
-};
-
-const restoreSessionFromUnknown = (value: unknown): RestoredTerminalSession | null => {
-  if (!isRecord(value)) return null;
-  const id = readString(value, "id");
-  const hostId = readString(value, "hostId");
-  const hostLabel = readString(value, "hostLabel");
-  const hostname = readString(value, "hostname");
-  const username = readStringAllowEmpty(value, "username");
-  if (!id || !hostId || !hostLabel || !hostname || username === undefined) return null;
-
-  const serialConfig = sanitizeSerialConfig(value.serialConfig);
-  const vncConfig = sanitizeVncConfig(value.vncConfig);
-  const rdpConfig = sanitizeRdpConfig(value.rdpConfig);
-  const protocol = sanitizeProtocol(value.protocol);
-  const pluginConnection = sanitizePluginConnection(value.pluginConnection, protocol);
-  const shellType = sanitizeShellType(value.shellType);
-  return {
-    id,
-    hostId,
-    hostLabel,
-    hostname,
-    username,
-    ...(readString(value, "workspaceId") ? { workspaceId: readString(value, "workspaceId") } : {}),
-    ...(protocol ? { protocol } : {}),
-    ...(pluginConnection ? { pluginConnection } : {}),
-    ...(readNumber(value, "port") !== undefined ? { port: readNumber(value, "port") } : {}),
-    ...(readBoolean(value, "moshEnabled") !== undefined ? { moshEnabled: readBoolean(value, "moshEnabled") } : {}),
-    ...(readBoolean(value, "etEnabled") !== undefined ? { etEnabled: readBoolean(value, "etEnabled") } : {}),
-    ...(shellType ? { shellType } : {}),
-    ...(readString(value, "charset") ? { charset: readString(value, "charset") } : {}),
-    ...(serialConfig ? { serialConfig } : {}),
-    ...(vncConfig ? { vncConfig } : {}),
-    ...(rdpConfig ? { rdpConfig } : {}),
-    ...(readBoolean(value, "remoteDesktopCompanion") === true ? { remoteDesktopCompanion: true } : {}),
-    ...(readStringAllowEmpty(value, "localShell") !== undefined ? { localShell: readStringAllowEmpty(value, "localShell") } : {}),
-    ...(Array.isArray(value.localShellArgs) ? { localShellArgs: value.localShellArgs.filter((arg): arg is string => typeof arg === "string") } : {}),
-    ...(readStringAllowEmpty(value, "localShellName") !== undefined ? { localShellName: readStringAllowEmpty(value, "localShellName") } : {}),
-    ...(readStringAllowEmpty(value, "localShellIcon") !== undefined ? { localShellIcon: readStringAllowEmpty(value, "localShellIcon") } : {}),
-    ...(readString(value, "localStartDir") ? { localStartDir: readString(value, "localStartDir") } : {}),
-    ...(readNumber(value, "fontSize") !== undefined ? { fontSize: readNumber(value, "fontSize") } : {}),
-    ...(readBoolean(value, "fontSizeOverride") !== undefined ? { fontSizeOverride: readBoolean(value, "fontSizeOverride") } : {}),
-    ...(readString(value, "customName") ? { customName: readString(value, "customName") } : {}),
-    ...(readString(value, "lastCwd") ? { lastCwd: readString(value, "lastCwd") } : {}),
-    // Sanitized to a literal `true`: only an active duplicate-session marker is
-    // persisted, so a corrupted value (or `false`/absent) must not enable it.
-    ...(readBoolean(value, "requireFreshConnection") === true ? { requireFreshConnection: true } : {}),
-    status: "disconnected",
-    restoreState: "restored-disconnected",
-  };
-};
+}
 
 export const isRestoredDisconnectedSession = (
   session: Pick<TerminalSession, "status"> & { restoreState?: string },
@@ -359,72 +176,28 @@ export function resolveInheritedCwdIntent(options: {
   return { cwd, command: `cd -- ${quoteRestoreCwdArgument(cwd)}` };
 }
 
-const pruneNode = (node: unknown, validSessionIds: ReadonlySet<string>): WorkspaceNode | null => {
-  if (!isRecord(node)) return null;
-  if (node.type === "pane") {
-    if (typeof node.id !== "string" || typeof node.sessionId !== "string") return null;
-    return validSessionIds.has(node.sessionId)
-      ? { id: node.id, type: "pane", sessionId: node.sessionId }
-      : null;
-  }
+type WorkspaceRecord = Record<string, unknown> & { id: string };
 
-  if (node.type !== "split" || typeof node.id !== "string" || (node.direction !== "horizontal" && node.direction !== "vertical") || !Array.isArray(node.children)) {
-    return null;
-  }
-
-  const restoredChildren = node.children
-    .map((child, originalIndex) => ({
-      child: pruneNode(child, validSessionIds),
-      originalIndex,
-    }))
-    .filter((entry): entry is { child: WorkspaceNode; originalIndex: number } => entry.child !== null);
-  const children = restoredChildren.map((entry) => entry.child);
-
-  if (children.length === 0) return null;
-  if (children.length === 1) return children[0];
-
-  const rawSizes = Array.isArray(node.sizes) ? node.sizes : undefined;
-  const canReuseSizes = rawSizes?.length === node.children.length
-    && rawSizes.every((size) => typeof size === "number" && Number.isFinite(size) && size > 0);
-  const nextSizes = canReuseSizes
-    ? restoredChildren.map(({ originalIndex }) => rawSizes[originalIndex])
-    : children.map(() => 1 / children.length);
-  const total = nextSizes.reduce((sum, size) => sum + size, 0);
-
-  return {
-    id: node.id,
-    type: "split",
-    direction: node.direction,
-    children,
-    sizes: total > 0 ? nextSizes.map((size) => size / total) : children.map(() => 1 / children.length),
-  };
-};
-
-const collectNodeSessionIds = (node: WorkspaceNode): string[] => {
-  if (node.type === "pane") return [node.sessionId];
-  return node.children.flatMap(collectNodeSessionIds);
-};
-
-const restoreWorkspace = (workspace: Workspace, root: WorkspaceNode, sessionIds: readonly string[]): Workspace => {
+const restoreWorkspace = (workspace: WorkspaceRecord, root: WorkspaceNode, sessionIds: readonly string[]): Workspace => {
   const sessionIdSet = new Set(sessionIds);
   return {
     id: workspace.id,
-    title: workspace.title,
+    title: typeof workspace.title === "string" ? workspace.title : "",
     root,
     ...(workspace.viewMode === "focus" || workspace.viewMode === "split" ? { viewMode: workspace.viewMode } : {}),
-    ...(workspace.focusedSessionId && sessionIdSet.has(workspace.focusedSessionId)
+    ...(typeof workspace.focusedSessionId === "string" && sessionIdSet.has(workspace.focusedSessionId)
       ? { focusedSessionId: workspace.focusedSessionId }
       : sessionIds.length > 0
         ? { focusedSessionId: sessionIds[0] }
         : {}),
-    focusSessionOrder: uniqueStrings(workspace.focusSessionOrder ?? []).filter((id) => sessionIdSet.has(id)),
+    focusSessionOrder: uniqueSnapshotIds(workspace.focusSessionOrder).filter((id) => sessionIdSet.has(id)),
     // Issue #4098 phase 2: the anchor chat id survives restart so the restored
     // workspace re-links its AI chats by id. It cannot be validated here (AI
     // sessions live in a separate store); consumers re-check liveness.
     ...(typeof workspace.anchorChatId === "string" && workspace.anchorChatId.length > 0
       ? { anchorChatId: workspace.anchorChatId }
       : {}),
-    ...(workspace.snippetId ? { snippetId: workspace.snippetId } : {}),
+    ...(typeof workspace.snippetId === "string" && workspace.snippetId ? { snippetId: workspace.snippetId } : {}),
     // Preserve explicit-title state across restore; the boolean guard keeps a
     // deliberate `autoTitle: false` (a user-named workspace) from being dropped.
     ...(typeof workspace.autoTitle === "boolean" ? { autoTitle: workspace.autoTitle } : {}),
@@ -448,7 +221,7 @@ export function resolveRestoredActiveTabId(
   return fallback ?? "vault";
 }
 
-const isWorkspaceRecord = (value: unknown): value is Workspace & Record<string, unknown> => (
+const isWorkspaceRecord = (value: unknown): value is WorkspaceRecord => (
   isRecord(value) && typeof value.id === "string" && Boolean(value.id) && "root" in value
 );
 
@@ -468,23 +241,32 @@ export function sanitizeSessionRestorePayload(payload: unknown): SessionRestoreP
   const record = isRecord(payload) ? payload : {};
   const rawSessions = Array.isArray(record.sessions) ? record.sessions : [];
   const rawWorkspaces = Array.isArray(record.workspaces) ? record.workspaces : [];
-  const sessions = uniqueStrings(
-    rawSessions
-      .map((session) => isRecord(session) ? readString(session, "id") ?? "" : "")
-  )
-    .map((id) => rawSessions.find((session) => isRecord(session) && session.id === id))
-    .map(restoreSessionFromUnknown)
-    .filter((session): session is RestoredTerminalSession => session !== null);
+  const sessions: RestoredTerminalSession[] = [];
+  const seen = new Set<string>();
+  const members = new Map<string, Set<string>>();
+  for (const raw of rawSessions) {
+    if (!isRecord(raw) || typeof raw.id !== "string" || !raw.id || seen.has(raw.id)) continue;
+    // One-time credentials and hidden MCP terminals never survive a restart.
+    // Popped-out user tabs are hidden in the main window but remain restorable.
+    if (raw.ephemeralHost || (raw.hiddenFromTabs && !raw.poppedOut)) continue;
+    const session = restoreSession(raw, raw.id);
+    if (!session) continue;
+    seen.add(session.id);
+    sessions.push(session);
+    if (session.workspaceId) {
+      let ids = members.get(session.workspaceId);
+      if (!ids) {
+        ids = new Set();
+        members.set(session.workspaceId, ids);
+      }
+      ids.add(session.id);
+    }
+  }
   const workspaces: Workspace[] = [];
   const workspaceRootSessionIds = new Map<string, Set<string>>();
   for (const workspace of rawWorkspaces) {
-    if (!isWorkspaceRecord(workspace)) continue;
-    const workspaceSessionIds = new Set(
-      sessions
-        .filter((session) => session.workspaceId === workspace.id)
-        .map((session) => session.id),
-    );
-    const root = pruneNode(workspace.root, workspaceSessionIds);
+    if (!isWorkspaceRecord(workspace) || workspaceRootSessionIds.has(workspace.id)) continue;
+    const root = pruneSnapshotRoot(workspace.root, members.get(workspace.id) ?? new Set<string>());
     if (!root) {
       // Issue #4098 phase 2: a workspace closed down to zero members persists
       // an empty root and must restore with the same id so its dangling AI
@@ -496,25 +278,19 @@ export function sanitizeSessionRestorePayload(payload: unknown): SessionRestoreP
       workspaceRootSessionIds.set(workspace.id, new Set());
       continue;
     }
-    const sessionIds = collectNodeSessionIds(root);
+    const sessionIds = collectSessionIds(root);
     workspaceRootSessionIds.set(workspace.id, new Set(sessionIds));
     workspaces.push(restoreWorkspace(workspace, root, sessionIds));
   }
 
-  const validWorkspaceIds = new Set(workspaces.map((workspace) => workspace.id));
   const sanitizedSessions = sessions.filter((session) => (
-    !session.workspaceId
-    || (
-      validWorkspaceIds.has(session.workspaceId)
-      && (workspaceRootSessionIds.get(session.workspaceId)?.has(session.id) ?? false)
-    )
+    !session.workspaceId || workspaceRootSessionIds.get(session.workspaceId)?.has(session.id)
   ));
   const validTabIds = new Set([
     ...sanitizedSessions.filter((session) => !session.workspaceId).map((session) => session.id),
     ...workspaces.map((workspace) => workspace.id),
   ]);
-  const tabOrder = uniqueStrings(Array.isArray(record.tabOrder) ? record.tabOrder.filter((id): id is string => typeof id === "string") : [])
-    .filter((id) => validTabIds.has(id));
+  const tabOrder = uniqueSnapshotIds(record.tabOrder).filter((id) => validTabIds.has(id));
   const activeTabId = resolveRestoredActiveTabId(
     typeof record.activeTabId === "string" ? record.activeTabId : "vault",
     tabOrder,
@@ -538,15 +314,7 @@ export function buildSessionRestorePayload(input: BuildSessionRestorePayloadInpu
     savedAt: input.now ?? Date.now(),
     activeTabId: input.activeTabId,
     tabOrder: input.tabOrder,
-    // Ephemeral-host sessions (password deep links) cannot be restored: their
-    // in-memory credentials do not survive a relaunch, and persisting them
-    // would leak the supposedly ephemeral host metadata into restore storage.
-    // Silent MCP sessions are likewise excluded — they exist for the duration
-    // of an AI task, not as a user-intended workspace to bring back on launch.
-    // Tabs moved to their own window are still user tabs and restore normally.
-    sessions: input.sessions
-      .filter((session) => !session.ephemeralHost && (!session.hiddenFromTabs || session.poppedOut))
-      .map(restoreSession),
+    sessions: input.sessions,
     workspaces: input.workspaces,
   });
 }

@@ -237,6 +237,10 @@ fn publish(app: &AppHandle, runtime: &Runtime) {
     let _ = app.emit(RUNTIME_EVENT, runtime);
     crate::desktop_tray::lock_changed(app, runtime.locked);
     #[cfg(windows)]
+    if runtime.locked {
+        crate::sunshine::shutdown(app);
+    }
+    #[cfg(windows)]
     if !runtime.locked {
         crate::deep_links::resume_after_unlock(app);
     }

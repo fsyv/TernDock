@@ -160,6 +160,9 @@ async fn check(app: &AppHandle) -> Value {
     let result = async {
         let routing = app.state::<NetworkProxy>().routing()?;
         app.updater_builder()
+            .version_comparator(|current, release| {
+                crate::windows_version::newer(&current.to_string(), &release.version.to_string())
+            })
             .timeout(Duration::from_secs(30))
             .configure_client(move |client| routing.configure(client))
             .build()
@@ -185,7 +188,7 @@ async fn check(app: &AppHandle) -> Value {
     };
     current.status = Status {
         phase: Phase::Available,
-        version: Some(update.version.clone()),
+        version: Some(crate::windows_version::display(&update.version)),
         release_notes: Some(update.body.clone().unwrap_or_default()),
         release_date: update.date
             .and_then(|date| chrono::DateTime::from_timestamp(date.unix_timestamp(), date.nanosecond()))

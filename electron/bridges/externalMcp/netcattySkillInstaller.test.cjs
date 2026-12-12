@@ -44,7 +44,7 @@ for (const client of ["codex", "claude", "grok"]) {
 }
 
 test("respects GROK_HOME when resolving the Grok skill directory", () => {
-  const homeDir = path.join(path.sep, "home", "user");
+  const homeDir = path.resolve(path.sep, "home", "user");
   assert.equal(
     resolveGrokHomeDir({ HOME: homeDir, GROK_HOME: "custom-grok" }),
     path.join(homeDir, "custom-grok"),

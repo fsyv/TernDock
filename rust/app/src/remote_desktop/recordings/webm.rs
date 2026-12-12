@@ -229,7 +229,17 @@ pub(super) fn normalize_mp4(
         .prefix(super::store::DURATION_PREFIX)
         .suffix(".webm.part.dur")
         .tempfile_in(directory)?;
-    let mut command = Command::new("ffmpeg");
+    #[cfg(target_os = "macos")]
+    let ffmpeg = crate::macos::ffmpeg(cfg!(target_arch = "aarch64"), crate::shell::executable)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Could not convert recording to WebM. Install FFmpeg with Homebrew or add it to PATH.",
+            )
+        })?;
+    #[cfg(not(target_os = "macos"))]
+    let ffmpeg = "ffmpeg";
+    let mut command = Command::new(ffmpeg);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

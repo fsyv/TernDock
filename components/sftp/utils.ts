@@ -25,6 +25,14 @@ import React from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { SftpFileEntry } from '../../types';
 import {
+  DEFAULT_SFTP_COLUMN_VISIBILITY,
+  normalizeSftpColumnVisibility,
+  type ColumnWidths,
+  type SftpColumnVisibility,
+  type SortField,
+  type SortOrder,
+} from '../../application/state/sftp/columnLayout';
+import {
   formatDate as formatDateFromState,
   isNavigableDirectory,
 } from '../../application/state/sftp/utils';
@@ -252,7 +260,7 @@ export {
   type SftpColumnVisibility,
   type SortField,
   type SortOrder,
-} from '../../application/state/sftp/columnLayout';
+};
 
 export const isSftpColumnMenuKey = (key: string, shiftKey: boolean): boolean =>
     key === 'ContextMenu' || (key === 'F10' && shiftKey);

@@ -414,6 +414,7 @@ export function applyGroupDefaults(
   options?: ApplyGroupDefaultsOptions,
 ): Host {
   const effective = { ...host };
+  if (host.protocol === 'sunshine') return effective;
   const hostHasUsableProxyProfile = hasUsableProxyProfileId(host.proxyProfileId, options);
   const hostUsername = host.username?.trim();
   const hostHasManualSshCredentials = !host.identityId && Boolean(

@@ -43,6 +43,9 @@ export interface RdpLockKeySynchronizerOptions {
    * Override macOS detection (defaults to `isMacOsPlatform()`).
    */
   isMac?: boolean;
+  // RDP Synchronize also releases every key and mouse button on the server.
+  // Delay it until the user has finished dragging or using a key chord.
+  isInputHeld?: () => boolean;
 }
 
 export interface RdpLockKeySyncSession {
@@ -267,6 +270,10 @@ export function createRdpLockKeySynchronizer(
     if (syncOptions?.viewOnly) return false;
     if (!session) return false;
     if (!syncOptions?.force && !needsSync && areRdpLockKeyStatesEqual(lastSynced, state)) {
+      return false;
+    }
+    if (options?.isInputHeld?.()) {
+      needsSync = true;
       return false;
     }
     const synced = synchronizeRdpLockKeys(session, state, syncOptions);

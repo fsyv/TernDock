@@ -260,11 +260,6 @@ impl EditorWindows {
         } else {
             builder.center()
         };
-        #[cfg(target_os = "macos")]
-        let builder = builder
-            .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true)
-            .traffic_light_position(tauri::LogicalPosition::new(12.0, 12.0));
         let window = builder.build().map_err(|error| {
             self.window_closed(app, &label);
             error.to_string()

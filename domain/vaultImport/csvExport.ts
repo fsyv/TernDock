@@ -3,6 +3,7 @@ import { applyGroupDefaults, resolveGroupDefaults } from '../groupConfig';
 import { isPluginHostProtocol } from '../pluginConnection';
 import { hasUnreadableProxyCredential, materializeHostProxyProfile, resolveProxyConfigAuth } from '../proxyProfiles';
 import { canServeAsSshJumpHost } from '../terminalProtocol';
+import { getSunshinePort, hasSunshine, normalizeSunshineConfig } from '../sunshine';
 import { CsvLocalShellSpec, encodeCsvKeyPath, encodeCsvLocalShell, encodeCsvPassphrase, encodeCsvProxy, encodeCsvProxyJump } from './csvCredentialFields';
 import { CSV_DIRECT_PROXY_VALUE, formatCsvProxy } from './csvProxy';
 
@@ -137,6 +138,8 @@ const exportHostsToCsv = (hosts: Host[], options: VaultCsvExportOptions) => {
   // since exporting partial data is better than losing the entire host entry
   const isUnsupported = (h: Host) => h.protocol === "serial" || isPluginHostProtocol(h.protocol);
   const exportableHosts = hosts.filter((h) => !isUnsupported(h));
+  const includeSunshine = exportableHosts.some(hasSunshine);
+  if (includeSunshine) header.push("SunshineConfig");
 
   // Helper to bracket IPv6 addresses for CSV export
   // IPv6 addresses contain colons which would be misinterpreted as port separators on import
@@ -162,7 +165,7 @@ const exportHostsToCsv = (hosts: Host[], options: VaultCsvExportOptions) => {
     const isTelnet = host.protocol === "telnet";
     const isRdp = host.protocol === "rdp";
     const isVnc = host.protocol === "vnc";
-    const effectivePort = isTelnet
+    const effectivePort = host.protocol === "sunshine" ? getSunshinePort(host) : isTelnet
       ? (host.telnetPort ?? host.port ?? 23)
       : isRdp
         ? (host.rdpConfig?.port ?? host.port ?? 3389)
@@ -228,6 +231,9 @@ const exportHostsToCsv = (hosts: Host[], options: VaultCsvExportOptions) => {
       encodeCsvProxyJump(proxyJumpValue),
       localShellSpec ? encodeCsvLocalShell(localShellSpec) : "",
       host.protocol === undefined || host.protocol === "ssh" ? String(host.sshInputCompatibility ?? true) : "",
+      ...(includeSunshine ? [hasSunshine(host)
+        ? JSON.stringify(normalizeSunshineConfig({ ...host.sunshineConfig, port: getSunshinePort(host), enabled: true }))
+        : ""] : []),
     ]);
   }
 

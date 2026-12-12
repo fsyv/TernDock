@@ -24,7 +24,7 @@ Windows 交付按全新安装验收，升级后允许从空配置开始。用这
 
 生成候选安装包前确认这次使用的原版提交和 Rust 提交。安装验收通过后记录包的哈希及对应提交。原版目录继续独立跟踪上游。
 
-Windows x64 安装包使用 [`tauri.release.windows.json`](app/tauri.release.windows.json)。安装名为 `TernDock`，以当前 Windows 用户安装。版本由 fork 的正式发布标签提供，采用与上游正式版相同的版本号。
+Windows x64 安装包使用 [`tauri.release.windows.json`](app/tauri.release.windows.json)。安装名为 `TernDock`，以当前 Windows 用户安装。版本由 fork 的四段正式标签 `vX.Y.Z.R` 提供。前三段对应上游正式版，末段为 TernDock 修订号。签名和 Tauri 清单使用 `X.Y.Z+R`，更新检查按四段数字顺序比较。
 
 打包前在构建目录准备 Windows x64 的 Mosh 和 Eternal Terminal 实际文件。NSIS 资源遍历会跳过指向这些目录的 Windows 目录联接。安装后核对客户端文件和随包 ConPTY 资源，并用安装得到的程序验收。
 

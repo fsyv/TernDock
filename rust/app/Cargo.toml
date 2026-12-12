@@ -83,6 +83,7 @@ zmodem2 = "0.7.3"
 zstd = "0.14"
 
 [target.'cfg(windows)'.dependencies]
+deskferry-sunshine = { path = "../sunshine-player/crates/sunshine" }
 clipboard-win = "5.5"
 quircs = "0.10.3"
 netcatty-windows-credentials = { path = "../windows-credentials" }

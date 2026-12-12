@@ -1,3 +1,6 @@
+import type { MonitorVirtualRect } from '../../domain/remoteDesktop';
+import type { DesktopControlProtocol } from '../../domain/remoteDesktopActionCodec';
+
 export type RemoteDesktopSnapshotQuality = 'standard' | 'high';
 export type RemoteDesktopCaptureSource = 'ai-tool' | 'user-snip' | 'user-full';
 export type RemoteDesktopImageMediaType = 'image/jpeg' | 'image/png';
@@ -31,7 +34,7 @@ export interface RemoteDesktopProviderFrame {
   grid?: boolean;
   /** Optional tiny preview data URL (e.g. <= 200px) for lightweight UI thumbnails. */
   previewDataUrl?: string;
-  protocol?: 'vnc' | 'rdp';
+  protocol?: DesktopControlProtocol;
   hostLabel?: string;
   hostname?: string;
 }
@@ -43,7 +46,7 @@ export type RemoteDesktopSnapshotProvider = (
 export interface RemoteDesktopFrameMetadata {
   captureId: string;
   sessionId: string;
-  protocol?: 'vnc' | 'rdp';
+  protocol?: DesktopControlProtocol;
   hostLabel?: string;
   hostname?: string;
   width: number;
@@ -451,17 +454,20 @@ export function drawRemoteDesktopCoordinateGrid(
  * tiny preview thumbnail.
  */
 export function captureFrameFromCanvas(
-  canvas: HTMLCanvasElement,
+  canvas: HTMLCanvasElement | ImageBitmap,
   options?: RemoteDesktopCaptureRequest & {
     maxWidth?: number;
-    protocol?: 'vnc' | 'rdp';
+    protocol?: DesktopControlProtocol;
     hostLabel?: string;
     hostname?: string;
     includePreview?: boolean;
   },
+  viewport?: MonitorVirtualRect,
 ): RemoteDesktopProviderFrame | null {
-  const naturalWidth = canvas.width;
-  const naturalHeight = canvas.height;
+  // Keep normalized crops and the AI grid relative to the displayed monitor.
+  // Translate only the final pixel read into the backing canvas coordinates.
+  const naturalWidth = viewport?.width ?? canvas.width;
+  const naturalHeight = viewport?.height ?? canvas.height;
   const geom = computeRemoteDesktopCaptureGeometry(naturalWidth, naturalHeight, options);
   if (!geom || typeof document === 'undefined') return null;
 
@@ -473,7 +479,8 @@ export function captureFrameFromCanvas(
 
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(canvas, geom.sx, geom.sy, geom.sw, geom.sh, 0, 0, geom.outWidth, geom.outHeight);
+  ctx.drawImage(canvas, (viewport?.left ?? 0) + geom.sx, (viewport?.top ?? 0) + geom.sy,
+    geom.sw, geom.sh, 0, 0, geom.outWidth, geom.outHeight);
 
   if (options?.grid) {
     drawRemoteDesktopCoordinateGrid(ctx, geom.outWidth, geom.outHeight, geom.crop);
@@ -630,12 +637,18 @@ export async function captureRemoteDesktopFrame(
     return {
       ok: false,
       code: 'UNAVAILABLE',
-      error: 'Remote desktop screen capture is unavailable for this session. Ensure it is connected and visible.',
+      error: 'Remote desktop screen capture is unavailable for this session. Ensure it is connected.',
     };
   }
 
   const gridRequested = options?.grid === true;
 
+  // A provider may be asynchronous. Never cache a frame if the user locked
+  // the session, even briefly, or the desktop changed while capturing it.
+  let revoked = false;
+  const unsubscribe = source === 'ai-tool'
+    ? subscribeRemoteDesktopAiReadBlocked(sessionId, blocked => { if (blocked) revoked = true; })
+    : undefined;
   let rawFrame: RemoteDesktopProviderFrame | null;
   try {
     rawFrame = await provider({
@@ -651,6 +664,14 @@ export async function captureRemoteDesktopFrame(
       code: 'CAPTURE_FAILED',
       error: err instanceof Error ? err.message : 'Failed to capture remote desktop frame.',
     };
+  } finally {
+    unsubscribe?.();
+  }
+  if (revoked) {
+    return { ok: false, code: 'PRIVACY_BLOCKED', error: 'Session privacy lock enabled during capture.' };
+  }
+  if (providers.get(sessionId) !== provider) {
+    return { ok: false, code: 'UNAVAILABLE', error: 'The remote desktop changed during capture.' };
   }
 
   if (!rawFrame || typeof rawFrame.base64Data !== 'string') {

@@ -28,7 +28,7 @@ pub async fn session_pwd(
     window
         .state::<crate::app_lock::AppLock>()
         .require_unlocked()?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if window
         .state::<crate::terminal::Terminals>()
         .contains(window.label(), &session_id)

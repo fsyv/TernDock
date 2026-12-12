@@ -1,5 +1,8 @@
-import { Copy, FileSymlink, Files, Folder, FolderOpen, Globe2, Monitor, Pencil, Plus, Server, Settings2, Shield } from 'lucide-react';
+import { Copy, FileSymlink, Files, Folder, FolderOpen, Globe2, Monitor, Pencil, Plus, Server, Settings2, Shield, Sun, Terminal } from 'lucide-react';
 import React from 'react';
+import { hasSunshine, sunshineConnection } from '../../domain/sunshine';
+import { isSunshineAvailable } from '../../infrastructure/sunshine/availability';
+import { useSunshineText } from '../sunshine/useSunshineText';
 import {
   RdpProtocolIcon,
   SystemRdpClientIcon,
@@ -15,6 +18,7 @@ import { isPluginHostProtocol } from '../../domain/pluginConnection';
 import {
   buildHostForProtocolOverride,
   getAvailableRemoteDesktopProtocols,
+  getHostEnabledProtocols,
   hasCompanionRdp,
   hasCompanionVnc,
   resolveHostDefaultConnectProtocol,
@@ -57,17 +61,33 @@ export const CompanionRemoteDesktopMenuItems: React.FC<{
   onConnectRemoteDesktop?: (host: Host, protocol: RemoteDesktopProtocol) => void;
 }> = ({ host, onConnect, onConnectRemoteDesktop }) => {
   const { t } = useI18n();
-  const showRdp = Boolean(onConnectRemoteDesktop) && hasCompanionRdp(host);
-  const showVnc = Boolean(onConnectRemoteDesktop) && hasCompanionVnc(host);
+  const text = useSunshineText();
+  const enabled = getHostEnabledProtocols(host);
+  const showSunshine = Boolean(onConnect) && hasSunshine(host);
+  const showRdp = Boolean(onConnectRemoteDesktop) && (hasCompanionRdp(host) || (showSunshine && host.protocol === 'rdp'));
+  const showVnc = Boolean(onConnectRemoteDesktop) && (hasCompanionVnc(host) || (showSunshine && host.protocol === 'vnc'));
   const defaultProto = resolveHostDefaultConnectProtocol(host);
   const promptsOnConnect = shouldPromptHostProtocolOnConnect(host);
   const showDirectSsh =
     Boolean(onConnect) &&
-    (showRdp || showVnc) &&
+    (showRdp || showVnc || showSunshine) && enabled.includes('ssh') &&
     (promptsOnConnect || defaultProto !== 'ssh');
-  if (!showRdp && !showVnc && !showDirectSsh) return null;
+  if (!showRdp && !showVnc && !showSunshine && !showDirectSsh) return null;
   return (
     <>
+      {showSunshine && isSunshineAvailable() && onConnect && (promptsOnConnect || defaultProto !== 'sunshine') && (
+        <ContextMenuItem onClick={() => onConnect(sunshineConnection(host))}>
+          <Sun size={15} className="mr-2 text-amber-500" /> {text("连接 Sunshine 桌面", "Connect to Sunshine desktop")}
+        </ContextMenuItem>
+      )}
+      {showSunshine && onConnect && enabled.includes('telnet') && (promptsOnConnect || defaultProto !== 'telnet') && (
+        <ContextMenuItem onClick={() => {
+          const dispatch = buildHostForProtocolOverride(host, 'telnet', host.telnetPort ?? (host.protocol === 'telnet' ? host.port : undefined) ?? 23);
+          onConnect({ ...dispatch.host, connectProtocolBehavior: 'default' });
+        }}>
+          <Terminal size={15} className="mr-2" /> {text("连接 Telnet", "Connect via Telnet")}
+        </ContextMenuItem>
+      )}
       {showDirectSsh && onConnect && (
         <ContextMenuItem
           onClick={() => {
@@ -186,9 +206,9 @@ export const HostTreeHostContextMenuContent: React.FC<
           <Copy className="mr-2 h-4 w-4" /> {t('terminal.statusbar.copyHostname.label')}
         </ContextMenuItem>
       ) : null}
-      <ContextMenuItem onClick={() => onCopyCredentials(host)}>
+      {host.protocol !== 'sunshine' && <ContextMenuItem onClick={() => onCopyCredentials(host)}>
         <Server className="mr-2 h-4 w-4" /> {t('vault.hosts.copyCredentials')}
-      </ContextMenuItem>
+      </ContextMenuItem>}
       <ContextMenuItem
         onClick={() => onDeleteHost(host)}
         className="text-destructive focus:text-destructive"

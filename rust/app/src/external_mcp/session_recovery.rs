@@ -67,7 +67,7 @@ pub(super) async fn request(
     let revision = scope.privacy_revision();
     let selected =
         selected(scope, id).ok_or("Terminal session is outside the external MCP scope")?;
-    if matches!(selected.protocol.as_str(), "rdp" | "vnc") {
+    if matches!(selected.protocol.as_str(), "rdp" | "vnc" | "sunshine") {
         return Err("The selected session does not support terminal reconnect".into());
     }
     let current = || {

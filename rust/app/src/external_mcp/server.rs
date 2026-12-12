@@ -31,7 +31,9 @@ pub(super) const PATH: &str = "/mcp";
 const BODY_LIMIT: usize = 4 * 1024 * 1024;
 const PROTOCOL_VERSION: &str = "2025-11-25";
 const MAX_CONNECTIONS: usize = 32;
-const IO_TIMEOUT: Duration = Duration::from_secs(140);
+// A desktop batch may wait for approval (110 s), run up to 12 waits
+// (60 s), then capture the resulting frame.
+const IO_TIMEOUT: Duration = Duration::from_secs(225);
 
 type Reply = Response<Full<Bytes>>;
 
@@ -254,8 +256,16 @@ async fn handle(
     Ok(reply)
 }
 
-fn rpc_error(id: Value, code: i32, message: &str) -> Value {
+pub(super) fn rpc_error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}
+
+pub(super) fn initialize(params: &Value, app_version: &str) -> Value {
+    let protocol = params["protocolVersion"].as_str().filter(|version| {
+        matches!(*version, "2025-11-25" | "2025-06-18" | "2025-03-26" | "2024-11-05" | "2024-10-07")
+    }).unwrap_or(PROTOCOL_VERSION);
+    json!({"protocolVersion":protocol, "serverInfo":{"name":"terndock","version":crate::windows_version::display(app_version)},
+           "capabilities":{"tools":{"listChanged":false}}})
 }
 
 async fn dispatch(message: Value, app: &AppHandle, endpoint: &Endpoint) -> Option<Value> {
@@ -268,19 +278,7 @@ async fn dispatch(message: Value, app: &AppHandle, endpoint: &Endpoint) -> Optio
     }
     let params = &message["params"];
     let result = match message["method"].as_str() {
-        Some("initialize") => {
-            let version = params["protocolVersion"]
-                .as_str()
-                .filter(|version| {
-                    matches!(
-                        *version,
-                        "2025-11-25" | "2025-06-18" | "2025-03-26" | "2024-11-05" | "2024-10-07"
-                    )
-                })
-                .unwrap_or(PROTOCOL_VERSION);
-            json!({"protocolVersion":version, "serverInfo":{"name":"netcatty","version":app.package_info().version.to_string()},
-                "capabilities":{"tools":{"listChanged":false}}})
-        }
+        Some("initialize") => initialize(params, &app.package_info().version.to_string()),
         Some("ping") => json!({}),
         Some("tools/list") => {
             let tools = match endpoint {
@@ -310,13 +308,14 @@ async fn dispatch(message: Value, app: &AppHandle, endpoint: &Endpoint) -> Optio
                     Err(error) => rpc_error(id, -32000, &error),
                 });
             }
-            if params["name"] == "remote_desktop_read_screen" {
-                return Some(match super::screen::external(app, scope, arguments).await {
-                    Ok(content) => json!({"jsonrpc":"2.0","id":id,"result":{"content":content}}),
+            if let Some(tool @ ("remote_desktop_read_screen" | "remote_desktop_act")) = params["name"].as_str() {
+                return Some(match super::screen::external(app, scope, tool, arguments).await {
+                    Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
                     Err(error) => rpc_error(id, -32000, &error),
                 });
             }
             let result = match params["name"].as_str() {
+                Some("get_environment") if arguments["desktopOnly"] == true => scope.desktop_environment(app).await,
                 Some("get_environment") => scope.environment(app).await,
                 Some("terminal_read_context") => {
                     renderer::terminal_context(app, scope, arguments).await

@@ -7,6 +7,7 @@ import type {
   VncConfig,
 } from './connection';
 import type { CodingCliProviderId } from '../codingCliProviders';
+import type { SunshineConfig } from '../sunshine';
 import {
   normalizeHibernateHiddenTabsDelaySec,
   normalizeHibernateKeepRendererCount,
@@ -734,6 +735,7 @@ export interface TerminalSession {
   // Remote desktop (VNC / RDP) session configuration & companion marker
   vncConfig?: VncConfig;
   rdpConfig?: RdpConfig;
+  sunshineConfig?: SunshineConfig;
   remoteDesktopCompanion?: boolean;
   localShell?: string;       // Shell command for local terminals (from discovery)
   localShellArgs?: string[]; // Shell args for local terminals (from discovery)

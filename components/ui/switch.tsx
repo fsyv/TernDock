@@ -17,7 +17,11 @@ const Switch = React.forwardRef<HTMLInputElement, SwitchProps>(
       ...inputProps
     } = props;
 
-    const handleClick = () => {
+    const handleClick = (event: React.MouseEvent<HTMLDivElement>) => {
+      // A label click activates the checkbox, whose change handler owns it.
+      // A direct click on the track must not activate that checkbox again.
+      if ((event.target as Element).tagName === 'INPUT') return;
+      if (event.currentTarget.closest('label')) event.preventDefault();
       if (!disabled && onCheckedChange) {
         onCheckedChange(!checked);
       }
@@ -37,6 +41,7 @@ const Switch = React.forwardRef<HTMLInputElement, SwitchProps>(
         role="switch"
         id={id}
         aria-checked={checked}
+        aria-disabled={disabled}
         aria-label={ariaLabel}
         aria-labelledby={ariaLabelledBy}
         aria-describedby={ariaDescribedBy}

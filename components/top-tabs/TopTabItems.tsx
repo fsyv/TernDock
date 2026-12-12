@@ -924,6 +924,10 @@ export const SessionTopTab: React.FC<SessionTopTabProps> = memo(({
       onDragEnd={(event) => {
         handleTabDragThresholdRelease(event, handleClick);
         onTabDragEnd();
+        if (session.protocol === 'sunshine' && !session.workspaceId && event.dataTransfer.dropEffect === 'none'
+          && (event.clientX < 0 || event.clientY < 0 || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)) {
+          onMoveSessionToNewWindow?.(session.id);
+        }
       }}
       onDragOver={(e) => onTabDragOver(e, session.id)}
       onDragLeave={onTabDragLeave}
@@ -1009,9 +1013,9 @@ export const SessionTopTab: React.FC<SessionTopTabProps> = memo(({
         closeShortcutAction={isActive ? 'closeTab' : undefined}
         sessionId={session.id}
         onCloseSession={onCloseSession}
-        onCopySession={onCopySession}
-        onDuplicateSession={onDuplicateSession}
-        onCopySessionToNewWindow={onCopySessionToNewWindow}
+        onCopySession={session.protocol === 'sunshine' ? undefined : onCopySession}
+        onDuplicateSession={session.protocol === 'sunshine' ? undefined : onDuplicateSession}
+        onCopySessionToNewWindow={session.protocol === 'sunshine' ? undefined : onCopySessionToNewWindow}
         onConvertSessionToWorkspace={onConvertSessionToWorkspace}
         onMoveSessionToNewWindow={
           (isPluginHostProtocol(session.protocol) || session.protocol?.startsWith('plugin:'))

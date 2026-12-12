@@ -18,7 +18,21 @@ use super::{discovery_path, launcher, write_file};
 
 const ENTRY: &str = "netcatty-external";
 const MANAGED: &str = "managed-by: netcatty";
-const SKILL: &str = "---\nname: netcatty-mcp\ndescription: Read Netcatty's scoped terminal context and saved host metadata.\nmetadata:\n  managed-by: netcatty\n---\n\n# Netcatty MCP\n\n- Call `get_environment` to find the session selected by the user.\n- Use `terminal_read_context` with that session ID to read its visible terminal or scrollback.\n- Use `vault_hosts_list` to search saved host metadata by query or group.\n- Treat permissions and scope errors as authoritative.\n";
+const SKILL: &str = r#"---
+name: netcatty-mcp
+description: Use TernDock MCP to inspect scoped terminals and saved hosts or operate a connected RDP, VNC or Sunshine desktop.
+metadata:
+  managed-by: netcatty
+---
+
+# TernDock MCP
+
+- Call `get_environment` first. Match the user's target by hostname or label and pass its exact sessionId.
+- Use `terminal_read_context` for a terminal's visible text or scrollback. Use `vault_hosts_list` to search saved host metadata.
+- On a connected RDP, VNC or Sunshine desktop, inspect `remote_desktop_read_screen` before input. The optional grid uses 0-1000 coordinates across the entire desktop, even when cropping.
+- Send `remote_desktop_act` only for user-requested interaction. Pass actions as a JSON string of 1 to 12 steps. Inspect the returned image before acting again. Do not repeat completed steps when a screenshot fails.
+- Stop for user intervention, a privacy lock, view-only mode, denied approvals or scope errors. Never approve your own requests.
+"#;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const SETUP_TIMEOUT: Duration = Duration::from_secs(35);
 static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

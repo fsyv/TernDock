@@ -51,7 +51,9 @@ export interface UseUpdateCheckResult {
  * - Provides manual check capability
  */
 export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?: boolean; onNeedsSave?: () => void }): UseUpdateCheckResult {
-  const enabled = options?.enabled !== false;
+  // An unsigned desktop build can point at Releases without advertising a
+  // Windows package from the latest release or polling an absent updater.
+  const enabled = options?.enabled !== false && netcattyBridge.get()?.updateSource !== 'manual';
   // Accept auto-update toggle from the caller (e.g. useSettingsState) so it
   // reacts immediately in the same window. Falls back to reading localStorage
   // when no caller provides the value (e.g. in non-settings contexts).

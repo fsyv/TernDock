@@ -1,5 +1,5 @@
-import type { RemoteDesktopAction } from '../../domain/remoteDesktopActionCodec';
-import { isRemoteDesktopAiReadBlocked } from './remoteDesktopSnapshotRegistry';
+import type { DesktopControlProtocol, RemoteDesktopAction } from '../../domain/remoteDesktopActionCodec';
+import { isRemoteDesktopAiReadBlocked, subscribeRemoteDesktopAiReadBlocked } from './remoteDesktopSnapshotRegistry';
 
 export type RemoteDesktopControlErrorCode =
   | 'AI_READ_BLOCKED'
@@ -14,7 +14,8 @@ export type RemoteDesktopControlErrorCode =
 export interface RemoteDesktopControllerState {
   connected: boolean;
   viewOnly: boolean;
-  protocol: 'vnc' | 'rdp';
+  localInputHeld?: boolean;
+  protocol: DesktopControlProtocol;
   hostLabel?: string;
   hostname?: string;
   desktopWidth: number;
@@ -65,7 +66,7 @@ export type ExecuteRemoteDesktopActionsResult =
   | {
       ok: true;
       sessionId: string;
-      protocol: 'vnc' | 'rdp';
+      protocol: DesktopControlProtocol;
       hostLabel?: string;
       hostname?: string;
       completedActions: number;
@@ -77,7 +78,7 @@ export type ExecuteRemoteDesktopActionsResult =
       code: RemoteDesktopControlErrorCode;
       error: string;
       sessionId: string;
-      protocol?: 'vnc' | 'rdp';
+      protocol?: DesktopControlProtocol;
       hostLabel?: string;
       hostname?: string;
       completedActions: number;
@@ -87,15 +88,12 @@ export type ExecuteRemoteDesktopActionsResult =
     };
 
 interface ActiveControlRun {
-  preempted: boolean;
-  preemptReason?: string;
+  stop: (code: RemoteDesktopControlErrorCode, error: string, reason?: string) => void;
   chatSessionId?: string;
   startedAt: number;
   totalActions: number;
   currentActionIndex?: number;
   currentAction?: RemoteDesktopAction;
-  abortController: AbortController;
-  wakePendingSleep?: () => void;
 }
 
 const DEFAULT_INTER_ACTION_DELAY_MS = 20;
@@ -165,29 +163,16 @@ function safeReleaseAllInputs(controller: RemoteDesktopController | undefined): 
   }
 }
 
-function interruptibleSleep(
-  ms: number,
-  run: ActiveControlRun,
-  abortSignal?: AbortSignal,
-): Promise<void> {
-  if (ms <= 0 || run.preempted || abortSignal?.aborted) {
-    return Promise.resolve();
-  }
+function interruptibleSleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return Promise.resolve();
   return new Promise<void>((resolve) => {
-    let settled = false;
     const finish = () => {
-      if (settled) return;
-      settled = true;
       clearTimeout(timer);
-      abortSignal?.removeEventListener('abort', finish);
-      if (run.wakePendingSleep === finish) {
-        run.wakePendingSleep = undefined;
-      }
+      signal.removeEventListener('abort', finish);
       resolve();
     };
     const timer = setTimeout(finish, ms);
-    run.wakePendingSleep = finish;
-    abortSignal?.addEventListener('abort', finish, { once: true });
+    signal.addEventListener('abort', finish, { once: true });
   });
 }
 
@@ -199,9 +184,13 @@ export function registerRemoteDesktopController(
   sessionId: string,
   controller: RemoteDesktopController,
 ): () => void {
+  if (controllers.get(sessionId) !== controller) {
+    activeRuns.get(sessionId)?.stop('SESSION_DISCONNECTED', 'Remote desktop controller changed.');
+  }
   controllers.set(sessionId, controller);
   return () => {
     if (controllers.get(sessionId) === controller) {
+      activeRuns.get(sessionId)?.stop('SESSION_DISCONNECTED', 'Remote desktop controller detached.');
       controllers.delete(sessionId);
     }
   };
@@ -271,22 +260,9 @@ export function subscribeRemoteDesktopActionEvents(
  * Immediately releases all held inputs and flags the active action sequence to stop.
  */
 export function preemptRemoteDesktopControl(sessionId: string, reason?: string): boolean {
-  const controller = controllers.get(sessionId);
   const run = activeRuns.get(sessionId);
-  if (!run) {
-    return false;
-  }
-  run.preempted = true;
-  if (reason && !run.preemptReason) {
-    run.preemptReason = reason;
-  }
-  try {
-    run.abortController.abort(reason || 'preempted');
-  } catch {
-    // ignore
-  }
-  safeReleaseAllInputs(controller);
-  run.wakePendingSleep?.();
+  if (!run) return false;
+  run.stop('USER_PREEMPTED', 'User took control of the remote desktop. AI action sequence paused.', reason);
   return true;
 }
 
@@ -320,7 +296,7 @@ export async function executeRemoteDesktopActions(
     return {
       ok: false,
       code: 'UNAVAILABLE',
-      error: 'Remote desktop input controller is unavailable for this session. Ensure the desktop tab is connected and active.',
+      error: 'Remote desktop input controller is unavailable for this session. Ensure the desktop tab is connected.',
       sessionId,
       completedActions: 0,
       totalActions,
@@ -374,6 +350,19 @@ export async function executeRemoteDesktopActions(
     };
   }
 
+  if (state.localInputHeld) {
+    return {
+      ok: false,
+      code: 'USER_PREEMPTED',
+      error: 'The user is holding a mouse button or key on this desktop.',
+      sessionId,
+      protocol: state.protocol,
+      completedActions: 0,
+      totalActions,
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
   const abortSignal = options?.abortSignal;
   const interActionDelayMs = typeof options?.interActionDelayMs === 'number'
     && Number.isFinite(options.interActionDelayMs)
@@ -385,293 +374,85 @@ export async function executeRemoteDesktopActions(
     preemptRemoteDesktopControl(sessionId, 'superseded');
   }
 
+  let completedActions = 0;
+  let failure: Extract<ExecuteRemoteDesktopActionsResult, { ok: false }> | undefined;
   const runAbortController = new AbortController();
+  const { signal } = runAbortController;
   const run: ActiveControlRun = {
-    preempted: false,
     chatSessionId: options?.chatSessionId,
     startedAt,
     totalActions,
-    abortController: runAbortController,
+    // Release synchronously and only once. After takeover the user's own
+    // mouse or keyboard events may already have started a new gesture.
+    stop(code, error, reason) {
+      if (failure) return;
+      failure = {
+        ok: false,
+        code,
+        error,
+        sessionId,
+        protocol: state.protocol,
+        hostLabel: state.hostLabel,
+        hostname: state.hostname,
+        completedActions,
+        totalActions,
+        durationMs: Date.now() - startedAt,
+        ...(reason ? { preemptReason: reason } : {}),
+      };
+      runAbortController.abort(reason || code);
+      if (activeRuns.get(sessionId) === run && reason !== 'local-held') safeReleaseAllInputs(controller);
+    },
   };
   activeRuns.set(sessionId, run);
-  emitControlState(sessionId);
-
-  const onAbort = () => {
-    try {
-      runAbortController.abort('aborted');
-    } catch {
-      // ignore
-    }
-    safeReleaseAllInputs(controller);
-    run.wakePendingSleep?.();
-  };
+  const onAbort = () => run.stop('ABORTED', 'AI remote desktop action sequence was aborted.');
   abortSignal?.addEventListener('abort', onAbort, { once: true });
-
-  let completedActions = 0;
+  const unsubscribe = subscribeRemoteDesktopAiReadBlocked(sessionId, (blocked) => {
+    if (blocked) run.stop('AI_READ_BLOCKED', 'The session privacy lock stopped AI control.');
+  });
 
   try {
+    if (abortSignal?.aborted) onAbort();
+    emitControlState(sessionId);
     for (let i = 0; i < actions.length; i += 1) {
+      if (failure) return failure;
+      const liveState = getRemoteDesktopControllerState(sessionId);
+      if (!liveState?.connected) {
+        run.stop('SESSION_DISCONNECTED', 'Remote desktop session disconnected during AI control.');
+      } else if (liveState.viewOnly) {
+        run.stop('SESSION_VIEW_ONLY', 'Remote desktop session switched to view-only mode during AI control.');
+      } else if (liveState.localInputHeld) {
+        run.stop('USER_PREEMPTED', 'The user is holding a mouse button or key on this desktop.', 'local-held');
+      }
+      if (failure) return failure;
+
       const action = actions[i];
-
-      if (isRemoteDesktopAiReadBlocked(sessionId)) {
-        safeReleaseAllInputs(controller);
-        return {
-          ok: false,
-          code: 'AI_READ_BLOCKED',
-          error: 'AI control was stopped because the session privacy lock was enabled.',
-          sessionId,
-          protocol: state.protocol,
-          hostLabel: state.hostLabel,
-          hostname: state.hostname,
-          completedActions,
-          totalActions,
-          durationMs: Date.now() - startedAt,
-        };
-      }
-
-      if (run.preempted) {
-        safeReleaseAllInputs(controller);
-        emitActionEvent({
-          id: nextActionEventId(),
-          sessionId,
-          action,
-          index: i,
-          total: totalActions,
-          phase: 'preempted',
-          timestamp: Date.now(),
-        });
-        return {
-          ok: false,
-          code: 'USER_PREEMPTED',
-          error: 'User took control of the remote desktop; AI action sequence paused.',
-          sessionId,
-          protocol: state.protocol,
-          hostLabel: state.hostLabel,
-          hostname: state.hostname,
-          completedActions,
-          totalActions,
-          durationMs: Date.now() - startedAt,
-          ...(run.preemptReason ? { preemptReason: run.preemptReason } : {}),
-        };
-      }
-
-      if (abortSignal?.aborted) {
-        safeReleaseAllInputs(controller);
-        return {
-          ok: false,
-          code: 'ABORTED',
-          error: 'AI remote desktop action sequence was aborted.',
-          sessionId,
-          protocol: state.protocol,
-          hostLabel: state.hostLabel,
-          hostname: state.hostname,
-          completedActions,
-          totalActions,
-          durationMs: Date.now() - startedAt,
-        };
-      }
-
-      const liveState = controller.getState();
-      if (!liveState.connected) {
-        safeReleaseAllInputs(controller);
-        return {
-          ok: false,
-          code: 'SESSION_DISCONNECTED',
-          error: 'Remote desktop session disconnected during AI control.',
-          sessionId,
-          protocol: liveState.protocol,
-          hostLabel: liveState.hostLabel,
-          hostname: liveState.hostname,
-          completedActions,
-          totalActions,
-          durationMs: Date.now() - startedAt,
-        };
-      }
-      if (liveState.viewOnly) {
-        safeReleaseAllInputs(controller);
-        return {
-          ok: false,
-          code: 'SESSION_VIEW_ONLY',
-          error: 'Remote desktop session switched to view-only mode during AI control.',
-          sessionId,
-          protocol: liveState.protocol,
-          hostLabel: liveState.hostLabel,
-          hostname: liveState.hostname,
-          completedActions,
-          totalActions,
-          durationMs: Date.now() - startedAt,
-        };
-      }
-
       run.currentActionIndex = i;
       run.currentAction = action;
       emitControlState(sessionId);
-
-      emitActionEvent({
-        id: nextActionEventId(),
-        sessionId,
-        action,
-        index: i,
-        total: totalActions,
-        phase: 'start',
-        timestamp: Date.now(),
+      const publish = (phase: RemoteDesktopActionEvent['phase']) => emitActionEvent({
+        id: nextActionEventId(), sessionId, action, index: i, total: totalActions, phase, timestamp: Date.now(),
       });
-
-      if (action.type === 'wait') {
-        await interruptibleSleep(action.ms, run, abortSignal);
-        if (run.preempted) {
-          safeReleaseAllInputs(controller);
-          emitActionEvent({
-            id: nextActionEventId(),
-            sessionId,
-            action,
-            index: i,
-            total: totalActions,
-            phase: 'preempted',
-            timestamp: Date.now(),
-          });
-          return {
-            ok: false,
-            code: 'USER_PREEMPTED',
-            error: 'User took control of the remote desktop; AI action sequence paused.',
-            sessionId,
-            protocol: state.protocol,
-            hostLabel: state.hostLabel,
-            hostname: state.hostname,
-            completedActions,
-            totalActions,
-            durationMs: Date.now() - startedAt,
-            ...(run.preemptReason ? { preemptReason: run.preemptReason } : {}),
-          };
-        }
-        if (abortSignal?.aborted) {
-          safeReleaseAllInputs(controller);
-          return {
-            ok: false,
-            code: 'ABORTED',
-            error: 'AI remote desktop action sequence was aborted.',
-            sessionId,
-            protocol: state.protocol,
-            hostLabel: state.hostLabel,
-            hostname: state.hostname,
-            completedActions,
-            totalActions,
-            durationMs: Date.now() - startedAt,
-          };
-        }
-      } else {
+      if (failure) return failure;
+      publish('start');
+      if (!signal.aborted) {
         try {
-          await controller.performAction(action, { signal: runAbortController.signal });
+          if (action.type === 'wait') {
+            await interruptibleSleep(action.ms, signal);
+          } else {
+            await controller.performAction(action, { signal });
+          }
         } catch (err) {
-          safeReleaseAllInputs(controller);
-          if (run.preempted) {
-            emitActionEvent({
-              id: nextActionEventId(),
-              sessionId,
-              action,
-              index: i,
-              total: totalActions,
-              phase: 'preempted',
-              timestamp: Date.now(),
-            });
-            return {
-              ok: false,
-              code: 'USER_PREEMPTED',
-              error: 'User took control of the remote desktop; AI action sequence paused.',
-              sessionId,
-              protocol: state.protocol,
-              hostLabel: state.hostLabel,
-              hostname: state.hostname,
-              completedActions,
-              totalActions,
-              durationMs: Date.now() - startedAt,
-              ...(run.preemptReason ? { preemptReason: run.preemptReason } : {}),
-            };
-          }
-          if (abortSignal?.aborted) {
-            return {
-              ok: false,
-              code: 'ABORTED',
-              error: 'AI remote desktop action sequence was aborted.',
-              sessionId,
-              protocol: state.protocol,
-              hostLabel: state.hostLabel,
-              hostname: state.hostname,
-              completedActions,
-              totalActions,
-              durationMs: Date.now() - startedAt,
-            };
-          }
-          return {
-            ok: false,
-            code: 'ACTION_FAILED',
-            error: err instanceof Error ? err.message : 'Failed to execute remote desktop action.',
-            sessionId,
-            protocol: state.protocol,
-            hostLabel: state.hostLabel,
-            hostname: state.hostname,
-            completedActions,
-            totalActions,
-            durationMs: Date.now() - startedAt,
-          };
-        }
-
-        if (run.preempted) {
-          safeReleaseAllInputs(controller);
-          emitActionEvent({
-            id: nextActionEventId(),
-            sessionId,
-            action,
-            index: i,
-            total: totalActions,
-            phase: 'preempted',
-            timestamp: Date.now(),
-          });
-          return {
-            ok: false,
-            code: 'USER_PREEMPTED',
-            error: 'User took control of the remote desktop; AI action sequence paused.',
-            sessionId,
-            protocol: state.protocol,
-            hostLabel: state.hostLabel,
-            hostname: state.hostname,
-            completedActions,
-            totalActions,
-            durationMs: Date.now() - startedAt,
-            ...(run.preemptReason ? { preemptReason: run.preemptReason } : {}),
-          };
-        }
-        if (abortSignal?.aborted) {
-          safeReleaseAllInputs(controller);
-          return {
-            ok: false,
-            code: 'ABORTED',
-            error: 'AI remote desktop action sequence was aborted.',
-            sessionId,
-            protocol: state.protocol,
-            hostLabel: state.hostLabel,
-            hostname: state.hostname,
-            completedActions,
-            totalActions,
-            durationMs: Date.now() - startedAt,
-          };
+          run.stop('ACTION_FAILED', err instanceof Error ? err.message : 'Failed to execute remote desktop action.');
         }
       }
-
+      if (failure) {
+        if (failure.code === 'USER_PREEMPTED') publish('preempted');
+        return failure;
+      }
       completedActions += 1;
-
-      emitActionEvent({
-        id: nextActionEventId(),
-        sessionId,
-        action,
-        index: i,
-        total: totalActions,
-        phase: 'end',
-        timestamp: Date.now(),
-      });
-
+      publish('end');
       if (i < actions.length - 1 && interActionDelayMs > 0) {
-        await interruptibleSleep(interActionDelayMs, run, abortSignal);
+        await interruptibleSleep(interActionDelayMs, signal);
       }
     }
 
@@ -686,6 +467,7 @@ export async function executeRemoteDesktopActions(
       durationMs: Date.now() - startedAt,
     };
   } finally {
+    unsubscribe();
     abortSignal?.removeEventListener('abort', onAbort);
     if (activeRuns.get(sessionId) === run) {
       activeRuns.delete(sessionId);

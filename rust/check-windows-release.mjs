@@ -10,7 +10,7 @@ const installerVersion = process.env.TERNDOCK_INSTALLED_VERSION;
 const upgradeVersion = process.env.TERNDOCK_UPGRADE_VERSION;
 const binary = process.env.TERNDOCK_INSTALLED_EXE;
 assert.match(binary, /[\\/]terndock\.exe$/i);
-assert.match(installerVersion, /^\d+\.\d+\.\d+$/);
+assert.match(installerVersion, /^\d+\.\d+\.\d+(?:\.\d+)?$/);
 
 const listener = createServer();
 listener.listen(0, "127.0.0.1");

@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Building2, ChevronDown, Eye, EyeOff, FileKey, FolderLock, Key, KeyRound, MapPin, Plug, Plus, Shapes, Shield, Terminal, Trash2, User, UserCheck, X } from "lucide-react";
+import { Building2, ChevronDown, Eye, EyeOff, FileKey, FolderLock, Key, KeyRound, MapPin, Plug, Plus, Shapes, Shield, Sun, Terminal, Trash2, User, UserCheck, X } from "lucide-react";
 import type { Host, Identity } from "../types";
+import { SunshineHostFields } from "./sunshine/SunshineHostFields";
+import { useSunshineText } from "./sunshine/useSunshineText";
+import { isSunshineAvailable } from "../infrastructure/sunshine/availability";
 import { applyHostAuthMethodSelection } from "../domain/sshAuth";
 import {
   DEFAULT_RDP_PORT,
@@ -10,6 +13,7 @@ import {
   isRemoteDesktopProtocol,
   isVncProtocol,
   parseVncPortOrDisplay,
+  type EditableHostProtocol,
 } from "../domain/remoteDesktop";
 import { cn } from "../lib/utils";
 import { RdpProtocolIcon, VncProtocolIcon } from "./icons/RemoteDesktopIcons";
@@ -22,7 +26,7 @@ import { HostDetailsSection, HostDetailsSettingRow } from "./host-details";
 import { CompanionRemoteDesktopInlineFields } from "./host-details/CompanionRemoteDesktopSections";
 import { IdentitySuggestInput } from "./host-details/IdentitySuggestInput";
 import { Input } from "./ui/input";
-import { Popover, PopoverAnchor, PopoverContent } from "./ui/popover";
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { ScrollArea } from "./ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { Switch } from "./ui/switch";
@@ -129,6 +133,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
   onSetDefaultProtocol,
   onSetConnectBehavior,
   onRemoveProtocol,
+  onSunshinePaired,
   onCreateIdentity,
   companionCredentialDrafts,
   onCompanionCredentialDraftChange,
@@ -141,11 +146,13 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
   showTelnetPassword = false,
   setShowTelnetPassword,
 }) => {
-  const fallbackPrimary: "ssh" | "rdp" | "vnc" | "telnet" =
-    form.protocol === "rdp" || form.protocol === "vnc" || form.protocol === "telnet"
+  const text = useSunshineText();
+  const [addOpen, setAddOpen] = useState(false);
+  const fallbackPrimary: EditableHostProtocol =
+    form.protocol === "rdp" || form.protocol === "vnc" || form.protocol === "telnet" || form.protocol === "sunshine"
       ? form.protocol
       : "ssh";
-  const resolvedEnabledProtocols: Record<"ssh" | "rdp" | "vnc" | "telnet", boolean> =
+  const resolvedEnabledProtocols: Record<EditableHostProtocol, boolean> =
     enabledProtocols ?? {
       ssh:
         !form.protocol
@@ -156,27 +163,31 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
       rdp: form.protocol === "rdp" || form.rdpConfig?.enabled === true,
       vnc: form.protocol === "vnc" || form.vncConfig?.enabled === true,
       telnet: form.protocol === "telnet" || form.telnetEnabled === true,
+      sunshine: form.protocol === "sunshine" || form.sunshineConfig?.enabled === true,
     };
-  const resolvedDefaultProtocol: "ssh" | "rdp" | "vnc" | "telnet" =
+  const resolvedDefaultProtocol: EditableHostProtocol =
     defaultConnectProtocol ?? fallbackPrimary;
-  const resolvedConnectBehavior: "ask" | "ssh" | "rdp" | "vnc" | "telnet" =
+  const resolvedConnectBehavior: "ask" | EditableHostProtocol =
     effectiveConnectBehavior ?? resolvedDefaultProtocol;
-  const currentTab: "ssh" | "rdp" | "vnc" | "telnet" =
+  const currentTab: EditableHostProtocol =
     activeProtocolTab ?? fallbackPrimary;
-  const enabledProtocolList = (["ssh", "rdp", "vnc", "telnet"] as const).filter(
-    (proto) => resolvedEnabledProtocols[proto],
-  );
+  const protocols = ["sunshine", "ssh", "rdp", "vnc", "telnet"] as const;
+  const enabledProtocolList = protocols.filter((proto) => resolvedEnabledProtocols[proto]);
+  const additionalProtocols = protocols.filter((proto) => !resolvedEnabledProtocols[proto] && (
+    proto === "sunshine" ? isSunshineAvailable() : proto === "ssh" || form.protocol === "sunshine" || resolvedEnabledProtocols.ssh
+  ));
   const enabledCount = enabledProtocolList.length;
   const isCurrentTabEnabled = resolvedEnabledProtocols[currentTab];
   const isRdpPrimary = isRdpProtocol(form.protocol);
   const isVncPrimary = isVncProtocol(form.protocol);
-  const isRemoteDesktopPrimary = isRemoteDesktopProtocol(form.protocol);
+  const isRemoteDesktopPrimary = isRemoteDesktopProtocol(form.protocol) || form.protocol === "sunshine";
   const isCompanionRdpTab = currentTab === "rdp" && resolvedEnabledProtocols.ssh && isCurrentTabEnabled;
   const isCompanionVncTab = currentTab === "vnc" && resolvedEnabledProtocols.ssh && isCurrentTabEnabled;
   const isStandaloneRdpTab = currentTab === "rdp" && !resolvedEnabledProtocols.ssh && isCurrentTabEnabled;
   const isStandaloneVncTab = currentTab === "vnc" && !resolvedEnabledProtocols.ssh && isCurrentTabEnabled;
   const isTelnetTab = currentTab === "telnet" && isCurrentTabEnabled;
-  const protocolLabels: Record<"ssh" | "rdp" | "vnc" | "telnet", string> = {
+  const protocolLabels: Record<EditableHostProtocol, string> = {
+    sunshine: "Sunshine",
     ssh: "SSH",
     rdp: "RDP",
     vnc: "VNC",
@@ -229,7 +240,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
     }));
   };
 
-  const handleTabClick = (next: "ssh" | "rdp" | "vnc" | "telnet") => {
+  const handleTabClick = (next: EditableHostProtocol) => {
     if (onSelectProtocolTab) {
       onSelectProtocolTab(next);
     } else if (onSelectPrimaryProtocol) {
@@ -287,18 +298,24 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
         </HostDetailsSection>
 
         <HostDetailsSection
-          icon={<KeyRound size={14} className="text-muted-foreground" />}
-          title={t("hostDetails.section.portCredentials")}
+          icon={currentTab === "sunshine" ? <Sun size={15} className="text-amber-500" /> : <KeyRound size={14} className="text-muted-foreground" />}
+          title={currentTab === "sunshine" ? text("Sunshine 远程桌面", "Sunshine desktop") : t("hostDetails.section.portCredentials")}
           className="overflow-hidden"
         >
           {/* Primary protocol selector: minimalist flat segmented control */}
-          <div
-            className="grid grid-cols-4 gap-1 rounded-lg bg-secondary/60 p-1"
+          {!(enabledCount === 1 && resolvedEnabledProtocols.sunshine) && <div
+            className={cn("gap-1 rounded-lg bg-secondary/60 p-1", resolvedEnabledProtocols.sunshine ? "flex flex-wrap" : "grid grid-cols-4")}
             role="radiogroup"
             aria-label={t("hostDetails.protocol.label")}
           >
             {(
               [
+                {
+                  id: "sunshine",
+                  label: "Sunshine",
+                  icon: <Sun size={13} />,
+                  activeIcon: "text-amber-500",
+                },
                 {
                   id: "ssh",
                   label: "SSH",
@@ -324,7 +341,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                   activeIcon: "text-amber-500",
                 },
               ] as const
-            ).map((item) => {
+            ).filter((item) => resolvedEnabledProtocols.sunshine ? resolvedEnabledProtocols[item.id] : item.id !== "sunshine").map((item) => {
               const active = currentTab === item.id;
               const isEnabled = resolvedEnabledProtocols[item.id];
               const isDefault = resolvedDefaultProtocol === item.id;
@@ -338,6 +355,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                   onClick={() => handleTabClick(item.id)}
                   className={cn(
                     "relative flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors",
+                    resolvedEnabledProtocols.sunshine && "grow",
                     active
                       ? "bg-background text-foreground"
                       : "text-muted-foreground hover:text-foreground",
@@ -366,7 +384,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                 </button>
               );
             })}
-          </div>
+          </div>}
 
           {!isCurrentTabEnabled ? (
             <div className="rounded-lg border border-dashed border-border/60 bg-transparent px-3 py-5 text-center space-y-3">
@@ -405,6 +423,14 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                 ) : null}
               </div>
             </div>
+          ) : currentTab === "sunshine" ? (
+            isSunshineAvailable() ? (
+              <SunshineHostFields form={form} setForm={setForm} onPaired={onSunshinePaired} />
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {text("Sunshine 暂仅支持 Windows。已保留这台主机的串流设置。", "Sunshine currently requires Windows. This host’s streaming settings are preserved.")}
+              </p>
+            )
           ) : isCompanionVncTab ? (
             <CompanionRemoteDesktopInlineFields
               protocol="vnc"
@@ -1185,8 +1211,28 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
             </>
           )}
 
-          {enabledCount >= 2 && isCurrentTabEnabled && onRemoveProtocol && (
-            <div className="flex items-center justify-end border-t border-border/40 pt-2">
+          {isCurrentTabEnabled && (
+            <div className="flex flex-wrap items-center justify-between border-t border-border/40 pt-2">
+              {additionalProtocols.length > 0 && onEnableSecondaryProtocol && (
+                <Popover open={addOpen} onOpenChange={setAddOpen}>
+                  <PopoverTrigger asChild>
+                    <Button type="button" size="sm" variant="ghost" className="h-7 gap-1.5 px-2 text-xs text-muted-foreground">
+                      <Plus size={13} />{text("添加连接方式", "Add connection")}
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start" className="w-44 p-1">
+                    {additionalProtocols.map((protocol) => (
+                      <Button key={protocol} type="button" size="sm" variant="ghost"
+                        data-add-protocol={protocol} className="h-8 w-full justify-start gap-2"
+                        onClick={() => { setAddOpen(false); onEnableSecondaryProtocol(protocol); }}>
+                        {protocol === "sunshine" ? <Sun size={14} className="text-amber-500" /> : <Plus size={14} />}
+                        {protocolLabels[protocol]}
+                      </Button>
+                    ))}
+                  </PopoverContent>
+                </Popover>
+              )}
+              {enabledCount >= 2 && onRemoveProtocol && (
               <Button
                 type="button"
                 variant="ghost"
@@ -1199,6 +1245,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                   protocol: protocolLabels[currentTab],
                 })}
               </Button>
+              )}
             </div>
           )}
         </HostDetailsSection>
@@ -1212,7 +1259,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
             <Select
               value={resolvedConnectBehavior}
               onValueChange={(value) => {
-                const next = value as "ask" | "ssh" | "rdp" | "vnc" | "telnet";
+                const next = value as "ask" | EditableHostProtocol;
                 if (onSetConnectBehavior) {
                   onSetConnectBehavior(next);
                 } else if (next !== "ask" && onSetDefaultProtocol) {
@@ -1228,7 +1275,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
               </SelectTrigger>
               <SelectContent>
                 {enabledProtocolList.map((proto) => (
-                  <SelectItem key={proto} value={proto}>
+                  <SelectItem key={proto} value={proto} disabled={proto === "sunshine" && !isSunshineAvailable()}>
                     {t("hostDetails.protocol.connectOptionDefault", {
                       protocol: protocolLabels[proto],
                     })}

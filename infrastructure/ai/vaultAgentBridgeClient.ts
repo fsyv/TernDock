@@ -1,4 +1,6 @@
 import { readScreenContext } from "../scripts/screenSnapshotRegistry";
+import { handleRemoteDesktopActionRequest, isRemoteDesktopActionOperation } from './remoteDesktopMcpActions';
+import { isDesktopControlProtocol } from '../../domain/remoteDesktopActionCodec';
 import {
   captureRemoteDesktopFrame,
   getCapturedRemoteDesktopFrame,
@@ -699,9 +701,9 @@ async function registerOpenedSessionInMcpScope(
     : host.moshEnabled
       ? 'mosh'
       : (host.protocol || 'ssh');
-  // Graphical remote desktop sessions (VNC/RDP) cannot run terminal commands or
+  // Graphical remote desktop sessions cannot run terminal commands or
   // expose text screen snapshots; exclude them from MCP terminal scopes.
-  if (protocol === 'vnc' || protocol === 'rdp') return;
+  if (isDesktopControlProtocol(protocol)) return;
   const savedHostId = isSavedVaultHost(host) && protocol !== 'serial' && protocol !== 'local'
     ? host.id
     : undefined;
@@ -835,7 +837,7 @@ export async function handleVaultAgentOp(
           ? 'mosh'
           : (effectiveHost.protocol || 'ssh');
 
-      if (protocol === 'vnc' || protocol === 'rdp') {
+      if (isDesktopControlProtocol(protocol)) {
         return {
           ok: false,
           error: `Remote desktop (${protocol.toUpperCase()}) hosts are graphical sessions and cannot be opened for AI terminal execution.`,
@@ -1724,6 +1726,7 @@ export function shouldBypassVaultAgentSerialization(
     op === 'session.reconnect'
     || op === 'session.inspectRecovery'
     || op === 'remoteDesktop.readScreen'
+    || isRemoteDesktopActionOperation(op)
   ) return true;
   if (op !== 'scripts.run' && op !== 'snippets.run') return false;
   return parseOptionalBoolean(params.wait) ?? false;
@@ -1753,7 +1756,7 @@ async function handleTerminalContextRead(params: Record<string, unknown>): Promi
   const sessionId = typeof params.sessionId === 'string' ? params.sessionId : '';
   if (!sessionId) return { ok: false, error: 'sessionId is required.' };
   const protocol = typeof params.protocol === 'string' ? params.protocol.toLowerCase() : '';
-  if (protocol === 'vnc' || protocol === 'rdp') {
+  if (isDesktopControlProtocol(protocol)) {
     return {
       ok: false,
       error: `Remote desktop (${protocol.toUpperCase()}) sessions are graphical and do not support terminal_read_context. Use remote_desktop_read_screen instead.`,
@@ -1781,6 +1784,7 @@ export async function handleRemoteDesktopScreenRead(
   const captured = await captureRemoteDesktopFrame(sessionId, {
     quality,
     crop: cropParsed.crop,
+    grid: parseOptionalBoolean(params.grid) === true,
     source: 'ai-tool',
   });
   if (captured.ok === false) {
@@ -1802,6 +1806,7 @@ export async function handleRemoteDesktopScreenRead(
     naturalWidth: captured.naturalWidth,
     naturalHeight: captured.naturalHeight,
     ...(captured.crop ? { crop: captured.crop } : {}),
+    ...(captured.grid ? { grid: true } : {}),
     mediaType: captured.mediaType,
     byteLength: captured.byteLength,
     capturedAt: captured.capturedAt,
@@ -1822,6 +1827,8 @@ export async function dispatchVaultAgentBridgeRequest(
         ? await handleTerminalContextRead(safeParams)
         : op === 'remoteDesktop.readScreen'
           ? await handleRemoteDesktopScreenRead(safeParams)
+          : isRemoteDesktopActionOperation(op)
+          ? await handleRemoteDesktopActionRequest(op, safeParams)
           : activeHandler ? await activeHandler(op, safeParams)
           : { ok: false, error: 'Vault agent bridge is not ready.' };
       await bridge.respondVaultAgent?.(requestId, result);
@@ -1841,11 +1848,15 @@ export async function dispatchVaultAgentBridgeRequest(
   await runSerializedVaultAgentRequest(runHandler);
 }
 
-export function setupVaultAgentBridge(): () => void {
+export function setupVaultAgentBridge(options?: { desktopSessionId: string }): () => void {
   const bridge = netcattyBridge.get();
   if (!bridge?.onVaultAgentRequest || !bridge.respondVaultAgent) {
     return () => {};
   }
 
-  return bridge.onVaultAgentRequest((payload) => dispatchVaultAgentBridgeRequest(payload));
+  return bridge.onVaultAgentRequest((payload) => {
+    if (options && (payload.params?.sessionId !== options.desktopSessionId
+      || (payload.op !== 'remoteDesktop.readScreen' && !isRemoteDesktopActionOperation(payload.op)))) return;
+    return dispatchVaultAgentBridgeRequest(payload);
+  });
 }

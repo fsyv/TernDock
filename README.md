@@ -8,7 +8,7 @@ TernDock is a Windows remote connection workspace built with Rust, Tauri and Web
 
 [Download for Windows x64](https://github.com/fsyv/TernDock/releases/latest) · [Report a problem](https://github.com/fsyv/TernDock/issues) · [Discuss](https://github.com/fsyv/TernDock/discussions)
 
-**Settings → Application → Check for updates** checks TernDock releases. You choose when to install an available update. TernDock adopts the upstream stable version number and ships its own changes with the next upstream stable release.
+**Settings → Application → Check for updates** checks TernDock releases. You choose when to install an available update. Windows versions use four numbers. In `1.2.3.1`, `1.2.3` is the upstream stable release and the final `1` is the TernDock revision.
 
 [Build and release guide](docs/windows-release.md) · [Artwork](docs/assets/brand/README.md) · [Privacy](PRIVACY.md) · [GPL-3.0](LICENSE)
 

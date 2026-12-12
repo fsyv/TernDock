@@ -1,5 +1,6 @@
 import {
   sanitizeRemoteDesktopActionsForAudit,
+  type DesktopControlProtocol,
   type RemoteDesktopAction,
 } from '../../domain/remoteDesktopActionCodec';
 import { STORAGE_KEY_REMOTE_DESKTOP_AI_AUDIT } from '../config/storageKeys';
@@ -19,7 +20,7 @@ export interface RemoteDesktopAuditEntry {
   timestamp: number;
   sessionId: string;
   chatSessionId?: string;
-  protocol?: 'vnc' | 'rdp';
+  protocol?: DesktopControlProtocol;
   hostLabel?: string;
   hostname?: string;
   actionCount: number;

@@ -22,7 +22,7 @@ import { createTerminalCwdMarkers } from "./terminalCwdMarkers";
 import { isTerminalReadyForCommandInjection } from "./terminalCommandInjectionReadyRegistry";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal as XTerm } from "@xterm/xterm";
-import type { RefObject } from "react";
+import type { MutableRefObject, RefObject } from "react";
 import {
   checkAppShortcut,
   getAppLevelActions,

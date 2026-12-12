@@ -21,14 +21,14 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager, WebviewWindow};
-use tokio::{sync::Mutex as AsyncMutex, time::sleep};
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::app_lock::AppLock;
 
@@ -104,11 +104,21 @@ impl Scope {
         }
     }
 
+    async fn desktop_environment(&self, app: &AppHandle) -> Result<Value, String> {
+        let hosts = self.sessions.lock().unwrap().iter()
+            .filter(|s| s.connected && matches!(s.protocol(), "rdp" | "vnc" | "sunshine"))
+            .map(|s| json!({"sessionId":s.id(),"protocol":s.protocol(),"connected":true,
+                           "label":s.label,"hostname":s.hostname}))
+            .collect::<Vec<_>>();
+        self.redact(app, json!({"environment":"terndock-desktop","hosts":hosts,
+            "hostCount":hosts.len(),"permissionMode":self.permission_mode()})).await
+    }
+
     async fn environment(&self, app: &AppHandle) -> Result<Value, String> {
         let value = {
             let hosts = self.sessions.lock().unwrap();
             json!({"environment":"netcatty-terminal",
-                "description":"Scoped terminal sessions available to the agent.",
+                "description":"Scoped sessions. For connected RDP, VNC or Sunshine use remote_desktop_read_screen and remote_desktop_act with the matching sessionId.",
                 "hosts":*hosts,"hostCount":hosts.len(),
                 "activePortForwardTunnels":app.state::<crate::ssh::port_forward::PortForwards>().external_tunnels()})
         };
@@ -259,7 +269,6 @@ impl Session {
 #[derive(Clone)]
 struct Settings {
     persistent: bool,
-    idle_minutes: u32,
     session_idle_minutes: u32,
     http: bool,
     http_port: u16,
@@ -289,7 +298,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             persistent: false,
-            idle_minutes: 10,
             session_idle_minutes: 10,
             http: false,
             http_port: HTTP_PORT,
@@ -308,13 +316,10 @@ impl Settings {
         if let Some(mode) = patch["mode"].as_str() {
             next.persistent = mode == "persistent";
         }
-        for (key, minutes) in [
-            ("idleTimeoutMinutes", &mut next.idle_minutes),
-            ("sessionIdleTimeoutMinutes", &mut next.session_idle_minutes),
-        ] {
-            if let Some(value) = patch[key].as_f64().filter(|value| value.is_finite()) {
-                *minutes = value.round().clamp(1.0, 1440.0) as u32;
-            }
+        // A temporary service lasts until explicit disable or process exit.
+        // The separate idle policy applies only to silent terminal sessions.
+        if let Some(value) = patch["sessionIdleTimeoutMinutes"].as_f64().filter(|v| v.is_finite()) {
+            next.session_idle_minutes = value.round().clamp(1.0, 1440.0) as u32;
         }
         if let Some(enabled) = patch["httpEnabled"].as_bool() {
             next.http = enabled;
@@ -475,9 +480,8 @@ impl State {
             "host":"127.0.0.1","port":running.map(|runtime| runtime.internal.address().port()),
             "discoveryPath":discovery,"launcherPath":launcher,"launcherEnv":launcher_env,"chatSessionId":CHAT_ID,
             "exposedSessionCount":count,"mode":if settings.persistent{"persistent"}else{"temporary"},
-            "idleTimeoutMinutes":settings.idle_minutes,"sessionIdleTimeoutMinutes":settings.session_idle_minutes,
-            "lastActivityAt":last,"idleExpiresAt":last.filter(|_| !settings.persistent)
-                .map(|last|last+u64::from(settings.idle_minutes)*60_000),
+            "idleTimeoutMinutes":0,"sessionIdleTimeoutMinutes":settings.session_idle_minutes,
+            "lastActivityAt":last,"idleExpiresAt":null,
             "permissionMode":settings.permission_mode,"hostRunning":running.is_some(),"error":null,"redaction":settings.redaction,
             "http":{"enabled":settings.http,"listening":listening,"port":settings.http_port,
                 "listenAddress":settings.address().ip().to_string(),"allowCustomBind":settings.custom_bind,
@@ -513,12 +517,12 @@ impl State {
         }
     }
 
-    async fn enable(&mut self, app: &AppHandle) -> Result<bool, String> {
+    async fn enable(&mut self, app: &AppHandle) -> Result<(), String> {
         if self.settings.redaction.is_null() {
             return Err("External MCP privacy settings are unavailable".into());
         }
         if self.running.is_some() {
-            return Ok(false);
+            return Ok(());
         }
         let file = discovery_path(app)?;
         let scope = Arc::new(Scope {
@@ -549,7 +553,7 @@ impl State {
         )?;
         self.running = Some(running);
         self.apply_http(app).await;
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -557,29 +561,6 @@ impl ExternalMcp {
     pub(crate) fn stop(&self) {
         if let Ok(mut state) = self.0.try_lock() {
             state.running.take();
-        }
-    }
-}
-
-async fn watch_idle(app: AppHandle, scope: Arc<Scope>) {
-    loop {
-        sleep(Duration::from_secs(1)).await;
-        let mut state = app.state::<ExternalMcp>().inner().0.lock().await;
-        if !state
-            .running
-            .as_ref()
-            .is_some_and(|running| Arc::ptr_eq(&running.scope, &scope))
-        {
-            break;
-        }
-        if !state.settings.persistent
-            && timestamp().saturating_sub(scope.last_activity.load(Ordering::Relaxed))
-                >= u64::from(state.settings.idle_minutes) * 60_000
-        {
-            if let Some(mut running) = state.running.take() {
-                running.stop().await;
-            }
-            break;
         }
     }
 }
@@ -653,15 +634,7 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
             });
             return json!({"ok":accepted,"accepted":accepted});
         }
-        "enabled" if input["enabled"] == true => match state.enable(app).await {
-            Ok(started) => {
-                if started && let Some(running) = &state.running {
-                    tokio::spawn(watch_idle(app.clone(), running.scope.clone()));
-                }
-                Ok(())
-            }
-            Err(error) => Err(error),
-        },
+        "enabled" if input["enabled"] == true => state.enable(app).await,
         "enabled" => {
             if let Some(mut running) = state.running.take() {
                 running.stop().await;
@@ -702,17 +675,10 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
                 }
                 if let Some((runtime, token)) = rotation {
                     *runtime.scope.token.lock().unwrap() = token;
-                    runtime.scope.privacy_revision.fetch_add(1, Ordering::Release);
                     runtime
                         .scope
                         .privacy_revision
                         .fetch_add(1, Ordering::Release);
-                }
-                if (next.persistent != state.settings.persistent
-                    || next.idle_minutes != state.settings.idle_minutes)
-                    && let Some(runtime) = &state.running
-                {
-                    runtime.scope.record_activity();
                 }
                 state.settings = next;
                 state.apply_http(app).await;

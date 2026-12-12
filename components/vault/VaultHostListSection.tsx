@@ -25,6 +25,7 @@ import {
   type HostClickBehavior,
 } from "../../domain/hostClickBehavior";
 import type { GroupNode, Host } from "../../domain/models";
+import { resolveHostDefaultConnectProtocol } from "../../domain/remoteDesktop";
 import { VAULT_HOST_DRAG_IDS } from "../../domain/vaultHostDrag";
 import { beginVaultHostCardDrag } from "./vaultHostDragImage";
 import { useVaultHostMarquee } from "./useVaultHostMarquee";
@@ -252,12 +253,12 @@ export function VaultHostListSection({ ctx }: { ctx: VaultHostListSectionContext
       ? 0
       : -1
   );
-  const isHostFocusSelected = (hostId: string) => (
+  const isHostFocusSelected = (host: Host) => (
     isHostClickFocusSelected({
-      behavior: hostClickBehavior,
+      behavior: resolveHostDefaultConnectProtocol(host) === "sunshine" ? "select" : hostClickBehavior,
       isMultiSelectMode,
       focusedHostId,
-      hostId,
+      hostId: host.id,
     })
   );
   const isGroupFocusSelected = (groupPath: string) => (
@@ -387,7 +388,7 @@ export function VaultHostListSection({ ctx }: { ctx: VaultHostListSectionContext
       isMultiSelectMode={Boolean(isMultiSelectMode)}
       selectedHostIds={selectedHostIds}
       draggingHostIds={draggingHostIds}
-      isFocusSelected={isHostFocusSelected(host.id)}
+      isFocusSelected={isHostFocusSelected(host)}
       tabIndex={getHostTabIndex(host.id)}
       isPopInAnimated={section === "pinned" && lastPinnedId === host.id}
       onPopInAnimationEnd={section === "pinned"
@@ -399,7 +400,8 @@ export function VaultHostListSection({ ctx }: { ctx: VaultHostListSectionContext
       getEffectiveHostDistro={getEffectiveHostDistro}
       renderEditButton={renderHostEditButton}
       onDragStart={handleHostDragStart}
-      enterConnects={!isMultiSelectMode && (hostClickBehavior === "connect" || focusedHostId === host.id)}
+      enterConnects={!isMultiSelectMode && (hostClickBehavior === "connect" || focusedHostId === host.id || resolveHostDefaultConnectProtocol(host) === "sunshine")}
+      onFocusHost={focusHost}
       onActivate={activateHost}
       onConnect={handleHostConnect}
       onConnectRemoteDesktop={onConnectRemoteDesktop}

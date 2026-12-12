@@ -12,6 +12,7 @@ import {
 } from './sessionFactories';
 import {
   isRemoteDesktopProtocol,
+  resolveHostDefaultConnectProtocol,
   type RemoteDesktopProtocol,
 } from '../../domain/remoteDesktop';
 import { isScriptSnippet } from '../../domain/snippetScript.ts';
@@ -40,6 +41,10 @@ import {
 } from '../../domain/terminalBroadcast';
 import { buildOrderedWorkTabIds, reorderWorkTabIds } from '../app/workTabSurface';
 import { activeTabStore } from './activeTabStore';
+import { sunshineConnection } from '../../domain/sunshine';
+import { sunshine } from '../../infrastructure/sunshine/bridge';
+import { isSunshineAvailable } from '../../infrastructure/sunshine/availability';
+import { terminalReconnectRegistry } from './terminalReconnectRegistry';
 import {
   publishSessionCodingCliProvider,
   publishSessionDynamicTitle,
@@ -636,8 +641,27 @@ export const useSessionState = ({
     return sessionId;
   }, [setActiveTabId]);
 
+  const openingStreams = useRef(new Map<string, string>());
+  useEffect(() => {
+    openingStreams.current.clear();
+  }, [sessions]);
+
   const connectToHost = useCallback((host: Host, options?: { hidden?: boolean }) => {
     const hidden = options?.hidden === true;
+    if (resolveHostDefaultConnectProtocol(host) === "sunshine") {
+      if (!isSunshineAvailable()) return '';
+      const current = sessionsRef.current.find(s => s.protocol === 'sunshine' && s.hostId === host.id);
+      const id = current?.id ?? openingStreams.current.get(host.id);
+      if (id) {
+        if (current?.poppedOut) void sunshine.activate(id).catch(console.error);
+        else if (!hidden) {
+          setActiveTabId(current?.workspaceId || id);
+          if (current?.status === 'disconnected') terminalReconnectRegistry.request(id);
+        }
+        return '';
+      }
+      host = sunshineConnection(host);
+    }
     const isSshHost = !host.protocol || host.protocol === "ssh" || host.protocol === "mosh" || host.protocol === "et";
     const defaultCompanionProto: RemoteDesktopProtocol | null = isSshHost
       ? host.rdpConfig?.enabled && host.rdpConfig?.defaultConnect
@@ -650,6 +674,7 @@ export const useSessionState = ({
       ? createRemoteDesktopSession(crypto.randomUUID(), host, defaultCompanionProto)
       : createHostTerminalSession(crypto.randomUUID(), host);
     const sessionToAdd = hidden ? { ...newSession, hiddenFromTabs: true } : newSession;
+    if (newSession.protocol === 'sunshine') openingStreams.current.set(host.id, newSession.id);
     setSessions(prev => [...prev, sessionToAdd]);
     if (!hidden) setActiveTabId(newSession.id);
     return newSession.id;
@@ -1478,7 +1503,7 @@ export const useSessionState = ({
   // orphanSessions changes with every session status update.
   const orphanSessionsRef = useRef(orphanSessions);
   orphanSessionsRef.current = orphanSessions;
-  const canUseGlobalBroadcast = orphanSessions.filter((s) => !isRemoteDesktopProtocol(s.protocol)).length >= 2;
+  const canUseGlobalBroadcast = orphanSessions.filter((s) => s.protocol !== 'sunshine' && !isRemoteDesktopProtocol(s.protocol)).length >= 2;
 
   // Losing the group must disarm broadcast before another tab can join it.
   // Compose-bar send target follows the toolbar switch back to active-only.

@@ -179,4 +179,5 @@ build_with_vs2022.bat
 # Rust desktop migration and verification sources
 !/rust/
 /rust/**/target/
+/rust/sunshine-player/crates/stream/native/moonlight-common-c/
 /rust/app/gen/schemas/

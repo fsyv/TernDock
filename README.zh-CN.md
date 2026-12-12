@@ -8,7 +8,7 @@ TernDock 是基于 Rust、Tauri 和 WebView2 的 Windows 远程连接工作台�
 
 [下载 Windows x64 版](https://github.com/fsyv/TernDock/releases/latest) · [问题反馈](https://github.com/fsyv/TernDock/issues) · [社区讨论](https://github.com/fsyv/TernDock/discussions)
 
-打开 **设置 → 应用 → 检查更新** 查看新版，由你选择何时安装。TernDock 沿用上游正式版的版本号，自有改动随下一个上游正式版发布。
+打开 **设置 → 应用 → 检查更新** 查看新版，由你选择何时安装。Windows 版使用四段版本号。以 `1.2.3.1` 为例，前三段 `1.2.3` 对应上游正式版，第四段 `1` 是 TernDock 的修订号。
 
 [构建与发布指南](docs/windows-release.md) · [图标源文件](docs/assets/brand/README.md) · [隐私政策](PRIVACY.md) · [GPL-3.0](LICENSE)
 

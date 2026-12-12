@@ -1,0 +1,320 @@
+diff --git a/src/Connection.c b/src/Connection.c
+index 26b7cfb..7e62dbb 100644
+--- a/src/Connection.c
++++ b/src/Connection.c
+@@ -371,38 +371,15 @@ void LiStopConnection(void) {
+     LiStopConnectionCtx(ctx);
+ }
+ 
+-static void terminationCallbackThreadFunc(void* context)
+-{
+-    PML_CONNECTION_CONTEXT ctx = (PML_CONNECTION_CONTEXT)context;
+-    LiSetThreadConnectionContext(ctx);
+-    originalTerminationCallback(terminationCallbackErrorCode);
+-}
+-
+-// This shim callback runs the client's connectionTerminated() callback on a
+-// separate thread.
++// DeskFerry queues the notification to its owning UI thread. Dispatch from
++// the caller so stopping the connection joins every callback producer.
+ static void ClInternalConnectionTerminated(int errorCode)
+ {
+-    int err;
+     PML_CONNECTION_CONTEXT ctx = LiGetEffectiveConnectionContext();
+ 
+-    // Avoid recursion and issuing multiple callbacks
+-    if (alreadyTerminated || ConnectionInterrupted) {
+-        return;
++    if (!ConnectionInterrupted && !atomic_exchange(&alreadyTerminated, true)) {
++        originalTerminationCallback(errorCode);
+     }
+-
+-    terminationCallbackErrorCode = errorCode;
+-    alreadyTerminated = true;
+-
+-    // Invoke the termination callback on a separate thread
+-    err = PltCreateThread("AsyncTerm", terminationCallbackThreadFunc, ctx, &terminationCallbackThread);
+-    if (err != 0) {
+-        // Nothing we can safely do here, so we'll just assert on debug builds
+-        Limelog("Failed to create termination thread: %d\n", err);
+-        LC_ASSERT(err == 0);
+-    }
+-
+-    // Detach the thread since we never wait on it
+-    PltDetachThread(&terminationCallbackThread);
+ }
+ 
+ static bool parseRtspPortNumberFromUrl(const char* rtspSessionUrl, uint16_t* port)
+diff --git a/src/ControlStream.c b/src/ControlStream.c
+index ac0d3cb..29d65e0 100644
+--- a/src/ControlStream.c
++++ b/src/ControlStream.c
+@@ -696,6 +696,7 @@ int initializeControlStreamCtx(PML_CONTROL_STREAM_CONTEXT ctx, PML_CONNECTION_CO
+ 
+     ctx->encryptedControlStream = APP_VERSION_AT_LEAST_CTX(ctx->connectionContext, 7, 1, 431);
+     memset(&ctx->incomingClipboardTransfer, 0, sizeof(ctx->incomingClipboardTransfer));
++    initializeCursorStreamState(&ctx->cursorStream);
+ 
+     if (ControlStreamAppVersionQuad[0] == 3) {
+         ctx->packetTypes = (short*)packetTypesGen3;
+@@ -914,6 +915,7 @@ static void sendClipboardCancelBestEffort(PML_CONTROL_STREAM_CONTEXT ctx,
+ void destroyControlStreamCtx(PML_CONTROL_STREAM_CONTEXT ctx) {
+     LC_ASSERT(ctx->stopping);
+     freeIncomingClipboardTransfer(ctx);
++    destroyCursorStreamState(&ctx->cursorStream);
+     if (tls_CurrentControlStreamCtx == ctx) {
+         tls_CurrentControlStreamCtx = NULL;
+     }
+@@ -1120,9 +1122,11 @@ bool LiGetFecFeedbackStatsCtx(PML_CONTROL_STREAM_CONTEXT ctx, uint32_t* sequence
+         return false;
+     }
+ 
++    PltLockMutex(&ctx->fecSummaryMutex);
+     *sequence = atomic_load_explicit(&ctx->fecLastSentSequence, memory_order_relaxed);
+     *dataPackets = atomic_load_explicit(&ctx->fecLastSentDataPackets, memory_order_relaxed);
+     *missingPackets = atomic_load_explicit(&ctx->fecLastSentMissingPackets, memory_order_relaxed);
++    PltUnlockMutex(&ctx->fecSummaryMutex);
+     return true;
+ }
+ 
+@@ -1790,6 +1794,13 @@ static void queueAsyncCallback(PML_CONTROL_STREAM_CONTEXT ctx, PNVCTL_ENET_PACKE
+     }
+ }
+ 
++static void forwardCursorUpdate(const LI_CURSOR_UPDATE* update, void* opaque) {
++    PML_CONTROL_STREAM_CONTEXT ctx = opaque;
++    if (ListenerCallbacks.cursorUpdate != NULL) {
++        ListenerCallbacks.cursorUpdate(update);
++    }
++}
++
+ static void handleClipboardPacket(PML_CONTROL_STREAM_CONTEXT ctx,
+                                   PNVCTL_ENET_PACKET_HEADER_V1 ctlHdr,
+                                   int packetLength) {
+@@ -2322,6 +2333,10 @@ static void controlReceiveThreadFunc(void* context) {
+             else if (ctlHdr->type == ctx->packetTypes[IDX_CLIPBOARD]) {
+                 handleClipboardPacket(ctx, ctlHdr, packetLength);
+             }
++            else if (ctlHdr->type == ctx->packetTypes[IDX_CURSOR] && packetLength > (int)sizeof(*ctlHdr)) {
++                processCursorStreamPacket(&ctx->cursorStream, (const uint8_t*)(ctlHdr + 1),
++                                          packetLength - (int)sizeof(*ctlHdr), forwardCursorUpdate, ctx);
++            }
+             else if (ctlHdr->type == 0x550D) {
+                 // Absolute DualSense actuator controls (Sunshine protocol extension)
+                 uint16_t controller;
+@@ -2414,16 +2429,16 @@ static void lossStatsThreadFunc(void* context) {
+                 summaryData = ctx->fecDataPackets;
+                 summaryMissing = ctx->fecMissingPackets;
+                 ctx->fecDataPackets = ctx->fecMissingPackets = 0;
+-                PltUnlockMutex(&ctx->fecSummaryMutex);
+-                summary.sequence = BE32(summarySequence);
+-                summary.dataPackets = BE32(summaryData);
+-                summary.missingDataPackets = BE32(summaryMissing);
+-                ctx->fecLastSummaryMs = PltGetMillis();
+                 if (summaryData) {
+                     atomic_store_explicit(&ctx->fecLastSentSequence, summarySequence, memory_order_relaxed);
+                     atomic_store_explicit(&ctx->fecLastSentDataPackets, summaryData, memory_order_relaxed);
+                     atomic_store_explicit(&ctx->fecLastSentMissingPackets, summaryMissing, memory_order_relaxed);
+                 }
++                PltUnlockMutex(&ctx->fecSummaryMutex);
++                summary.sequence = BE32(summarySequence);
++                summary.dataPackets = BE32(summaryData);
++                summary.missingDataPackets = BE32(summaryMissing);
++                ctx->fecLastSummaryMs = PltGetMillis();
+                 if (summary.dataPackets && !sendMessageEnet(ctx, SS_FEC_SUMMARY_PTYPE, sizeof(summary), &summary,
+                                                            CTRL_CHANNEL_GENERIC, 0, false)) {
+                     ListenerCallbacks.connectionTerminated(LastSocketFail());
+@@ -3161,14 +3176,28 @@ int LiRequestResolutionChange(int width, int height) {
+     return LiRequestResolutionChangeCtx(LiGetEffectiveControlContext(), width, height);
+ }
+ 
+-// The local cursor channel (0x5509) is not enabled in this client. The packet
+-// layout stays in CursorStream.[ch] for reference, but the mode is never sent.
+ int LiSetCursorMode(int cursorMode) {
++    PML_CONTROL_STREAM_CONTEXT ctx = LiGetEffectiveControlContext();
+     if (cursorMode != LI_CURSOR_MODE_VIDEO && cursorMode != LI_CURSOR_MODE_LOCAL) {
+         return LI_CURSOR_MODE_ERR_INVALID;
+     }
+-
+-    return LI_CURSOR_MODE_ERR_UNSUPPORTED;
++    if (ctx->connectionContext == NULL || ctx->packetTypes == NULL ||
++            (LiGetHostFeatureFlagsCtx(ctx->connectionContext) & LI_FF_CURSOR_SHAPE) == 0 ||
++            ctx->packetTypes[IDX_CURSOR] == -1) {
++        return LI_CURSOR_MODE_ERR_UNSUPPORTED;
++    }
++    PltLockMutex(&ctx->enetMutex);
++    bool connected = ctx->peer != NULL && ctx->peer->state == ENET_PEER_STATE_CONNECTED;
++    PltUnlockMutex(&ctx->enetMutex);
++    if (!connected) {
++        return LI_CURSOR_MODE_ERR_NOT_CONNECTED;
++    }
++    uint8_t payload[4] = { CURSOR_STREAM_PROTOCOL_VERSION, (uint8_t)cursorMode, 0, 0 };
++    if (!sendMessageAndForget(ctx, ctx->packetTypes[IDX_CURSOR], sizeof(payload), payload,
++                              CTRL_CHANNEL_GENERIC, ENET_PACKET_FLAG_RELIABLE, false)) {
++        return LI_CURSOR_MODE_ERR_SEND_FAILED;
++    }
++    return LI_CURSOR_MODE_OK;
+ }
+ 
+ // Starts the control stream
+diff --git a/src/Limelight-internal.h b/src/Limelight-internal.h
+index cfdd1cf..b525e96 100644
+--- a/src/Limelight-internal.h
++++ b/src/Limelight-internal.h
+@@ -3,6 +3,7 @@
+ #include "MatLiveProfile.h"
+ 
+ #include "Limelight.h"
++#include "CursorStream.h"
+ #include "PlatformSockets.h"
+ #include "PlatformThreads.h"
+ #include "PlatformCrypto.h"
+@@ -320,6 +321,7 @@ typedef struct _ML_CONTROL_STREAM_CONTEXT {
+             char* name;
+             uint8_t* data;
+         } incomingClipboardTransfer;
++        CURSOR_STREAM_STATE cursorStream;
+ 
+         // Protocol version tables
+         short* packetTypes;
+@@ -616,7 +618,7 @@ typedef struct _ML_CONNECTION_CONTEXT {
+     // Connection state
+     int stage;
+     ConnListenerConnectionTerminated originalTerminationCallback;
+-    bool alreadyTerminated;
++    atomic_bool alreadyTerminated;
+     PLT_THREAD terminationCallbackThread;
+     int terminationCallbackErrorCode;
+ } ML_CONNECTION_CONTEXT, *PML_CONNECTION_CONTEXT;
+@@ -818,6 +820,7 @@ int LiStartConnectionCtx(PML_CONNECTION_CONTEXT ctx, PSERVER_INFORMATION serverI
+ void LiStopConnectionCtx(PML_CONNECTION_CONTEXT ctx);
+ void LiInterruptConnectionCtx(PML_CONNECTION_CONTEXT ctx);
+ int performRtspHandshakeCtx(PML_CONNECTION_CONTEXT ctx, PSERVER_INFORMATION serverInfo);
++bool RtspSdpHasMicrophone(const char* payload);
+ char* getSdpPayloadForStreamConfigCtx(PML_CONNECTION_CONTEXT ctx, int rtspClientVersion, int* length);
+ 
+ void LiSetThreadConnectionContext(PML_CONNECTION_CONTEXT ctx);
+diff --git a/src/MicrophoneStream.c b/src/MicrophoneStream.c
+index c472e3b..cd39740 100644
+--- a/src/MicrophoneStream.c
++++ b/src/MicrophoneStream.c
+@@ -115,7 +115,7 @@ void destroyMicrophoneStream(void) {
+ // 发送麦克风数据
+ int sendMicrophoneDataCtx(PML_MICROPHONE_STREAM_CONTEXT ctx, const char* data, int length) {
+   LC_SOCKADDR saddr;
+-  ssize_t err;
++  SOCK_RET err;
+ 
+   if (ctx == NULL || ctx->connectionContext == NULL) {
+     return -1;
+@@ -155,7 +155,7 @@ int sendMicrophoneOpusDataCtx(PML_MICROPHONE_STREAM_CONTEXT ctx, const unsigned
+   MICROPHONE_PACKET_HEADER header;
+   unsigned char packet[MAX_MIC_PACKET_SIZE];
+   int packetLength = 0;
+-  ssize_t err;
++  SOCK_RET err;
+ 
+   if (ctx == NULL || ctx->connectionContext == NULL || opusData == NULL || opusLength <= 0) {
+     return -1;
+@@ -260,7 +260,8 @@ int sendMicrophoneOpusDataCtx(PML_MICROPHONE_STREAM_CONTEXT ctx, const unsigned
+   err = sendto(ctx->micSocket, (const char*)packet, packetLength, 0,
+                (struct sockaddr*)&saddr, ctx->micAddrLen);
+   if (err < 0) {
+-    return (int)LastSocketError();
++    int error = (int)LastSocketError();
++    return error > 0 ? -error : -1;
+   }
+ 
+   return (int)err;
+diff --git a/src/PlatformSockets.c b/src/PlatformSockets.c
+index 8b1e3b2..63fe4ce 100644
+--- a/src/PlatformSockets.c
++++ b/src/PlatformSockets.c
+@@ -493,6 +493,10 @@ int LiBindSocketToInterface(int socketFd, int addressFamily, unsigned int ifInde
+     }
+ 
+     return err < 0 ? errno : 0;
++#elif defined(LC_WINDOWS)
++    (void)socketFd;
++    (void)addressFamily;
++    return ifIndex == 0 ? 0 : WSAEOPNOTSUPP;
+ #else
+     (void)socketFd;
+     (void)addressFamily;
+@@ -517,6 +521,7 @@ void LiGetBoundInterfaceStatus(LI_BOUND_INTERFACE_STATUS* status) {
+ 
+ // Returns 0 or an errno. Counts the outcome per kind and logs the first failure of each kind.
+ static int applyBoundInterface(SOCKET s, int addressFamily, int kind) {
++#if defined(LC_DARWIN) && defined(IP_BOUND_IF)
+     unsigned int ifIndex = boundInterfaceIndex;
+     int err;
+ 
+@@ -535,6 +540,12 @@ static int applyBoundInterface(SOCKET s, int addressFamily, int kind) {
+         }
+     }
+     return err;
++#else
++    (void)s;
++    (void)addressFamily;
++    (void)kind;
++    return 0;
++#endif
+ }
+ 
+ int bindEnetSocketToInterface(SOCKET s, int addressFamily) {
+diff --git a/src/RtspConnection.c b/src/RtspConnection.c
+index cfa207e..a07dfca 100644
+--- a/src/RtspConnection.c
++++ b/src/RtspConnection.c
+@@ -1370,6 +1370,39 @@ static bool parseUrlAddrFromRtspUrlString(const char *rtspUrlString,
+   return true;
+ }
+ 
++bool RtspSdpHasMicrophone(const char* payload) {
++  static const char mediaPrefix[] = "m=audio ";
++  static const char mediaFormat[] = " RTP/AVP 96";
++  static const char opusMap[] = "a=rtpmap:96 opus/48000/2";
++  bool microphoneSection = false;
++
++  while (payload != NULL && *payload != '\0') {
++    size_t length = strcspn(payload, "\r\n");
++    if (length >= 2 && payload[0] == 'm' && payload[1] == '=') {
++      microphoneSection = false;
++      if (length > sizeof(mediaPrefix) - 1 &&
++          memcmp(payload, mediaPrefix, sizeof(mediaPrefix) - 1) == 0) {
++        const char* position = payload + sizeof(mediaPrefix) - 1;
++        const char* end = payload + length;
++        unsigned int port = 0;
++        while (position < end && *position >= '0' && *position <= '9' && port <= 65535u) {
++          port = port * 10u + (unsigned int)(*position++ - '0');
++        }
++        microphoneSection = port > 0 && port <= 65535u &&
++            (size_t)(end - position) == sizeof(mediaFormat) - 1 &&
++            memcmp(position, mediaFormat, sizeof(mediaFormat) - 1) == 0;
++      }
++    } else if (microphoneSection && length == sizeof(opusMap) - 1 &&
++               memcmp(payload, opusMap, sizeof(opusMap) - 1) == 0) {
++      return true;
++    }
++
++    payload += length;
++    payload += strspn(payload, "\r\n");
++  }
++  return false;
++}
++
+ // SDP attributes are in the form:
+ // a=x-nv-bwe.bwuSafeZoneLowLimit:70\r\n
+ bool parseSdpAttributeToUInt(const char *payload, const char *name,
+@@ -1593,6 +1626,11 @@ int performRtspHandshakeCtx(PML_CONNECTION_CONTEXT ctx, PSERVER_INFORMATION serv
+       goto Exit;
+     }
+ 
++    // Foundation may return success for an unadvertised microphone SETUP
++    // without registering a receiver. Only opt in for an advertised uplink.
++    StreamConfig.enableMic = StreamConfig.enableMic && IS_SUNSHINE_CTX(ctx) &&
++        RtspSdpHasMicrophone(response.payload);
++
+     if (ctx->NegotiatedAudioCodec == AUDIO_CODEC_MAT_LIVE &&
+         !MatLiveProfileParse(&ctx->MatLiveProfile, response.payload)) {
+       memset(&ctx->MatLiveProfile, 0, sizeof(ctx->MatLiveProfile));

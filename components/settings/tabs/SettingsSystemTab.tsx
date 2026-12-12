@@ -248,6 +248,7 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
   const { t } = useI18n();
   const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
 
+  const manualUpdates = netcattyBridge.get()?.updateSource === 'manual';
   const [tempDirInput, setTempDirInput] = useState("");
   const [tempDirError, setTempDirError] = useState("");
   const [tempDirBusy, setTempDirBusy] = useState(false);
@@ -762,7 +763,12 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
               {/* Action buttons */}
               <div className="flex items-center gap-2 pt-1">
                 {/* Checking spinner — shown when isChecking OR manualCheckStatus=checking, but no active download */}
-                {(updateState.autoDownloadStatus === 'idle' || updateState.autoDownloadStatus === 'error') &&
+                {manualUpdates ? (
+                  <Button variant="outline" size="sm" onClick={openReleasePage}>
+                    <ExternalLink size={14} className="mr-1.5" />
+                    {t('settings.update.manualDownload')}
+                  </Button>
+                ) : (updateState.autoDownloadStatus === 'idle' || updateState.autoDownloadStatus === 'error') &&
                   (updateState.isChecking || updateState.manualCheckStatus === 'checking') ? (
                   <Button variant="outline" size="sm" disabled>
                     <RefreshCw size={14} className="mr-1.5 animate-spin" />
@@ -814,7 +820,7 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
                   </Button>
                 )}
               </div>
-              <SettingRow
+              {!manualUpdates && <SettingRow
                 anchorId="system-auto-update"
                 label={t('settings.update.autoUpdateEnabled')}
                 description={t('settings.update.autoUpdateEnabledDesc')}
@@ -823,9 +829,9 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
                   checked={autoUpdateEnabled}
                   onChange={setAutoUpdateEnabled}
                 />
-              </SettingRow>
+              </SettingRow>}
             </SettingCard>
-            <SettingHint>
+            {!manualUpdates && <SettingHint>
               {updateState.lastCheckedAt && (
                 <span>
                   {t('settings.update.lastCheckedPrefix')}
@@ -834,7 +840,7 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
                 </span>
               )}
               {t('settings.update.hint')}
-            </SettingHint>
+            </SettingHint>}
 
           <SectionHeader title={t("settings.autoLaunch.title")} />
             <SettingCard className="py-4">

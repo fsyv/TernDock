@@ -5,6 +5,7 @@ import type {
   PluginConfigurationValue,
   PluginConnectionConfig,
 } from './models';
+import { BUILT_IN_HOST_PROTOCOLS } from './models/connection';
 import { isEncryptedCredentialPlaceholder } from './credentials';
 
 const CONTRIBUTION_ID = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+\.[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-])*$/u;
@@ -13,16 +14,7 @@ const PLUGIN_PROTOCOL_PREFIX = 'plugin:';
 const MAX_CONFIGURATION_BYTES = 128 * 1024;
 const MAX_CONFIGURATION_DEPTH = 32;
 const MAX_CONFIGURATION_ENTRIES = 4096;
-const BUILT_IN_HOST_PROTOCOLS = new Set<BuiltInHostProtocol>([
-  'ssh',
-  'telnet',
-  'mosh',
-  'et',
-  'local',
-  'serial',
-  'vnc',
-  'rdp',
-]);
+const builtInProtocols: ReadonlySet<string> = new Set(BUILT_IN_HOST_PROTOCOLS);
 
 export const pluginProtocolForProvider = (providerId: string): HostProtocol => `plugin:${providerId}`;
 
@@ -34,7 +26,7 @@ export const isPluginHostProtocol = (protocol?: string): protocol is `plugin:${s
 );
 
 export const isBuiltInHostProtocol = (protocol?: string): protocol is BuiltInHostProtocol => (
-  typeof protocol === 'string' && BUILT_IN_HOST_PROTOCOLS.has(protocol as BuiltInHostProtocol)
+  typeof protocol === 'string' && builtInProtocols.has(protocol)
 );
 
 export const isPluginCredentialCatalogEntryAvailable = (
@@ -156,6 +148,7 @@ export function stripBuiltInConnectionFieldsForPluginHost(host: Host): Host {
     serialConfig: _serialConfig,
     rdpConfig: _rdpConfig,
     vncConfig: _vncConfig,
+    sunshineConfig: _sunshineConfig,
     sftpSudo: _sftpSudo,
     legacyAlgorithms: _legacyAlgorithms,
     skipEcdsaHostKey: _skipEcdsaHostKey,

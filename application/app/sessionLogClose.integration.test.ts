@@ -48,8 +48,9 @@ test('explicit close persists never-connected logs; runtime remounts leave them 
           const terminalDataCapturedRef = useRef(false);
           const buffer = useRef(createConnectionLogBuffer(10000));
           useEffect(() => {
-            buffer.current.append(scenario.data);
-            return () => { buffer.current.reset(); };
+            const log = buffer.current;
+            log.append(scenario.data);
+            return () => { log.reset(); };
           }, []);
           useTerminalSessionCloseCapture({
             sessionId, enabled: true, hasConnectedRef, terminalDataCapturedRef,
@@ -67,13 +68,14 @@ test('explicit close persists never-connected logs; runtime remounts leave them 
               return pending;
             },
           });
-          return scenario.status === 'disconnected' ? React.createElement(
-            I18nProvider, { locale: 'en' }, React.createElement(TerminalConnectionProgress, {
+          return scenario.status === 'disconnected' ? React.createElement(I18nProvider, {
+            locale: 'en',
+            children: React.createElement(TerminalConnectionProgress, {
               status: 'disconnected', error: 'Connection refused', timeLeft: 0,
               isCancelling: false, showLogs: false, progressLogs: [],
               onCancelConnect: () => {}, onCloseSession: () => state.closeSession(sessionId),
             }),
-          ) : null;
+          }) : null;
         }
         function Probe({ showTerminal = true }) {
           vault = useVaultState();
@@ -105,7 +107,9 @@ test('explicit close persists never-connected logs; runtime remounts leave them 
           if ('closeMode' in scenario && scenario.closeMode === 'workspace') {
             let otherId!: string;
             await act(async () => { otherId = state.createLocalTerminal(); });
-            await act(async () => { state.createWorkspaceFromSessions(sessionId, otherId, 'right'); });
+            await act(async () => {
+              state.createWorkspaceFromSessions(sessionId, otherId, { direction: 'horizontal', position: 'right' });
+            });
           }
           // Recycle the renderer while retaining the session, as with a pane
           // remount. Neither disposal nor the replacement runtime may end its log.

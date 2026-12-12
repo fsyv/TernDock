@@ -1,0 +1,155 @@
+// Windows loopback checks stop before RTSP. No real host profile or previously
+// paired identity is loaded. The Rust recovery test also uses this TLS fixture.
+import { strict as assert } from 'node:assert';
+import { execFileSync, spawn } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
+import { once } from 'node:events';
+import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { createServer as httpServer } from 'node:http';
+import { createServer as httpsServer } from 'node:https';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { selfSignedLoopbackCertificate } from './check-provider-fixture.mjs';
+
+const target = fileURLToPath(new URL('./sunshine-player/target/', import.meta.url));
+const binary = resolve(process.env.TERNDOCK_STREAM_EXE || join(target, 'bundle', 'terndock-stream.exe'));
+const deferred = 'DISPLAY_CONFIG_DEFERRED';
+const mode = '1920x1080x60';
+const app = 17;
+const root = body => '<root status_code="200">' + body + '</root>';
+
+function protectFixture(client, host) {
+  const bytes = JSON.stringify({
+    certificate: [...client.cert], private_key: [...client.key],
+    server_id: 'recovery-test', server_certificate: [...new X509Certificate(host.cert).raw],
+  });
+  const command = [
+    'Add-Type -AssemblyName System.Security',
+    '$data = [Text.Encoding]::UTF8.GetBytes([Console]::In.ReadToEnd())',
+    '$encrypted = [Security.Cryptography.ProtectedData]::Protect($data, $null, "CurrentUser")',
+    '[Console]::Write([Convert]::ToBase64String($encrypted))',
+  ].join('; ');
+  const encoded = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
+    { input: bytes, windowsHide: true, timeout: 15_000 });
+  return [...Buffer.from(encoded.toString(), 'base64')];
+}
+
+async function scenario({ player, identity, host, clientCert }, {
+  name, current = app, code = deferred, next = current, driver = true, auto = true, expected, stall = false,
+  explicitVirtual = false, headless = false,
+}) {
+  const requests = [];
+  const vdd = { index: 0, device_id: 'current-vdd', display_name: 'DISPLAY3', is_primary: true, friendly_name: 'Zako HDR' };
+  const info = paired => {
+    const id = requests.length ? next : current;
+    return root('<uniqueid>recovery-test</uniqueid><appversion>7.1.1.0</appversion>' +
+      '<HttpsPort>' + secure.address().port + '</HttpsPort><PairStatus>' + Number(paired) + '</PairStatus>' +
+      '<state>SUNSHINE_SERVER_' + (id ? 'BUSY' : 'FREE') + '</state><currentgame>' + id + '</currentgame>');
+  };
+  const secure = httpsServer({ ...host, requestCert: true, rejectUnauthorized: false }, (req, res) => {
+    if (!clientCert.equals(req.socket.getPeerCertificate().raw ?? Buffer.alloc(0))) {
+      res.writeHead(403).end();
+      return;
+    }
+    const { pathname, searchParams: query } = new URL(req.url, 'https://127.0.0.1');
+    if (pathname === '/serverinfo') return res.end(info(true));
+    if (pathname === '/displays') {
+      // First inventory was gathered while the physical desktop was still up.
+      const displays = explicitVirtual ? (requests.length ? [vdd] : []) : requests.length || headless ? [] : [
+        { index: 0, device_id: 'monitor', display_name: 'DISPLAY1', is_primary: true },
+      ];
+      return res.end(JSON.stringify({ status_code: 200, count: displays.length, displays,
+        vdd: { state: driver ? 'ready' : 'driver_missing' } }));
+    }
+    if (explicitVirtual && pathname === '/display-scale-options' && query.get('device_id') === vdd.device_id) {
+      return res.end(JSON.stringify(vdd));
+    }
+    const request = [pathname, query.get('mode'), query.get('useVdd'), query.get('customScreenMode')];
+    if (explicitVirtual) request.push(query.get('display_name'));
+    requests.push(request);
+    // The host accepted TLS, then its display service stopped responding.
+    if (stall) return;
+    const reason = requests.length > 1 ? deferred : code;
+    return res.end('<root status_code="503" status_message="fixture">' +
+      '<sunshine_error_code>' + reason + '</sunshine_error_code><sunshine_recoverable>1</sunshine_recoverable></root>');
+  });
+  const plain = httpServer((_req, res) => res.end(info(false)));
+  try {
+    for (const peer of [secure, plain]) {
+      peer.listen(0, '127.0.0.1');
+      await once(peer, 'listening');
+    }
+    const child = spawn(player, [], { windowsHide: true, timeout: stall ? 48_000 : 25_000,
+      env: { ...process.env, LOCALAPPDATA: dirname(player), PATH: dirname(binary) + ';' + process.env.PATH } });
+    const closed = once(child, 'close');
+    let output = '';
+    child.stdout.on('data', data => { output += data; });
+    child.stdin.write(JSON.stringify({
+      type: 'start', address: '127.0.0.1:' + plain.address().port, appId: app, pairing: identity,
+      config: { width: 1920, height: 1080, fps: 60, codec: 'h264', scaling: 'fit',
+        gameMode: false, lockMouse: false, remoteKeys: false, gamepad: false, rumble: false,
+        clipboard: false, audio: false, volume: 0, autoReconnect: auto, displayId: explicitVirtual ? '@vdd:secondary' : '' },
+    }) + '\n');
+    const [exit] = await closed;
+    const events = output.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+    assert.equal(exit, 0, name + ' player exit ' + events.at(-1)?.message);
+    assert.deepEqual(requests, expected, name);
+    assert.equal(events.at(-1)?.type, 'error', name);
+    if (stall) {
+      assert.equal(events.filter(event => event.type === 'error').length, 1, name);
+      assert.match(events.at(-1).message, /连接 Sunshine 超时/, name);
+      assert.equal(events.filter(event => event.type === 'status' && event.message.includes('仍在等待')).length, 1, name);
+    } else if (explicitVirtual && auto && next !== 99) {
+      assert.match(events.at(-1).message, /已尝试重连 3 次/, name);
+    } else if (next !== 99) assert.equal(events.at(-1).startCode, deferred, name);
+    assert(!events.some(event => ['ready', 'patch'].includes(event.type)), name);
+    console.log('PASS', name, requests);
+  } finally {
+    for (const peer of [secure, plain]) {
+      peer.closeAllConnections();
+      peer.close();
+    }
+  }
+}
+
+await mkdir(target, { recursive: true });
+const profile = await mkdtemp(join(target, 'recovery-fixture-'));
+try {
+  const player = join(profile, 'terndock-stream.exe');
+  const host = await selfSignedLoopbackCertificate(profile, 'host');
+  const client = await selfSignedLoopbackCertificate(profile, 'player');
+  const fixture = { player, host, identity: protectFixture(client, host), clientCert: new X509Certificate(client.cert).raw };
+  if (process.argv[2] === '--unlock-fixture') {
+    const { unlockPeer } = await import('./check-sunshine-unlock-peer.mjs');
+    await unlockPeer(fixture, app);
+  } else {
+    await copyFile(binary, player);
+    await checkPlayer(fixture);
+  }
+} finally {
+  if (dirname(profile) === resolve(target)) await rm(profile, { recursive: true, force: true });
+}
+
+async function checkPlayer(fixture) {
+  const launch = ['/launch', mode, null, null];
+  const resume = ['/resume', mode, null, null];
+  const create = ['/resume', mode, '1', '4', null];
+  const reuse = ['/resume', '0x0x0', '0', '0', 'current-vdd'];
+  for (const test of [
+    { name: 'known empty desktop requests a temporary display only once', headless: true,
+      expected: [['/resume', mode, '1', '4'], ['/resume', '0x0x0', null, null]] },
+    { name: 'headless host with recovery disabled makes no VDD request', headless: true, auto: false, expected: [resume] },
+    { name: 'headless host without the driver stays on default', headless: true, driver: false,
+      expected: [resume, ['/resume', '0x0x0', null, null]] },
+    { name: 'explicit virtual start waits for capture and reuses the new output', explicitVirtual: true, expected: [create, reuse, reuse, reuse] },
+    { name: 'explicit virtual does not replace another app', explicitVirtual: true, next: 99, expected: [create] },
+    { name: 'explicit virtual honors disabled recovery', explicitVirtual: true, auto: false, expected: [create] },
+    { name: 'resume on a newly headless host', expected: [resume, ['/resume', mode, '1', '4']] },
+    { name: 'resume without driver keeps host mode', driver: false, expected: [resume, ['/resume', '0x0x0', null, null]] },
+    { name: 'launch always has valid dimensions', current: 0, expected: [launch, ['/launch', mode, '1', '4']] },
+    { name: 'expired desktop rechecks idle state', next: 0, code: 'NO_APP_TO_RESUME', expected: [resume, launch] },
+    { name: 'other application takes over', next: 99, expected: [resume] },
+    { name: 'automatic retry disabled', auto: false, expected: [resume] },
+    { name: 'stalled resume stops without a second launch', stall: true, expected: [resume] },
+  ]) await scenario(fixture, test);
+}

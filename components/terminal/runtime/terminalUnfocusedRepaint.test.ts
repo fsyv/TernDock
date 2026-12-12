@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { readFileSync } from "node:fs";
 import type { Terminal as XTerm } from "@xterm/xterm";
 
 import {
+  TERMINAL_WRITE_SETTLE_TIMEOUT_MS,
   cancelScheduledUnfocusedRepaint,
   flushPendingTerminalWritesBeforeHibernate,
   forceTerminalRepaintBypassingAnimationFrame,
@@ -67,7 +68,7 @@ const withDocumentVisibilityAsync = async (
   }
 };
 
-const createBufferedFakeTerm = () => {
+const createBufferedFakeTerm = (parserDelayMs = 0) => {
   const writes: string[] = [];
   const writeBuffer = {
     _bufferOffset: 0,
@@ -102,12 +103,30 @@ const createBufferedFakeTerm = () => {
         writeBuffer._pendingData = Math.max(0, writeBuffer._pendingData - chunk.length);
         writes.push(chunk);
         done?.();
-      }, 0);
+      }, parserDelayMs);
     },
     scrollToBottom() {},
   } as unknown as XTerm;
 
   return { term, writes };
+};
+
+// Model one parser callback every 4 ms. On Windows a real Node timer can take
+// 16 ms per callback, exhausting the settle deadline on the fake parser alone.
+const createTimedFakeTerm = (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1 });
+  t.mock.method(performance, "now", () => Date.now());
+  const { term, writes } = createBufferedFakeTerm(4);
+  const flush = async () => {
+    let settled = false;
+    const result = flushPendingTerminalWritesBeforeHibernate(term).finally(() => { settled = true; });
+    for (let ms = 0; !settled && ms < TERMINAL_WRITE_SETTLE_TIMEOUT_MS; ms += 1) {
+      t.mock.timers.tick(1);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    return result;
+  };
+  return { term, writes, flush };
 };
 
 test("isTerminalWindowUnfocusedButVisible checks visible page without focus", () => {
@@ -221,8 +240,8 @@ test("direct local writes stay ordered after pending hidden output", async () =>
   assert.deepEqual(captured, ["remote-before", "local-after"]);
 });
 
-test("repeated local writes stay queued without forcing parser flushes", async () => {
-  const { term, writes } = createBufferedFakeTerm();
+test("repeated local writes stay queued without forcing parser flushes", async (t) => {
+  const { term, writes, flush } = createTimedFakeTerm(t);
   const captured: string[] = [];
   const localWrites = Array.from({ length: 100 }, (_, index) => String(index % 10));
 
@@ -233,15 +252,15 @@ test("repeated local writes stay queued without forcing parser flushes", async (
   assert.deepEqual(writes, []);
   assert.equal(hasPendingTerminalWrites(term), true);
 
-  const flushed = await flushPendingTerminalWritesBeforeHibernate(term);
+  const flushed = await flush();
 
   assert.equal(flushed, true);
   assert.equal(writes.join(""), localWrites.join(""));
   assert.deepEqual(captured, localWrites);
 });
 
-test("full close-style flush drains more than the synchronous resume pass limit", async () => {
-  const { term, writes } = createBufferedFakeTerm();
+test("full close-style flush drains more than the synchronous resume pass limit", async (t) => {
+  const { term, writes, flush } = createTimedFakeTerm(t);
   const chunks = Array.from({ length: 80 }, (_, index) => String(index % 10));
 
   for (const chunk of chunks) {
@@ -250,7 +269,7 @@ test("full close-style flush drains more than the synchronous resume pass limit"
     }, { deferStart: true, yieldAfter: true });
   }
 
-  const flushed = await flushPendingTerminalWritesBeforeHibernate(term);
+  const flushed = await flush();
 
   assert.equal(flushed, true);
   assert.equal(hasPendingTerminalWrites(term), false);

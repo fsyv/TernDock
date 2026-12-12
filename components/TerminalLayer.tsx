@@ -4,6 +4,7 @@ import { captureTerminalBroadcastInput, isTerminalBroadcastInputCurrent, markTer
 import { pruneComposeBarHistory } from '../application/state/composeBarHistoryStore';
 import { FolderTree, History, MessageSquare, PanelLeft, PanelRight, Palette, X, Zap } from 'lucide-react';
 import React, { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ProgrammaticCommandLogRewrite } from './terminal/programmaticCommandLog';
 import { activeTabStore } from '../application/state/activeTabStore';
 import { getScriptRecordingSnapshot } from '../application/state/scriptRecordingStore.ts';
 import { resolveTerminalSessionExitIntent, type TerminalSessionExitEvent } from '../application/state/resolveTerminalSessionExitIntent';
@@ -1409,7 +1410,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
         && (passwordBypass || !isTerminalSensitiveInputActive(target.sessionId)));
     }
     const targetSessionIds = resolveTerminalBroadcastTargetIds({
-      sessions: sessionsRef.current.filter((session) => !isRemoteDesktopProtocol(session.protocol)),
+      sessions: sessionsRef.current.filter((session) => session.protocol !== 'sunshine' && !isRemoteDesktopProtocol(session.protocol)),
       sourceSessionId,
       globalBroadcastEnabled: isGlobalBroadcastEnabled,
       directTargetSessionIds: options?.kittyKeyboardTargetSessionIds,
@@ -2699,7 +2700,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
 
     if (composeSendToAll && (broadcastPasswordBypass || !focusedSensitive)) {
       const allSessionIds = sessionsRef.current
-        .filter((session) => session.workspaceId === activeWorkspace.id && !isRemoteDesktopProtocol(session.protocol))
+        .filter((session) => session.workspaceId === activeWorkspace.id && session.protocol !== 'sunshine' && !isRemoteDesktopProtocol(session.protocol))
         .map((session) => session.id);
       for (const sid of allSessionIds) {
         const recipientSensitive = isTerminalSensitiveInputActive(sid);
@@ -2738,7 +2739,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
       }
     } else {
       const workspaceSessions = sessionsRef.current.filter(
-        (session) => session.workspaceId === activeWorkspace.id && !isRemoteDesktopProtocol(session.protocol),
+        (session) => session.workspaceId === activeWorkspace.id && session.protocol !== 'sunshine' && !isRemoteDesktopProtocol(session.protocol),
       );
       const validFocusedId = focusedSessionId && workspaceSessions.some((session) => session.id === focusedSessionId)
         ? focusedSessionId

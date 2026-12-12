@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import React, { act } from 'react';
+import { installDomEnvironment } from '../test-support/renderReactDom';
+import { normalizeSunshineConfig, VIRTUAL_SECONDARY_ID, type SunshineConfig } from '../../domain/sunshine';
+import { sunshine, type SunshineDisplays } from '../../infrastructure/sunshine/bridge';
+
+const dom = installDomEnvironment();
+for (const key of ['Element', 'DOMRect', 'DocumentFragment', 'NodeFilter', 'MutationObserver', 'localStorage'] as const) {
+  Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true });
+}
+Object.assign(globalThis, {
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+  requestAnimationFrame: (fn: () => void) => setTimeout(fn, 1), cancelAnimationFrame: clearTimeout,
+});
+test.after(() => dom.cleanup());
+const { createRoot } = await import('react-dom/client');
+const { I18nProvider } = await import('../../application/i18n/I18nProvider');
+const { SunshineDisplayStrip } = await import('./SunshineDisplayStrip');
+const { SunshineDisplaysPanel } = await import('./SunshineDisplaysPanel');
+const { useSunshineDisplays } = await import('./useSunshineDisplays');
+
+const primary = { id: 'main', name: 'Main', active: true, primary: true };
+const vdd = { id: 'vdd', name: 'Zako HDR', active: true, isVirtual: true };
+const single: SunshineDisplays = { displays: [primary], currentId: primary.id, vddState: 'ready' };
+const dual = { ...single, displays: [primary, vdd] };
+const button = (label: string) => document.querySelector<HTMLButtonElement>('button[aria-label^="' + label + '"]');
+const click = (label: string) => act(async () => button(label)!.click());
+
+function mount(t: test.TestContext, read: () => Promise<SunshineDisplays>) {
+  const root = createRoot(document.querySelector('#root')!);
+  const fetch = t.mock.method(sunshine, 'displays', read);
+  const updates: SunshineConfig[] = [];
+  const configure = (patch: SunshineConfig) => { updates.push(patch); };
+  const move = t.mock.fn();
+  const manage = t.mock.fn();
+  const menu = t.mock.fn();
+  const config = normalizeSunshineConfig({});
+  function Session({ playing, panel }: { playing: boolean; panel: boolean }) {
+    const displayState = useSunshineDisplays('abc', playing, config.displayId, panel);
+    return (
+      <>
+        <SunshineDisplayStrip displayState={displayState} playing={playing} configure={configure}
+          detached={false} onOpenPanel={manage} onMove={move} onOpenChange={menu} />
+        {panel && <SunshineDisplaysPanel displayState={displayState} config={config} configure={configure}
+          paused={!playing} onClose={() => {}} />}
+      </>
+    );
+  }
+  t.after(async () => {
+    await act(async () => root.unmount());
+    await new Promise(resolve => setTimeout(resolve, 10));
+  });
+  const render = (playing = true, panel = false) => act(async () => {
+    root.render(<I18nProvider locale="en"><Session playing={playing} panel={panel} /></I18nProvider>);
+  });
+  return { render, fetch, manage, menu, move, updates };
+}
+
+test('strip and panel share the current snapshot and never create a duplicate virtual screen', async t => {
+  let data = dual;
+  const { render, fetch, manage, updates } = mount(t, async () => data);
+  await render();
+  assert.equal(button('Screen 1')?.getAttribute('aria-pressed'), 'true');
+  assert.equal(button('Add virtual'), null);
+  await click('Screen 1');
+  assert.equal(manage.mock.callCount(), 1);
+  await render(true, true);
+  assert.equal(fetch.mock.callCount(), 1);
+  await click('Screen 2');
+  assert.deepEqual(updates, [{ displayId: 'vdd' }]);
+  await render(false);
+  assert.equal(button('Manage displays')?.disabled, true);
+  data = { ...dual, currentId: vdd.id };
+  await render();
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.equal(button('Screen 2')?.getAttribute('aria-pressed'), 'true');
+  await click('Return to primary');
+  assert.deepEqual(updates.at(-1), { displayId: 'main' });
+});
+
+test('the add control requests a virtual screen only when ready and honors fixed peer ports', async t => {
+  let data = single;
+  const { render, updates, manage } = mount(t, async () => data);
+  const peer = t.mock.method(sunshine, 'openPeer', async () => { throw new Error('Peer changed'); });
+  await render();
+  await click('Add virtual display');
+  assert.deepEqual(updates, [{ displayId: VIRTUAL_SECONDARY_ID }]);
+  await render(false);
+  data = { ...dual, captureOutputId: primary.id, peerPort: 48989 };
+  await render();
+  assert.equal(button('Add virtual display'), null);
+  assert.equal(button('Screen 2'), null);
+  await click('Open extension');
+  assert.deepEqual(peer.mock.calls[0].arguments, ['abc', 48989]);
+  assert.equal(manage.mock.callCount(), 1);
+  await render(true, true);
+  assert.match(document.querySelector('[role=alert]')!.textContent!, /Peer changed/);
+  assert.equal(updates.length, 1);
+});
+
+test('stale results cannot replace a newer single virtual screen or offer removal', async t => {
+  let resolve!: (result: SunshineDisplays) => void;
+  const pending = new Promise<SunshineDisplays>(done => { resolve = done; });
+  let data = pending;
+  const { render, fetch, updates } = mount(t, () => data);
+  await render();
+  await render(false);
+  data = Promise.resolve({ ...dual, displays: [{ ...primary, active: false }, vdd], currentId: vdd.id });
+  await render();
+  await act(async () => resolve(single));
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.match(button('Screen 1')!.title, /Zako HDR/);
+  assert.equal(button('Screen 2'), null);
+  assert.equal(button('Add virtual display'), null);
+  assert.equal(button('Return to primary'), null);
+  assert.deepEqual(updates, []);
+});
+
+test('live-only capture exposes its name and window actions without enabling display changes', async t => {
+  const { render, menu, move } = mount(t, async () => ({
+    ...single, currentId: vdd.id, currentName: vdd.name, currentVirtual: true,
+  }));
+  await render();
+  const compact = button('Manage displays')!;
+  assert.match(compact.title, /Zako HDR/);
+  assert.equal(button('Add virtual display'), null);
+  assert.equal(button('Screen 1'), null);
+  await act(async () => {
+    compact.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+  });
+  const context = document.querySelector('[role="menu"][data-native-view-occluder][data-sunshine-display-menu]');
+  assert.ok(context);
+  assert.match(context.textContent!, /Zako HDR/);
+  assert.deepEqual(menu.mock.calls[0].arguments, [true]);
+  const item = [...context.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    .find(node => node.textContent === 'Move to new window');
+  await act(async () => item!.click());
+  assert.equal(move.mock.callCount(), 1);
+  assert.deepEqual(menu.mock.calls.at(-1)!.arguments, [false]);
+});

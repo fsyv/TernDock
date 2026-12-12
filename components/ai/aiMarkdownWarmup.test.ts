@@ -35,7 +35,7 @@ test('recognizes the chat composer as a busy warmup target', () => {
 });
 
 test('composer-idle IPC waits the expand grace unless overridden', () => {
-  const warmup = readFileSync(new URL('./aiMarkdownWarmup.ts', import.meta.url), 'utf8');
+  const warmup = readFileSync(new URL('./aiMarkdownWarmup.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   assert.match(warmup, /initialDelayMs:\s*options\?\.initialDelayMs \?\? AI_MARKDOWN_WARMUP_INITIAL_DELAY_MS/);
   assert.match(warmup, /isBusy:\s*options\?\.isBusy \?\? isAiComposerBusy/);
   assert.match(warmup, /markAiComposerActivity\(\);\n\s*arm\(\);/);

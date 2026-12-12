@@ -1,16 +1,6 @@
-import type {
-  Host,
-  PluginConnectionConfig,
-  RdpConfig,
-  SerialConfig,
-  TerminalSession,
-  VncConfig,
-  Workspace,
-  WorkspaceNode,
-  WorkspaceViewMode,
-} from "./models";
-import { isPluginHostProtocol, sanitizePluginConnection } from "./pluginConnection";
-import { sanitizeRdpConfig, sanitizeVncConfig } from "./remoteDesktop";
+import type { Host, TerminalSession, Workspace, WorkspaceNode, WorkspaceViewMode } from "./models";
+import { pruneSnapshotRoot, snapshotSessionSettings, uniqueSnapshotIds, type SessionSnapshotSettings } from "./sessionSnapshot";
+import { getSunshinePort, hasSunshine, normalizeSunshineConfig } from "./sunshine";
 import { cloneWorkspaceTree, collectSessionIds } from "./workspace";
 
 export const DEFAULT_CLOSED_TAB_HISTORY_LIMIT = 20;
@@ -22,33 +12,13 @@ const LOCAL_TERMINAL_HOST_ID = "local-terminal";
  * Never persists to storage and never carries credentials, one-shot snippet
  * startup scripts, or live transport reuse handles.
  */
-export interface ClosedTerminalSessionSnapshot {
+export interface ClosedTerminalSessionSnapshot extends SessionSnapshotSettings {
   sourceSessionId: string;
   hostId: string;
   hostLabel: string;
   hostname: string;
   username: string;
-  protocol?: TerminalSession["protocol"];
-  pluginConnection?: PluginConnectionConfig;
-  port?: number;
-  moshEnabled?: boolean;
-  etEnabled?: boolean;
-  shellType?: TerminalSession["shellType"];
-  charset?: string;
-  serialConfig?: SerialConfig;
-  vncConfig?: VncConfig;
-  rdpConfig?: RdpConfig;
-  remoteDesktopCompanion?: boolean;
-  localShell?: string;
-  localShellArgs?: string[];
-  localShellName?: string;
-  localShellIcon?: string;
-  localStartDir?: string;
-  fontSize?: number;
-  fontSizeOverride?: boolean;
-  customName?: string;
   lastCwd?: string;
-  requireFreshConnection?: boolean;
   ephemeralHost?: boolean;
   autoOpenSidePanel?: TerminalSession["autoOpenSidePanel"];
 }
@@ -92,78 +62,6 @@ export type ReopenClosedTabMaterialized =
       sessions: TerminalSession[];
     };
 
-const uniqueStrings = (values: readonly string[]): string[] => {
-  const seen = new Set<string>();
-  const next: string[] = [];
-  for (const value of values) {
-    if (!value || seen.has(value)) continue;
-    seen.add(value);
-    next.push(value);
-  }
-  return next;
-};
-
-const sanitizeProtocol = (
-  value: TerminalSession["protocol"],
-): TerminalSession["protocol"] | undefined => {
-  if (
-    value === "ssh"
-    || value === "telnet"
-    || value === "mosh"
-    || value === "et"
-    || value === "local"
-    || value === "serial"
-    || value === "vnc"
-    || value === "rdp"
-  ) {
-    return value;
-  }
-  return typeof value === "string" && isPluginHostProtocol(value) ? value : undefined;
-};
-
-const cloneSerialConfig = (config: SerialConfig | undefined): SerialConfig | undefined => (
-  config ? { ...config } : undefined
-);
-
-const pruneAndCloneWorkspaceRoot = (
-  node: WorkspaceNode,
-  validSessionIds: ReadonlySet<string>,
-): WorkspaceNode | null => {
-  if (node.type === "pane") {
-    return validSessionIds.has(node.sessionId)
-      ? { id: node.id, type: "pane", sessionId: node.sessionId }
-      : null;
-  }
-
-  const keptChildren = node.children
-    .map((child, originalIndex) => ({
-      child: pruneAndCloneWorkspaceRoot(child, validSessionIds),
-      originalIndex,
-    }))
-    .filter((item): item is { child: WorkspaceNode; originalIndex: number } => item.child !== null);
-
-  if (keptChildren.length === 0) return null;
-  if (keptChildren.length === 1) return keptChildren[0].child;
-
-  const rawSizes = Array.isArray(node.sizes) ? node.sizes : undefined;
-  const canReuseSizes = rawSizes?.length === node.children.length
-    && rawSizes.every((size) => typeof size === "number" && Number.isFinite(size) && size > 0);
-  const nextSizes = canReuseSizes
-    ? keptChildren.map(({ originalIndex }) => rawSizes[originalIndex])
-    : keptChildren.map(() => 1 / keptChildren.length);
-  const total = nextSizes.reduce((sum, size) => sum + size, 0);
-
-  return {
-    id: node.id,
-    type: "split",
-    direction: node.direction,
-    children: keptChildren.map((item) => item.child),
-    sizes: total > 0
-      ? nextSizes.map((size) => size / total)
-      : keptChildren.map(() => 1 / keptChildren.length),
-  };
-};
-
 export function createClosedSessionSnapshot(
   session: TerminalSession,
   options?: { lastCwd?: string },
@@ -177,11 +75,6 @@ export function createClosedSessionSnapshot(
   // domain/sessionRestore.ts and exclude them.
   if (session.hiddenFromTabs || session.ephemeralHost) return null;
 
-  const protocol = sanitizeProtocol(session.protocol);
-  const pluginConnection = sanitizePluginConnection(session.pluginConnection, protocol);
-  const serialConfig = cloneSerialConfig(session.serialConfig);
-  const vncConfig = sanitizeVncConfig(session.vncConfig);
-  const rdpConfig = sanitizeRdpConfig(session.rdpConfig);
   const resolvedCwd = options?.lastCwd?.trim() || session.lastCwd?.trim() || undefined;
 
   return {
@@ -190,28 +83,8 @@ export function createClosedSessionSnapshot(
     hostLabel: session.hostLabel,
     hostname: session.hostname,
     username: session.username,
-    ...(protocol ? { protocol } : {}),
-    ...(pluginConnection ? { pluginConnection } : {}),
-    ...(session.port !== undefined ? { port: session.port } : {}),
-    ...(session.moshEnabled !== undefined ? { moshEnabled: session.moshEnabled } : {}),
-    ...(session.etEnabled !== undefined ? { etEnabled: session.etEnabled } : {}),
-    ...(session.shellType ? { shellType: session.shellType } : {}),
-    ...(session.charset ? { charset: session.charset } : {}),
-    ...(serialConfig ? { serialConfig } : {}),
-    ...(vncConfig ? { vncConfig } : {}),
-    ...(rdpConfig ? { rdpConfig } : {}),
-    ...(session.remoteDesktopCompanion === true ? { remoteDesktopCompanion: true } : {}),
-    ...(session.localShell !== undefined ? { localShell: session.localShell } : {}),
-    ...(session.localShellArgs ? { localShellArgs: [...session.localShellArgs] } : {}),
-    ...(session.localShellName !== undefined ? { localShellName: session.localShellName } : {}),
-    ...(session.localShellIcon !== undefined ? { localShellIcon: session.localShellIcon } : {}),
-    ...(session.localStartDir ? { localStartDir: session.localStartDir } : {}),
-    ...(session.fontSize !== undefined ? { fontSize: session.fontSize } : {}),
-    ...(session.fontSizeOverride !== undefined ? { fontSizeOverride: session.fontSizeOverride } : {}),
-    ...(session.customName ? { customName: session.customName } : {}),
+    ...snapshotSessionSettings(session),
     ...(resolvedCwd ? { lastCwd: resolvedCwd } : {}),
-    ...(session.requireFreshConnection === true ? { requireFreshConnection: true } : {}),
-    ...(session.ephemeralHost === true ? { ephemeralHost: true } : {}),
     ...(session.autoOpenSidePanel ? { autoOpenSidePanel: session.autoOpenSidePanel } : {}),
   };
 }
@@ -251,7 +124,7 @@ export function createClosedWorkspaceEntry(
   if (snapshotsById.size === 0) return null;
 
   const validSessionIds = new Set(snapshotsById.keys());
-  const prunedRoot = pruneAndCloneWorkspaceRoot(workspace.root, validSessionIds);
+  const prunedRoot = pruneSnapshotRoot(workspace.root, validSessionIds);
   if (!prunedRoot) return null;
 
   const rootSessionIds = collectSessionIds(prunedRoot);
@@ -267,7 +140,7 @@ export function createClosedWorkspaceEntry(
     : rootSessionIds[0];
 
   const focusSessionOrder = workspace.focusSessionOrder
-    ? uniqueStrings(workspace.focusSessionOrder).filter((id) => rootSessionIdSet.has(id))
+    ? uniqueSnapshotIds(workspace.focusSessionOrder).filter((id) => rootSessionIdSet.has(id))
     : undefined;
 
   return {
@@ -348,7 +221,7 @@ const pruneSingleClosedTabEntry = (
   if (survivingSessions.length === 0) return null;
 
   const survivingIds = new Set(survivingSessions.map((snapshot) => snapshot.sourceSessionId));
-  const prunedRoot = pruneAndCloneWorkspaceRoot(entry.root, survivingIds);
+  const prunedRoot = pruneSnapshotRoot(entry.root, survivingIds);
   if (!prunedRoot) return null;
 
   const rootSessionIds = collectSessionIds(prunedRoot);
@@ -364,7 +237,7 @@ const pruneSingleClosedTabEntry = (
     : rootSessionIds[0];
 
   const focusSessionOrder = entry.focusSessionOrder
-    ? uniqueStrings(entry.focusSessionOrder).filter((id) => rootSessionIdSet.has(id))
+    ? uniqueSnapshotIds(entry.focusSessionOrder).filter((id) => rootSessionIdSet.has(id))
     : undefined;
 
   return {
@@ -421,6 +294,7 @@ const materializeSessionSnapshot = (
 ): TerminalSession => {
   const { id, workspaceId, liveHost } = params;
   const isLocal = snapshot.protocol === "local";
+  const sunshineHost = snapshot.protocol === "sunshine" && liveHost && hasSunshine(liveHost) ? liveHost : undefined;
   const hostLabel = liveHost?.label || snapshot.hostLabel;
   const hostname = liveHost?.hostname || snapshot.hostname;
   const username = isLocal
@@ -438,29 +312,12 @@ const materializeSessionSnapshot = (
     username,
     status: "connecting",
     ...(workspaceId ? { workspaceId } : {}),
-    ...(snapshot.protocol ? { protocol: snapshot.protocol } : {}),
-    ...(snapshot.pluginConnection
-      ? { pluginConnection: sanitizePluginConnection(snapshot.pluginConnection, snapshot.protocol) }
-      : {}),
-    ...(snapshot.port !== undefined ? { port: snapshot.port } : {}),
-    ...(snapshot.moshEnabled !== undefined ? { moshEnabled: snapshot.moshEnabled } : {}),
-    ...(snapshot.etEnabled !== undefined ? { etEnabled: snapshot.etEnabled } : {}),
-    ...(snapshot.shellType ? { shellType: snapshot.shellType } : {}),
-    ...(snapshot.charset ? { charset: snapshot.charset } : {}),
-    ...(snapshot.serialConfig ? { serialConfig: cloneSerialConfig(snapshot.serialConfig) } : {}),
-    ...(snapshot.vncConfig ? { vncConfig: sanitizeVncConfig(snapshot.vncConfig) } : {}),
-    ...(snapshot.rdpConfig ? { rdpConfig: sanitizeRdpConfig(snapshot.rdpConfig) } : {}),
-    ...(snapshot.remoteDesktopCompanion === true ? { remoteDesktopCompanion: true } : {}),
-    ...(snapshot.localShell !== undefined ? { localShell: snapshot.localShell } : {}),
-    ...(snapshot.localShellArgs ? { localShellArgs: [...snapshot.localShellArgs] } : {}),
-    ...(snapshot.localShellName !== undefined ? { localShellName: snapshot.localShellName } : {}),
-    ...(snapshot.localShellIcon !== undefined ? { localShellIcon: snapshot.localShellIcon } : {}),
+    ...snapshotSessionSettings(snapshot),
+    ...(snapshot.protocol === "sunshine" ? {
+      port: sunshineHost ? getSunshinePort(sunshineHost) : snapshot.port,
+      sunshineConfig: normalizeSunshineConfig(sunshineHost?.sunshineConfig ?? snapshot.sunshineConfig),
+    } : {}),
     ...(localStartDir ? { localStartDir } : {}),
-    ...(snapshot.fontSize !== undefined ? { fontSize: snapshot.fontSize } : {}),
-    ...(snapshot.fontSizeOverride !== undefined ? { fontSizeOverride: snapshot.fontSizeOverride } : {}),
-    ...(snapshot.customName ? { customName: snapshot.customName } : {}),
-    ...(snapshot.requireFreshConnection === true ? { requireFreshConnection: true } : {}),
-    ...(snapshot.ephemeralHost === true ? { ephemeralHost: true } : {}),
     ...(snapshot.autoOpenSidePanel ? { autoOpenSidePanel: snapshot.autoOpenSidePanel } : {}),
   };
 };
@@ -498,7 +355,7 @@ export function materializeClosedTabEntry(
   const validSourceIds = rootSessionIds.filter((id) => snapshotBySourceId.has(id));
   if (validSourceIds.length === 0) return null;
 
-  const validRoot = pruneAndCloneWorkspaceRoot(entry.root, new Set(validSourceIds));
+  const validRoot = pruneSnapshotRoot(entry.root, new Set(validSourceIds));
   if (!validRoot) return null;
 
   const newWorkspaceId = `ws-${createId()}`;

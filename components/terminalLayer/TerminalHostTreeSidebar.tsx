@@ -2,6 +2,8 @@ import { ChevronRight, Folder, FolderOpen, Plus, Server, Settings2 } from 'lucid
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useI18n } from '../../application/i18n/I18nProvider';
+import { getSunshinePort, hasSunshine } from '../../domain/sunshine';
+import { SunshineBadge } from '../host/SunshineBadge';
 import {
   hostTreeInlineGroupEditStore,
   useHostTreeInlineGroupEdit,
@@ -287,17 +289,18 @@ const TerminalHostTreeHostHoverCard: React.FC<{ host: Host }> = ({ host }) => {
     : isStandaloneVnc
       ? DEFAULT_VNC_PORT
       : 22;
-  const port = isStandaloneRdp
+  const port = protocol === 'sunshine' ? getSunshinePort(host) : isStandaloneRdp
     ? (host.rdpConfig?.port ?? host.port ?? defaultPort)
     : isStandaloneVnc
       ? (host.vncConfig?.port ?? host.port ?? defaultPort)
       : (host.port ?? defaultPort);
   const companions: string[] = [];
+  if (protocol !== 'sunshine' && hasSunshine(host)) companions.push('Sunshine');
   if (companionRdp) companions.push('RDP');
   if (companionVnc) companions.push('VNC');
   const protocolDisplay = companions.length > 0
     ? `${protocol.toUpperCase()} + ${companions.join(', ')}`
-    : protocol.toUpperCase();
+    : protocol === 'sunshine' ? 'Sunshine' : protocol.toUpperCase();
   const username = host.username?.trim();
   const notes = host.notes?.trim();
 
@@ -500,9 +503,10 @@ const HostTreeFlatRowItem = memo<HostTreeFlatRowProps>(({
           const companionRdp = !isStandaloneRdp && hasCompanionRdp(row.host);
           const companionVnc = !isStandaloneVnc && hasCompanionVnc(row.host);
 
-          if (isStandaloneRdp || isStandaloneVnc || companionRdp || companionVnc) {
+          if (isStandaloneRdp || isStandaloneVnc || companionRdp || companionVnc || hasSunshine(row.host)) {
             return (
               <span className="ml-auto flex shrink-0 items-center gap-1">
+                {hasSunshine(row.host) && <SunshineBadge host={row.host} onConnect={onConnect} />}
                 {isStandaloneRdp && (
                   <span
                     className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0 text-[10px] font-semibold leading-4 shrink-0 ${getProtocolBadgeClass('rdp')}`}

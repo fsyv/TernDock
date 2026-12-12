@@ -1162,7 +1162,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     : (selectedBaseModelId || selectedModelId || modelName);
   const hasRemoteDesktopHostInScope = hosts.some((host) => {
     const protocol = host.protocol?.toLowerCase();
-    return protocol === 'vnc' || protocol === 'rdp';
+    return protocol === 'vnc' || protocol === 'rdp' || protocol === 'sunshine';
   });
   const hasVisionContext = hasImageAttachment || isRemoteDesktopContext || hasRemoteDesktopHostInScope;
   const activeModelVisionSupport = useMemo(

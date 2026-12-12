@@ -1,0 +1,387 @@
+use super::{Streams, error, field};
+use deskferry_sunshine::{Host, Identity, PairedHost};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    net::{Ipv6Addr, SocketAddr},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tauri::{AppHandle, Manager};
+use tempfile::NamedTempFile;
+use uuid::Uuid;
+use windows_dpapi::{Scope, decrypt_data, encrypt_data};
+
+#[derive(Deserialize, Serialize)]
+struct Pairing {
+    server_id: String,
+    server_certificate: Vec<u8>,
+    certificate: Vec<u8>,
+    private_key: Vec<u8>,
+}
+
+impl Pairing {
+    fn authenticate(&self, host: &Host) -> Result<PairedHost, String> {
+        if host.info.id != self.server_id {
+            return Err("该地址对应另一台电脑，请检查地址或重新配对。".into());
+        }
+        let identity = Identity::from_pem(&self.certificate, &self.private_key).map_err(error)?;
+        host.paired(&identity, &self.server_certificate)
+            .map_err(error)
+    }
+}
+
+pub(super) fn directory(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+    if id.is_empty() || id.len() > 1024 {
+        return Err("主机 ID 无效".into());
+    }
+    let digest = ring::digest::digest(&ring::digest::SHA256, id.as_bytes());
+    let key = digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    Ok(app
+        .path()
+        .app_local_data_dir()
+        .map_err(error)?
+        .join("sunshine")
+        .join(key))
+}
+
+pub(super) fn write(path: &Path, data: &[u8]) -> Result<(), String> {
+    let dir = path.parent().ok_or("无效的配置路径")?;
+    fs::create_dir_all(dir).map_err(error)?;
+    let mut file = NamedTempFile::new_in(dir).map_err(error)?;
+    file.write_all(data).map_err(error)?;
+    file.as_file().sync_all().map_err(error)?;
+    file.persist(path).map_err(error)?;
+    Ok(())
+}
+
+fn read_pair(dir: &Path) -> Result<Option<(Pairing, Vec<u8>)>, String> {
+    let bytes = match fs::read(dir.join("pair.dpapi")) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(error(err)),
+    };
+    let secret = zeroize::Zeroizing::new(decrypt_data(&bytes, Scope::User, None).map_err(error)?);
+    let pair = serde_json::from_slice(&secret).map_err(error)?;
+    Ok(Some((pair, bytes)))
+}
+
+pub(super) fn endpoint(input: &Value) -> Result<String, String> {
+    let address = field(input, "address")?.trim();
+    let port = input["port"]
+        .as_u64()
+        .filter(|n| (1..=65535).contains(n))
+        .ok_or("端口无效")?;
+    let host = address.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = host.parse::<Ipv6Addr>() {
+        return Ok(format!("[{ip}]:{port}"));
+    }
+    if host.is_empty()
+        || host.contains([':', '/', '\\', '@', '#', '?', '%', '[', ']'])
+        || host.chars().any(char::is_whitespace)
+    {
+        return Err("请输入主机 IP 或域名，端口请在更多设置中填写。".into());
+    }
+    Ok(format!("{host}:{port}"))
+}
+
+pub(super) fn discover() -> Result<Value, String> {
+    let entries = deskferry_sunshine::discover(Duration::from_secs(3)).map_err(error)?;
+    Ok(Value::Array(entries.into_iter().filter_map(|entry| {
+        let socket: SocketAddr = entry.address.parse().ok()?;
+        Some(json!({"name":entry.name,"address":socket.ip().to_string(),"port":socket.port()}))
+    }).collect()))
+}
+
+pub(super) fn paired(app: &AppHandle, input: &Value) -> Result<PairedHost, String> {
+    let dir = directory(app, field(input, "hostId")?)?;
+    let (pair, _) = read_pair(&dir)?.ok_or("请先配对 Sunshine 主机")?;
+    let client = pair.authenticate(&Host::probe(&endpoint(input)?).map_err(error)?)?;
+    let info = client.info().map_err(error)?;
+    if !info.paired || info.id != pair.server_id {
+        return Err("主机配对已失效，请重新配对".into());
+    }
+    Ok(client)
+}
+
+pub(super) fn same_machine(a: &Value, b: &Value) -> bool {
+    fn key(value: &Value) -> Option<String> {
+        let name = value
+            .get("address")?
+            .as_str()?
+            .trim()
+            .trim_end_matches('.')
+            .trim_matches(['[', ']']);
+        if name.is_empty() {
+            return None;
+        }
+        Some(
+            name.parse::<std::net::IpAddr>()
+                .map(|ip| ip.to_canonical().to_string())
+                .unwrap_or_else(|_| name.to_ascii_lowercase()),
+        )
+    }
+    key(a).is_some_and(|k| Some(k) == key(b))
+}
+
+fn inventory(list: &deskferry_sunshine::DisplayList) -> Value {
+    let displays = list
+        .displays
+        .iter()
+        .map(|d| {
+            json!({
+                "id":d.id, "name":d.label(), "primary":d.primary,
+                "active":d.activity == deskferry_sunshine::DisplayActivity::Active,
+                "isVirtual":d.kind == deskferry_sunshine::DisplayKind::FoundationVirtual,
+                "width":d.width, "height":d.height
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({"displays":displays,"vddState":list.vdd.as_ref().map(|v| &v.state)})
+}
+
+pub(super) fn display_request(
+    session: &super::Session,
+    owner: &str,
+    action: &str,
+    input: &Value,
+) -> Result<Value, String> {
+    let generation = session.view.lock().unwrap().generation;
+    let check = || {
+        session
+            .app
+            .state::<crate::app_lock::AppLock>()
+            .require_unlocked()?;
+        let view = session.view.lock().unwrap();
+        if view.owner != owner || !view.ready || view.stopped || view.generation != generation {
+            return Err("串流会话已变化，请在当前窗口重试".to_owned());
+        }
+        Ok(view.input.clone())
+    };
+    let saved = check()?;
+    let client = paired(&session.app, &saved)?;
+    let info = client.info().map_err(error)?;
+    if action == "openPeer" {
+        let port = info
+            .peer_port
+            .filter(|p| u64::from(*p) != saved["port"].as_u64().unwrap_or(0))
+            .ok_or("主机未提供独立扩展屏端口")?;
+        if input["port"] != port {
+            return Err("主机的扩展屏端口已改变，请刷新后重试".into());
+        }
+        check()?;
+        session.emit(json!({"type":"openPeer","peerPort":port}));
+        return Ok(Value::Null);
+    }
+    if action == "displayScale" {
+        let target = client.current_display().map_err(error)?;
+        let scale = input["scale"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or("无效的缩放比例")?;
+        if target.id.is_empty()
+            || input["displayId"] != target.id
+            || !target.scale_set_supported
+            || !target.supported_scales.contains(&scale)
+        {
+            return Err("当前屏幕或可用缩放比例已改变，请刷新后重试".into());
+        }
+        check()?;
+        let change = client.set_display_scale(&target.id, scale).map_err(error)?;
+        return Ok(
+            json!({"effective":change.effective_immediately && change.current_scale_percent == Some(scale),
+            "restartRequired":change.restart_required}),
+        );
+    }
+    let mut result = inventory(&client.displays().map_err(error)?);
+    result["captureOutputId"] = json!(info.capture_output_id);
+    result["peerPort"] = json!(info.peer_port);
+    if let Ok(current) = client.current_display() {
+        result["currentId"] = json!(current.id);
+        // Live capture can refer to a VDD that the cached /displays omits.
+        // Keep this separate from the list of selectable, active outputs.
+        let name = current.name.trim();
+        result["currentName"] = json!(if name.is_empty() {
+            current.system_name.as_str()
+        } else {
+            name
+        });
+        result["currentVirtual"] = json!(
+            deskferry_sunshine::DisplayKind::from_host_name(name)
+                == deskferry_sunshine::DisplayKind::FoundationVirtual
+        );
+        if current.scale_set_supported {
+            result["scales"] = json!(current.supported_scales);
+            result["scale"] = json!(current.scale_percent);
+        }
+    }
+    check()?;
+    Ok(result)
+}
+
+pub(super) fn probe(app: &AppHandle, input: &Value) -> Result<Value, String> {
+    let host = Host::probe(&endpoint(input)?).map_err(error)?;
+    let dir = directory(app, field(input, "hostId")?)?;
+    let mut result = json!({"name":host.info.name,"displays":[]});
+    let mut paired = false;
+    if let Some((pair, _)) = read_pair(&dir)? {
+        let client = pair.authenticate(&host)?;
+        let info = client
+            .info()
+            .map_err(|err| format!("无法验证已配对主机，请检查连接或重新配对。{err}"))?;
+        paired = info.paired && info.id == pair.server_id;
+        if paired && let Ok(list) = client.displays() {
+            result["captureOutputId"] = json!(info.capture_output_id);
+            result["peerPort"] = json!(info.peer_port);
+            let mut screens = inventory(&list);
+            result["displays"] = screens["displays"].take();
+            result["vddState"] = screens["vddState"].take();
+        }
+    }
+    result["paired"] = json!(paired);
+    Ok(result)
+}
+
+pub(super) fn pairing(
+    app: &AppHandle,
+    owner: &str,
+    action: &str,
+    input: &Value,
+) -> Result<Value, String> {
+    let id = field(input, "hostId")?;
+    let dir = directory(app, id)?;
+    let streams = app.state::<Streams>();
+    let ticket = (
+        if action == "forget" {
+            Uuid::nil()
+        } else {
+            Uuid::parse_str(field(input, "attemptId")?).map_err(|_| "配对请求标识无效")?
+        },
+        owner.to_owned(),
+    );
+    {
+        let mut active = streams.pairings.lock().unwrap();
+        app.state::<crate::app_lock::AppLock>().require_unlocked()?;
+        if action != "pair" {
+            if action == "forget" || active.get(id) == Some(&ticket) {
+                active.remove(id);
+            }
+            if action == "forget" {
+                match fs::remove_file(dir.join("pair.dpapi")) {
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(error(err));
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(Value::Null);
+        }
+        if active.contains_key(id) {
+            return Err("这台主机正在配对，请返回已打开的配对标签页。".to_owned());
+        }
+        active.insert(id.to_owned(), ticket.clone());
+    }
+    let attempt = (|| {
+        let host = Host::probe(&endpoint(input)?).map_err(error)?;
+        let identity = Identity::generate().map_err(error)?;
+        if streams.pairings.lock().unwrap().get(id) != Some(&ticket) {
+            return Err("配对已取消".to_owned());
+        }
+        let pin = field(input, "pin")?;
+        let certificate = host.pair(&identity, pin).map_err(error)?;
+        let authenticated = host
+            .paired(&identity, &certificate)
+            .map_err(error)?
+            .info()
+            .map_err(error)?;
+        if !authenticated.paired || authenticated.id != host.info.id {
+            return Err("主机未确认配对，请重试".to_owned());
+        }
+        let secret = Pairing {
+            server_id: authenticated.id,
+            server_certificate: certificate,
+            certificate: identity.certificate_pem().to_vec(),
+            private_key: identity.private_key_pem().map_err(error)?.into_bytes(),
+        };
+        let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&secret).map_err(error)?);
+        encrypt_data(&bytes, Scope::User, None).map_err(error)
+    })();
+    let mut active = streams.pairings.lock().unwrap();
+    if active.get(id) != Some(&ticket) {
+        return Err("配对已取消".into());
+    }
+    active.remove(id);
+    app.state::<crate::app_lock::AppLock>().require_unlocked()?;
+    write(&dir.join("pair.dpapi"), &attempt?)?;
+    Ok(Value::Null)
+}
+
+pub(super) fn prepare(app: &AppHandle, input: &Value, peers: &[Value]) -> Result<Value, String> {
+    let address = endpoint(input)?;
+    let dir = directory(app, field(input, "hostId")?)?;
+    let (pair, encrypted) = read_pair(&dir)?.ok_or("请先配对 Sunshine 主机")?;
+    let host = Host::probe(&address).map_err(error)?;
+    let client = pair.authenticate(&host)?;
+    let info = client.info().map_err(error)?;
+    if !info.paired || info.id != pair.server_id {
+        return Err("主机配对已失效，请重新配对".into());
+    }
+    for current in peers {
+        let peer = paired(app, current)?;
+        deskferry_sunshine::verify_independent_outputs(&peer, &client)
+            .map_err(|e| format!("无法确认两个独立屏幕，已保留原串流。{e}"))?;
+    }
+    let apps = client.apps().map_err(error)?;
+    let mut desktops = apps.iter().filter(|app| {
+        let name = app.name.trim();
+        name.eq_ignore_ascii_case("desktop") || name == "桌面"
+    });
+    let desktop = desktops
+        .next()
+        .ok_or("请在 Sunshine 应用列表中启用“桌面”或 Desktop。")?;
+    if desktops.next().is_some() {
+        return Err(
+            "主机有多个桌面入口，请在 Sunshine 中保留一个名为“桌面”或 Desktop 的入口。".into(),
+        );
+    }
+    if let Some(id) = info.current_app
+        && id != desktop.id
+    {
+        let title = apps
+            .iter()
+            .find(|app| app.id == id)
+            .map_or("其他应用", |app| &app.name);
+        return Err(format!("主机正在串流 {title}，请先在主机上结束该串流。"));
+    }
+    // Reuse the authenticated DPAPI blob on the player's private stdin.
+    // Never stage keys in session folders or include them in renderer events.
+    Ok(json!({
+        "type":"start", "address":address, "appId":desktop.id,
+        "config":input["config"], "pairing":encrypted,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn same_machine_matches_endpoints_not_ports() {
+        let a = json!({"address":"Office.local.", "port":47989});
+        assert!(same_machine(
+            &a,
+            &json!({"address":"office.local","port":48989})
+        ));
+        assert!(same_machine(
+            &json!({"address":"[::ffff:192.0.2.1]"}),
+            &json!({"address":"192.0.2.1"})
+        ));
+        assert!(!same_machine(&a, &json!({"address":"office2.local"})));
+        assert!(!same_machine(&Value::Null, &Value::Null));
+    }
+}

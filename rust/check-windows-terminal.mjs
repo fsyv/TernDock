@@ -353,6 +353,9 @@ const codexTools = process.argv.includes("--codex-scoped-tools");
 const nativeSdkTools = process.argv.includes("--sdk-scoped-tools");
 const aiScopedReads = process.argv.includes("--ai-scoped-reads") ? await import("./check-ai-scoped-reads.mjs") : null;
 const externalMcp = process.argv.includes("--external-mcp");
+const desktopMcpOnly = process.argv.includes("--external-mcp-rdp-only");
+const vncMultiOnly = process.argv.includes("--vnc-multi-only");
+const sshUbuntuOnly = process.argv.includes("--ssh-ubuntu-only");
 const externalMcpHarness = externalMcp ? await import("./check-external-mcp.mjs") : null;
 const externalMcpClients = await externalMcpHarness?.prepareExternalMcpClients(profile);
 const providerChat = process.argv.includes("--provider-chat");
@@ -420,6 +423,12 @@ if (externalMcpClients && remoteEditor) {
     .flatMap((entries) => entries.split(path.delimiter)))].join(path.delimiter);
 }
 if (nativeData) appLaunch.env.NETCATTY_TEST_APP_DATA_DIR = nativeData;
+if (desktopMcpOnly || vncMultiOnly || sshUbuntuOnly) {
+  // Never exercise these fixtures in an installed profile.
+  assert.equal(path.basename(path.dirname(binary)), "debug");
+  if (desktopMcpOnly) assert.match(process.env.NETCATTY_RDP_FIXTURE ?? "", /^netcatty-rust-linux-[0-9a-f]{8}$/);
+  appLaunch.env.NETCATTY_TEST_APP_DATA_DIR = path.join(profile, "native-data");
+}
 if (codebuddySettings) {
   appLaunch.env.HOME = codebuddyHome;
   appLaunch.env.USERPROFILE = codebuddyHome;
@@ -929,12 +938,45 @@ windowsChecks: try {
     await checkCleanInstall({ evaluate, connectWebView, eventually, restart, profile });
     break windowsChecks;
   }
-  if (cursorChat || acpChat || codexTools || nativeSdkTools || copilotChat || providerChat || externalMcp || aiScopedReads) {
+  if (cursorChat || acpChat || codexTools || nativeSdkTools || copilotChat || providerChat || externalMcp || aiScopedReads || desktopMcpOnly || vncMultiOnly || sshUbuntuOnly) {
     await eventually(
       () => evaluate("window.netcatty.aiPrivacyStatus()"),
       (status) => status.ok,
       "the original interface to initialize AI privacy settings",
     );
+  }
+  if (vncMultiOnly || sshUbuntuOnly) {
+    if (vncMultiOnly) {
+      const { checkVncMulti } = await import("./check-vnc-multi.mjs");
+      await checkVncMulti({ evaluate, request });
+    }
+    if (sshUbuntuOnly) {
+      const { checkSshUbuntu } = await import("./check-sftp-sudo.mjs");
+      await checkSshUbuntu(evaluate, process.env.NETCATTY_SFTP_FIXTURE, { profile, eventually, request });
+    }
+    void evaluate("window.netcatty.setCloseToTray(false).then(() => window.netcatty.windowClose())").catch(() => {});
+    assert.deepEqual(await Promise.race([ended, delay(8000).then(() => null)]), { code: 0, signal: null });
+    break windowsChecks;
+  }
+  if (desktopMcpOnly) {
+    const { checkExternalMcpDesktop } = await import("./check-external-mcp.mjs");
+    const { checkSunshinePairTab } = await import("./check-sunshine-pair-tab.mjs");
+    const probeAddress = process.env.TERNDOCK_SUNSHINE_PROBE_HOST;
+    if (probeAddress) {
+      const host = await evaluate(`window.__TAURI__.core.invoke("sunshine", { action:"probe",
+        input:{hostId:"td-live-probe",address:${JSON.stringify(probeAddress)},port:47989} })`);
+      assert.ok(host.name);
+      console.log("TernDock reached the specified Sunshine host via serverinfo. Probe only.");
+    }
+    await checkRemoteDesktop({ request, evaluate }, process.env.NETCATTY_RDP_FIXTURE, {
+      inspectScope: async (screen, id) => {
+        await checkExternalMcpDesktop(screen, id);
+        await checkSunshinePairTab(screen, id, profile);
+      },
+    });
+    void evaluate("window.netcatty.setCloseToTray(false).then(() => window.netcatty.windowClose())").catch(() => {});
+    assert.deepEqual(await Promise.race([ended, delay(8000).then(() => null)]), { code: 0, signal: null });
+    break windowsChecks;
   }
   if (remoteEditor) await checkRemoteEditor(evaluate, eventually, remoteEditor);
   if (openCodeModels) {

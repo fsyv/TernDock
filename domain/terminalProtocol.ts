@@ -1,10 +1,12 @@
 import type { Host, HostProtocol } from './models';
 
-type TerminalTransportHost = Pick<Host, 'protocol' | 'moshEnabled' | 'etEnabled'>
+type TerminalTransportHost = Pick<Host, 'protocol' | 'moshEnabled' | 'etEnabled' | 'sunshineConfig'>
   & Partial<Pick<Host, 'hostname'>>;
 
 /** Resolve the transport actually selected by the first-party session launcher. */
 export function resolveEffectiveTerminalProtocol(host: TerminalTransportHost): HostProtocol {
+  if (host.sunshineConfig?.enabled && host.sunshineConfig.defaultConnect &&
+    (!host.protocol || ['ssh', 'mosh', 'et', 'telnet', 'rdp', 'vnc'].includes(host.protocol))) return 'sunshine';
   if (host.protocol && host.protocol !== 'ssh') return host.protocol;
   if (host.moshEnabled) return 'mosh';
   if (host.etEnabled) return 'et';

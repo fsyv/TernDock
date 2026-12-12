@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { windowRoute } from './application/windowRoute';
 
 import { initializeFonts } from './application/state/fontStore';
 import { initializeUIFonts } from './application/state/uiFontStore';
@@ -70,7 +71,7 @@ function App() {
  * runtime slot/context still publish a single settings runtime.
  */
 function AppWithProviders({ settings, appLock }: { settings: SettingsState; appLock: AppLockState }) {
-  const isPeerSessionWindow = typeof window !== 'undefined' && window.location.hash.startsWith('#/session-window');
+  const isPeerSessionWindow = windowRoute() === 'session-window';
 
   useEffect(() => {
     return setupMcpApprovalBridge();

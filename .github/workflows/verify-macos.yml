@@ -1,0 +1,67 @@
+name: TernDock macOS verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Stable version for the local build, for example v1.2.3"
+        type: string
+        required: true
+      build_image:
+        description: "Also produce a universal, locally signed test DMG"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-latest
+    timeout-minutes: 100
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Prepare native build tools
+        run: |
+          xcrun --sdk macosx --show-sdk-path
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          npm ci --ignore-scripts --no-audit
+          npm run build:plugin-runtime-deps
+      - name: Test renderer and packaging
+        run: |
+          npm run test:desktop
+          node --test scripts/mac-dock-icon.test.cjs
+      - name: Build and launch a separate test app
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm run smoke:rust:macos -- "$RELEASE_TAG"
+      - name: Test native terminal probes
+        run: |
+          target="$(rustc -vV | awk '/^host:/ {print $2}')"
+          cargo test --manifest-path rust/app/Cargo.toml --locked --target "$target" macos_
+      - name: Build and verify Intel and Apple Silicon disk image
+        if: inputs.build_image
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm run pack:rust:macos -- "$RELEASE_TAG"
+      - name: Retain the test image for installation checks
+        if: inputs.build_image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: TernDock-macOS-universal-local-test
+          path: release/macos/*.dmg
+          if-no-files-found: error
+          retention-days: 7

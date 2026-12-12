@@ -1,5 +1,6 @@
 import { StrictMode, Suspense, lazy } from 'react';
 import ReactDOM from 'react-dom/client';
+import { settingsForWindow, windowRoute } from './application/windowRoute';
 import '@fontsource/mona-sans/400.css';
 import '@fontsource/mona-sans/500.css';
 import '@fontsource/mona-sans/600.css';
@@ -28,6 +29,7 @@ const LazySettingsPage = lazy(() => import('./components/SettingsPage'));
 const LazyTrayPanel = lazy(() => import('./components/TrayPanel'));
 const LazyTerminalPopupPage = lazy(() => import('./components/TerminalPopupPage'));
 const LazyEditorWindowPage = lazy(() => import('./components/editor/EditorWindowPage'));
+const LazySunshineWindow = lazy(() => import('./components/sunshine/SunshineWindow'));
 
 function SettingsWindowFallback() {
   return (
@@ -143,27 +145,6 @@ if (!rootElement) {
   throw new Error("Could not find root element to mount to");
 }
 
-// Simple hash-based routing for separate windows
-const getRoute = () => {
-  const hash = window.location.hash;
-  if (hash === '#/settings' || hash.startsWith('#/settings')) {
-    return 'settings';
-  }
-  if (hash === '#/tray' || hash.startsWith('#/tray')) {
-    return 'tray';
-  }
-  if (hash === '#/terminal-popup' || hash.startsWith('#/terminal-popup')) {
-    return 'terminal-popup';
-  }
-  if (hash === '#/editor-window' || hash.startsWith('#/editor-window')) {
-    return 'editor-window';
-  }
-  if (hash === '#/session-window' || hash.startsWith('#/session-window')) {
-    return 'main';
-  }
-  return 'main';
-};
-
 const root = ReactDOM.createRoot(rootElement);
 
 const syncTrayWindowClass = (route: string) => {
@@ -177,16 +158,8 @@ const syncTrayWindowClass = (route: string) => {
 };
 
 const renderApp = () => {
-  const route = getRoute();
-  const isPeerSessionWindow = window.location.hash.startsWith('#/session-window');
-  const isEditorWindow = route === 'editor-window';
-  // Peer session windows must not drive the main window's settings IPC sync
-  // and must not re-apply OS-level system settings effects (tray, global
-  // shortcuts, …) — they follow the main window through the chrome stores.
-  // Editors consume their own settings instance, so keep IPC/storage sync on.
-  const settingsOptions = isPeerSessionWindow
-    ? { enableSettingsSync: false, enableSystemEffects: false }
-    : isEditorWindow ? { enableSystemEffects: false } : undefined;
+  const route = windowRoute();
+  const settingsOptions = settingsForWindow(route);
 
   syncTrayWindowClass(route);
   if (route === 'settings') {
@@ -237,6 +210,12 @@ const renderApp = () => {
           )}
         </AppLockGate>
       </StrictMode>
+    );
+  } else if (route === 'sunshine') {
+    root.render(
+      <AppLockGate notifyRendererReady={false} settingsOptions={settingsOptions}>
+        {() => <Suspense fallback={null}><LazySunshineWindow /></Suspense>}
+      </AppLockGate>,
     );
   } else if (route === 'editor-window') {
     root.render(

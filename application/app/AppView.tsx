@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import React, { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Download, Trash2 } from 'lucide-react';
+import { windowRoute } from '../windowRoute';
 import { activeTabStore, toEditorTabId, useIsEditorTabActive } from '../state/activeTabStore';
 import { editorTabStore, tabIsDirty } from '../state/editorTabStore';
 import { releaseEditorTabSaveCoordinator, saveEditorTab } from '../state/editorTabSave';
@@ -41,7 +42,6 @@ import {
 import { getAppAppLockRuntime, useAppLockChrome } from '../state/appRuntimeBridge';
 import { useAppThemeStyle } from './useAppThemeStyle';
 import { useMainWindowInputFocusRecovery } from '../state/useMainWindowInputFocusRecovery';
-import { useExternalMcpToggleState } from '../state/useExternalMcpToggleState';
 import { selectPluginThemeTokens } from '../state/pluginContributionEnvironment';
 import { netcattyBridge } from '../../infrastructure/services/netcattyBridge';
 import { resolveEffectiveTerminalHost } from '../../domain/terminalHostResolution';
@@ -394,9 +394,7 @@ function AppViewInner({ domains }: AppViewProps) {
     return result?.ok && result.code ? result.code : null;
   }, [pendingTotpUri]);
 
-  const isPeerSessionWindow = typeof window !== 'undefined'
-    && window.location.hash.startsWith('#/session-window');
-  const externalMcpToggle = useExternalMcpToggleState();
+  const isPeerSessionWindow = windowRoute() === 'session-window';
   const handleWorkSurfaceHostSaved = useCallback((mode: 'new' | 'edit') => {
     if (mode === 'edit') {
       toast.success(t('terminal.layer.hostTree.hostSavedNextConnection'));
@@ -582,9 +580,7 @@ function AppViewInner({ domains }: AppViewProps) {
         onOpenSettings={handleOpenSettings}
         onLockApp={handleLockApp}
         appLockEnabled={appLockEnabled}
-        externalMcpEnabled={externalMcpToggle.enabled}
-        onToggleExternalMcp={externalMcpToggle.setEnabled}
-        showExternalMcpToggle={!isPeerSessionWindow}
+        showExternalMcpToggle={!isPeerSessionWindow && !!netcattyBridge.get()?.externalMcpGetStatus}
         windowOpacity={windowOpacity}
         setWindowOpacity={setWindowOpacity}
         onSyncNow={handleSyncNowManual}

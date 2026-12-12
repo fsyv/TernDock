@@ -540,7 +540,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
   // Host panel state (local to hosts section)
   const [isHostPanelOpen, setIsHostPanelOpen] = useState(false);
   const [editingHost, setEditingHost] = useState<Host | null>(null);
-  const [newHostProtocol, setNewHostProtocol] = useState<"ssh" | "rdp" | "vnc">("ssh");
+  const [newHostProtocol, setNewHostProtocol] = useState<"ssh" | "rdp" | "vnc" | "sunshine">("ssh");
   const [newHostGroupPath, setNewHostGroupPath] = useState<string | null>(null);
   // Local shell (CMD) host panel state — a vault host entry with protocol 'local'
   const [isLocalShellHostPanelOpen, setIsLocalShellHostPanelOpen] = useState(false);
@@ -724,6 +724,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
             protocol === "et" ||
             protocol === "rdp" ||
             protocol === "vnc" ||
+            protocol === "sunshine" ||
             protocol === "telnet")
         ) {
           onUpdateHosts(
@@ -776,6 +777,11 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
     setNewHostGroupPath(null);
     setIsHostPanelOpen(true);
   }, []);
+
+  const handleNewSunshineHost = useCallback(() => {
+    handleNewHost();
+    setNewHostProtocol("sunshine");
+  }, [handleNewHost]);
 
   const handleNewRdpHost = useCallback(() => {
     setIsGroupPanelOpen(false);
@@ -1689,6 +1695,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           handleHostConnect,
           handleImportFileSelected,
           handleNewHost,
+          handleNewSunshineHost,
           handleNewRdpHost,
           handleNewVncHost,
           handleNewLocalShellHost,

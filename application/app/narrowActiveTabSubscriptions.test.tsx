@@ -321,8 +321,6 @@ test('useShowHostTreeToggle and TopTabs avoid re-renders when switching between 
               onOpenQuickSwitcher={noop}
               onThemeChange={noop}
               onOpenSettings={noop}
-              externalMcpEnabled={false}
-              onToggleExternalMcp={noop}
               windowOpacity={1}
               setWindowOpacity={noop}
               onStartSessionDrag={noop}

@@ -1,121 +1,387 @@
-use std::sync::atomic::Ordering;
+use std::{sync::atomic::Ordering, time::Duration};
 
 use serde_json::{Value, json};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::time::sleep;
+use uuid::Uuid;
 
-use super::{Scope, Session};
+use super::{PermissionMode, Scope, Session, timestamp};
 use crate::{
-    app_lock::AppLock, remote_desktop::RemoteDesktops, terminal_popup::handoff::renderer_request,
+    app_lock::AppLock,
+    remote_desktop::{DesktopTarget, RemoteDesktops},
+    sunshine::desktop as stream,
+    terminal_popup::handoff::{VAULT_AGENT_EVENT, renderer_request},
 };
+
+fn flag(params: &Value, name: &str, default: bool) -> Result<bool, String> {
+    match params.get(name) {
+        None => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(Value::String(v)) if v == "true" => Ok(true),
+        Some(Value::String(v)) if v == "false" => Ok(false),
+        _ => Err(format!("{name} must be true or false")),
+    }
+}
+
+fn target_for(app: &AppHandle, origin: &str, id: &str, protocol: &str) -> Option<DesktopTarget> {
+    match protocol {
+        "sunshine" => stream::target(app, origin, id),
+        "rdp" | "vnc" => app.state::<RemoteDesktops>().capability_target(origin, id),
+        _ => None,
+    }
+}
 
 pub(crate) async fn capture(
     app: &AppHandle,
     origin: &str,
-    id: &str,
+    session: &Session,
     params: &Value,
 ) -> Result<Value, String> {
-    let desktops = app.state::<RemoteDesktops>();
-    let owner = desktops
-        .capability_owner(origin, id)
+    let id = session.id();
+    let target = target_for(app, origin, id, session.protocol())
         .ok_or("The scoped remote desktop is disconnected")?;
+    let _access = (session.protocol() == "sunshine")
+        .then(|| stream::authorize(app, id, &target, false))
+        .transpose()?;
     let result = renderer_request(
         app,
-        &owner,
+        &target.owner,
         "remoteDesktop.readScreen",
         json!({
             "sessionId":id,"quality":params["quality"].as_str(),
+            "grid":flag(params, "grid", false)?,
             "cropX":params["cropX"].as_f64(),"cropY":params["cropY"].as_f64(),
             "cropWidth":params["cropWidth"].as_f64(),"cropHeight":params["cropHeight"].as_f64(),
         }),
     )
     .await?;
-    if desktops.capability_owner(origin, id).as_deref() != Some(owner.as_str()) {
+    if target_for(app, origin, id, session.protocol()).as_ref() != Some(&target) {
         return Err("The scoped remote desktop changed while reading the screen".into());
     }
     Ok(result)
 }
 
+fn select(sessions: &[Session], params: &Value) -> Result<Session, String> {
+    let explicit = match params.get("sessionId") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .ok_or("Invalid remote desktop sessionId")?,
+        ),
+    };
+    let mut matches = sessions.iter().filter(|session| {
+        session.connected
+            && matches!(session.protocol(), "rdp" | "vnc" | "sunshine")
+            && explicit.is_none_or(|id| session.id() == id)
+    });
+    matches
+        .next()
+        .filter(|_| matches.next().is_none())
+        .cloned()
+        .ok_or_else(|| "A single connected remote desktop session in this scope is required".into())
+}
+
+struct Request<'a> {
+    app: &'a AppHandle,
+    scope: &'a Scope,
+    revision: u64,
+    session: Session,
+    target: DesktopTarget,
+}
+
+impl Request<'_> {
+    fn current(&self) -> Result<(), String> {
+        self.app.state::<AppLock>().require_unlocked()?;
+        if !self.scope.active.load(Ordering::Acquire)
+            || self.scope.privacy_revision() != self.revision
+            || !self.scope.sessions.lock().unwrap().contains(&self.session)
+            || target_for(self.app, "main", self.session.id(), self.session.protocol()).as_ref()
+                != Some(&self.target)
+        {
+            return Err("The remote desktop connection or scope changed during the request".into());
+        }
+        Ok(())
+    }
+
+    async fn approve(&self, tool: &str, args: &Value) -> Result<(), String> {
+        self.current()?;
+        self.scope.approvals.confirm(self.app, tool, args,
+            json!({"hostId":"","sessionId":self.session.id(),"label":self.session.label,"hostname":self.session.hostname})).await?;
+        self.current()
+    }
+
+    async fn result(&self, metadata: Value, image: Option<Value>) -> Result<Value, String> {
+        let failed = metadata["ok"] == false;
+        let redacted = self.scope.redact(self.app, metadata).await?;
+        self.current()?;
+        let mut content = vec![json!({"type":"text","text":redacted.to_string()})];
+        content.extend(image);
+        Ok(json!({"content":content,"isError":failed}))
+    }
+
+    async fn frame(&self, params: &Value) -> Result<(Value, Value), String> {
+        self.current()?;
+        let mut frame = capture(self.app, "main", &self.session, params).await?;
+        self.current()?;
+        if frame["ok"] != true {
+            return Err(frame["error"]
+                .as_str()
+                .unwrap_or("Could not read the remote screen")
+                .into());
+        }
+        if frame["sessionId"] != self.session.id() || frame["protocol"] != self.session.protocol() {
+            return Err("Unexpected remote desktop frame".into());
+        }
+        frame["connectionId"] = json!(self.target.connection_id);
+        let image = frame
+            .as_object_mut()
+            .and_then(|frame| frame.remove("base64Data"))
+            .filter(|data| data.as_str().is_some_and(|data| !data.is_empty()))
+            .ok_or("The captured frame is empty")?;
+        let mime = frame["mediaType"]
+            .as_str()
+            .filter(|mime| matches!(*mime, "image/jpeg" | "image/png"))
+            .ok_or("The captured frame has an unsupported image format")?;
+        let block = json!({"type":"image","data":image,"mimeType":mime});
+        Ok((frame, block))
+    }
+
+    async fn act(&self, params: &Value) -> Result<Value, String> {
+        let mode = self.scope.permission_mode();
+        let mut args = action_args(self.session.id(), params, mode)?;
+        let plan = renderer_request(
+            self.app,
+            &self.target.owner,
+            "remoteDesktop.prepareActions",
+            json!({"sessionId":self.session.id(),"actions":args["actions"]}),
+        )
+        .await?;
+        self.current()?;
+        if plan["ok"] != true {
+            return self
+                .result(
+                    json!({"ok":false,"sessionId":self.session.id(),"completedActions":0,
+                "code":plan["code"],"error":plan["error"]}),
+                    None,
+                )
+                .await;
+        }
+        let high_risk = plan["highRisk"]
+            .as_bool()
+            .ok_or("Missing desktop risk assessment")?;
+        if needs_review(mode, high_risk) {
+            let mut review = args.clone();
+            review["summary"] = plan["summary"].clone();
+            review["highRisk"] = json!(high_risk);
+            self.approve("remote_desktop_act", &review).await?;
+        }
+        self.current()?;
+        let run_id = Uuid::new_v4();
+        let mut cancel = CancelOnDrop {
+            request: self,
+            run_id,
+            armed: true,
+        };
+        let input = json!({"sessionId":self.session.id(),"actions":args["actions"].take(),
+            "highRiskApproved":high_risk,"runId":run_id,"expiresAt":timestamp()+75_000});
+        let access = (self.session.protocol() == "sunshine")
+            .then(|| stream::authorize(self.app, self.session.id(), &self.target, true))
+            .transpose()?;
+        let dispatch = renderer_request(self.app, &self.target.owner, "remoteDesktop.act", input);
+        tokio::pin!(dispatch);
+        let mut outcome = loop {
+            tokio::select! {
+                reply = &mut dispatch => break reply?,
+                _ = sleep(Duration::from_millis(50)) => self.current()?,
+            }
+        };
+        cancel.armed = false;
+        drop(access);
+        self.current()?;
+        if outcome["sessionId"] != self.session.id() || !outcome["ok"].is_boolean() {
+            return Err(
+                "Unknown remote desktop action outcome. Inspect the screen before retrying.".into(),
+            );
+        }
+        let mut image = None;
+        if outcome["ok"] == true && args["captureAfter"] == true {
+            sleep(Duration::from_millis(
+                args["settleMs"].as_u64().unwrap_or(350),
+            ))
+            .await;
+            // Never report completed input as a failed action merely because
+            // the verification screenshot was unavailable. Replaying can be unsafe.
+            match self.frame(&args).await {
+                Ok((frame, block)) => {
+                    outcome["capture"] = frame;
+                    image = Some(block);
+                }
+                Err(error) => outcome["captureError"] = json!(error),
+            }
+        }
+        self.result(outcome, image).await
+    }
+}
+
+fn needs_review(mode: PermissionMode, high_risk: bool) -> bool {
+    mode == PermissionMode::Confirm || high_risk
+}
+
+fn action_args(id: &str, params: &Value, mode: PermissionMode) -> Result<Value, String> {
+    if mode == PermissionMode::Observer {
+        return Err("Remote desktop control is unavailable in Observer mode".into());
+    }
+    let actions = params["actions"]
+        .as_str()
+        .filter(|value| !value.trim().is_empty() && value.len() <= 160 * 1024)
+        .ok_or("actions must be a JSON string of 1 to 12 remote desktop actions")?;
+    let settle = match params.get("settleMs") {
+        Some(value) => value
+            .as_f64()
+            .ok_or("Invalid settleMs")?
+            .round()
+            .clamp(0., 3000.) as u64,
+        None => 350,
+    };
+    let quality = match params.get("quality") {
+        None => "standard",
+        Some(value) => value
+            .as_str()
+            .filter(|q| matches!(*q, "high" | "standard"))
+            .ok_or("Invalid quality")?,
+    };
+    Ok(
+        json!({"sessionId":id,"actions":actions,"settleMs":settle,"quality":quality,
+        "grid":flag(params,"grid",false)?,"captureAfter":flag(params,"captureAfter",true)?}),
+    )
+}
+
+// Also runs when the HTTP client disconnects, the listener stops or the
+// renderer times out. The opaque run id cannot cancel another caller's batch.
+struct CancelOnDrop<'a> {
+    request: &'a Request<'a>,
+    run_id: Uuid,
+    armed: bool,
+}
+
+impl Drop for CancelOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.request.app.emit_to(
+                &self.request.target.owner,
+                VAULT_AGENT_EVENT,
+                json!({"op":"remoteDesktop.cancelActions","requestId":Uuid::new_v4(),
+                    "params":{"sessionId":self.request.session.id(),"runId":self.run_id}}),
+            );
+        }
+    }
+}
+
 pub(super) async fn external(
     app: &AppHandle,
     scope: &Scope,
+    tool: &str,
     params: &Value,
-) -> Result<Vec<Value>, String> {
+) -> Result<Value, String> {
     let revision = scope.privacy_revision();
-    let explicit = params["sessionId"]
-        .as_str()
-        .map(str::trim)
-        .filter(|id| !id.is_empty());
-    let selected = {
-        let sessions = scope.sessions.lock().unwrap();
-        let mut desktops = sessions
-            .iter()
-            .filter(|session| session.connected && matches!(session.protocol(), "rdp" | "vnc"));
-        match explicit {
-            Some(id) => desktops.find(|session| session.id() == id),
-            None => desktops.next().filter(|_| desktops.next().is_none()),
-        }
-        .cloned()
+    let session = select(&scope.sessions.lock().unwrap(), params)?;
+    let target = target_for(app, "main", session.id(), session.protocol())
+        .ok_or("The scoped remote desktop is disconnected")?;
+    if let Some(expected) = params.get("connectionId")
+        && expected != &json!(target.connection_id)
+    {
+        return Err("The desktop reconnected. Read the new screen before sending input.".into());
     }
-    .ok_or("A single connected remote desktop session in this scope is required")?;
-    let current = || verify_screen_scope(app, scope, revision, &selected);
-    current()?;
+    let request = Request {
+        app,
+        scope,
+        revision,
+        session,
+        target,
+    };
+    request.current()?;
+    if tool == "remote_desktop_act" {
+        return request.act(params).await;
+    }
+    let mut reviewed =
+        json!({"sessionId":request.session.id(),"grid":flag(params, "grid", false)?});
+    for field in ["quality", "cropX", "cropY", "cropWidth", "cropHeight"] {
+        if let Some(value) = params.get(field) {
+            reviewed[field] = value.clone();
+        }
+    }
     if scope.permission_mode().needs_approval_for_reads() {
-        let mut reviewed = params.clone();
-        if !reviewed.is_object() {
-            reviewed = json!({});
+        request.approve(tool, &reviewed).await?;
+    }
+    match request.frame(&reviewed).await {
+        Ok((frame, image)) => request.result(frame, Some(image)).await,
+        Err(error) => {
+            let message = scope.redact(app, json!(error)).await?;
+            request.current()?;
+            Err(message
+                .as_str()
+                .unwrap_or("Could not read the remote screen")
+                .into())
         }
-        reviewed["sessionId"] = json!(selected.id());
-        scope.approvals.confirm(app, "remote_desktop_read_screen", &reviewed,
-            json!({"hostId":"","sessionId":selected.id(),"label":selected.label,"hostname":selected.hostname})).await?;
-        current()?;
     }
-    let mut frame = capture(app, "main", selected.id(), params).await?;
-    if frame["ok"] != true {
-        let error = scope
-            .redact(
-                app,
-                json!(
-                    frame["error"]
-                        .as_str()
-                        .unwrap_or("Could not read the remote screen")
-                ),
-            )
-            .await?;
-        return Err(error
-            .as_str()
-            .unwrap_or("Could not read the remote screen")
-            .into());
-    }
-    let image = frame
-        .as_object_mut()
-        .and_then(|frame| frame.remove("base64Data"))
-        .filter(|data| data.as_str().is_some_and(|data| !data.is_empty()))
-        .ok_or("The captured frame is empty")?;
-    let mime = frame["mediaType"]
-        .as_str()
-        .filter(|mime| matches!(*mime, "image/jpeg" | "image/png"))
-        .ok_or("The captured frame has an unsupported image format")?
-        .to_owned();
-    let metadata = scope.redact(app, frame).await?;
-    current()?;
-    Ok(vec![
-        json!({"type":"text","text":metadata.to_string()}),
-        json!({"type":"image","data":image,"mimeType":mime}),
-    ])
 }
 
-fn verify_screen_scope(
-    app: &AppHandle,
-    scope: &Scope,
-    revision: u64,
-    selected: &Session,
-) -> Result<(), String> {
-    app.state::<AppLock>().require_unlocked()?;
-    if !scope.active.load(Ordering::Acquire)
-        || scope.privacy_revision() != revision
-        || !scope.sessions.lock().unwrap().contains(selected)
-    {
-        return Err("The remote desktop scope changed during the request".into());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(id: &str, protocol: &str, connected: bool) -> Session {
+        serde_json::from_value(json!({"sessionId":id,"protocol":protocol,"connected":connected}))
+            .unwrap()
     }
-    Ok(())
+
+    #[test]
+    fn desktop_selection_is_scoped_and_unambiguous() {
+        let mut sessions = vec![
+            session("a", "rdp", true),
+            session("b", "vnc", false),
+            session("s", "ssh", true),
+        ];
+        assert_eq!(select(&sessions, &json!({})).unwrap().id(), "a");
+        sessions.push(session("live", "sunshine", true));
+        assert!(select(&sessions, &json!({})).is_err());
+        assert_eq!(
+            select(&sessions, &json!({"sessionId":"live"}))
+                .unwrap()
+                .protocol(),
+            "sunshine"
+        );
+        for bad in [json!("b"), json!("s"), json!(""), Value::Null, json!(1)] {
+            assert!(select(&sessions, &json!({"sessionId":bad})).is_err());
+        }
+        sessions.push(session("z", "vnc", true));
+        assert!(select(&sessions, &json!({})).is_err());
+        assert_eq!(
+            select(&sessions, &json!({"sessionId":"z"})).unwrap().id(),
+            "z"
+        );
+    }
+
+    #[test]
+    fn desktop_control_requires_write_access_and_fresh_high_risk_review() {
+        use PermissionMode::*;
+        let args = json!({"actions":"[{\"type\":\"move\",\"x\":0,\"y\":0}]","highRiskApproved":true,
+            "sessionId":"other","runId":"caller","expiresAt":999,"settleMs":4900,"grid":"true"});
+        assert!(action_args("a", &args, Observer).is_err());
+        assert!(needs_review(Auto, true));
+        assert!(needs_review(Confirm, false));
+        assert!(!needs_review(Auto, false));
+        let filtered = action_args("a", &args, Auto).unwrap();
+        assert_eq!(filtered["sessionId"], "a");
+        assert_eq!(filtered["settleMs"], 3000);
+        assert_eq!(filtered["captureAfter"], true);
+        assert_eq!(filtered["grid"], true);
+        for key in ["highRiskApproved", "runId", "expiresAt"] {
+            assert!(filtered.get(key).is_none());
+        }
+        assert!(action_args("a", &json!({"actions":"[]","captureAfter":"bad"}), Auto).is_err());
+    }
 }

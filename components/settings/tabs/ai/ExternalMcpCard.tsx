@@ -4,14 +4,10 @@ import { useI18n } from "../../../../application/i18n/I18nProvider";
 import {
   readExternalMcpApprovalAlertMode,
   readExternalMcpFocusOnHostOpen,
-  readExternalMcpIdleTimeoutMinutes,
-  readExternalMcpMode,
   readExternalMcpSilentSessions,
   readSessionIdleTimeoutMinutes,
   writeExternalMcpApprovalAlertMode,
   writeExternalMcpFocusOnHostOpen,
-  writeExternalMcpIdleTimeoutMinutes,
-  writeExternalMcpMode,
   writeExternalMcpSilentSessions,
   writeSessionIdleTimeoutMinutes,
   readExternalMcpHttpAllowCustomBind,
@@ -26,10 +22,10 @@ import {
   writeExternalMcpHttpPort,
   type ExternalMcpApprovalAlertMode,
   type ExternalMcpHttpSettings,
-  type ExternalMcpMode,
   useExternalMcpToggleState,
 } from "../../../../application/state/useExternalMcpToggleState";
 import { cn } from "../../../../lib/utils";
+import { ExternalMcpActivationPicker } from "../../../ai/ExternalMcpActivationPicker";
 import { Button } from "../../../ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../../ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../ui/tooltip";
@@ -55,8 +51,6 @@ type ExternalMcpStatus = {
   discoveryPath?: string | null;
   launcherPath?: string | null;
   exposedSessionCount?: number;
-  mode?: ExternalMcpMode;
-  idleTimeoutMinutes?: number;
   sessionIdleTimeoutMinutes?: number;
   permissionMode?: string;
   error?: string | null;
@@ -256,9 +250,7 @@ export const ExternalMcpCard: React.FC = () => {
   const clientStatusGeneration = useRef(0);
   const httpOperationGeneration = useRef(0);
   useEffect(() => () => { statusGeneration.current += 1; clientStatusGeneration.current += 1; httpOperationGeneration.current += 1; }, []);
-  const { enabled, setEnabled, error: configError } = useExternalMcpToggleState();
-  const [mode, setModeRaw] = useState<ExternalMcpMode>(() => readExternalMcpMode());
-  const [idleTimeoutMinutes, setIdleTimeoutRaw] = useState<number>(() => readExternalMcpIdleTimeoutMinutes());
+  const { enabled, activation, setActivation, applying, error: configError } = useExternalMcpToggleState();
   const [focusOnHostOpen, setFocusOnHostOpenRaw] = useState<boolean>(() => readExternalMcpFocusOnHostOpen());
   const [approvalAlert, setApprovalAlertRaw] = useState<ExternalMcpApprovalAlertMode>(
     () => readExternalMcpApprovalAlertMode(),
@@ -273,7 +265,6 @@ export const ExternalMcpCard: React.FC = () => {
     clientHost: readExternalMcpHttpClientHost(),
   }));
   const [isApplyingHttp, setIsApplyingHttp] = useState(false);
-  const [isToggling, setIsToggling] = useState(false);
   const [isRotatingHttpToken, setIsRotatingHttpToken] = useState(false);
   const [status, setStatus] = useState<ExternalMcpStatus | null>(null);
   const [manualFormat, setManualFormat] = useState("command");
@@ -292,31 +283,11 @@ export const ExternalMcpCard: React.FC = () => {
   const [actionMessage, setActionMessage] = useState<{ tone: "error" | "warning" | "success"; text: string } | null>(null);
   const bridgeUnavailableMessage = t("ai.externalMcp.bridgeUnavailable");
 
-  const pushConfig = useCallback((nextMode: ExternalMcpMode, nextIdle: number, nextSessionIdle: number) => {
-    void getBridge()?.externalMcpSetConfig?.({
-      mode: nextMode,
-      idleTimeoutMinutes: nextIdle,
-      sessionIdleTimeoutMinutes: nextSessionIdle,
-    });
-  }, []);
-
-  const setMode = useCallback((nextMode: ExternalMcpMode) => {
-    const normalized = writeExternalMcpMode(nextMode);
-    setModeRaw(normalized);
-    pushConfig(normalized, idleTimeoutMinutes, sessionIdleTimeoutMinutes);
-  }, [idleTimeoutMinutes, pushConfig, sessionIdleTimeoutMinutes]);
-
-  const setIdleTimeoutMinutes = useCallback((minutes: number) => {
-    const normalized = writeExternalMcpIdleTimeoutMinutes(minutes);
-    setIdleTimeoutRaw(normalized);
-    pushConfig(mode, normalized, sessionIdleTimeoutMinutes);
-  }, [mode, pushConfig, sessionIdleTimeoutMinutes]);
-
   const setSessionIdleTimeoutMinutes = useCallback((minutes: number) => {
     const normalized = writeSessionIdleTimeoutMinutes(minutes);
     setSessionIdleTimeoutRaw(normalized);
-    pushConfig(mode, idleTimeoutMinutes, normalized);
-  }, [idleTimeoutMinutes, mode, pushConfig]);
+    void getBridge()?.externalMcpSetConfig?.({ sessionIdleTimeoutMinutes: normalized });
+  }, []);
 
   const setFocusOnHostOpen = useCallback((nextFocusOnHostOpen: boolean) => {
     setFocusOnHostOpenRaw(nextFocusOnHostOpen);
@@ -448,9 +419,6 @@ export const ExternalMcpCard: React.FC = () => {
         // A fast quiet poll must not discard a slow, still-current client batch.
         if (generation === statusGeneration.current) {
           setStatus(nextStatus as ExternalMcpStatus);
-          if (enabled && nextStatus?.ok && !nextStatus.enabled) {
-            setEnabled(false);
-          }
         }
         if (clientGeneration !== clientStatusGeneration.current) return;
         setCodexStatus(nextCodexStatus as ClientSetupStatus);
@@ -465,14 +433,11 @@ export const ExternalMcpCard: React.FC = () => {
         const nextStatus = await bridge.externalMcpGetStatus();
         if (generation !== statusGeneration.current) return;
         setStatus(nextStatus as ExternalMcpStatus);
-        if (enabled && nextStatus?.ok && !nextStatus.enabled) {
-          setEnabled(false);
-        }
       }
     } finally {
       if (!options?.quiet && clientGeneration === clientStatusGeneration.current) setIsRefreshing(false);
     }
-  }, [bridgeUnavailableMessage, enabled, setEnabled]);
+  }, [bridgeUnavailableMessage, enabled]);
 
   useEffect(() => {
     void refreshStatus();
@@ -487,10 +452,6 @@ export const ExternalMcpCard: React.FC = () => {
     }, 3000);
     return () => window.clearInterval(intervalId);
   }, [enabled, refreshStatus]);
-
-  useEffect(() => {
-    pushConfig(mode, idleTimeoutMinutes, sessionIdleTimeoutMinutes);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- sync stored config once on mount
 
   const bridgeStatusView = useMemo(() => getBridgeStatusView(status, enabled), [enabled, status]);
   const exposedSessionCount = enabled ? status?.exposedSessionCount ?? 0 : 0;
@@ -715,24 +676,28 @@ export const ExternalMcpCard: React.FC = () => {
       </div>
 
       <SettingCard divided>
-      <div className="flex items-center justify-between gap-4 py-3">
-        <div className="min-w-0">
-          <div className="text-sm font-medium">{t("ai.externalMcp.title")}</div>
-          <div className="text-xs text-muted-foreground">
-            {t("ai.externalMcp.sessionsExposed", { count: String(exposedSessionCount) })}
+      <div className="space-y-1.5 py-3">
+        <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+          <div className="min-w-0">
+            <div className="text-sm font-medium">{t("ai.externalMcp.mode")}</div>
+            <div className="text-xs text-muted-foreground">
+              {t("ai.externalMcp.sessionsExposed", { count: String(exposedSessionCount) })}
+            </div>
           </div>
+          <ExternalMcpActivationPicker
+            value={activation}
+            applying={applying}
+            onChange={(next) => {
+              statusGeneration.current += 1;
+              setActionMessage(null);
+              void setActivation(next);
+            }}
+          />
         </div>
-        <Toggle
-          checked={enabled}
-          disabled={isToggling}
-          ariaLabel={t("ai.externalMcp.title")}
-          onChange={(nextEnabled) => {
-            statusGeneration.current += 1;
-            setActionMessage(null);
-            setIsToggling(true);
-            void setEnabled(nextEnabled).then(() => { void refreshStatus(); }).finally(() => setIsToggling(false));
-          }}
-        />
+        <p className="text-xs leading-5 text-muted-foreground">{t("ai.externalMcp.mode.description")}</p>
+        {configError || status?.error ? (
+          <div role="alert" className="break-words text-xs text-destructive">{configError || status?.error}</div>
+        ) : null}
       </div>
 
       {/* Permission mode is controlled in Safety settings; surface it here so External MCP
@@ -756,7 +721,7 @@ export const ExternalMcpCard: React.FC = () => {
       </div>
 
       <SettingsAnchor anchorId="ai-external-mcp-approval-alert">
-        <SettingRow anchorId="ai-external-mcp-behavior" className="flex-col items-start md:flex-row md:items-center" label={t("ai.toolSettings.behavior")} description={t(mode === "persistent" ? "ai.externalMcp.mode.persistent" : "ai.externalMcp.mode.temporary")}>
+        <SettingRow anchorId="ai-external-mcp-behavior" className="flex-col items-start md:flex-row md:items-center" label={t("ai.toolSettings.behavior")} description={t("ai.externalMcp.behavior.description")}>
           <ToolSettingsDialog title={t("ai.toolSettings.behavior")} triggerLabel={t("ai.toolSettings.configureBehavior")} immediate open={behaviorOpen} onOpenChange={setBehaviorOpen}>
       <SettingCard divided className="border-0 bg-transparent p-0">
         <SettingRow
@@ -776,43 +741,6 @@ export const ExternalMcpCard: React.FC = () => {
             className="w-40"
           />
         </SettingRow>
-        <SettingRow
-          label={t("ai.externalMcp.mode")}
-          description={t("ai.externalMcp.mode.description")}
-        >
-          <Select
-            value={mode}
-            options={[
-              { value: "temporary", label: t("ai.externalMcp.mode.temporary") },
-              { value: "persistent", label: t("ai.externalMcp.mode.persistent") },
-            ]}
-            onChange={(value) => setMode(value === "persistent" ? "persistent" : "temporary")}
-            className="w-36"
-          />
-        </SettingRow>
-        {mode === "temporary" ? (
-          <SettingRow
-            label={t("ai.externalMcp.idleTimeout")}
-            description={t("ai.externalMcp.idleTimeout.description")}
-          >
-            <div className="flex items-center gap-2 shrink-0">
-              <input
-                type="number"
-                aria-label={t("ai.externalMcp.idleTimeout")}
-                min={1}
-                max={24 * 60}
-                value={idleTimeoutMinutes}
-                onChange={(event) => {
-                  const minutes = Number.parseInt(event.currentTarget.value, 10);
-                  if (!Number.isFinite(minutes)) return;
-                  setIdleTimeoutMinutes(minutes);
-                }}
-                className="w-20 rounded-md border border-border/60 bg-background px-2 py-1 text-sm"
-              />
-              <span className="text-xs text-muted-foreground">{t("ai.externalMcp.idleTimeout.minutes")}</span>
-            </div>
-          </SettingRow>
-        ) : null}
         <SettingRow
           label={t("ai.externalMcp.focusOnHostOpen")}
           description={t("ai.externalMcp.focusOnHostOpen.description")}
@@ -851,7 +779,7 @@ export const ExternalMcpCard: React.FC = () => {
               }}
               className="w-20 rounded-md border border-border/60 bg-background px-2 py-1 text-sm"
             />
-            <span className="text-xs text-muted-foreground">{t("ai.externalMcp.idleTimeout.minutes")}</span>
+            <span className="text-xs text-muted-foreground">{t("ai.externalMcp.sessionIdleTimeout.minutes")}</span>
           </div>
         </SettingRow>
       </SettingCard>
@@ -1004,9 +932,6 @@ export const ExternalMcpCard: React.FC = () => {
         >
           {actionMessage.text}
         </div>
-      ) : null}
-      {configError || status?.error ? (
-        <div role="alert" className="text-xs text-destructive">{configError || status?.error}</div>
       ) : null}
       </div>
     </SettingsSection>

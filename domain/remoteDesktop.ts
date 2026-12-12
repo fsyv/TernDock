@@ -12,6 +12,7 @@ import type {
   VncScalingMode,
 } from './models/connection';
 import { isPluginHostProtocol } from './pluginConnection';
+import { hasSunshine, sunshineConnection } from './sunshine';
 
 export type RemoteDesktopProtocol = 'vnc' | 'rdp';
 
@@ -196,14 +197,14 @@ export const getAvailableRemoteDesktopProtocols = (
   return result;
 };
 
-export type EditableHostProtocol = 'ssh' | 'rdp' | 'vnc' | 'telnet';
+export type EditableHostProtocol = 'ssh' | 'rdp' | 'vnc' | 'telnet' | 'sunshine';
 
 /**
  * List the built-in interactive protocols enabled on a host (SSH, RDP, VNC, Telnet).
  * Returns an empty list for local-shell, serial, and plugin-backed hosts.
  */
 export const getHostEnabledProtocols = (
-  host?: Pick<Host, 'protocol' | 'telnetEnabled' | 'rdpConfig' | 'vncConfig' | 'protocols'> | null,
+  host?: Pick<Host, 'protocol' | 'telnetEnabled' | 'rdpConfig' | 'vncConfig' | 'sunshineConfig' | 'protocols'> | null,
 ): EditableHostProtocol[] => {
   if (!host) return [];
   if (
@@ -221,6 +222,7 @@ export const getHostEnabledProtocols = (
     host.protocol === 'et' ||
     Boolean(host.protocols?.some((p) => p.protocol === 'ssh' && p.enabled));
   if (hasSsh) enabled.push('ssh');
+  if (hasSunshine(host)) enabled.push('sunshine');
   if (host.protocol === 'rdp' || host.rdpConfig?.enabled === true) enabled.push('rdp');
   if (host.protocol === 'vnc' || host.vncConfig?.enabled === true) enabled.push('vnc');
   if (
@@ -239,9 +241,10 @@ export const getHostEnabledProtocols = (
  * without breaking SSH port/keys or iOS SSH availability.
  */
 export const resolveHostDefaultConnectProtocol = (
-  host?: Pick<Host, 'protocol' | 'vncConfig' | 'rdpConfig'> | null,
+  host?: Pick<Host, 'protocol' | 'vncConfig' | 'rdpConfig' | 'sunshineConfig'> | null,
 ): EditableHostProtocol => {
   if (!host) return 'ssh';
+  if (host.protocol === 'sunshine' || (host.sunshineConfig?.enabled && host.sunshineConfig.defaultConnect)) return 'sunshine';
   if (host.protocol === 'rdp') return 'rdp';
   if (host.protocol === 'vnc') return 'vnc';
   if (host.protocol === 'telnet') return 'telnet';
@@ -261,7 +264,7 @@ export const resolveHostDefaultConnectProtocol = (
 export const shouldPromptHostProtocolOnConnect = (
   host?: Pick<
     Host,
-    'protocol' | 'telnetEnabled' | 'rdpConfig' | 'vncConfig' | 'protocols' | 'connectProtocolBehavior'
+    'protocol' | 'telnetEnabled' | 'rdpConfig' | 'vncConfig' | 'sunshineConfig' | 'protocols' | 'connectProtocolBehavior'
   > | null,
 ): boolean => {
   if (!host) return false;
@@ -276,6 +279,7 @@ export const shouldPromptHostProtocolOnConnect = (
   if (enabled.length < 2) return false;
   if (host.connectProtocolBehavior === 'ask') return true;
   if (host.connectProtocolBehavior === 'default') return false;
+  if (resolveHostDefaultConnectProtocol(host) === 'sunshine') return false;
 
   const effectiveProtocol = host.protocol ?? 'ssh';
   const hasCompanionDesktopDefault =
@@ -294,7 +298,7 @@ export const shouldPromptHostProtocolOnConnect = (
  */
 export const applyHostDefaultConnectProtocol = (
   host: Host,
-  protocol: 'ssh' | 'mosh' | 'et' | 'rdp' | 'vnc' | 'telnet',
+  protocol: EditableHostProtocol | 'mosh' | 'et',
 ): Host => {
   const enabled = getHostEnabledProtocols(host);
   const hasSsh = enabled.includes('ssh');
@@ -304,6 +308,15 @@ export const applyHostDefaultConnectProtocol = (
     ...(host.vncConfig ? { vncConfig: { ...host.vncConfig, defaultConnect: undefined } } : {}),
   };
 
+  if (protocol === 'sunshine') {
+    return {
+      ...host,
+      ...clearDesktopDefaults,
+      sunshineConfig: { ...host.sunshineConfig, enabled: true, defaultConnect: true },
+      connectProtocolBehavior: nextBehavior,
+    };
+  }
+  host = clearSunshineDefault(host);
   if (protocol === 'ssh' || protocol === 'mosh' || protocol === 'et') {
     const savedSshPort = host.protocols?.find((p) => p.protocol === 'ssh')?.port;
     return {
@@ -387,6 +400,10 @@ export const buildHostForProtocolOverride = (
 ):
   | { mode: 'remoteDesktop'; protocol: RemoteDesktopProtocol; host: Host }
   | { mode: 'connect'; host: Host } => {
+  if (protocol === 'sunshine') {
+    return { mode: 'connect', host: sunshineConnection(host, port) };
+  }
+  host = clearSunshineDefault(host);
   const enabled = getHostEnabledProtocols(host);
   const hasSsh = enabled.includes('ssh');
 
@@ -461,6 +478,12 @@ export const buildHostForProtocolOverride = (
     },
   };
 };
+
+function clearSunshineDefault(host: Host): Host {
+  return host.sunshineConfig?.defaultConnect
+    ? { ...host, sunshineConfig: { ...host.sunshineConfig, defaultConnect: false } }
+    : host;
+}
 
 /**
  * Parse a VNC TCP port or X11/VNC display number (`:0`..`:99` or `0`..`99` <-> `5900 + N`).
@@ -1113,6 +1136,33 @@ export function computeMonitorVirtualBounds(
   return { minLeft, minTop, width, height, monitorRects };
 }
 
+/** Convert one selected RDP display to integer pixels on the negotiated framebuffer.
+ * Only an explicit overview may expose the entire desktop. A stale index is
+ * unavailable until the caller supplies a matching layout or selects overview.
+ */
+export function resolveRdpViewport(
+  framebuffer: { width: number; height: number },
+  monitors: readonly MonitorLayoutSpec[],
+  selected: 'all' | number,
+): MonitorVirtualRect | null {
+  const { width, height } = framebuffer;
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) return null;
+  if (selected === 'all') return { left: 0, top: 0, width, height };
+  if (monitors.length < 2 || !monitors[selected]) return null;
+  const bounds = computeMonitorVirtualBounds(monitors);
+  if (!bounds) return null;
+  const rect = bounds.monitorRects[selected];
+  // Round adjacent edges once, rather than rounding widths independently.
+  const x = (value: number) => Math.round(value * width / bounds.width);
+  const y = (value: number) => Math.round(value * height / bounds.height);
+  const left = x(rect.left);
+  const top = y(rect.top);
+  const right = x(rect.left + rect.width);
+  const bottom = y(rect.top + rect.height);
+  if (!(left >= 0 && top >= 0 && right <= width && bottom <= height && right > left && bottom > top)) return null;
+  return { left, top, width: right - left, height: bottom - top };
+}
+
 export type NetworkQualityTier = 'excellent' | 'good' | 'fair' | 'poor' | 'unknown';
 
 /**
@@ -1142,6 +1192,14 @@ export function formatBandwidthBps(bytesPerSec: number): string {
   return `${gb.toFixed(1)} GB/s`;
 }
 
+function mapMonitorPixel(position: number, start: number, length: number, desktopLength: number): number {
+  // A captured pointer can leave the viewport. Round the shared monitor boundary
+  // once and keep the last pixel strictly before the next monitor.
+  const last = Math.round(start + length) - 1;
+  const pixel = Math.max(Math.round(start), Math.min(last, Math.round(start + position * length)));
+  return Math.max(0, Math.min(Math.round(desktopLength) - 1, pixel));
+}
+
 /**
  * Map a DOM pointer position inside a rendered viewport rectangle into virtual
  * desktop framebuffer pixel coordinates, supporting both full-desktop view and
@@ -1168,18 +1226,12 @@ export function mapViewportToVirtualDesktopCoords(
   const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
   const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
 
-  const useSlice = Boolean(activeMonitorRect && activeMonitorRect.width > 0 && activeMonitorRect.height > 0);
-  const targetLeft = useSlice ? activeMonitorRect!.left : 0;
-  const targetTop = useSlice ? activeMonitorRect!.top : 0;
-  const targetWidth = useSlice ? activeMonitorRect!.width : virtualSize.width;
-  const targetHeight = useSlice ? activeMonitorRect!.height : virtualSize.height;
-
-  const rawX = targetLeft + nx * targetWidth;
-  const rawY = targetTop + ny * targetHeight;
-
-  const x = Math.max(0, Math.min(Math.round(virtualSize.width) - 1, Math.round(rawX)));
-  const y = Math.max(0, Math.min(Math.round(virtualSize.height) - 1, Math.round(rawY)));
-  return { x, y };
+  const slice = activeMonitorRect && activeMonitorRect.width > 0 && activeMonitorRect.height > 0
+    ? activeMonitorRect : null;
+  return {
+    x: mapMonitorPixel(nx, slice?.left ?? 0, slice?.width ?? virtualSize.width, virtualSize.width),
+    y: mapMonitorPixel(ny, slice?.top ?? 0, slice?.height ?? virtualSize.height, virtualSize.height),
+  };
 }
 
 export type RdpAutoFallbackStage = 'none' | 'tls' | 'rdp';

@@ -2,6 +2,9 @@ import { Plug } from "lucide-react";
 import React, { useEffect, useMemo, useState } from "react";
 import { useI18n } from "../application/i18n/I18nProvider";
 import { formatHostPort } from "../domain/host";
+import { getSunshinePort, hasSunshine } from "../domain/sunshine";
+import { isSunshineAvailable } from "../infrastructure/sunshine/availability";
+import { useSunshineText } from "./sunshine/useSunshineText";
 import { isPluginHostProtocol } from "../domain/pluginConnection";
 import {
   DEFAULT_RDP_PORT,
@@ -42,6 +45,7 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
   onCancel,
 }) => {
   const { t } = useI18n();
+  const text = useSunshineText();
 
   const protocolOptions = useMemo<ProtocolOption[]>(() => {
     const options: ProtocolOption[] = [];
@@ -59,9 +63,11 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
 
     const sshEnabled =
       host.protocol === "ssh" ||
+      host.protocol === "mosh" ||
+      host.protocol === "et" ||
       !host.protocol ||
       host.protocols?.some((p) => p.protocol === "ssh" && p.enabled);
-    if (sshEnabled !== false) {
+    if (sshEnabled || (sshEnabled !== false && !hasSunshine(host))) {
       const sshConfig = host.protocols?.find((p) => p.protocol === "ssh");
       options.push({
         protocol: "ssh",
@@ -90,6 +96,16 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
         label: "EternalTerminal",
         description: `et ${host.hostname}`,
         enabled: true,
+      });
+    }
+
+    if (hasSunshine(host)) {
+      options.push({
+        protocol: "sunshine",
+        port: getSunshinePort(host),
+        label: "Sunshine",
+        description: isSunshineAvailable() ? host.hostname : text("暂仅支持 Windows", "Currently requires Windows"),
+        enabled: isSunshineAvailable(),
       });
     }
 
@@ -139,7 +155,7 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
     }
 
     return options;
-  }, [host]);
+  }, [host, text]);
 
   const [ports, setPorts] = useState<Record<HostProtocol, number>>(() => {
     const initial: Record<string, number> = {};
@@ -161,8 +177,9 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
   });
   const [rememberDefault, setRememberDefault] = useState(false);
 
+  const canConnect = protocolOptions.some(option => option.protocol === selectedProtocol && option.enabled);
   const canRememberDefault =
-    !isPluginHostProtocol(host.protocol) && protocolOptions.length >= 2;
+    !isPluginHostProtocol(host.protocol) && protocolOptions.filter(option => option.enabled).length >= 2;
 
   const handlePortChange = (protocol: HostProtocol, value: string) => {
     const port = parseInt(value, 10);
@@ -172,6 +189,7 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
   };
 
   const handleContinue = () => {
+    if (!canConnect) return;
     const fallbackPort =
       protocolOptions.find((opt) => opt.protocol === selectedProtocol)?.port || 22;
     onSelect(selectedProtocol, ports[selectedProtocol] || fallbackPort, rememberDefault);
@@ -182,7 +200,7 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
       if (event.key === "Escape") {
         event.preventDefault();
         onCancel();
-      } else if (event.key === "Enter" && !event.isComposing) {
+      } else if (canConnect && event.key === "Enter" && !event.isComposing) {
         const target = event.target as HTMLElement | null;
         if (target?.tagName === "BUTTON") return;
         event.preventDefault();
@@ -193,7 +211,7 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onCancel, onSelect, ports, protocolOptions, rememberDefault, selectedProtocol]);
+  }, [canConnect, onCancel, onSelect, ports, protocolOptions, rememberDefault, selectedProtocol]);
 
   const hostEndpoint = isPluginHostProtocol(selectedProtocol)
     ? host.hostname
@@ -246,7 +264,8 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
                     aria-pressed={isSelected}
                     data-state={isSelected ? "active" : "inactive"}
                     data-protocol={option.protocol}
-                    className={getProtocolOptionCardClass(isSelected)}
+                    disabled={!option.enabled}
+                    className={cn(getProtocolOptionCardClass(isSelected), !option.enabled && "cursor-not-allowed opacity-60")}
                     onClick={() => setSelectedProtocol(option.protocol)}
                   >
                     <div className="flex items-center gap-3">
@@ -279,7 +298,7 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
                         </div>
                       </div>
                     </div>
-                    {!isPluginHostProtocol(option.protocol) && (
+                    {option.enabled && !isPluginHostProtocol(option.protocol) && (
                       <div className="flex items-center gap-2">
                         <span className="text-xs text-muted-foreground">{t("protocolSelect.port")}</span>
                         <Input
@@ -321,7 +340,7 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
           <Button variant="secondary" onClick={onCancel}>
             {t("common.close")}
           </Button>
-          <Button onClick={handleContinue}>{t("common.continue")}</Button>
+          <Button onClick={handleContinue} disabled={!canConnect}>{t("common.continue")}</Button>
         </div>
       </div>
     </div>

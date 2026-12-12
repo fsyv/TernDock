@@ -109,18 +109,21 @@ fn authorization_popup(
 ) -> tauri::Result<WebviewWindow> {
     let links = app.clone();
     let label = format!("{BROWSER_PREFIX}{}", Uuid::new_v4());
-    WebviewWindowBuilder::new(
+    let builder = WebviewWindowBuilder::new(
         app,
         &label,
         WebviewUrl::External("about:blank".parse().unwrap()),
-    )
-    .title("TernDock Authorization")
-    .inner_size(600.0, 700.0)
-    .min_inner_size(420.0, 560.0)
-    .window_features(features)
-    .on_navigation(|url| url.as_str() == "about:blank" || is_web_link(url))
-    .on_new_window(move |url, features| open_from_webview(links.clone(), url, features))
-    .build()
+    );
+    #[cfg(windows)]
+    let builder = builder.additional_browser_args(crate::DESKTOP_WEBVIEW_ARGS);
+    builder
+        .title("TernDock Authorization")
+        .inner_size(600.0, 700.0)
+        .min_inner_size(420.0, 560.0)
+        .window_features(features)
+        .on_navigation(|url| url.as_str() == "about:blank" || is_web_link(url))
+        .on_new_window(move |url, features| open_from_webview(links.clone(), url, features))
+        .build()
 }
 
 async fn open_in_browser(app: AppHandle, url: Url) -> Result<(), String> {

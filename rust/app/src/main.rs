@@ -41,6 +41,8 @@ mod loopback_control;
 mod local_file_drag;
 mod local_files;
 mod log_shutdown;
+#[cfg(any(target_os = "macos", test))]
+mod macos;
 mod oauth_callback;
 mod open_file;
 #[cfg(windows)]
@@ -61,6 +63,8 @@ mod remote_desktop;
 mod scripts;
 mod session_logs;
 mod session_window;
+#[cfg(windows)]
+mod sunshine;
 mod shell;
 mod ssh;
 mod stream_terminal;
@@ -70,6 +74,8 @@ mod terminal_popup;
 mod tool_outputs;
 mod upload_stages;
 mod vault_backups;
+#[cfg(windows)]
+mod windows_version;
 
 use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
@@ -116,6 +122,19 @@ fn window_action(window: WebviewWindow, action: &str, title: Option<String>) -> 
         "title" => window.set_title(title.as_deref().unwrap_or_default()),
         _ => return Err("Unknown window action".into()),
     };
+    // The macOS smoke build has its own bundle ID and data directory. Only
+    // acknowledge a mounted main renderer, never a tray or auxiliary WebView.
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    if action == "renderer-ready"
+        && window.label() == "main"
+        && window.app_handle().config().identifier == "app.terndock.smoke"
+        && std::env::var_os("TERNDOCK_MACOS_SMOKE").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && result.is_ok()
+        && window.is_visible().unwrap_or(false)
+    {
+        eprintln!("TERNDOCK_MACOS_MAIN_RENDERER_READY");
+        window.app_handle().exit(0);
+    }
     result.map_err(|error| error.to_string())
 }
 
@@ -132,6 +151,9 @@ fn window_state(window: WebviewWindow, kind: &str) -> Result<bool, String> {
 #[tauri::command]
 fn app_info(app: tauri::AppHandle) -> serde_json::Value {
     let package = app.package_info();
+    let version = package.version.to_string();
+    #[cfg(windows)]
+    let version = windows_version::display(&version);
     let platform = match std::env::consts::OS {
         "windows" => "win32",
         "macos" => "darwin",
@@ -139,7 +161,7 @@ fn app_info(app: tauri::AppHandle) -> serde_json::Value {
     };
     serde_json::json!({
         "name": package.name,
-        "version": package.version.to_string(),
+        "version": version,
         "platform": platform,
     })
 }
@@ -166,6 +188,15 @@ async fn clipboard_text(
     .map_err(|error| error.to_string())?
 }
 
+// IronRDP coalesces dirty rectangles with a 16 ms timer. The same renderer
+// services MCP actions while minimized, including precise mouse-up events.
+// Preserve wry defaults and use identical arguments for the shared profile.
+#[cfg(windows)]
+const DESKTOP_WEBVIEW_ARGS: &str = concat!(
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection ",
+    "--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling",
+);
+
 fn desktop_window<'a>(
     app: &'a tauri::AppHandle,
     label: &str,
@@ -189,8 +220,22 @@ fn desktop_window<'a>(
         .chain(["session_reconnect", "session_recover", "host_open"]).collect::<Vec<_>>());
     #[cfg(not(windows))]
     let catty_native_reviews = serde_json::json!([]);
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App(route.into()))
-        .decorations(cfg!(target_os = "macos"))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(route.into()))
+        .decorations(cfg!(target_os = "macos"));
+    #[cfg(windows)]
+    let builder = builder.additional_browser_args(DESKTOP_WEBVIEW_ARGS);
+    // The renderer reserves space for AppKit's traffic lights in its own
+    // toolbar. Avoid a second, native title strip above the tab bar.
+    #[cfg(target_os = "macos")]
+    let builder = if route == "index.html#/tray" {
+        builder
+    } else {
+        builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(12.0, 12.0))
+    };
+    builder
         .disable_drag_drop_handler()
         .on_navigation(|url| {
             (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
@@ -275,7 +320,13 @@ fn release_window_services(app: &tauri::AppHandle, label: &str) {
     terminal_popup::close_children(app, label);
 }
 
+fn desktop_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 fn main() {
+    #[cfg(windows)]
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     #[cfg(windows)]
     if let Some(code) = external_mcp::bootstrap() {
         std::process::exit(code);
@@ -291,7 +342,7 @@ fn main() {
     if let Some(code) = ssh::et::bootstrap_helper() {
         std::process::exit(code);
     }
-    let context = tauri::generate_context!();
+    let context = desktop_context();
     #[cfg(all(windows, debug_assertions))]
     let context = {
         let mut context = context;
@@ -305,8 +356,11 @@ fn main() {
         context
     };
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(desktop_tray::macos_menu);
     #[cfg(windows)]
     let builder = builder
+        .manage(sunshine::Streams::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(appearance::Appearance::default())
         .manage(local_file_drag::LocalFileDrags::default())
@@ -337,6 +391,7 @@ fn main() {
                     }
                     plugin_guest::Plugins::close_owner(_webview.app_handle(), _webview.label());
                     if _webview.label() == "main" {
+                        sunshine::close_owner(_webview.app_handle(), "main");
                         deep_links::renderer_destroyed(_webview.app_handle());
                     }
                     if let Some(catalog) = _webview.try_state::<plugin_catalog::PluginCatalog>() {
@@ -390,6 +445,8 @@ fn main() {
                 window
                     .state::<host_browser::panel::Panels>()
                     .close_window(window.label());
+                #[cfg(windows)]
+                sunshine::close_owner(window.app_handle(), window.label());
                 window
                     .state::<ai_provider::AiProviderTransport>()
                     .close_window(window.label());
@@ -501,9 +558,9 @@ fn main() {
                 ssh::auth::totp::scan_totp_screen,
                 crash_logs::crash_log,
                 desktop_settings::settings_changed,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 desktop_settings::get_system_info,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 desktop_settings::confirm_close_busy,
                 oauth_callback::oauth_prepare,
                 oauth_callback::oauth_await,
@@ -568,6 +625,8 @@ fn main() {
                 clipboard_text,
                 settings_window,
                 app_lock::app_lock,
+                #[cfg(windows)]
+                sunshine::sunshine,
                 archive::extract_local_archive,
                 credentials::credentials_available,
                 #[cfg(windows)]
@@ -594,7 +653,7 @@ fn main() {
                 local_file_drag::cancel_local_file_drag,
                 #[cfg(windows)]
                 terminal::local_session_pwd,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 terminal::pty_get_child_processes,
                 ssh::session_pwd::session_pwd,
                 ssh::remote_history::read_remote_history,
@@ -834,6 +893,8 @@ fn main() {
                 let _ = desktop_tray::reveal_main(app);
             }
             if matches!(event, tauri::RunEvent::Exit) {
+                #[cfg(windows)]
+                sunshine::shutdown(app);
                 #[cfg(windows)]
                 app.state::<remote_editor::bridge::Bridge>().stop();
                 #[cfg(windows)]

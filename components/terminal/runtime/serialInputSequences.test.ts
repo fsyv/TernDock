@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
 import {createRequire} from 'node:module';
-const root=fileURLToPath(new URL('../../../', import.meta.url)).replace(/\/$/, '');
-const require=createRequire(root+'/package.json');
+const root=new URL('../../../', import.meta.url);
+const require=createRequire(new URL('package.json',root));
 const ts=require('typescript');
-const bridge=require(root+'/electron/bridges/terminalBridge.cjs');
+const bridge=require('./electron/bridges/terminalBridge.cjs');
 test('serial input combinations preserve the preceding device bytes after CJK deletion', async () => {
 const modules = await Promise.all([
 'components/terminal/runtime/terminalPacedBroadcast.ts', 'components/terminal/runtime/terminalReportSequence.ts', 'domain/terminalBroadcast.ts', 'domain/serialCharMetrics.ts', 'components/terminal/runtime/terminalInputSanitize.ts',
@@ -15,8 +14,8 @@ const modules = await Promise.all([
 'components/terminal/runtime/terminalSudoAutofill.ts', 'components/terminal/runtime/terminalCommandExecution.ts',
 'components/terminal/runtime/serialLocalEcho.ts', 'components/terminal/autocomplete/terminalStringCellWidth.ts',
 'components/terminal/runtime/shiftEnterText.ts', 'components/terminal/runtime/terminalStartupCommands.ts',
-].map(p=>import(root+'/'+p)));
-const source=fs.readFileSync(root+'/components/terminal/runtime/createXTermRuntime.ts','utf8');
+].map(p=>import(new URL(p,root).href)));
+const source=fs.readFileSync(new URL('./createXTermRuntime.ts',import.meta.url),'utf8');
 const start=source.indexOf('let lastInputWasPrintable =');
 const end=source.indexOf('  let kittyCompositionPending',start);
 const code=ts.transpileModule(source.slice(start,end)+ '\n globalThis.api = {handleTerminalInputData,recordSerialSnippetInput,getConfidence:()=>lastInputWasPrintable};',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;

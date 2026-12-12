@@ -33,7 +33,7 @@ test("hibernate wake pauses flow before replay and resumes only after reattach",
   // #2762 / Codex: full-history wake must not race the capped pending buffer or
   // the 64 KiB preload backlog. Pause+wait drains into pending, then stop the
   // data listener, take pending once, replay, reattach, and only then resume.
-  const mountSource = readFileSync(new URL("./terminalRuntimeMount.ts", import.meta.url), "utf8");
+  const mountSource = readFileSync(new URL("./terminalRuntimeMount.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const terminalSource = readFileSync(new URL("../Terminal.tsx", import.meta.url), "utf8");
 
   assert.match(mountSource, /prepareWakeFlow\?:\s*\(\) => Promise<boolean>/);

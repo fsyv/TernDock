@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -12,6 +13,7 @@ import {
   resolveKeyToVncKeysym,
   type RemoteDesktopAction,
 } from '../../domain/remoteDesktopActionCodec';
+import type { VncScreen, VncViewport } from '../../domain/vncDisplays';
 import {
   captureFrameFromCanvas,
   type RemoteDesktopCaptureRequest,
@@ -45,8 +47,9 @@ import {
   captureCanvasThumbnailJpeg,
   createStableCanvasCaptureStream,
 } from './remoteDesktopVideoCapture';
+import { decodeVncScreens, VncFramebuffer } from './VncCanvasViewFramebuffer';
 
-// VNC Binary WebSocket Opcodes (must match electron/bridges/remoteDesktopBridge.cjs)
+// VNC binary WebSocket opcodes must match rust/app/src/remote_desktop/vnc.rs.
 const S2C = {
   READY: 0x01,
   RAW_RGBA: 0x02,
@@ -60,6 +63,7 @@ const S2C = {
   ERROR: 0x0a,
   FRAME_SYNC: 0x0b,
   CAPABILITIES: 0x0c,
+  SCREEN_LAYOUT: 0x0d,
 } as const;
 
 const C2S = {
@@ -89,6 +93,9 @@ export interface VncCanvasViewProps {
   wsUrl: string;
   isVisible: boolean;
   displayMode: RemoteDesktopDisplayMode;
+  viewport?: VncViewport | null;
+  onScreensChange?: (screens: VncScreen[]) => void;
+  disableRemoteResize?: boolean;
   viewOnly: boolean;
   clipboardSyncEnabled: boolean;
   showRemoteCursor: boolean;
@@ -199,6 +206,9 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       wsUrl,
       isVisible,
       displayMode,
+      viewport,
+      onScreensChange,
+      disableRemoteResize = false,
       viewOnly,
       clipboardSyncEnabled,
       showRemoteCursor,
@@ -218,7 +228,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
   ) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
-    const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
+    const framebufferRef = useRef<VncFramebuffer | null>(null);
+    const multiScreenRef = useRef(false);
     const cursorCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const cursorCacheRef = useRef<Map<string, string>>(new Map());
     const lastRemoteCursorCssRef = useRef<string>('default');
@@ -239,26 +250,14 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     const paintChainRef = useRef<Promise<void>>(Promise.resolve());
     const frameCountRef = useRef(0);
     const lastReportedFpsRef = useRef<number | null>(null);
-    const [remoteSize, setRemoteSize] = useState<{ width: number; height: number }>({ width: 1280, height: 800 });
-    const remoteSizeRef = useRef(remoteSize);
-    remoteSizeRef.current = remoteSize;
+    const remoteSizeRef = useRef({ width: 1280, height: 800 });
+    const [visibleRect, setVisibleRect] = useState<VncViewport>({ x: 0, y: 0, ...remoteSizeRef.current });
     const [cursorCss, setCursorCss] = useState<string>('default');
-
-    const getCanvasContext = useCallback((): CanvasRenderingContext2D | null => {
-      const canvas = canvasRef.current;
-      if (!canvas) {
-        ctxRef.current = null;
-        return null;
-      }
-      if (!ctxRef.current || ctxRef.current.canvas !== canvas) {
-        ctxRef.current = canvas.getContext('2d', { alpha: false }) ?? canvas.getContext('2d');
-      }
-      return ctxRef.current;
-    }, []);
 
     // Keep latest callbacks in refs so WS effect never tears down on re-renders.
     const callbacksRef = useRef({
       onConnected,
+      onScreensChange,
       onCapabilitiesChange,
       onDesktopResize,
       onDesktopName,
@@ -270,6 +269,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     });
     callbacksRef.current = {
       onConnected,
+      onScreensChange,
       onCapabilitiesChange,
       onDesktopResize,
       onDesktopName,
@@ -282,6 +282,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
 
     const propsRef = useRef({
       viewOnly,
+      viewport,
+      disableRemoteResize,
       clipboardSyncEnabled,
       showRemoteCursor,
       mapCmdToCtrl,
@@ -290,6 +292,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     });
     propsRef.current = {
       viewOnly,
+      viewport,
+      disableRemoteResize,
       clipboardSyncEnabled,
       showRemoteCursor,
       mapCmdToCtrl,
@@ -317,6 +321,13 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     );
 
     const releaseAllInputs = useCallback(() => {
+      if (pointerRafRef.current !== null) {
+        window.cancelAnimationFrame(pointerRafRef.current);
+        pointerRafRef.current = null;
+      }
+      pendingPointerRef.current = null;
+      lastSentPointerRef.current = null;
+      wheelAccumRef.current = { x: 0, y: 0 };
       for (const entry of pressedKeysRef.current.values()) {
         // Always bypass viewOnly when releasing keys that were already pressed.
         sendKeyRaw(entry.keysym, entry.keycode, false, true);
@@ -444,7 +455,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
 
     const resizeToPreset = useCallback(
       (width: number, height: number) => {
-        if (!supportsRef.current.extendedDesktopSize) return;
+        if (!supportsRef.current.extendedDesktopSize || propsRef.current.viewOnly
+          || propsRef.current.disableRemoteResize || propsRef.current.viewport || multiScreenRef.current) return;
         const targetW = Math.max(320, Math.min(8192, Math.round(width)));
         const targetH = Math.max(240, Math.min(8192, Math.round(height)));
         sendBinary(buildResizeFrame(targetW, targetH));
@@ -479,8 +491,10 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         if (!ws || ws.readyState !== WebSocket.OPEN) {
           throw new Error('VNC session is not connected.');
         }
+        const area = framebufferRef.current?.viewport;
         const isCancelled = () => Boolean(
           signal?.aborted
+          || framebufferRef.current?.viewport !== area
           || propsRef.current.viewOnly
           || wsRef.current !== ws
           || ws.readyState !== WebSocket.OPEN,
@@ -501,13 +515,15 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           const timer = window.setTimeout(finish, ms);
           signal?.addEventListener('abort', finish, { once: true });
         });
-        const canvas = canvasRef.current;
-        const fbW = Math.max(1, canvas?.width || remoteSizeRef.current.width || 1280);
-        const fbH = Math.max(1, canvas?.height || remoteSizeRef.current.height || 800);
+        const toX = (x: number) => (area?.x ?? 0) + permilleToFramebufferCoord(x, area?.width ?? remoteSizeRef.current.width);
+        const toY = (y: number) => (area?.y ?? 0) + permilleToFramebufferCoord(y, area?.height ?? remoteSizeRef.current.height);
 
         const glidePointerTo = async (targetX: number, targetY: number) => {
           if (isCancelled()) return;
-          const prev = lastPointerPosRef.current;
+          const last = lastPointerPosRef.current;
+          const prev = area && (last.x < area.x || last.y < area.y
+            || last.x >= area.x + area.width || last.y >= area.y + area.height)
+            ? { x: targetX, y: targetY } : last;
           const dx = targetX - prev.x;
           const dy = targetY - prev.y;
           const dist = Math.hypot(dx, dy);
@@ -538,15 +554,15 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
             return;
 
           case 'move': {
-            const x = permilleToFramebufferCoord(action.x, fbW);
-            const y = permilleToFramebufferCoord(action.y, fbH);
+            const x = toX(action.x);
+            const y = toY(action.y);
             await glidePointerTo(x, y);
             return;
           }
 
           case 'click': {
-            const x = permilleToFramebufferCoord(action.x, fbW);
-            const y = permilleToFramebufferCoord(action.y, fbH);
+            const x = toX(action.x);
+            const y = toY(action.y);
             const btnBit = action.button === 'right' ? 4 : action.button === 'middle' ? 2 : 1;
             const clickCount = action.clickCount ?? 1;
             await glidePointerTo(x, y);
@@ -590,10 +606,10 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           }
 
           case 'drag': {
-            const startX = permilleToFramebufferCoord(action.fromX, fbW);
-            const startY = permilleToFramebufferCoord(action.fromY, fbH);
-            const endX = permilleToFramebufferCoord(action.toX, fbW);
-            const endY = permilleToFramebufferCoord(action.toY, fbH);
+            const startX = toX(action.fromX);
+            const startY = toY(action.fromY);
+            const endX = toX(action.toX);
+            const endY = toY(action.toY);
             const btnBit = action.button === 'right' ? 4 : 1;
             const steps = Math.max(6, Math.min(40, Math.round(action.steps ?? 12)));
             await glidePointerTo(startX, startY);
@@ -633,8 +649,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           }
 
           case 'scroll': {
-            const x = permilleToFramebufferCoord(action.x, fbW);
-            const y = permilleToFramebufferCoord(action.y, fbH);
+            const x = toX(action.x);
+            const y = toY(action.y);
             await glidePointerTo(x, y);
             if (isCancelled()) return;
             const dy = action.deltaY ?? 0;
@@ -704,6 +720,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         sendSpecialKey,
         typeText,
         releaseAllInputs,
+        isLocalInputHeld: () => buttonsMaskRef.current !== 0 || pressedKeysRef.current.size > 0,
         captureScreenshot,
         captureThumbnailJpeg,
         captureFrame,
@@ -795,16 +812,35 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       return () => window.removeEventListener('focus', onWinFocus);
     }, [isVisible, syncLocalClipboardToServer]);
 
-    // Resize canvas helper (clears backing buffer on dimension change)
-    const resizeBackingCanvas = useCallback((width: number, height: number) => {
+    // A local viewport change keeps the socket and decoded desktop intact.
+    const applyViewport = useCallback(() => {
       const canvas = canvasRef.current;
       if (!canvas) return;
-      if (canvas.width === width && canvas.height === height) return;
-      canvas.width = Math.max(1, width);
-      canvas.height = Math.max(1, height);
-      setRemoteSize({ width: canvas.width, height: canvas.height });
-      callbacksRef.current.onDesktopResize({ width: canvas.width, height: canvas.height });
-    }, []);
+      const framebuffer = framebufferRef.current ??= new VncFramebuffer(canvas);
+      const { width, height } = remoteSizeRef.current;
+      if (!framebuffer.select(width, height, propsRef.current.viewport)) return;
+      releaseAllInputs();
+      cachedCanvasRectRef.current = null;
+      if (containerRef.current) {
+        containerRef.current.scrollLeft = 0;
+        containerRef.current.scrollTop = 0;
+      }
+      setVisibleRect(framebuffer.viewport);
+    }, [releaseAllInputs]);
+
+    useLayoutEffect(() => {
+      if (framebufferRef.current) applyViewport();
+    }, [applyViewport, viewport]);
+
+    const resizeBackingCanvas = useCallback((width: number, height: number) => {
+      const current = remoteSizeRef.current;
+      if (framebufferRef.current && current.width === width && current.height === height) return;
+      remoteSizeRef.current = { width, height };
+      multiScreenRef.current = false;
+      applyViewport();
+      callbacksRef.current.onScreensChange?.([]);
+      callbacksRef.current.onDesktopResize({ width, height });
+    }, [applyViewport]);
 
     // Main WebSocket connection lifecycle
     useEffect(() => {
@@ -862,6 +898,17 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         const opcode = bytes[0];
 
         switch (opcode) {
+          case S2C.SCREEN_LAYOUT: {
+            enqueueSyncPaint(() => {
+              if (disposed) return;
+              const { width, height } = remoteSizeRef.current;
+              const screens = decodeVncScreens(JSON.parse(textDecoder.decode(bytes.subarray(1))), width, height);
+              if (!screens) return;
+              multiScreenRef.current = screens.length > 1;
+              callbacksRef.current.onScreensChange?.(screens);
+            });
+            break;
+          }
           case S2C.READY: {
             try {
               const info = JSON.parse(textDecoder.decode(bytes.subarray(1))) as {
@@ -934,10 +981,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
             const pixelView = new Uint8ClampedArray(event.data, 9, expectedLen);
             enqueueSyncPaint(() => {
               if (disposed) return;
-              const ctx = getCanvasContext();
-              if (!ctx) return;
-              const imgData = new ImageData(pixelView, w, h);
-              ctx.putImageData(imgData, x, y);
+              framebufferRef.current?.raw(new ImageData(pixelView, w, h), x, y);
             });
             break;
           }
@@ -953,10 +997,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
             if (w === 0 || h === 0) break;
             enqueueSyncPaint(() => {
               if (disposed) return;
-              const canvas = canvasRef.current;
-              const ctx = getCanvasContext();
-              if (!canvas || !ctx) return;
-              ctx.drawImage(canvas, srcX, srcY, w, h, x, y, w, h);
+              framebufferRef.current?.copy(srcX, srcY, x, y, w, h);
             });
             break;
           }
@@ -976,9 +1017,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
               if (!bitmap) return;
               try {
                 if (disposed) return;
-                const ctx = getCanvasContext();
-                if (!ctx) return;
-                ctx.drawImage(bitmap, x, y, w, h);
+                framebufferRef.current?.jpeg(bitmap, x, y, w, h);
               } finally {
                 bitmap.close();
               }
@@ -1140,6 +1179,10 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         paintChainRef.current = Promise.resolve();
         cursorCache.clear();
         cursorCanvasRef.current = null;
+        framebufferRef.current?.dispose();
+        framebufferRef.current = null;
+        multiScreenRef.current = false;
+        supportsRef.current = {};
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
@@ -1149,7 +1192,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           } catch { /* ignore */ }
         }
       };
-    }, [getCanvasContext, resizeBackingCanvas, wsUrl]);
+    }, [resizeBackingCanvas, wsUrl]);
 
     // Keep cached canvas DOMRect in sync so high-frequency pointer moves avoid forced layout reads
     useEffect(() => {
@@ -1173,11 +1216,11 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           pointerRafRef.current = null;
         }
       };
-    }, [displayMode, isVisible, remoteSize.height, remoteSize.width]);
+    }, [displayMode, isVisible, visibleRect]);
 
     // Debounced dynamic resize when container size changes (uses remoteSizeRef to prevent resize loops)
     useEffect(() => {
-      if (displayMode !== 'dynamic') return undefined;
+      if (displayMode !== 'dynamic' || disableRemoteResize || viewport) return undefined;
       const container = containerRef.current;
       if (!container || typeof ResizeObserver === 'undefined') return undefined;
       let timerId: number | null = null;
@@ -1187,8 +1230,10 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         timerId = window.setTimeout(() => {
           timerId = null;
           if (!propsRef.current.isVisible || propsRef.current.viewOnly) return;
-          if (!supportsRef.current.extendedDesktopSize) return;
+          if (!supportsRef.current.extendedDesktopSize || multiScreenRef.current
+            || propsRef.current.disableRemoteResize || propsRef.current.viewport) return;
           const rect = container.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return;
           const targetW = Math.max(320, Math.floor(rect.width));
           const targetH = Math.max(240, Math.floor(rect.height));
           const cur = remoteSizeRef.current;
@@ -1205,20 +1250,21 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         observer.disconnect();
         if (timerId !== null) window.clearTimeout(timerId);
       };
-    }, [displayMode, dynamicResizeReadySeq, sendBinary]);
+    }, [disableRemoteResize, displayMode, dynamicResizeReadySeq, sendBinary, viewport]);
 
     const mapPointerCoords = useCallback((clientX: number, clientY: number, forceMeasure = false) => {
       const canvas = canvasRef.current;
-      if (!canvas) return { x: 0, y: 0 };
+      if (!canvas) return lastPointerPosRef.current;
       let rect = forceMeasure ? null : cachedCanvasRectRef.current;
       if (!rect || rect.width <= 0 || rect.height <= 0) {
         rect = canvas.getBoundingClientRect();
         cachedCanvasRectRef.current = rect;
       }
-      if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
+      if (rect.width <= 0 || rect.height <= 0) return lastPointerPosRef.current;
       const x = Math.max(0, Math.min(canvas.width - 1, Math.round(((clientX - rect.left) / rect.width) * canvas.width)));
       const y = Math.max(0, Math.min(canvas.height - 1, Math.round(((clientY - rect.top) / rect.height) * canvas.height)));
-      return { x, y };
+      const area = framebufferRef.current?.viewport;
+      return { x: x + (area?.x ?? 0), y: y + (area?.y ?? 0) };
     }, []);
 
     const flushPendingPointerMove = useCallback(() => {
@@ -1238,15 +1284,18 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       sendBinary(buildPointerFrame(pending.x, pending.y, buttons));
     }, [sendBinary]);
 
-    const updateButtonBit = (button: number, down: boolean) => {
-      let bit = 0;
-      if (button === 0) bit = 1;
-      else if (button === 1) bit = 2;
-      else if (button === 2) bit = 4;
-      if (!bit) return;
-      if (down) buttonsMaskRef.current |= bit;
-      else buttonsMaskRef.current &= ~bit;
-    };
+    const sendButtonChange = useCallback((buttons: number, pos: { x: number; y: number }) => {
+      if (buttonsMaskRef.current === buttons) return;
+      if (pointerRafRef.current !== null) {
+        window.cancelAnimationFrame(pointerRafRef.current);
+        pointerRafRef.current = null;
+      }
+      pendingPointerRef.current = null;
+      buttonsMaskRef.current = buttons;
+      lastPointerPosRef.current = pos;
+      lastSentPointerRef.current = { ...pos, buttons };
+      sendBinary(buildPointerFrame(pos.x, pos.y, buttons));
+    }, [sendBinary]);
 
     const handleMouseMove = useCallback(
       (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -1256,67 +1305,53 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           ((e.buttons & 1) ? 1 : 0)
           | ((e.buttons & 4) ? 2 : 0)
           | ((e.buttons & 2) ? 4 : 0);
-        if (buttonsMaskRef.current !== domMask) {
-          buttonsMaskRef.current = domMask;
-        }
+        // A physical button held while switching screens must not start a
+        // second drag on the new desktop until another local press.
         const pos = mapPointerCoords(e.clientX, e.clientY);
+        const held = buttonsMaskRef.current & domMask;
+        if (held !== buttonsMaskRef.current) {
+          // A missed release must reach the server even if blur cancels the next animation frame.
+          sendButtonChange(held, pos);
+          return;
+        }
         lastPointerPosRef.current = pos;
         pendingPointerRef.current = pos;
         if (pointerRafRef.current === null) {
           pointerRafRef.current = window.requestAnimationFrame(flushPendingPointerMove);
         }
       },
-      [flushPendingPointerMove, mapPointerCoords],
+      [flushPendingPointerMove, mapPointerCoords, sendButtonChange],
     );
 
-    // Release stuck mouse buttons if the user drags outside the canvas and releases
+    // One capture listener handles both canvas and outside releases. DOM
+    // button indices 0/1/2 correspond to RFB bits 1/2/4 (left/middle/right).
     useEffect(() => {
-      const onWindowMouseUp = () => {
-        if (buttonsMaskRef.current === 0) return;
-        buttonsMaskRef.current = 0;
-        const { x, y } = lastPointerPosRef.current;
-        lastSentPointerRef.current = { x, y, buttons: 0 };
-        sendBinary(buildPointerFrame(x, y, 0));
+      const onWindowMouseUp = (e: MouseEvent) => {
+        if (e.button < 0 || e.button > 2) return;
+        const bit = 1 << e.button;
+        if (!(buttonsMaskRef.current & bit)) return;
+        const inside = e.target === canvasRef.current;
+        if (inside) e.preventDefault();
+        const pos = inside ? mapPointerCoords(e.clientX, e.clientY, true) : lastPointerPosRef.current;
+        sendButtonChange(buttonsMaskRef.current & ~bit, pos);
       };
-      window.addEventListener('mouseup', onWindowMouseUp);
-      return () => window.removeEventListener('mouseup', onWindowMouseUp);
-    }, [sendBinary]);
+      window.addEventListener('mouseup', onWindowMouseUp, true);
+      window.addEventListener('blur', releaseAllInputs);
+      return () => {
+        window.removeEventListener('mouseup', onWindowMouseUp, true);
+        window.removeEventListener('blur', releaseAllInputs);
+      };
+    }, [mapPointerCoords, releaseAllInputs, sendButtonChange]);
 
     const handleMouseDown = useCallback(
       (e: React.MouseEvent<HTMLCanvasElement>) => {
         focusInput();
-        if (propsRef.current.viewOnly) return;
+        if (propsRef.current.viewOnly || e.button < 0 || e.button > 2) return;
         e.preventDefault();
-        if (pointerRafRef.current !== null) {
-          window.cancelAnimationFrame(pointerRafRef.current);
-          pointerRafRef.current = null;
-        }
-        pendingPointerRef.current = null;
         const pos = mapPointerCoords(e.clientX, e.clientY, true);
-        lastPointerPosRef.current = pos;
-        updateButtonBit(e.button, true);
-        lastSentPointerRef.current = { x: pos.x, y: pos.y, buttons: buttonsMaskRef.current };
-        sendBinary(buildPointerFrame(pos.x, pos.y, buttonsMaskRef.current));
+        sendButtonChange(buttonsMaskRef.current | (1 << e.button), pos);
       },
-      [focusInput, mapPointerCoords, sendBinary],
-    );
-
-    const handleMouseUp = useCallback(
-      (e: React.MouseEvent<HTMLCanvasElement>) => {
-        if (propsRef.current.viewOnly) return;
-        e.preventDefault();
-        if (pointerRafRef.current !== null) {
-          window.cancelAnimationFrame(pointerRafRef.current);
-          pointerRafRef.current = null;
-        }
-        pendingPointerRef.current = null;
-        const pos = mapPointerCoords(e.clientX, e.clientY);
-        lastPointerPosRef.current = pos;
-        updateButtonBit(e.button, false);
-        lastSentPointerRef.current = { x: pos.x, y: pos.y, buttons: buttonsMaskRef.current };
-        sendBinary(buildPointerFrame(pos.x, pos.y, buttonsMaskRef.current));
-      },
-      [mapPointerCoords, sendBinary],
+      [focusInput, mapPointerCoords, sendButtonChange],
     );
 
     const handleWheelNative = useCallback(
@@ -1473,6 +1508,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
 
     const canvasStyle: React.CSSProperties = (() => {
       const base: React.CSSProperties = {
+        flexShrink: 0,
         cursor: showRemoteCursor ? cursorCss : 'default',
         imageRendering: displayMode === 'actual' ? 'pixelated' : 'auto',
         transform: 'translateZ(0)',
@@ -1481,14 +1517,14 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         return { ...base, width: '100%', height: '100%' };
       }
       if (displayMode === 'actual') {
-        return { ...base, width: `${remoteSize.width}px`, height: `${remoteSize.height}px` };
+        return { ...base, maxWidth: 'none', maxHeight: 'none', width: visibleRect.width, height: visibleRect.height, margin: 'auto' };
       }
       // fit or dynamic
       return {
         ...base,
         maxWidth: '100%',
         maxHeight: '100%',
-        width: 'auto',
+        width: `min(100cqw, ${100 * visibleRect.width / visibleRect.height}cqh)`,
         height: 'auto',
         objectFit: 'contain',
       };
@@ -1497,9 +1533,10 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     return (
       <div
         ref={containerRef}
+        style={{ containerType: 'size' }}
         className={cn(
-          'relative flex h-full w-full flex-1 items-center justify-center bg-black outline-none',
-          displayMode === 'actual' ? 'overflow-auto' : 'overflow-hidden',
+          'relative flex h-full w-full min-h-0 min-w-0 flex-1 bg-black outline-none',
+          displayMode === 'actual' ? 'items-start justify-start overflow-auto' : 'items-center justify-center overflow-hidden',
         )}
         onMouseDown={focusInput}
         onClick={focusInput}
@@ -1538,6 +1575,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         />
         <canvas
           ref={canvasRef}
+          data-vnc-viewport={`${visibleRect.x},${visibleRect.y},${visibleRect.width},${visibleRect.height}`}
           tabIndex={keyboardGrabActive ? 0 : -1}
           className="outline-none"
           style={canvasStyle}
@@ -1558,7 +1596,6 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           onContextMenu={(e) => e.preventDefault()}
           onMouseMove={handleMouseMove}
           onMouseDown={handleMouseDown}
-          onMouseUp={handleMouseUp}
         />
       </div>
     );

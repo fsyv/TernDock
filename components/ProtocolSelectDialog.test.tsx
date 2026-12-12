@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { I18nProvider } from "../application/i18n/I18nProvider";
 import type { Host } from "../types";
 import ProtocolSelectDialog from "./ProtocolSelectDialog";
+import { installDomEnvironment } from "./test-support/renderReactDom";
 import {
   PROTOCOL_OPTION_CARD_IDLE_CLASS,
   PROTOCOL_OPTION_CARD_SELECTED_CLASS,
@@ -22,6 +23,33 @@ const host = (overrides: Partial<Host> = {}): Host => ({
   etEnabled: true,
   telnetEnabled: true,
   ...overrides,
+});
+
+test("unavailable Sunshine remains identified and cannot silently fall back to SSH", t => {
+  const dom = installDomEnvironment();
+  t.after(() => dom.cleanup());
+  Object.defineProperty(dom.window, "netcatty", { value: { sunshineAvailable: false } });
+  const render = (protocol: "sunshine" | "ssh") => renderToStaticMarkup(
+    <I18nProvider locale="en">
+      <ProtocolSelectDialog
+        host={host({
+          protocol, moshEnabled: false, etEnabled: false, telnetEnabled: false,
+          port: protocol === "sunshine" ? 47989 : 22,
+          sunshineConfig: { enabled: true, defaultConnect: true, port: 47989 },
+        })}
+        onSelect={() => assert.fail("must wait for explicit selection")}
+        onCancel={() => undefined}
+      />
+    </I18nProvider>,
+  );
+  const standalone = render("sunshine");
+  assert.match(standalone, /data-protocol="sunshine" disabled/);
+  assert.match(standalone, /Currently requires Windows/);
+  assert.doesNotMatch(standalone, /data-protocol="ssh"/);
+  const mixed = render("ssh");
+  assert.match(mixed, /aria-pressed="false"[^>]*data-protocol="ssh"/);
+  assert.match(mixed, /aria-pressed="true"[^>]*data-protocol="sunshine" disabled/);
+  assert.doesNotMatch(mixed, /Remember as default/);
 });
 
 test("protocol select dialog restores host label and shared protocol visuals", () => {

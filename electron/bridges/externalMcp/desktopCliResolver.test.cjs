@@ -42,22 +42,23 @@ function createFileDeps(files, directories = {}, options = {}) {
 }
 
 describe("macOS desktop-managed CLI resolution", () => {
+  const systemPath = path.join("/Applications", "ChatGPT.app", "Contents", "Resources", "codex");
+  const userPath = path.join("/Users/test", "Applications", "Codex.app", "Contents", "Resources", "codex");
+
   it("finds the Codex CLI bundled with ChatGPT Desktop", () => {
-    const codexPath = "/Applications/ChatGPT.app/Contents/Resources/codex";
     assert.equal(resolveDesktopManagedCli("codex", {
       platform: "darwin",
       homeDir: "/Users/test",
-      ...createFileDeps([codexPath]),
-    }), codexPath);
+      ...createFileDeps([systemPath]),
+    }), systemPath);
   });
 
   it("finds a user-installed Codex Desktop bundle", () => {
-    const codexPath = "/Users/test/Applications/Codex.app/Contents/Resources/codex";
     assert.equal(resolveDesktopManagedCli("codex", {
       platform: "darwin",
       homeDir: "/Users/test",
-      ...createFileDeps([codexPath]),
-    }), codexPath);
+      ...createFileDeps([userPath]),
+    }), userPath);
   });
 
   it("uses the newest valid Claude Code managed by Claude Desktop", () => {
@@ -117,8 +118,6 @@ describe("macOS desktop-managed CLI resolution", () => {
   });
 
   it("skips non-executable Codex desktop candidates", () => {
-    const systemPath = "/Applications/ChatGPT.app/Contents/Resources/codex";
-    const userPath = "/Users/test/Applications/Codex.app/Contents/Resources/codex";
     assert.equal(resolveDesktopManagedCli("codex", {
       platform: "darwin",
       homeDir: "/Users/test",
@@ -167,7 +166,7 @@ describe("macOS desktop-managed CLI resolution", () => {
     assert.equal(resolveDesktopManagedCli("codex", {
       platform: "linux",
       homeDir: "/home/test",
-      ...createFileDeps(["/Applications/ChatGPT.app/Contents/Resources/codex"]),
+      ...createFileDeps([systemPath]),
     }), null);
   });
 });

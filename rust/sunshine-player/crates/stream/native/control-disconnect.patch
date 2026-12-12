@@ -1,0 +1,70 @@
+diff --git a/src/ControlStream.c b/src/ControlStream.c
+--- a/src/ControlStream.c
++++ b/src/ControlStream.c
+@@ -123,12 +123,6 @@
+     } data;
+     LINKED_BLOCKING_QUEUE_ENTRY entry;
+ } QUEUED_ASYNC_CALLBACK, *PQUEUED_ASYNC_CALLBACK;
+-
+-#if defined(_MSC_VER)
+-static __declspec(thread) PML_CONTROL_STREAM_CONTEXT tls_CurrentControlStreamCtx = NULL;
+-#else
+-static __thread PML_CONTROL_STREAM_CONTEXT tls_CurrentControlStreamCtx = NULL;
+-#endif
+ 
+ static atomic_uint_fast64_t sClipboardItemCounter = 1;
+ 
+@@ -916,9 +910,6 @@
+     LC_ASSERT(ctx->stopping);
+     freeIncomingClipboardTransfer(ctx);
+     destroyCursorStreamState(&ctx->cursorStream);
+-    if (tls_CurrentControlStreamCtx == ctx) {
+-        tls_CurrentControlStreamCtx = NULL;
+-    }
+     PltDestroyCryptoContext(ctx->encryptionCtx);
+     PltDestroyCryptoContext(ctx->decryptionCtx);
+     ctx->encryptionCtx = NULL;
+@@ -1522,7 +1513,11 @@
+ // pending receives first. It works around what appears to be a bug in ENet
+ // where pending disconnects can cause loss of unprocessed received data.
+ static int ignoreDisconnectIntercept(ENetHost* host, ENetEvent* event) {
+-    PML_CONTROL_STREAM_CONTEXT ctx = tls_CurrentControlStreamCtx;
++    PML_CONNECTION_CONTEXT connection = LiGetThreadConnectionContext();
++    if (connection == NULL || connection->controlContext.client != host) {
++        return 0;
++    }
++    PML_CONTROL_STREAM_CONTEXT ctx = &connection->controlContext;
+ 
+     if (host->receivedDataLength == sizeof(ENetProtocolHeader) + sizeof(ENetProtocolDisconnect)) {
+         ENetProtocolHeader* protoHeader = (ENetProtocolHeader*)host->receivedData;
+@@ -1530,9 +1525,7 @@
+ 
+         if ((disconnect->header.command & ENET_PROTOCOL_COMMAND_MASK) == ENET_PROTOCOL_COMMAND_DISCONNECT) {
+             Limelog("ENet disconnect event pending\n");
+-            if (ctx != NULL) {
+-                ctx->disconnectPending = true;
+-            }
++            ctx->disconnectPending = true;
+             if (event) {
+                 event->type = ENET_EVENT_TYPE_NONE;
+             }
+@@ -2696,9 +2689,6 @@
+ // Stops the control stream
+ int stopControlStreamCtx(PML_CONTROL_STREAM_CONTEXT ctx) {
+     ctx->stopping = true;
+-    if (tls_CurrentControlStreamCtx == ctx) {
+-        tls_CurrentControlStreamCtx = NULL;
+-    }
+     LbqSignalQueueShutdown(&ctx->invalidReferenceFrameTuples);
+     LbqSignalQueueShutdown(&ctx->frameFecStatusQueue);
+     LbqSignalQueueDrain(&ctx->asyncCallbackQueue);
+@@ -3204,9 +3194,6 @@
+ int startControlStreamCtx(PML_CONTROL_STREAM_CONTEXT ctx) {
+     int err;
+ 
+-    // Set the TLS context for the ENet intercept callback
+-    tls_CurrentControlStreamCtx = ctx;
+-
+     if (ControlStreamAppVersionQuad[0] >= 5) {
+         ENetAddress remoteAddress, localAddress;
+         ENetEvent event;

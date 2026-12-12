@@ -1,4 +1,5 @@
 import type { GroupConfig } from "../domain/models";
+import { DEFAULT_SUNSHINE_PORT, getSunshinePort, normalizeSunshineConfig } from "../domain/sunshine";
 import { applyGroupDefaults } from "../domain/groupConfig";
 import {
   findProxyProfile,
@@ -68,6 +69,27 @@ export const resolvePrimaryProtocolSwitchPort = (
   return currentPort;
 };
 
+export function standaloneSunshineHost(
+  host: Partial<Host> & Pick<Host, "id">,
+): Host {
+  const port = getSunshinePort(host);
+  return {
+    id: host.id,
+    label: host.label ?? "",
+    hostname: host.hostname ?? "",
+    username: "",
+    tags: host.tags ?? [],
+    group: host.group,
+    notes: host.notes,
+    os: "windows",
+    distroMode: "auto",
+    createdAt: host.createdAt ?? Date.now(),
+    protocol: "sunshine",
+    port,
+    sunshineConfig: normalizeSunshineConfig({ ...host.sunshineConfig, enabled: true, defaultConnect: false, port }),
+  };
+}
+
 export const resolvePrimaryProtocolSavePort = (
   protocol: Host["protocol"],
   currentPort: number | undefined,
@@ -76,6 +98,7 @@ export const resolvePrimaryProtocolSavePort = (
   hasGroupRdpPortDefault = false,
   hasGroupVncPortDefault = false,
 ): number | undefined => {
+  if (protocol === "sunshine") return currentPort ?? DEFAULT_SUNSHINE_PORT;
   if (protocol === "rdp") {
     if (currentPort !== undefined) return currentPort;
     if (hasGroupRdpPortDefault) return undefined;

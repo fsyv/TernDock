@@ -57,7 +57,8 @@ function assertWindowsNativePayload(root, { asarPath } = {}) {
   if (asarPath && fs.existsSync(asarPath)) {
     for (const entry of asar.listPackage(asarPath)) {
       if (!entry.endsWith(".node")) continue;
-      const relativePath = entry.replace(/^\//, "");
+      // ASAR lists rooted paths using the host separator, but lookup requires relative paths.
+      const relativePath = entry.slice(path.parse(entry).root.length);
       if (asar.statFile(asarPath, relativePath).unpacked) continue;
       const bytes = asar.extractFile(asarPath, relativePath);
       if (!isPortableExecutableFile(bytes)) {

@@ -655,6 +655,7 @@
     };
   })();
   const isWindows = navigator.userAgent.includes("Windows");
+  const isMac = /Macintosh|Mac OS X/.test(navigator.userAgent) || /^Mac/.test(navigator.platform);
   if (isWindows) {
     let zoom = Promise.resolve();
     window.addEventListener("keydown", (event) => {
@@ -736,6 +737,14 @@
   }
 
   const api = {
+    sunshineAvailable: isWindows,
+    ...(isMac ? { updateSource: "manual" } : {}),
+    ...(isMac || isWindows ? {
+      getSessionPwd: (sessionId, options) => invoke("session_pwd", { sessionId, options: options ?? null }),
+      ptyGetChildProcesses: (sessionId) => invoke("pty_get_child_processes", { sessionId }),
+      getSystemInfo: () => invoke("get_system_info"),
+      confirmCloseBusy: (payload) => invoke("confirm_close_busy", { payload: payload ?? null }),
+    } : {}),
     remoteDesktop,
     remoteDesktopRecordings,
     startRemoteDesktopSession: remoteDesktop.start,
@@ -1033,28 +1042,26 @@
     setHttpNetworkProxy: (settings) => invokeWithError("set_http_network_proxy", { settings: settings ?? null }),
     aiSyncProviders: (providers) => invoke("ai_sync_providers", { providers }),
     aiSyncWebSearch: (apiHost, apiKey) => invoke("ai_sync_web_search", { apiHost: apiHost ?? null, apiKey: apiKey ?? null }),
-    externalMcpGetStatus: () => invoke("external_mcp", { operation: "status", input: null }),
-    externalMcpSetEnabled: (enabled) => invoke("external_mcp", { operation: "enabled", input: { enabled } }),
-    externalMcpSetConfig: (input) => invoke("external_mcp", { operation: "configure", input: input ?? {} }),
-    externalMcpGetUniversalSetupPrompt: () => externalMcpSetup("prompt"),
-    externalMcpCodexGetStatus: () => externalMcpSetup("status", "codex"),
-    externalMcpCodexAdd: () => externalMcpSetup("add", "codex"),
-    externalMcpClaudeGetStatus: () => externalMcpSetup("status", "claude"),
-    externalMcpClaudeAdd: () => externalMcpSetup("add", "claude"),
-    externalMcpGrokGetStatus: () => externalMcpSetup("status", "grok"),
-    externalMcpGrokAdd: () => externalMcpSetup("add", "grok"),
-    aiMcpSetPermissionMode: (mode) => invoke("external_mcp", { operation: "permissionMode", input: { mode } }),
     aiMcpSyncPermissionGrants: (grants) => invoke("ai_privacy", { operation: "syncNoteGrants", payload: grants }),
     ...(isWindows ? {
+      externalMcpGetStatus: () => invoke("external_mcp", { operation: "status", input: null }),
+      externalMcpSetEnabled: (enabled) => invoke("external_mcp", { operation: "enabled", input: { enabled } }),
+      externalMcpSetConfig: (input) => invoke("external_mcp", { operation: "configure", input: input ?? {} }),
+      externalMcpGetUniversalSetupPrompt: () => externalMcpSetup("prompt"),
+      externalMcpCodexGetStatus: () => externalMcpSetup("status", "codex"),
+      externalMcpCodexAdd: () => externalMcpSetup("add", "codex"),
+      externalMcpClaudeGetStatus: () => externalMcpSetup("status", "claude"),
+      externalMcpClaudeAdd: () => externalMcpSetup("add", "claude"),
+      externalMcpGrokGetStatus: () => externalMcpSetup("status", "grok"),
+      externalMcpGrokAdd: () => externalMcpSetup("add", "grok"),
+      aiMcpSetPermissionMode: (mode) => invoke("external_mcp", { operation: "permissionMode", input: { mode } }),
       setExternalMcpApprovalAlertMode: (input) => invoke("external_mcp", { operation: "approvalAlertMode", input }),
-    } : {}),
-    respondMcpApproval: (approvalId, approved) => invoke("external_mcp", { operation: "approval", input: { approvalId, approved } }),
-    cancelMcpApprovalTimeout: (approvalId) => invoke("external_mcp", { operation: "approvalReview", input: { approvalId } }),
-    onMcpApprovalRequest: (callback) => subscribe("netcatty:ai:mcp:approval-request", callback),
-    onMcpApprovalCleared: (callback) => subscribe("netcatty:ai:mcp:approval-cleared", callback),
-    aiMcpUpdateSessions: (sessions, chatSessionId, delegationTag) => updateAiSessionScope(sessions, chatSessionId, false, delegationTag),
-    aiMcpMergeSessions: (sessions, chatSessionId, delegationTag) => updateAiSessionScope(sessions, chatSessionId, true, delegationTag),
-    ...(isWindows ? {
+      respondMcpApproval: (approvalId, approved) => invoke("external_mcp", { operation: "approval", input: { approvalId, approved } }),
+      cancelMcpApprovalTimeout: (approvalId) => invoke("external_mcp", { operation: "approvalReview", input: { approvalId } }),
+      onMcpApprovalRequest: (callback) => subscribe("netcatty:ai:mcp:approval-request", callback),
+      onMcpApprovalCleared: (callback) => subscribe("netcatty:ai:mcp:approval-cleared", callback),
+      aiMcpUpdateSessions: (sessions, chatSessionId, delegationTag) => updateAiSessionScope(sessions, chatSessionId, false, delegationTag),
+      aiMcpMergeSessions: (sessions, chatSessionId, delegationTag) => updateAiSessionScope(sessions, chatSessionId, true, delegationTag),
       aiMcpUpdateLiveSessions: (sessions) => invoke("update_ai_live_sessions", { sessions }),
       aiMcpUpdateAttachments: (attachments, chatSessionId) =>
         invoke("update_ai_attachments", { attachments, chatSessionId: chatSessionId ?? "" }),
@@ -1823,10 +1830,8 @@
         send("cancel_local_file_drag", { requestId });
       },
       getPathForFile: (file) => nativeDropPaths.get(file) ?? "",
-      getSessionPwd: (sessionId, options) => invoke("session_pwd", { sessionId, options: options ?? null }),
       readLocalSessionDirectory: (sessionId, operation, path) => invoke("read_local_session_directory", { sessionId, operation, path }),
       scanTotpQrFromScreen: () => invoke("scan_totp_screen"),
-      ptyGetChildProcesses: (sessionId) => invoke("pty_get_child_processes", { sessionId }),
       clearSessionPtyBuffer: (sessionId) => send("clear_pty_screen", { sessionId }),
       getWindowsPtyInfo: () => netcattyWindowsBuild === null
         ? { backend: "conpty" }
@@ -1838,8 +1843,6 @@
         removeBridgeConfig: () => invoke("remove_remote_editor_bridge"),
         openRemote: (payload) => invoke("open_remote_editor", { payload }),
       },
-      getSystemInfo: () => invoke("get_system_info"),
-      confirmCloseBusy: (payload) => invoke("confirm_close_busy", { payload: payload ?? null }),
       readLocalSessionGitHead: async () => ({ kind: "unavailable" }),
       listLocalSessionGitBranches: async () => ({ kind: "unavailable" }),
       readLocalSessionGitChanges: async () => ({ kind: "unavailable" }),

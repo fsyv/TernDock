@@ -31,6 +31,8 @@ import {
 } from '../../remoteDesktop/remoteDesktopAuditLog';
 import {
   findHighRiskRemoteDesktopActions,
+  isDesktopControlProtocol,
+  type DesktopControlProtocol,
   summarizeRemoteDesktopActions,
   validateAndNormalizeRemoteDesktopActions,
 } from '../../../domain/remoteDesktopActionCodec';
@@ -91,7 +93,7 @@ type CattyToolSpec = {
 export interface PendingRemoteScreenImage {
   captureId: string;
   sessionId: string;
-  protocol?: 'vnc' | 'rdp';
+  protocol?: DesktopControlProtocol;
   hostLabel?: string;
   hostname?: string;
   width: number;
@@ -275,9 +277,8 @@ interface LocalExecutionContext {
   remoteDesktopDelivery?: RemoteDesktopToolDeliveryOptions;
 }
 
-function isRemoteDesktopProtocol(protocol?: string): protocol is 'vnc' | 'rdp' {
-  const lower = protocol?.toLowerCase();
-  return lower === 'vnc' || lower === 'rdp';
+function isRemoteDesktopProtocol(protocol?: string): protocol is DesktopControlProtocol {
+  return isDesktopControlProtocol(protocol?.toLowerCase());
 }
 
 function parseOptionalBooleanFlag(value: unknown, defaultValue: boolean): boolean {
@@ -520,7 +521,7 @@ async function executeLocalCattyCapability(ctx: LocalExecutionContext): Promise<
       }
       const quality = normalizeRemoteDesktopQuality(args.quality);
       const grid = parseOptionalBooleanFlag(args.grid, false);
-      const protocol = session.protocol.toLowerCase() as 'vnc' | 'rdp';
+      const protocol = session.protocol.toLowerCase() as DesktopControlProtocol;
 
       const useDetachedRpc =
         scopeCtx.detachedSessionIds?.has(sessionId) === true
@@ -654,7 +655,7 @@ async function executeLocalCattyCapability(ctx: LocalExecutionContext): Promise<
         };
       }
 
-      const protocol = session.protocol.toLowerCase() as 'vnc' | 'rdp';
+      const protocol = session.protocol.toLowerCase() as DesktopControlProtocol;
       const parsed = validateAndNormalizeRemoteDesktopActions(args.actions);
       if (parsed.ok === false) {
         appendRemoteDesktopAuditEntry({
@@ -886,7 +887,7 @@ function buildRemoteDesktopModelOutput(
   delivery.pendingScreenImages.push({
     captureId: frame.captureId,
     sessionId: frame.sessionId,
-    protocol: frame.protocol ?? (record.protocol === 'vnc' || record.protocol === 'rdp' ? record.protocol : undefined),
+    protocol: frame.protocol ?? (isDesktopControlProtocol(record.protocol) ? record.protocol : undefined),
     hostLabel: frame.hostLabel ?? (typeof record.hostLabel === 'string' ? record.hostLabel : undefined),
     hostname: frame.hostname ?? (typeof record.hostname === 'string' ? record.hostname : undefined),
     width: frame.width,

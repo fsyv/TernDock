@@ -51,7 +51,7 @@ export function canOpenDualPaneSftp(host: { protocol?: string }): boolean {
   if (protocol === "local") return false;
   // Standalone remote-desktop hosts have no SSH/SFTP channel. SSH hosts with
   // companion VNC/RDP keep protocol === "ssh" (or undefined) and still return true.
-  if (protocol === "vnc" || protocol === "rdp") return false;
+  if (protocol === "vnc" || protocol === "rdp" || protocol === "sunshine") return false;
   if (isPluginHostProtocol(protocol)) return false;
   return true;
 }

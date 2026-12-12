@@ -1,4 +1,5 @@
 import type { SftpFilenameEncoding } from './sftp';
+import type { SunshineConfig } from '../sunshine';
 import type { KeywordHighlightRule } from './terminal';
 
 // Proxy configuration for SSH connections
@@ -51,7 +52,8 @@ export interface EnvVar {
 }
 
 // Protocol type for connections
-export type BuiltInHostProtocol = 'ssh' | 'telnet' | 'mosh' | 'et' | 'local' | 'serial' | 'vnc' | 'rdp';
+export const BUILT_IN_HOST_PROTOCOLS = ['ssh', 'telnet', 'mosh', 'et', 'local', 'serial', 'vnc', 'rdp', 'sunshine'] as const;
+export type BuiltInHostProtocol = typeof BUILT_IN_HOST_PROTOCOLS[number];
 export type PluginHostProtocol = `plugin:${string}`;
 export type HostProtocol = BuiltInHostProtocol | PluginHostProtocol;
 
@@ -347,6 +349,7 @@ export interface Host {
   // Remote desktop configuration (standalone or companion on SSH hosts; never holds passwords)
   rdpConfig?: RdpConfig;
   vncConfig?: VncConfig;
+  sunshineConfig?: SunshineConfig;
   // SFTP specific configuration
   sftpSudo?: boolean; // Use sudo for SFTP operations (requires password)
   // Remote file browser protocol: Auto tries SFTP then falls back to SCP-mode

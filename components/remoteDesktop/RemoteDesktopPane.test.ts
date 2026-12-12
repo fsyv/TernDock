@@ -8,7 +8,8 @@ test('RemoteDesktopPane keeps keyboard grab in visible solo and focus panes and 
   const terminalLayerSource = readFileSync(new URL('../terminalLayer/TerminalLayerSupport.tsx', import.meta.url), 'utf8');
   const paneProps = terminalLayerSource.match(/<LazyRemoteDesktopPane\b[\s\S]*?\/>/)?.[0];
   assert.ok(paneProps, 'RemoteDesktopPane must be wired into the terminal layer');
-  assert.match(paneProps, /isVisible=\{isVisible\}/);
+  assert.match(paneProps, /isVisible=\{isVisible && !isCoveredByMagnification\}/);
+  assert.match(source, /ownsEscape=\{isVisible && isFocused\}/);
   // Solo and focus modes have no split contention; only split siblings use the focus boolean.
   assert.match(paneProps, /isFocused=\{paneState.mode === 'split' \? isFocusedPane : true\}/);
 });

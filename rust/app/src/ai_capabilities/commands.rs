@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use rquickjs::{CatchResultExt, Context, Function, Runtime};
+use rquickjs::{CatchResultExt, Context, Function, Object, Runtime, function::Func};
 use serde_json::{Value, json};
 use tauri::{Manager, WebviewWindow};
 use tokio_util::sync::CancellationToken;
@@ -465,6 +465,14 @@ fn original(script: &[u8], op: &str, input: Value) -> Result<Value, String> {
     })));
     let context = Context::full(&runtime).map_err(|error| error.to_string())?;
     let result = context.with(|ctx| {
+        // The original POSIX PTY helper splits shell input by UTF-8 byte
+        // length. QuickJS has no Node Buffer, including for short commands.
+        let buffer = Object::new(ctx.clone()).map_err(|error| error.to_string())?;
+        buffer
+            .set("byteLength", Func::from(|text: String| text.len()))
+            .and_then(|()| ctx.globals().set("Buffer", buffer))
+            .catch(&ctx)
+            .map_err(|error| error.to_string())?;
         ctx.eval::<(), _>(script)
             .catch(&ctx)
             .map_err(|error| error.to_string())?;
@@ -630,6 +638,19 @@ fn append_output(target: &mut String, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pty_counts_utf8_bytes_for_posix_shell_input() {
+        let helper = br#"function NetcattyAiPty(op, input) {
+            return JSON.stringify(Buffer.byteLength(JSON.parse(input), 'utf8'));
+        }"#;
+        for text in ["", "printf 'ok'", "中'文🎧", &"字符串".repeat(120)] {
+            assert_eq!(
+                original(helper, "prepare", json!(text)).unwrap(),
+                text.len()
+            );
+        }
+    }
 
     #[test]
     fn captures_only_the_command_between_split_markers() {

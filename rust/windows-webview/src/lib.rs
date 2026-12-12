@@ -10,6 +10,7 @@ pub mod sandbox;
 pub mod screen_capture;
 pub mod serial;
 pub mod desktop;
+pub mod stream_surface;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

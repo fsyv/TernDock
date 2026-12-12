@@ -2,6 +2,7 @@ import {
   Link2,
   Radio,
   Shield,
+  Sun,
   Terminal as TerminalIcon,
 } from "lucide-react";
 import React from "react";
@@ -10,7 +11,7 @@ import { RdpProtocolIcon, VncProtocolIcon } from "./icons/RemoteDesktopIcons";
 
 export type ProtocolVisualKey = Extract<
   HostProtocol,
-  "ssh" | "mosh" | "et" | "telnet" | "rdp" | "vnc"
+  "ssh" | "mosh" | "et" | "telnet" | "rdp" | "vnc" | "sunshine"
 >;
 
 export interface ProtocolVisualStyle {
@@ -46,6 +47,13 @@ export function getProtocolOptionCardClass(selected: boolean): string {
 }
 
 export const PROTOCOL_VISUAL_STYLES: Record<ProtocolVisualKey, ProtocolVisualStyle> = {
+  sunshine: {
+    icon: <Sun size={18} />,
+    idle: "bg-orange-500/12 text-orange-500 dark:text-orange-400",
+    selected: "bg-orange-500 text-white shadow-sm",
+    badge: "bg-orange-500/12 text-orange-600 dark:text-orange-400 border-orange-500/25",
+    label: "Sunshine",
+  },
   ssh: {
     icon: <Shield size={18} />,
     idle: "bg-sky-500/10 text-sky-500",
@@ -91,10 +99,11 @@ export const PROTOCOL_VISUAL_STYLES: Record<ProtocolVisualKey, ProtocolVisualSty
 };
 
 export function renderProtocolMiniIcon(
-  protocol: Extract<ProtocolVisualKey, "rdp" | "vnc">,
+  protocol: Extract<ProtocolVisualKey, "rdp" | "vnc" | "sunshine">,
   size = 11,
   className?: string,
 ): React.ReactNode {
+  if (protocol === "sunshine") return <Sun size={size} className={className} />;
   return protocol === "rdp"
     ? <RdpProtocolIcon size={size} className={className} />
     : <VncProtocolIcon size={size} className={className} />;

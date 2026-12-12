@@ -1,5 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Combobox } from "../ui/combobox";
+import { Sun } from "lucide-react";
+import { useSunshineText } from "../sunshine/useSunshineText";
+import { isSunshineAvailable } from "../../infrastructure/sunshine/availability";
 import React, { useCallback, useRef } from "react";
 import { deleteVaultKey } from "../../application/defaultKeyPassphrases";
 import { VaultGroupDeletionConfirmationChangedError } from "../../application/state/useVaultGroupDeletion";
@@ -245,6 +248,7 @@ export function useVaultSidebarResize({
 }
 
 export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
+  const sunshineText = useSunshineText();
   const {
     Activity,
     allGroupPaths,
@@ -322,6 +326,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
     handleHostConnect,
     handleImportFileSelected,
     handleNewHost,
+    handleNewSunshineHost,
     handleNewRdpHost,
     handleNewVncHost,
     handleNewLocalShellHost,
@@ -1097,6 +1102,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                       <Button
                         size="sm"
                         className="h-10 px-2 rounded-l-none bg-transparent hover:bg-white/10 border-l border-primary-foreground/20 shadow-none"
+                        aria-label={sunshineText("选择新建主机类型", "Choose host type")}
                         tabIndex={isHostAsideOpen ? -1 : 0}
                       >
                         <ChevronDown size={14} />
@@ -1105,6 +1111,17 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                   </div>
                   {/* Fixed w-44 flex-shrinks the shell icon when the label is longer than the siblings. */}
                   <DropdownContent className="flex w-max min-w-44 flex-col" align="end" alignToParent>
+                    {isSunshineAvailable() && <Button
+                      variant="ghost"
+                      className="group justify-start gap-2.5"
+                      data-testid="new-sunshine-host"
+                      onClick={handleNewSunshineHost}
+                    >
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-amber-500/15 text-amber-500 group-hover:bg-current/15 group-hover:text-current">
+                        <Sun size={14} />
+                      </span>
+                      {sunshineText("Sunshine 远程桌面", "Sunshine desktop")}
+                    </Button>}
                     <Button
                       variant="ghost"
                       className="group justify-start gap-2.5"
@@ -1634,6 +1651,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                   key={editingHost?.id ?? `new-${newHostProtocol || "ssh"}`}
                   initialData={editingHost}
                   initialProtocol={editingHost ? undefined : newHostProtocol}
+                  onConnectSunshine={handleHostConnect}
                   availableKeys={keys}
                   identities={identities}
                   onCreateIdentity={handleCreateIdentity}

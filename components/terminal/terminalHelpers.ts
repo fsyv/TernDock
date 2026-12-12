@@ -1,5 +1,6 @@
 import type { TerminalPacedBroadcast } from "./runtime/terminalPacedBroadcast";
 import type { DragEvent, PointerEvent } from "react";
+import type { ProgrammaticCommandLogRewrite } from "./programmaticCommandLog";
 import { Terminal as XTerm } from "@xterm/xterm";
 
 import type { TerminalContextReader } from "../../domain/terminalContextRead";

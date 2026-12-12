@@ -1,0 +1,13 @@
+{
+  "bundle": {
+    "active": true,
+    "category": "DeveloperTool",
+    "resources": {
+      "target/macos-resources/mosh/mosh-client": "mosh/mosh-client",
+      "target/macos-resources/et/et": "et/et"
+    },
+    "macOS": {
+      "minimumSystemVersion": "13.0"
+    }
+  }
+}

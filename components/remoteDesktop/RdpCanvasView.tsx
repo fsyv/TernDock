@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -12,10 +13,10 @@ import { useI18n } from '../../application/i18n/I18nProvider';
 import { useClipboardBackend } from '../../application/state/useClipboardBackend';
 import { buildRdpClipboardItemData, nextRdpClipboardGuardState, selectRdpClipboardData, shouldPushLocalClipboardToRdp } from '../../domain/rdpClipboard';
 import {
-  computeMonitorVirtualBounds,
   mapViewportToVirtualDesktopCoords,
   resolveEffectiveRdpSecurityMode,
   resolveNextRdpAutoFallback,
+  resolveRdpViewport,
   splitWindowsUserDomain,
   type MonitorLayoutSpec,
   type NormalizedRdpConfig,
@@ -30,6 +31,7 @@ import {
   type RemoteDesktopAction,
 } from '../../domain/remoteDesktopActionCodec';
 import { buildRdpFileContentsRequest, buildRdpFileContentsResponse } from '../../infrastructure/remoteDesktop/rdpFileContents';
+import { isRemoteDesktopAiControlling } from '../../infrastructure/remoteDesktop/remoteDesktopControlRegistry';
 import type { RemoteDesktopSharedFolder } from '../../infrastructure/remoteDesktop/remoteDesktopSharedFolders';
 import {
   captureFrameFromCanvas,
@@ -39,6 +41,7 @@ import {
 import { cn } from '../../lib/utils';
 import { toast } from '../ui/toast';
 import { RdpAudioPlayer, type RdpAudioMessage } from './rdpAudioPlayer';
+import { observeRdpDisplay, rdpDisplayScale, rdpInitialSize } from './rdpDisplay';
 import {
   createRdpLockKeySynchronizer,
   dispatchRdpKeyboardInput,
@@ -59,6 +62,7 @@ import {
   type RemoteDesktopRecordingCaptureHandle,
 } from './remoteDesktopHelpers';
 import {
+  captureCanvasPng,
   captureCanvasThumbnailJpeg,
   createStableCanvasCaptureStream,
 } from './remoteDesktopVideoCapture';
@@ -78,6 +82,33 @@ import type {
 } from '@netcatty/ironrdp-wasm';
 
 type IronRdpModule = typeof import('@netcatty/ironrdp-wasm');
+type BuildDeviceEvents = (mod: IronRdpModule) => IronDeviceEvent[];
+
+function submitDeviceEvents(session: IronSession, mod: IronRdpModule, build: BuildDeviceEvents) {
+  const tx = new mod.InputTransaction();
+  for (const event of build(mod)) tx.addEvent(event);
+  session.applyInputs(tx);
+}
+
+function sendRdpText(text: string, send: (build: BuildDeviceEvents) => void) {
+  // Each character needs a press and a release. Keep the event count within
+  // the RDP fast-path one-byte length, including UTF-16 surrogate pairs.
+  const chars = Array.from(text.replace(/\r\n?/g, '\n'));
+  for (let offset = 0; offset < chars.length; offset += 60) {
+    send((mod) => {
+      const events: IronDeviceEvent[] = [];
+      for (const ch of chars.slice(offset, offset + 60)) {
+        if (ch === '\n' || ch === '\t') {
+          const code = ch === '\n' ? 0x001c : 0x000f;
+          events.push(mod.DeviceEvent.keyPressed(code), mod.DeviceEvent.keyReleased(code));
+        } else {
+          events.push(mod.DeviceEvent.unicodePressed(ch), mod.DeviceEvent.unicodeReleased(ch));
+        }
+      }
+      return events;
+    });
+  }
+}
 
 let ironRdpInitPromise: Promise<IronRdpModule> | null = null;
 
@@ -184,6 +215,7 @@ export interface RdpCanvasViewProps {
   rdpConfig: NormalizedRdpConfig;
   autoFallbackStage: RdpAutoFallbackStage;
   isVisible: boolean;
+  isFocused?: boolean;
   displayMode: RemoteDesktopDisplayMode;
   highDpi?: boolean;
   mapCmdToCtrl?: boolean;
@@ -236,6 +268,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       rdpConfig,
       autoFallbackStage,
       isVisible,
+      isFocused = true,
       displayMode,
       highDpi = true,
       mapCmdToCtrl = false,
@@ -272,11 +305,20 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     const pendingPointerRef = useRef<{ x: number; y: number } | null>(null);
     const pointerRafRef = useRef<number | null>(null);
     const lastSentPointerRef = useRef<{ x: number; y: number } | null>(null);
+    const pressedButtons = useRef(new Set<number>());
+    const pressedScancodes = useRef(new Set<number>());
+    const inputGeneration = useRef(0);
+    const capturedPointer = useRef<number | null>(null);
     const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
     const sessionRef = useRef<IronSession | null>(null);
+    const displayRef = useRef<ReturnType<typeof observeRdpDisplay> | null>(null);
     const announcedClipboardSessions = useRef(new WeakSet<IronSession>());
+    // A CLIPRDR reply can arrive after an automated Ctrl+C finishes. Keep the
+    // local clipboard isolated until the user resumes input on this desktop.
+    const automatedInput = useRef(false);
     const modRef = useRef<IronRdpModule | null>(null);
-    const [lockKeySync] = useState(createRdpLockKeySynchronizer);
+    const isLocalInputHeld = useCallback(() => pressedButtons.current.size > 0 || pressedScancodes.current.size > 0, []);
+    const [lockKeySync] = useState(() => createRdpLockKeySynchronizer({ isInputHeld: isLocalInputHeld }));
     const audioPlayerRef = useRef<RdpAudioPlayer | null>(null);
     const lastAltRightUpRef = useRef(0);
     const lastClipboardGuardStateRef = useRef<ReturnType<typeof nextRdpClipboardGuardState>>({
@@ -348,6 +390,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       viewOnly,
       clipboardSyncEnabled,
       isVisible,
+      isFocused,
       keyboardGrabActive,
       displayMode,
       highDpi,
@@ -362,6 +405,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       viewOnly,
       clipboardSyncEnabled,
       isVisible,
+      isFocused,
       keyboardGrabActive,
       displayMode,
       highDpi,
@@ -372,32 +416,32 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       activeMonitorIndex,
     };
 
-    const activeMonitorRect = useMemo(() => {
-      if (
-        !monitorLayout
-        || monitorLayout.length <= 1
-        || typeof activeMonitorIndex !== 'number'
-        || activeMonitorIndex < 0
-        || activeMonitorIndex >= monitorLayout.length
-      ) {
-        return null;
-      }
-      const bounds = computeMonitorVirtualBounds(monitorLayout);
-      if (!bounds || bounds.width <= 0 || bounds.height <= 0) return null;
-      const slice = bounds.monitorRects[activeMonitorIndex];
-      if (!slice) return null;
-      const scaleX = remoteSize.width / bounds.width;
-      const scaleY = remoteSize.height / bounds.height;
-      return {
-        left: slice.left * scaleX,
-        top: slice.top * scaleY,
-        width: slice.width * scaleX,
-        height: slice.height * scaleY,
-      };
-    }, [activeMonitorIndex, monitorLayout, remoteSize.height, remoteSize.width]);
+    const activeMonitorRect = useMemo(
+      () => activeMonitorIndex === 'all' ? null : resolveRdpViewport(remoteSize, monitorLayout, activeMonitorIndex),
+      [activeMonitorIndex, monitorLayout, remoteSize],
+    );
+
+    // IronRDP resizes its backing canvas before React gets the resize event.
+    // Read the actual bitmap dimensions for screenshots and each video frame.
+    const readViewport = useCallback(() => {
+      const canvas = canvasRef.current;
+      const current = propsRef.current;
+      return canvas ? resolveRdpViewport(canvas, current.monitorLayout, current.activeMonitorIndex) : null;
+    }, []);
 
     const activeMonitorRectRef = useRef(activeMonitorRect);
     activeMonitorRectRef.current = activeMonitorRect;
+
+    // A different monitor or scale has its own origin. Don't carry a scrolled
+    // position through to the next view or keep using the previous hit box.
+    useLayoutEffect(() => {
+      const container = containerRef.current;
+      if (container) {
+        container.scrollLeft = 0;
+        container.scrollTop = 0;
+      }
+      cachedCanvasRectRef.current = null;
+    }, [activeMonitorIndex, displayMode]);
 
     // Sync user mute / volume to audio player
     useEffect(() => {
@@ -407,27 +451,67 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       }
     }, [audioMuted, audioVolume]);
 
-    const applyDeviceEvents = useCallback((buildEvents: (mod: IronRdpModule) => IronDeviceEvent[]) => {
+    const applyDeviceEvents = useCallback((buildEvents: BuildDeviceEvents) => {
       const session = sessionRef.current;
       const mod = modRef.current;
       if (!session || !mod) return;
       try {
-        const tx = new mod.InputTransaction();
-        for (const ev of buildEvents(mod)) {
-          tx.addEvent(ev);
-        }
-        session.applyInputs(tx);
+        submitDeviceEvents(session, mod, buildEvents);
       } catch {
         // Session may have just closed
       }
     }, []);
 
+    const discardPointerMove = useCallback(() => {
+      if (pointerRafRef.current !== null) {
+        window.cancelAnimationFrame(pointerRafRef.current);
+        pointerRafRef.current = null;
+      }
+      pendingPointerRef.current = null;
+    }, []);
+
+    const releaseCapture = useCallback(() => {
+      const id = capturedPointer.current;
+      capturedPointer.current = null;
+      const canvas = canvasRef.current;
+      if (id !== null && canvas?.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+    }, []);
+
+    const resetInputState = useCallback(() => {
+      inputGeneration.current += 1;
+      discardPointerMove();
+      pressedButtons.current.clear();
+      pressedScancodes.current.clear();
+      releaseCapture();
+      lastSentPointerRef.current = null;
+    }, [discardPointerMove, releaseCapture]);
+
     const releaseAllInputs = useCallback(() => {
+      resetInputState();
       lockKeySync.onInputsReleased();
       try {
         sessionRef.current?.releaseAllInputs();
       } catch { /* ignore */ }
-    }, [lockKeySync]);
+    }, [lockKeySync, resetInputState]);
+
+    // Only the physical keyboard/pointer lose focus on a tab switch. Sending
+    // releaseAllInputs for an unrelated blur breaks in-flight MCP drags/chords.
+    const releaseLocalInputs = useCallback(() => {
+      if (isLocalInputHeld()) {
+        releaseAllInputs();
+        return;
+      }
+      discardPointerMove();
+      releaseCapture();
+      lockKeySync.markNeedsSync();
+    }, [discardPointerMove, isLocalInputHeld, lockKeySync, releaseAllInputs, releaseCapture]);
+
+    // Stop an in-flight drag or AI gesture before its coordinates can land
+    // on another monitor, even if both displays have identical dimensions.
+    useLayoutEffect(() => {
+      if (sessionRef.current) releaseAllInputs();
+    }, [activeMonitorIndex, activeMonitorRect?.left, activeMonitorRect?.top,
+      activeMonitorRect?.width, activeMonitorRect?.height, releaseAllInputs]);
 
     const sendSpecialKey = useCallback(
       (id: RemoteDesktopSpecialKeyId) => {
@@ -445,34 +529,16 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     const typeText = useCallback(
       (text: string) => {
         if (propsRef.current.viewOnly || !text) return;
-        const normalized = text.replace(/\r\n/g, '\n');
-        applyDeviceEvents((mod) => {
-          const events: IronDeviceEvent[] = [];
-          for (const ch of normalized) {
-            if (ch === '\n') {
-              events.push(mod.DeviceEvent.keyPressed(0x001c));
-              events.push(mod.DeviceEvent.keyReleased(0x001c));
-            } else if (ch === '\t') {
-              events.push(mod.DeviceEvent.keyPressed(0x000f));
-              events.push(mod.DeviceEvent.keyReleased(0x000f));
-            } else {
-              events.push(mod.DeviceEvent.unicodePressed(ch));
-              events.push(mod.DeviceEvent.unicodeReleased(ch));
-            }
-          }
-          return events;
-        });
+        sendRdpText(text, applyDeviceEvents);
       },
       [applyDeviceEvents],
     );
 
     const captureScreenshot = useCallback(async (): Promise<Blob | null> => {
       const canvas = canvasRef.current;
-      if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
-      return new Promise((resolve) => {
-        canvas.toBlob((blob) => resolve(blob), 'image/png');
-      });
-    }, []);
+      const viewport = readViewport();
+      return canvas && viewport ? captureCanvasPng(canvas, viewport) : null;
+    }, [readViewport]);
 
     const captureFrame = useCallback(
       (
@@ -485,45 +551,26 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         },
       ): RemoteDesktopProviderFrame | null => {
         const canvas = canvasRef.current;
-        if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
+        const viewport = readViewport();
+        if (!canvas || !viewport) return null;
         return captureFrameFromCanvas(canvas, {
           ...options,
           protocol: 'rdp',
-        });
+        }, viewport);
       },
-      [],
+      [readViewport],
     );
 
     const getCanvasRect = useCallback((): DOMRect | null => {
-      return canvasRef.current?.getBoundingClientRect() ?? null;
+      if (propsRef.current.activeMonitorIndex === 'all') return canvasRef.current?.getBoundingClientRect() ?? null;
+      return activeMonitorRectRef.current ? viewportRef.current?.getBoundingClientRect() ?? null : null;
     }, []);
 
     const captureThumbnailJpeg = useCallback(async (): Promise<Uint8Array | null> => {
       const canvas = canvasRef.current;
-      if (!canvas) return null;
-      return captureCanvasThumbnailJpeg(canvas);
-    }, []);
-
-    const getCaptureStream = useCallback((fps: number, includeAudio?: boolean): MediaStream | null => {
-      const canvas = canvasRef.current;
-      if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
-      if (typeof canvas.captureStream !== 'function') return null;
-      try {
-        const videoStream = canvas.captureStream(fps);
-        if (!includeAudio) return videoStream;
-        const audioStream = audioPlayerRef.current?.getCaptureAudioStream() ?? null;
-        const audioTracks = audioStream?.getAudioTracks() ?? [];
-        if (audioTracks.length === 0 || typeof MediaStream === 'undefined') {
-          return videoStream;
-        }
-        const clonedAudioTracks = audioTracks.map((track) => (
-          typeof track.clone === 'function' ? track.clone() : track
-        ));
-        return new MediaStream([...videoStream.getVideoTracks(), ...clonedAudioTracks]);
-      } catch {
-        return null;
-      }
-    }, []);
+      const viewport = readViewport();
+      return canvas && viewport ? captureCanvasThumbnailJpeg(canvas, { viewport }) : null;
+    }, [readViewport]);
 
     const createRecordingCapture = useCallback(
       (fps: number, includeAudio?: boolean): RemoteDesktopRecordingCaptureHandle | null => {
@@ -532,13 +579,14 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         const audioPlayer = includeAudio ? audioPlayerRef.current : null;
         const audioStream = audioPlayer?.ensureCaptureAudioStream() ?? null;
         return createStableCanvasCaptureStream(canvas, fps, {
+          readViewport,
           audioStream,
           onReleaseAudio: audioStream && audioPlayer
             ? () => audioPlayer.releaseCaptureAudioStream()
             : undefined,
         });
       },
-      [],
+      [readViewport],
     );
 
     const emitClipboardTransfer = useCallback((transfer: RemoteDesktopClipboardTransferState | null) => {
@@ -688,17 +736,26 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     }, [emitClipboardTransfer]);
 
     const focusInput = useCallback(() => {
-      lockKeySync.markNeedsSync();
+      // Only an actual focus change should request lock-state synchronization.
       focusRemoteDesktopInput({
         keyboardGrabActive: propsRef.current.keyboardGrabActive,
         canvas: canvasRef.current,
         imeInput: imeInputRef.current,
       });
-    }, [lockKeySync]);
+    }, []);
+
+    const ownsClipboard = useCallback((force = false) => {
+      const current = propsRef.current;
+      const doc = canvasRef.current?.ownerDocument;
+      if (!current.isVisible || !current.isFocused || !doc || doc.hidden || !doc.hasFocus()
+        || isRemoteDesktopAiControlling(current.sessionId)) return false;
+      return force || (!automatedInput.current
+        && (doc.activeElement === canvasRef.current || doc.activeElement === imeInputRef.current));
+    }, []);
 
     // Sync local clipboard to remote when focused or manually requested
     const syncLocalClipboardToRdp = useCallback(async (force = false) => {
-      if (!shouldPushLocalClipboardToRdp({
+      if (!ownsClipboard(force) || !shouldPushLocalClipboardToRdp({
         ...propsRef.current,
         force,
         stagedLocalFileCount: uploadedFilesRef.current.length,
@@ -713,7 +770,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           readClipboardImagePng(),
         ]);
         // A file drop or session change can happen while clipboard reads are pending.
-        if (sessionRef.current !== session || !shouldPushLocalClipboardToRdp({
+        if (sessionRef.current !== session || !ownsClipboard(force) || !shouldPushLocalClipboardToRdp({
           ...propsRef.current,
           force,
           stagedLocalFileCount: uploadedFilesRef.current.length,
@@ -739,7 +796,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       } catch {
         // Clipboard permission or empty
       }
-    }, [clearLocalClipboardFiles, readClipboardImagePng]);
+    }, [clearLocalClipboardFiles, ownsClipboard, readClipboardImagePng]);
 
     const syncClipboardNow = useCallback(() => syncLocalClipboardToRdp(true), [syncLocalClipboardToRdp]);
 
@@ -751,13 +808,9 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       const evenW = clampedW - (clampedW % 2);
       const evenH = clampedH - (clampedH % 2);
       const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-      const effectiveDpr = propsRef.current.highDpi ? Math.min(2, Math.max(1, rawDpr)) : 1;
-      const scaleFactor = propsRef.current.highDpi
-        ? Math.min(500, Math.max(100, Math.round(effectiveDpr * 100)))
-        : 100;
+      const { scaleFactor } = rdpDisplayScale(propsRef.current.highDpi, rawDpr);
       try {
-        // Wait for server-confirmed backing canvas resize (`canvasResizedCallback`)
-        // to update `remoteSize` so UI/pointer math never desyncs from `canvas.width/height`.
+        // The framebuffer observer will confirm the new dimensions.
         session.resize(evenW, evenH, scaleFactor);
       } catch {
         // Ignore resize error if server does not support Display Control
@@ -769,8 +822,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       const mod = modRef.current;
       if (!session || !mod || !Array.isArray(monitors) || monitors.length === 0) return;
       try {
-        // Let `canvasResizedCallback` update `remoteSize` once the server applies
-        // the new virtual desktop bounds, preventing premature coordinate desync.
+        // Keep pointer coordinates in sync with the actual framebuffer.
         session.invokeExtension(new mod.Extension('set_monitor_layout', monitors));
       } catch {
         // Ignore if display control extension is not ready
@@ -799,11 +851,6 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       }
     }, []);
 
-    const remoteSizeRef = useRef(remoteSize);
-    remoteSizeRef.current = remoteSize;
-    const lastSentScaleFactorRef = useRef<number | null>(null);
-    const [sessionConnectedSeq, setSessionConnectedSeq] = useState(0);
-
     const performAiAction = useCallback(
       async (action: RemoteDesktopAction, options?: { signal?: AbortSignal }): Promise<void> => {
         const signal = options?.signal;
@@ -816,7 +863,26 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         if (!session || !mod) {
           throw new Error('RDP session is not connected.');
         }
-        const isCancelled = () => Boolean(signal?.aborted || propsRef.current.viewOnly || sessionRef.current !== session);
+        discardPointerMove();
+        const generation = inputGeneration.current;
+        const isCancelled = () => {
+          if (signal?.aborted) return true;
+          if (propsRef.current.viewOnly || sessionRef.current !== session || inputGeneration.current !== generation) {
+            throw new Error('RDP input was reset while the action was running.');
+          }
+          return false;
+        };
+        // The registry releases all inputs synchronously on takeover. A delayed
+        // release must never move the pointer or release the human's new drag.
+        const applyAiEvents = (build: BuildDeviceEvents) => {
+          if (isCancelled()) return;
+          try {
+            automatedInput.current = true;
+            submitDeviceEvents(session, mod, build);
+          } catch {
+            throw new Error('RDP input transaction failed.');
+          }
+        };
         const sleep = (ms: number) => new Promise<void>((resolve) => {
           if (ms <= 0 || isCancelled()) {
             resolve();
@@ -833,16 +899,17 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           const timer = window.setTimeout(finish, ms);
           signal?.addEventListener('abort', finish, { once: true });
         });
-        const canvas = canvasRef.current;
-        const fbW = Math.max(1, canvas?.width || remoteSizeRef.current.width || 1920);
-        const fbH = Math.max(1, canvas?.height || remoteSizeRef.current.height || 1080);
+        const viewport = readViewport();
+        if (!viewport) throw new Error('The selected RDP monitor is unavailable.');
+        const pixelX = (value: number) => viewport.left + permilleToFramebufferCoord(value, viewport.width);
+        const pixelY = (value: number) => viewport.top + permilleToFramebufferCoord(value, viewport.height);
 
         const glidePointerTo = async (targetX: number, targetY: number) => {
           if (isCancelled()) return;
           const prev = lastSentPointerRef.current;
           if (!prev) {
             lastSentPointerRef.current = { x: targetX, y: targetY };
-            applyDeviceEvents((m) => [m.DeviceEvent.mouseMove(targetX, targetY)]);
+            applyAiEvents((m) => [m.DeviceEvent.mouseMove(targetX, targetY)]);
             return;
           }
           const dx = targetX - prev.x;
@@ -850,7 +917,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           const dist = Math.hypot(dx, dy);
           if (dist < 6) {
             lastSentPointerRef.current = { x: targetX, y: targetY };
-            applyDeviceEvents((m) => [m.DeviceEvent.mouseMove(targetX, targetY)]);
+            applyAiEvents((m) => [m.DeviceEvent.mouseMove(targetX, targetY)]);
             return;
           }
           const steps = Math.max(6, Math.min(14, Math.round(dist / 85) + 5));
@@ -863,7 +930,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             const ix = Math.round(prev.x + dx * eased);
             const iy = Math.round(prev.y + dy * eased);
             lastSentPointerRef.current = { x: ix, y: iy };
-            applyDeviceEvents((m) => [m.DeviceEvent.mouseMove(ix, iy)]);
+            applyAiEvents((m) => [m.DeviceEvent.mouseMove(ix, iy)]);
             if (step < steps) {
               await sleep(stepDelay);
             }
@@ -876,15 +943,15 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             return;
 
           case 'move': {
-            const x = permilleToFramebufferCoord(action.x, fbW);
-            const y = permilleToFramebufferCoord(action.y, fbH);
+            const x = pixelX(action.x);
+            const y = pixelY(action.y);
             await glidePointerTo(x, y);
             return;
           }
 
           case 'click': {
-            const x = permilleToFramebufferCoord(action.x, fbW);
-            const y = permilleToFramebufferCoord(action.y, fbH);
+            const x = pixelX(action.x);
+            const y = pixelY(action.y);
             const btn = action.button === 'right' ? 2 : action.button === 'middle' ? 1 : 0;
             const clickCount = action.clickCount ?? 1;
             await glidePointerTo(x, y);
@@ -898,7 +965,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             let modsHeld = false;
             try {
               if (modCodes.length > 0) {
-                applyDeviceEvents((m) => modCodes.map((sc) => m.DeviceEvent.keyPressed(sc)));
+                applyAiEvents((m) => modCodes.map((sc) => m.DeviceEvent.keyPressed(sc)));
                 modsHeld = true;
               }
               for (let i = 0; i < clickCount; i += 1) {
@@ -907,13 +974,13 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
                   await sleep(45);
                   if (isCancelled()) break;
                 }
-                applyDeviceEvents((m) => [
+                applyAiEvents((m) => [
                   m.DeviceEvent.mouseMove(x, y),
                   m.DeviceEvent.mouseButtonPressed(btn),
                 ]);
                 buttonHeld = true;
                 await sleep(24);
-                applyDeviceEvents((m) => [
+                applyAiEvents((m) => [
                   m.DeviceEvent.mouseMove(x, y),
                   m.DeviceEvent.mouseButtonReleased(btn),
                 ]);
@@ -922,23 +989,23 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             } finally {
               if (buttonHeld) {
                 const pos = lastSentPointerRef.current ?? { x, y };
-                applyDeviceEvents((m) => [
+                applyAiEvents((m) => [
                   m.DeviceEvent.mouseMove(pos.x, pos.y),
                   m.DeviceEvent.mouseButtonReleased(btn),
                 ]);
               }
               if (modsHeld && modCodes.length > 0) {
-                applyDeviceEvents((m) => [...modCodes].reverse().map((sc) => m.DeviceEvent.keyReleased(sc)));
+                applyAiEvents((m) => [...modCodes].reverse().map((sc) => m.DeviceEvent.keyReleased(sc)));
               }
             }
             return;
           }
 
           case 'drag': {
-            const startX = permilleToFramebufferCoord(action.fromX, fbW);
-            const startY = permilleToFramebufferCoord(action.fromY, fbH);
-            const endX = permilleToFramebufferCoord(action.toX, fbW);
-            const endY = permilleToFramebufferCoord(action.toY, fbH);
+            const startX = pixelX(action.fromX);
+            const startY = pixelY(action.fromY);
+            const endX = pixelX(action.toX);
+            const endY = pixelY(action.toY);
             const btn = action.button === 'right' ? 2 : 0;
             const steps = Math.max(6, Math.min(40, Math.round(action.steps ?? 12)));
             await glidePointerTo(startX, startY);
@@ -947,7 +1014,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             if (isCancelled()) return;
             let buttonHeld = false;
             try {
-              applyDeviceEvents((m) => [
+              applyAiEvents((m) => [
                 m.DeviceEvent.mouseMove(startX, startY),
                 m.DeviceEvent.mouseButtonPressed(btn),
               ]);
@@ -961,14 +1028,14 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
                 const ix = Math.round(startX + (endX - startX) * eased);
                 const iy = Math.round(startY + (endY - startY) * eased);
                 lastSentPointerRef.current = { x: ix, y: iy };
-                applyDeviceEvents((m) => [m.DeviceEvent.mouseMove(ix, iy)]);
+                applyAiEvents((m) => [m.DeviceEvent.mouseMove(ix, iy)]);
               }
               if (!isCancelled()) {
                 await sleep(18);
               }
               if (!isCancelled()) {
                 lastSentPointerRef.current = { x: endX, y: endY };
-                applyDeviceEvents((m) => [
+                applyAiEvents((m) => [
                   m.DeviceEvent.mouseMove(endX, endY),
                   m.DeviceEvent.mouseButtonReleased(btn),
                 ]);
@@ -977,7 +1044,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             } finally {
               if (buttonHeld) {
                 const pos = lastSentPointerRef.current ?? { x: startX, y: startY };
-                applyDeviceEvents((m) => [
+                applyAiEvents((m) => [
                   m.DeviceEvent.mouseMove(pos.x, pos.y),
                   m.DeviceEvent.mouseButtonReleased(btn),
                 ]);
@@ -987,13 +1054,13 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           }
 
           case 'scroll': {
-            const x = permilleToFramebufferCoord(action.x, fbW);
-            const y = permilleToFramebufferCoord(action.y, fbH);
+            const x = pixelX(action.x);
+            const y = pixelY(action.y);
             await glidePointerTo(x, y);
             if (isCancelled()) return;
             const dy = action.deltaY ?? 0;
             const dx = action.deltaX ?? 0;
-            applyDeviceEvents((m) => {
+            applyAiEvents((m) => {
               const evs: IronDeviceEvent[] = [m.DeviceEvent.mouseMove(x, y)];
               if (dy !== 0) {
                 const rawDelta = -dy;
@@ -1011,7 +1078,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
 
           case 'type': {
             if (isCancelled()) return;
-            typeText(action.text);
+            sendRdpText(action.text, applyAiEvents);
             return;
           }
 
@@ -1021,17 +1088,17 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             if (!chord || chord.length === 0) {
               throw new Error(`Unsupported RDP key chord: ${action.key}`);
             }
-            applyDeviceEvents((m) => chord.map((sc) => m.DeviceEvent.keyPressed(sc)));
+            applyAiEvents((m) => chord.map((sc) => m.DeviceEvent.keyPressed(sc)));
             try {
               await sleep(20);
             } finally {
-              applyDeviceEvents((m) => [...chord].reverse().map((sc) => m.DeviceEvent.keyReleased(sc)));
+              applyAiEvents((m) => [...chord].reverse().map((sc) => m.DeviceEvent.keyReleased(sc)));
             }
             return;
           }
         }
       },
-      [applyDeviceEvents, typeText],
+      [discardPointerMove, readViewport],
     );
 
     useImperativeHandle(
@@ -1040,11 +1107,11 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         sendSpecialKey,
         typeText,
         releaseAllInputs,
+        isLocalInputHeld,
         captureScreenshot,
         captureThumbnailJpeg,
         captureFrame,
         getCanvasRect,
-        getCaptureStream,
         createRecordingCapture,
         focusInput,
         syncClipboardNow,
@@ -1065,7 +1132,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         downloadRemoteClipboardFile,
         focusInput,
         getCanvasRect,
-        getCaptureStream,
+        isLocalInputHeld,
         performAiAction,
         releaseAllInputs,
         removeSharedDrive,
@@ -1078,14 +1145,13 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       ],
     );
 
-    // Release keys when hidden or switching into view-only mode; mark lock keys for re-sync when active again
+    // View-only applies to all input. A background pane still owns its live
+    // protocol session and can receive explicitly authorized remote actions.
     useEffect(() => {
-      if (!isVisible || viewOnly) {
-        releaseAllInputs();
-        return;
-      }
-      lockKeySync.markNeedsSync();
-    }, [isVisible, lockKeySync, releaseAllInputs, viewOnly]);
+      if (viewOnly) releaseAllInputs();
+      else if (!isVisible || !isFocused) releaseLocalInputs();
+      else lockKeySync.markNeedsSync();
+    }, [isVisible, isFocused, lockKeySync, releaseAllInputs, releaseLocalInputs, viewOnly]);
 
     // Switch keyboard focus between the non-IME canvas (Keys: Remote) and the
     // hidden IME textarea (Keys: Local) whenever keyboardGrabActive flips.
@@ -1117,28 +1183,17 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         if (disposed) return;
         modRef.current = mod;
 
-        const containerRect = containerRef.current?.getBoundingClientRect();
-        const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-        const effectiveDpr = propsRef.current.highDpi ? Math.min(2, Math.max(1, rawDpr)) : 1;
-        const scaleFactor = propsRef.current.highDpi
-          ? Math.min(500, Math.max(100, Math.round(effectiveDpr * 100)))
-          : 100;
-        const cssW = Math.max(640, Math.floor(containerRect?.width || rdpConfig.width || 1280));
-        const cssH = Math.max(480, Math.floor(containerRect?.height || rdpConfig.height || 800));
-        const fixedRes = propsRef.current.fixedResolution;
-        const initW = fixedRes
-          ? Math.max(200, Math.min(8192, Math.floor(fixedRes.width)))
-          : rdpConfig.resolutionMode === 'fixed'
-            ? Math.max(640, rdpConfig.width || 1920)
-            : Math.min(3840, Math.max(640, Math.floor(cssW * effectiveDpr)));
-        const initH = fixedRes
-          ? Math.max(200, Math.min(8192, Math.floor(fixedRes.height)))
-          : rdpConfig.resolutionMode === 'fixed'
-            ? Math.max(480, rdpConfig.height || 1080)
-            : Math.min(2160, Math.max(480, Math.floor(cssH * effectiveDpr)));
-        // Even dimensions help EGFX / H.264 / ClearCodec alignment
-        const alignedW = initW - (initW % 2);
-        const alignedH = initH - (initH % 2);
+        const container = containerRef.current;
+        if (!container) return;
+        const current = propsRef.current;
+        const { width: alignedW, height: alignedH, scaleFactor: initialScaleFactor } = rdpInitialSize({
+          viewport: current.isVisible && !document.hidden ? container.getBoundingClientRect() : null,
+          configured: rdpConfig,
+          fixed: rdpConfig.resolutionMode === 'fixed' && current.displayMode !== 'dynamic',
+          preset: current.fixedResolution,
+          highDpi: current.highDpi,
+          devicePixelRatio: window.devicePixelRatio,
+        });
         canvas.width = alignedW;
         canvas.height = alignedH;
         setRemoteSize({ width: alignedW, height: alignedH });
@@ -1183,13 +1238,6 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           .authToken(authToken)
           .renderCanvas(canvas)
           .desktopSize(new mod.DesktopSize(alignedW, alignedH))
-          .canvasResizedCallback(() => {
-            if (disposed) return;
-            const c = canvasRef.current;
-            if (!c || c.width <= 0 || c.height <= 0) return;
-            setRemoteSize({ width: c.width, height: c.height });
-            callbacksRef.current.onDesktopResize({ width: c.width, height: c.height });
-          })
           .setCursorStyleCallbackContext({})
           .setCursorStyleCallback((
             cursorKind: string,
@@ -1220,9 +1268,10 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             new mod.Extension('display_control_caps_callback', (caps: RdpDisplayControlCaps) => {
               if (disposed) return;
               callbacksRef.current.onDisplayControlCaps?.(caps);
+              displayRef.current?.refresh();
             }),
           )
-          .extension(new mod.Extension('desktop_scale_factor', rdpConfig.resolutionMode === 'fixed' ? 100 : scaleFactor))
+          .extension(new mod.Extension('desktop_scale_factor', initialScaleFactor))
           .extension(new mod.Extension('color_depth', rdpConfig.colorDepth || 32))
           .extension(new mod.Extension('enable_credssp', enableCredSsp))
           .extension(new mod.Extension('enable_standard_rdp_security', enableStandardRdp))
@@ -1314,17 +1363,18 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
                 callbacksRef.current.onRemoteClipboardFilesChange?.([]);
               }
             }
-            if (!propsRef.current.clipboardSyncEnabled) return;
+            const canWrite = () => !disposed && propsRef.current.clipboardSyncEnabled && ownsClipboard();
+            if (!canWrite()) return;
             lastClipboardGuardStateRef.current = nextRdpClipboardGuardState({ text: plainText, pngBytes });
             if (pngBytes && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
               const data = buildRdpClipboardItemData({ text: plainText, pngBytes });
               void navigator.clipboard.write([new ClipboardItem(data)]).catch(async () => {
-                if (plainText !== null) {
+                if (plainText !== null && canWrite()) {
                   // Some clipboards reject mixed formats; keep the PNG if possible.
                   try {
                     await navigator.clipboard.write([new ClipboardItem({ 'image/png': data['image/png'] })]);
                   } catch {
-                    await navigator.clipboard?.writeText(plainText).catch(() => {});
+                    if (canWrite()) await navigator.clipboard?.writeText(plainText).catch(() => {});
                   }
                 }
               });
@@ -1737,6 +1787,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           return;
         }
 
+        automatedInput.current = false;
         sessionRef.current = session;
         lockKeySync.onSessionReady(session, { viewOnly: propsRef.current.viewOnly });
         const size = session.desktopSize();
@@ -1744,7 +1795,24 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         const h = size.height || alignedH;
         try { size.free(); } catch { /* ignore */ }
         setRemoteSize({ width: w, height: h });
-        setSessionConnectedSeq((seq) => seq + 1);
+        const display = observeRdpDisplay({
+          canvas,
+          container,
+          initialSize: { width: w, height: h },
+          initialScaleFactor,
+          dynamicOptions: () => {
+            const current = propsRef.current;
+            if (disposed || !current.isVisible || current.displayMode !== 'dynamic'
+              || current.fixedResolution || current.monitorLayout.length > 1) return null;
+            return { highDpi: current.highDpi };
+          },
+          onDesktopResize: (confirmed) => {
+            setRemoteSize(confirmed);
+            callbacksRef.current.onDesktopResize(confirmed);
+          },
+          resize: ({ width, height, scaleFactor: scale }) => session.resize(width, height, scale),
+        });
+        displayRef.current = display;
         callbacksRef.current.onConnected({
           width: w,
           height: h,
@@ -1777,8 +1845,13 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             kind,
           });
         } finally {
+          if (displayRef.current === display) {
+            display.dispose();
+            displayRef.current = null;
+          }
           if (sessionRef.current === session) {
             sessionRef.current = null;
+            resetInputState();
             lockKeySync.onSessionClosed();
           }
           try { session.free(); } catch { /* ignore */ }
@@ -1795,8 +1868,11 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       return () => {
         disposed = true;
         window.clearTimeout(startTimer);
+        displayRef.current?.dispose();
+        displayRef.current = null;
         const session = sessionRef.current;
         sessionRef.current = null;
+        resetInputState();
         lockKeySync.onSessionClosed();
         if (session) {
           try { session.releaseAllInputs(); } catch { /* ignore */ }
@@ -1822,54 +1898,10 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [wsUrl, autoFallbackStage]);
 
-    // Debounced dynamic resize via IronRDP Display Control channel
+    // Switching back to a tab need not change its bounding box or fire a resize.
     useEffect(() => {
-      if (displayMode !== 'dynamic') return undefined;
-      if (fixedResolution || (monitorLayout && monitorLayout.length > 1)) return undefined;
-      const container = containerRef.current;
-      if (!container || typeof ResizeObserver === 'undefined') return undefined;
-      let timerId: number | null = null;
-
-      const scheduleResize = () => {
-        if (timerId !== null) window.clearTimeout(timerId);
-        timerId = window.setTimeout(() => {
-          timerId = null;
-          if (!propsRef.current.isVisible || !sessionRef.current) return;
-          if (propsRef.current.fixedResolution || (propsRef.current.monitorLayout?.length ?? 0) > 1) return;
-          const rect = container.getBoundingClientRect();
-          const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-          const effectiveDpr = propsRef.current.highDpi ? Math.min(2, Math.max(1, rawDpr)) : 1;
-          const scaleFactor = propsRef.current.highDpi
-            ? Math.min(500, Math.max(100, Math.round(effectiveDpr * 100)))
-            : 100;
-          const rawW = Math.min(3840, Math.max(320, Math.floor(rect.width * effectiveDpr)));
-          const rawH = Math.min(2160, Math.max(240, Math.floor(rect.height * effectiveDpr)));
-          const targetW = rawW - (rawW % 2);
-          const targetH = rawH - (rawH % 2);
-          const currentSize = remoteSizeRef.current;
-          const scaleChanged = lastSentScaleFactorRef.current !== null && lastSentScaleFactorRef.current !== scaleFactor;
-          if (
-            scaleChanged
-            || Math.abs(targetW - currentSize.width) > 8
-            || Math.abs(targetH - currentSize.height) > 8
-          ) {
-            lastSentScaleFactorRef.current = scaleFactor;
-            try {
-              sessionRef.current.resize(targetW, targetH, scaleFactor);
-            } catch { /* ignore */ }
-          }
-        }, 200);
-      };
-
-      const observer = new ResizeObserver(scheduleResize);
-      observer.observe(container);
-      // Trigger immediately when switching into dynamic mode, toggling HiDPI, or right after connect
-      scheduleResize();
-      return () => {
-        observer.disconnect();
-        if (timerId !== null) window.clearTimeout(timerId);
-      };
-    }, [displayMode, fixedResolution, highDpi, monitorLayout, sessionConnectedSeq]);
+      displayRef.current?.refresh();
+    }, [displayMode, fixedResolution, highDpi, isVisible, monitorLayout.length]);
 
     // Keep cached canvas/viewport DOMRect & container size in sync so high-frequency pointer moves avoid forced layout reads
     useEffect(() => {
@@ -1903,12 +1935,9 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         observer?.disconnect();
         window.removeEventListener('resize', refreshRect);
         container?.removeEventListener('scroll', refreshRect);
-        if (pointerRafRef.current !== null) {
-          window.cancelAnimationFrame(pointerRafRef.current);
-          pointerRafRef.current = null;
-        }
+        discardPointerMove();
       };
-    }, [activeMonitorRect, displayMode, isVisible, remoteSize.height, remoteSize.width]);
+    }, [activeMonitorRect, discardPointerMove, displayMode, isVisible, remoteSize.height, remoteSize.width]);
 
     const mapPointerCoords = useCallback((clientX: number, clientY: number, forceMeasure = false) => {
       const canvas = canvasRef.current;
@@ -1931,24 +1960,38 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     }, []);
 
     const flushPendingPointerMove = useCallback(() => {
-      if (pointerRafRef.current !== null) {
-        window.cancelAnimationFrame(pointerRafRef.current);
-        pointerRafRef.current = null;
-      }
       const pending = pendingPointerRef.current;
-      if (!pending) return;
-      pendingPointerRef.current = null;
+      discardPointerMove();
+      if (!pending || propsRef.current.viewOnly || !propsRef.current.isVisible) return;
       const lastSent = lastSentPointerRef.current;
       if (lastSent && lastSent.x === pending.x && lastSent.y === pending.y) return;
       lastSentPointerRef.current = pending;
       applyDeviceEvents((mod) => [mod.DeviceEvent.mouseMove(pending.x, pending.y)]);
-    }, [applyDeviceEvents]);
+    }, [applyDeviceEvents, discardPointerMove]);
+
+    // Capture the physical pointer, but keep using mouse events for the RDP
+    // button transitions. Pointer events alone miss secondary button chords.
+    const captureMouse = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+      if (e.pointerType !== 'mouse' || !sessionRef.current || propsRef.current.viewOnly) return;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        capturedPointer.current = e.pointerId;
+      } catch {
+        // A window-level mouseup handles browsers without capture support.
+      }
+    }, []);
+
+    const cancelMouse = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+      if (e.pointerId !== capturedPointer.current) return;
+      // Normal implicit loss follows pointerup, just before the final mouseup.
+      if (e.type === 'pointercancel' || e.buttons !== 0) releaseAllInputs();
+    }, [releaseAllInputs]);
 
     const handleMouseEnter = useCallback(
       (e: React.MouseEvent<HTMLCanvasElement>) => {
+        if (pressedButtons.current.size || isRemoteDesktopAiControlling(propsRef.current.sessionId)) return;
         lockKeySync.syncFromEvent(sessionRef.current, e, {
           viewOnly: propsRef.current.viewOnly,
-          force: true,
         });
       },
       [lockKeySync],
@@ -1956,33 +1999,32 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
 
     const handleMouseMove = useCallback(
       (e: React.MouseEvent<HTMLCanvasElement>) => {
-        if (propsRef.current.viewOnly) return;
-        lockKeySync.syncIfPendingFromEvent(sessionRef.current, e, {
-          viewOnly: propsRef.current.viewOnly,
-        });
+        if (propsRef.current.viewOnly || !propsRef.current.isVisible
+          || isRemoteDesktopAiControlling(propsRef.current.sessionId)) return;
+        if (pressedButtons.current.size && e.buttons === 0) {
+          // Re-entered after an out-of-window release with no mouseup.
+          releaseAllInputs();
+        }
+        if (!pressedButtons.current.size) lockKeySync.syncIfPendingFromEvent(sessionRef.current, e);
         pendingPointerRef.current = mapPointerCoords(e.clientX, e.clientY);
         if (pointerRafRef.current === null) {
           pointerRafRef.current = window.requestAnimationFrame(flushPendingPointerMove);
         }
       },
-      [flushPendingPointerMove, lockKeySync, mapPointerCoords],
+      [flushPendingPointerMove, lockKeySync, mapPointerCoords, releaseAllInputs],
     );
 
     const handleMouseDown = useCallback(
       (e: React.MouseEvent<HTMLCanvasElement>) => {
+        automatedInput.current = false;
         focusInput();
         audioPlayerRef.current?.resume();
-        if (propsRef.current.viewOnly) return;
-        lockKeySync.syncFromEvent(sessionRef.current, e, {
-          viewOnly: propsRef.current.viewOnly,
-          force: true,
-        });
+        if (propsRef.current.viewOnly || !propsRef.current.isVisible || !sessionRef.current) return;
         e.preventDefault();
-        if (pointerRafRef.current !== null) {
-          window.cancelAnimationFrame(pointerRafRef.current);
-          pointerRafRef.current = null;
-        }
-        pendingPointerRef.current = null;
+        if (pressedButtons.current.has(e.button)) return;
+        lockKeySync.syncFromEvent(sessionRef.current, e);
+        pressedButtons.current.add(e.button);
+        discardPointerMove();
         const { x, y } = mapPointerCoords(e.clientX, e.clientY, true);
         lastSentPointerRef.current = { x, y };
         applyDeviceEvents((mod) => [
@@ -1990,50 +2032,51 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           mod.DeviceEvent.mouseButtonPressed(e.button),
         ]);
       },
-      [applyDeviceEvents, focusInput, lockKeySync, mapPointerCoords],
+      [applyDeviceEvents, discardPointerMove, focusInput, lockKeySync, mapPointerCoords],
     );
 
     const handleContainerMouseDown = useCallback(
       (e: React.MouseEvent<HTMLDivElement>) => {
+        if (e.target !== e.currentTarget && e.target !== viewportRef.current) return;
         focusInput();
-        if (propsRef.current.viewOnly) return;
-        if (e.target === e.currentTarget || e.target === viewportRef.current) {
-          lockKeySync.syncFromEvent(sessionRef.current, e, {
-            viewOnly: propsRef.current.viewOnly,
-            force: true,
-          });
-        }
+        if (!propsRef.current.viewOnly) lockKeySync.syncFromEvent(sessionRef.current, e);
       },
       [focusInput, lockKeySync],
     );
 
-    const handleMouseUp = useCallback(
-      (e: React.MouseEvent<HTMLCanvasElement>) => {
-        if (propsRef.current.viewOnly) return;
-        e.preventDefault();
-        if (pointerRafRef.current !== null) {
-          window.cancelAnimationFrame(pointerRafRef.current);
-          pointerRafRef.current = null;
-        }
-        pendingPointerRef.current = null;
-        const { x, y } = mapPointerCoords(e.clientX, e.clientY);
+    useEffect(() => {
+      const handleMouseUp = (e: MouseEvent) => {
+        if (!pressedButtons.current.delete(e.button)) return;
+        if (!pressedButtons.current.size) releaseCapture();
+        discardPointerMove();
+        const { x, y } = mapPointerCoords(e.clientX, e.clientY, true);
         lastSentPointerRef.current = { x, y };
         applyDeviceEvents((mod) => [
           mod.DeviceEvent.mouseMove(x, y),
           mod.DeviceEvent.mouseButtonReleased(e.button),
         ]);
-      },
-      [applyDeviceEvents, mapPointerCoords],
-    );
+        lockKeySync.syncIfPendingFromEvent(sessionRef.current, e, { viewOnly: propsRef.current.viewOnly });
+      };
+      window.addEventListener('mouseup', handleMouseUp, true);
+      window.addEventListener('blur', releaseLocalInputs);
+      return () => {
+        window.removeEventListener('mouseup', handleMouseUp, true);
+        window.removeEventListener('blur', releaseLocalInputs);
+      };
+    }, [applyDeviceEvents, discardPointerMove, lockKeySync, mapPointerCoords, releaseLocalInputs, releaseCapture]);
 
     const handleWheelNative = useCallback(
       (e: WheelEvent) => {
-        if (propsRef.current.viewOnly) return;
+        if (propsRef.current.viewOnly || !propsRef.current.isVisible) return;
         e.preventDefault();
-        flushPendingPointerMove();
         const vertical = Math.abs(e.deltaY) >= Math.abs(e.deltaX);
         const rawDelta = vertical ? -e.deltaY : e.deltaX;
         if (rawDelta === 0) return;
+        // Wheel PDUs use the last cursor position. A scroll or mode change can
+        // move content under a stationary pointer without a new mousemove.
+        discardPointerMove();
+        const { x, y } = mapPointerCoords(e.clientX, e.clientY, true);
+        lastSentPointerRef.current = { x, y };
         applyDeviceEvents((mod) => {
           const unit =
             e.deltaMode === 1
@@ -2045,10 +2088,10 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             unit === mod.RotationUnit.Pixel
               ? Math.sign(rawDelta) * Math.max(1, Math.min(120, Math.round(Math.abs(rawDelta))))
               : Math.round(rawDelta);
-          return [mod.DeviceEvent.wheelRotations(vertical, amount, unit)];
+          return [mod.DeviceEvent.mouseMove(x, y), mod.DeviceEvent.wheelRotations(vertical, amount, unit)];
         });
       },
-      [applyDeviceEvents, flushPendingPointerMove],
+      [applyDeviceEvents, discardPointerMove, mapPointerCoords],
     );
 
     const hasActiveMonitorSlice = Boolean(activeMonitorRect);
@@ -2065,6 +2108,8 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
 
     const handleKeyDown = useCallback(
       (e: React.KeyboardEvent) => {
+        if (!propsRef.current.isVisible) return;
+        automatedInput.current = false;
         if (propsRef.current.keyboardGrabActive && isRemoteDesktopGrabReleaseChord(e.nativeEvent)) {
           e.preventDefault();
           e.stopPropagation();
@@ -2111,7 +2156,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         if (propsRef.current.keyboardGrabActive) {
           e.stopPropagation();
         }
-        dispatchRdpKeyboardInput(lockKeySync, sessionRef.current, e, {
+        const result = dispatchRdpKeyboardInput(lockKeySync, sessionRef.current, e, {
           phase: 'keydown',
           viewOnly: propsRef.current.viewOnly,
           repeat: e.repeat,
@@ -2120,12 +2165,14 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             applyDeviceEvents((mod) => [mod.DeviceEvent.keyPressed(code)]);
           },
         });
+        if (result.sentScancode && scancode !== null && sessionRef.current) pressedScancodes.current.add(scancode);
       },
       [applyDeviceEvents, lockKeySync, releaseAllInputs],
     );
 
     const handleKeyUp = useCallback(
       (e: React.KeyboardEvent) => {
+        if (!propsRef.current.isVisible) return;
         if (propsRef.current.keyboardGrabActive && e.code === 'AltRight') {
           const now = Date.now();
           if (now - lastAltRightUpRef.current < 350) {
@@ -2152,6 +2199,9 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             applyDeviceEvents((mod) => [mod.DeviceEvent.keyReleased(code)]);
           },
         });
+        if (scancode !== null && pressedScancodes.current.delete(scancode)) {
+          lockKeySync.syncIfPendingFromEvent(sessionRef.current, e);
+        }
       },
       [applyDeviceEvents, lockKeySync, releaseAllInputs],
     );
@@ -2310,19 +2360,25 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       [rdpConfig.clipboardFilesEnabled, resetDragOverlay, t, uploadLocalClipboardFiles],
     );
 
-    const sliceViewportStyle: React.CSSProperties | undefined = (() => {
-      if (!activeMonitorRect) return undefined;
-      if (displayMode === 'stretch') {
-        return { width: '100%', height: '100%', overflow: 'hidden', position: 'relative' };
-      }
+    const viewportStyle: React.CSSProperties = (() => {
+      // Center only when there is spare room. Centering an oversized flex item
+      // would put its top/left outside the scrollable region.
       if (displayMode === 'actual') {
+        const size = activeMonitorRect ?? remoteSize;
         return {
-          width: `${Math.round(activeMonitorRect.width)}px`,
-          height: `${Math.round(activeMonitorRect.height)}px`,
+          width: Math.round(size.width),
+          height: Math.round(size.height),
+          flexShrink: 0,
+          margin: 'auto',
           overflow: 'hidden',
           position: 'relative',
-          flexShrink: 0,
         };
+      }
+      if (!activeMonitorRect) {
+        return { width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' };
+      }
+      if (displayMode === 'stretch') {
+        return { width: '100%', height: '100%', overflow: 'hidden', position: 'relative' };
       }
       const cW = containerSize.width > 0 ? containerSize.width : activeMonitorRect.width;
       const cH = containerSize.height > 0 ? containerSize.height : activeMonitorRect.height;
@@ -2339,6 +2395,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     const canvasStyle: React.CSSProperties = (() => {
       const base: React.CSSProperties = {
         cursor: cursorCss,
+        visibility: activeMonitorIndex !== 'all' && !activeMonitorRect ? 'hidden' : undefined,
         imageRendering: displayMode === 'actual' ? 'pixelated' : 'auto',
         transform: 'translateZ(0)',
       };
@@ -2392,14 +2449,16 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           lockKeySync.markNeedsSync();
           void syncLocalClipboardToRdp();
         }}
-        onBlur={releaseAllInputs}
+        onBlur={releaseLocalInputs}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
         onContextMenu={(e) => e.preventDefault()}
+        onPointerDown={captureMouse}
+        onPointerCancel={cancelMouse}
+        onLostPointerCapture={cancelMouse}
         onMouseEnter={handleMouseEnter}
         onMouseMove={handleMouseMove}
         onMouseDown={handleMouseDown}
-        onMouseUp={handleMouseUp}
       />
     );
 
@@ -2407,8 +2466,10 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       <div
         ref={containerRef}
         className={cn(
-          'relative flex h-full w-full flex-1 items-center justify-center bg-black outline-none',
-          displayMode === 'actual' ? 'overflow-auto' : 'overflow-hidden',
+          'relative flex h-full w-full min-w-0 flex-1 bg-black outline-none',
+          displayMode === 'actual'
+            ? 'items-start justify-start overflow-auto'
+            : 'items-center justify-center overflow-hidden',
         )}
         onMouseDown={handleContainerMouseDown}
         onClick={focusInput}
@@ -2440,13 +2501,20 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             lockKeySync.markNeedsSync();
             void syncLocalClipboardToRdp();
           }}
-          onBlur={releaseAllInputs}
+          onBlur={releaseLocalInputs}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
           onCompositionEnd={handleCompositionEnd}
           onInput={(e) => {
             const target = e.currentTarget;
-            if (target.value) target.value = '';
+            const input = e.nativeEvent as InputEvent;
+            // Some Windows input sources commit text without a physical
+            // scancode. Normal keydowns prevent default, IME commits above.
+            if (!input.isComposing && input.inputType === 'insertText' && input.data
+              && !propsRef.current.keyboardGrabActive && propsRef.current.isVisible && target.value) {
+              typeText(input.data);
+            }
+            if (!input.isComposing && target.value) target.value = '';
           }}
         />
         {/* Keep <canvas> unconditionally wrapped in the same viewport div so switching
@@ -2455,17 +2523,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         <div
           ref={viewportRef}
           data-testid={activeMonitorRect ? 'rdp-monitor-slice-viewport' : undefined}
-          style={
-            activeMonitorRect
-              ? sliceViewportStyle
-              : {
-                  width: '100%',
-                  height: '100%',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }
-          }
+          style={viewportStyle}
         >
           {canvasElement}
         </div>

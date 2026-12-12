@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -78,7 +78,8 @@ const testSecretStore: PluginSecretStore = {
 
 function assertSdkTypeChecks(source: string) {
   const sdkDirectory = dirname(fileURLToPath(import.meta.url));
-  const fixturePath = join(sdkDirectory, "__provider-overload-fixture.ts");
+  // TypeScript passes forward slashes to the virtual compiler host on Windows too.
+  const fixturePath = join(sdkDirectory, "__provider-overload-fixture.ts").split(sep).join("/");
   const compilerOptions: ts.CompilerOptions = {
     allowImportingTsExtensions: true,
     baseUrl: sdkDirectory,

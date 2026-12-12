@@ -687,9 +687,83 @@ fn native_menu(app: &AppHandle, data: &MenuData) -> tauri::Result<tauri::menu::M
     menu.text("netcatty-tray-quit", "Quit").build()
 }
 
+// Tauri's default File and Window menus both bind Cmd+W directly to the
+// native window. Route it through the active renderer so it can dismiss a
+// dialog, close one tab or honour a reassigned shortcut first.
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{
+        AboutMetadata, HELP_SUBMENU_ID, Menu, MenuItem, SubmenuBuilder, WINDOW_SUBMENU_ID,
+    };
+    let package = app.package_info();
+    let close = MenuItem::with_id(app, "terndock-close", "Close", true, Some("CmdOrCtrl+W"))?;
+    let quit = MenuItem::with_id(
+        app,
+        "netcatty-tray-quit",
+        "Quit TernDock",
+        true,
+        Some("CmdOrCtrl+Q"),
+    )?;
+    let application = SubmenuBuilder::new(app, &package.name)
+        .about(Some(AboutMetadata {
+            name: Some(package.name.clone()),
+            version: Some(package.version.to_string()),
+            ..Default::default()
+        }))
+        .separator()
+        .services()
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .item(&quit)
+        .build()?;
+    let file = SubmenuBuilder::new(app, "File").item(&close).build()?;
+    let edit = SubmenuBuilder::new(app, "Edit")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+    let view = SubmenuBuilder::new(app, "View").fullscreen().build()?;
+    let window = SubmenuBuilder::with_id(app, WINDOW_SUBMENU_ID, "Window")
+        .minimize()
+        .maximize()
+        .build()?;
+    let help = SubmenuBuilder::with_id(app, HELP_SUBMENU_ID, "Help").build()?;
+    Menu::with_items(app, &[&application, &file, &edit, &view, &window, &help])
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn handles_command_close(label: &str) -> bool {
+    matches!(label, "main" | "settings")
+        || label.starts_with("session-window-")
+        || label.starts_with("terminal-popup-")
+        || label.starts_with("editor-window-")
+}
+
 pub fn menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     let id = event.id().as_ref();
     match id {
+        #[cfg(target_os = "macos")]
+        "terndock-close" => {
+            let Some(window) = app.get_focused_window() else {
+                return;
+            };
+            if handles_command_close(window.label()) {
+                let _ = app.emit_to(
+                    tauri::EventTarget::webview_window(window.label()),
+                    "netcatty:window:command-close",
+                    (),
+                );
+            } else {
+                let _ = window.close();
+            }
+        }
         "netcatty-tray-open" => {
             let _ = reveal_main(app);
         }
@@ -721,6 +795,22 @@ pub fn menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_command_close_targets_only_renderers_with_close_handlers() {
+        for label in [
+            "main",
+            "settings",
+            "session-window-1",
+            "terminal-popup-1",
+            "editor-window-1",
+        ] {
+            assert!(handles_command_close(label));
+        }
+        for label in ["browser-1", "tray-panel", "main-other"] {
+            assert!(!handles_command_close(label));
+        }
+    }
 
     #[test]
     fn panel_follows_both_taskbar_edges_and_scales_on_a_secondary_monitor() {

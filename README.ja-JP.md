@@ -8,7 +8,7 @@ TernDock は Rust、Tauri、WebView2 を使った Windows 向けのリモート�
 
 [Windows x64 版をダウンロード](https://github.com/fsyv/TernDock/releases/latest) · [問題を報告](https://github.com/fsyv/TernDock/issues) · [ディスカッション](https://github.com/fsyv/TernDock/discussions)
 
-**設定 → アプリケーション → アップデートを確認** で新しいバージョンを確認できます。インストールのタイミングは利用者が選べます。TernDock のバージョン番号は上流の安定版と同じです。独自の変更は次の上流安定版に合わせてリリースされます。
+**設定 → アプリケーション → アップデートを確認** で新しいバージョンを確認できます。インストールのタイミングは利用者が選べます。Windows 版のバージョン番号は 4 つの数字で構成されます。`1.2.3.1` の場合、`1.2.3` は上流の安定版、末尾の `1` は TernDock のリビジョンです。
 
 [ビルドとリリース](docs/windows-release.md) · [アイコン素材](docs/assets/brand/README.md) · [プライバシー](PRIVACY.md) · [GPL-3.0](LICENSE)
 

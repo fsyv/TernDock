@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import console from "node:console";
+import process from "node:process";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -20,6 +22,16 @@ const UNIT_ROOT_DIRS = [
 ];
 
 const UNIT_ROOT_FILES = ["vite.config.test.ts"];
+
+// Paths use forward slashes here on every platform. Match RDP as a prefix
+// of a component or module, so e.g. clipboardPaste isn't a desktop test.
+const DESKTOP_TEST_GROUPS = [
+  /remoteDesktop|sunshine|vnc|(?:^|[/.])rdp/i,
+  /sessionRestore|sessionSnapshot|closedTabHistory|pluginConnection|useExternalMcp|ExternalMcpCard/,
+  /\/(workspace|terminalSelection|sftpColumnVisibility|localeParityLocales)\.test\./,
+  /\/(ExternalEditorSettingsSection|sessionLogClose\.integration|prepare-rust-windows-resources|windows-release)\.test\./,
+  /\.macos\.test\.|\/(ProtocolSelectDialog|package-macos|prepare-rust-macos-resources)\.test\./,
+];
 
 const PLUGIN_RUNTIME_DOMAIN_TESTS = [
   "domain/pluginRuntimePolicy.test.cjs",
@@ -74,6 +86,14 @@ function parseArgs(argv) {
 }
 
 function discoverFiles(suite) {
+  // The Windows WebView client shares the renderer with Electron. Exercise
+  // its own session/desktop boundaries without depending on a Unix shell.
+  if (suite === "desktop") {
+    return discoverFiles("unit").filter(file => {
+      const normalized = file.split(path.sep).join("/");
+      return !normalized.startsWith("electron/") && DESKTOP_TEST_GROUPS.some(group => group.test(normalized));
+    });
+  }
   const files = [];
   if (suite === "unit") {
     const excludeDirs = new Set([path.join("electron", "plugins")]);
@@ -147,7 +167,7 @@ function main() {
   }
 
   const baseArgs = ["--test"];
-  if (suite === "unit") {
+  if (suite === "unit" || suite === "desktop") {
     baseArgs.push("--import", "tsx");
   }
   baseArgs.push(...extraNodeTestArgs);

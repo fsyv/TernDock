@@ -9,10 +9,11 @@ import {
   Sun,
 } from 'lucide-react';
 import { useI18n } from '../application/i18n/I18nProvider';
+import { useExternalMcpToggleState } from '../application/state/useExternalMcpToggleState';
 import { cn } from '../lib/utils';
+import { ExternalMcpActivationPicker } from './ai/ExternalMcpActivationPicker';
 import { Button } from './ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
-import { Switch } from './ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
 const OPACITY_PRESETS = [
@@ -25,8 +26,6 @@ export interface TopTabsQuickControlsProps {
   theme: 'dark' | 'light';
   themePreference: 'dark' | 'light' | 'system';
   onThemeChange: (theme: 'dark' | 'light' | 'system') => void;
-  externalMcpEnabled: boolean;
-  onToggleExternalMcp: (enabled: boolean) => void;
   showExternalMcpToggle?: boolean;
   windowOpacity: number;
   setWindowOpacity: (opacity: number) => void;
@@ -38,8 +37,6 @@ export const TopTabsQuickControls: React.FC<TopTabsQuickControlsProps> = ({
   theme,
   themePreference,
   onThemeChange,
-  externalMcpEnabled,
-  onToggleExternalMcp,
   showExternalMcpToggle = true,
   windowOpacity,
   setWindowOpacity,
@@ -52,7 +49,7 @@ export const TopTabsQuickControls: React.FC<TopTabsQuickControlsProps> = ({
   const opacityPercent = Math.round(windowOpacity * 100);
   const isPresetActive = (value: number) => Math.round(value * 100) === opacityPercent;
   const isDark = theme === 'dark';
-  const externalMcpLabelId = React.useId();
+  const { activation, setActivation, applying, error } = useExternalMcpToggleState();
   const themeOptions = [
     { value: 'light' as const, label: t('topTabs.controlPanel.theme.light') },
     { value: 'dark' as const, label: t('topTabs.controlPanel.theme.dark') },
@@ -189,18 +186,13 @@ export const TopTabsQuickControls: React.FC<TopTabsQuickControlsProps> = ({
           </div>
 
           {showExternalMcpToggle ? (
-            <div className="mt-1 border-t border-border/60 pt-1">
-              <div className="flex items-center justify-between gap-3 rounded-md px-2 py-2 hover:bg-muted/40">
-                <div className="flex min-w-0 items-center gap-2 text-sm">
-                  <Plug size={14} className="shrink-0 text-muted-foreground" />
-                  <span id={externalMcpLabelId} className="truncate">{t('topTabs.controlPanel.externalMcp')}</span>
-                </div>
-                <Switch
-                  checked={externalMcpEnabled}
-                  onCheckedChange={onToggleExternalMcp}
-                  aria-labelledby={externalMcpLabelId}
-                />
+            <div className="mt-1 space-y-2 border-t border-border/60 px-2 py-2">
+              <div className="flex items-center gap-2 text-sm">
+                <Plug size={14} className={cn('shrink-0', activation === 'off' ? 'text-muted-foreground' : 'text-primary')} />
+                <span>{t('topTabs.controlPanel.externalMcp')}</span>
               </div>
+              <ExternalMcpActivationPicker value={activation} applying={applying} onChange={setActivation} />
+              {error && <div role="alert" className="break-words text-xs text-destructive">{error}</div>}
             </div>
           ) : null}
         </div>

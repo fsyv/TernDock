@@ -7,6 +7,7 @@ import {
 } from './vaultJumpGraph';
 
 import { sanitizeRdpConfig, sanitizeVncConfig } from './remoteDesktop';
+import { DEFAULT_SUNSHINE_PORT, normalizeSunshineConfig } from './sunshine';
 
 const DEFAULT_SSH_PORT = 22;
 const DEFAULT_TELNET_PORT = 23;
@@ -48,6 +49,7 @@ export interface VaultHostDraft {
   os?: unknown;
   rdpConfig?: unknown;
   vncConfig?: unknown;
+  sunshineConfig?: unknown;
 }
 
 export interface VaultHostUpdatePatch extends VaultHostDraft {
@@ -99,6 +101,7 @@ const normalizeProtocol = (raw: unknown): VaultHostDraftProtocol | undefined => 
   if (value === 'local') return 'local';
   if (value === 'rdp') return 'rdp';
   if (value === 'vnc') return 'vnc';
+  if (value === 'sunshine') return 'sunshine';
   return undefined;
 };
 
@@ -127,6 +130,7 @@ const defaultPortForProtocol = (protocol: HostProtocol | undefined): number => {
   if (protocol === 'telnet') return DEFAULT_TELNET_PORT;
   if (protocol === 'rdp') return DEFAULT_RDP_PORT;
   if (protocol === 'vnc') return DEFAULT_VNC_PORT;
+  if (protocol === 'sunshine') return DEFAULT_SUNSHINE_PORT;
   return DEFAULT_SSH_PORT;
 };
 
@@ -252,7 +256,7 @@ export function buildVaultHostFromDraft(
     && draft.protocol !== null
     && !(typeof draft.protocol === 'string' && !draft.protocol.trim());
   if (hasProtocolInput && parsedProtocol === undefined) {
-    return { ok: false, error: 'protocol must be ssh, telnet, local, rdp, or vnc.' };
+    return { ok: false, error: 'protocol must be ssh, telnet, local, rdp, vnc, or sunshine.' };
   }
   const protocol = parsedProtocol ?? 'ssh';
   const parsedOs = normalizeOs(draft.os);
@@ -264,7 +268,7 @@ export function buildVaultHostFromDraft(
   }
   const os = parsedOs === 'windows' || parsedOs === 'macos'
     ? parsedOs
-    : (!parsedOs && protocol === 'rdp' ? 'windows' : 'linux');
+    : (!parsedOs && (protocol === 'rdp' || protocol === 'sunshine') ? 'windows' : 'linux');
   const parsedPort = parsePort(draft.port);
   const hasPortInput = draft.port !== undefined
     && draft.port !== null
@@ -272,7 +276,10 @@ export function buildVaultHostFromDraft(
   if (hasPortInput && parsedPort === undefined) {
     return { ok: false, error: 'port must be an integer between 1 and 65535.' };
   }
-  const port = parsedPort ?? defaultPortForProtocol(protocol);
+  const sunshineConfig = normalizeSunshineConfig(
+    draft.sunshineConfig && typeof draft.sunshineConfig === 'object' ? { ...draft.sunshineConfig } : {},
+  );
+  const port = parsedPort ?? (protocol === 'sunshine' ? sunshineConfig.port : defaultPortForProtocol(protocol));
   const rawLabel = draft.label ?? draft.name;
   if (rawLabel !== undefined && rawLabel !== null && typeof rawLabel !== 'string') {
     return { ok: false, error: 'label must be a string.' };
@@ -344,7 +351,7 @@ export function buildVaultHostFromDraft(
       group: normalizeGroupPath(draft.group),
       tags: tags.tags,
       os,
-      osOverride: parsedOs ?? (protocol === 'rdp' ? 'windows' : 'auto'),
+      osOverride: parsedOs ?? (protocol === 'rdp' || protocol === 'sunshine' ? 'windows' : 'auto'),
       protocol,
       sshInputCompatibility: false,
       createdAt: now,
@@ -363,6 +370,9 @@ export function buildVaultHostFromDraft(
           : {}),
       ...(rdpConfig ? { rdpConfig } : {}),
       ...(vncConfig ? { vncConfig } : {}),
+      ...(protocol === 'sunshine'
+        ? { username: '', password: undefined, sunshineConfig: { ...sunshineConfig, enabled: true, port } }
+        : sunshineConfig.enabled && protocol !== 'local' ? { sunshineConfig } : {}),
       ...(notes ? { notes } : {}),
     },
   };
@@ -409,9 +419,10 @@ export function applyVaultHostUpdate(
   const serialConfig = firstProvided(source, ['serialConfig']);
   const rdpConfig = firstProvided(source, ['rdpConfig']);
   const vncConfig = firstProvided(source, ['vncConfig']);
+  const sunshineConfig = firstProvided(source, ['sunshineConfig']);
   const provided = [label, hostname, port, username, password, savePassword, keyPath, group, tags, notes, protocol, os,
     identityId, jumpHostIds, proxyProfileId, startupCommand, startupCommandRunMode, environmentVariables,
-    moshEnabled, moshServerPath, etEnabled, etPort, serialConfig, rdpConfig, vncConfig]
+    moshEnabled, moshServerPath, etEnabled, etPort, serialConfig, rdpConfig, vncConfig, sunshineConfig]
     .some((entry) => entry.provided);
   if (!provided) return { ok: false, error: 'At least one host field is required.' };
 
@@ -459,7 +470,7 @@ export function applyVaultHostUpdate(
     const rawProtocol = typeof protocol.value === 'string' ? protocol.value.trim().toLowerCase() : '';
     const nextProtocol = rawProtocol === 'serial' ? 'serial' : normalizeProtocol(protocol.value);
     if (!nextProtocol) {
-      return { ok: false, error: 'protocol must be ssh, telnet, local, serial, rdp, or vnc.' };
+      return { ok: false, error: 'protocol must be ssh, telnet, local, serial, rdp, vnc, or sunshine.' };
     }
     if (current.protocol === 'serial' && nextProtocol !== 'serial' && !hostname.provided) {
       return { ok: false, error: 'hostname is required when changing a serial host to a network protocol.' };
@@ -653,6 +664,20 @@ export function applyVaultHostUpdate(
   }
   if (vncConfig.provided) {
     updated.vncConfig = sanitizeVncConfig(vncConfig.value);
+  }
+  if (updated.protocol === 'serial' || updated.protocol === 'local') {
+    delete updated.sunshineConfig;
+  } else if (sunshineConfig.provided || updated.protocol === 'sunshine') {
+    const value = sunshineConfig.provided ? sunshineConfig.value : updated.sunshineConfig;
+    const config = normalizeSunshineConfig(value && typeof value === 'object' ? { ...value } : {});
+    if (updated.protocol === 'sunshine') {
+      updated.port = port.provided || !sunshineConfig.provided ? updated.port ?? config.port : config.port;
+      updated.sunshineConfig = { ...config, enabled: true, port: updated.port };
+    } else {
+      updated.sunshineConfig = config.enabled ? config : undefined;
+    }
+  } else if (current.protocol === 'sunshine') {
+    delete updated.sunshineConfig;
   }
   if (updated.protocol === 'serial' && updated.serialConfig) {
     if (serialConfig.provided && hostname.provided && updated.hostname !== updated.serialConfig.path) {

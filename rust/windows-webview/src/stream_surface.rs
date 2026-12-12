@@ -1,0 +1,118 @@
+use std::io;
+use windows_sys::Win32::{
+    Foundation::{GetLastError, HWND, SetLastError},
+    Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn},
+    UI::WindowsAndMessaging::{
+        GWL_STYLE, GetParent, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOP, SW_HIDE,
+        SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetParent,
+        SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, WS_CAPTION, WS_CHILD, WS_CLIPSIBLINGS,
+        WS_POPUP, WS_THICKFRAME,
+    },
+};
+
+#[derive(Clone, Copy)]
+pub struct Surface {
+    handle: isize,
+    pid: u32,
+}
+
+impl Surface {
+    pub fn new(handle: isize, pid: u32) -> io::Result<Self> {
+        let surface = Self { handle, pid };
+        surface.checked()?;
+        Ok(surface)
+    }
+
+    fn checked(self) -> io::Result<HWND> {
+        let window = self.handle as HWND;
+        let mut actual = 0;
+        unsafe { GetWindowThreadProcessId(window, &mut actual) };
+        if actual == 0 || actual != self.pid {
+            return Err(io::Error::other("串流窗口已关闭"));
+        }
+        Ok(window)
+    }
+
+    pub fn hide(self) {
+        if let Ok(window) = self.checked() {
+            unsafe { ShowWindowAsync(window, SW_HIDE) };
+        }
+    }
+
+    pub fn place(
+        self,
+        parent: isize,
+        bounds: [i32; 4],
+        cutouts: &[[i32; 4]],
+        visible: bool,
+    ) -> io::Result<()> {
+        let window = self.checked()?;
+        let parent = parent as HWND;
+        let [x, y, width, height] = bounds;
+        unsafe {
+            if GetParent(window) != parent {
+                let style = GetWindowLongPtrW(window, GWL_STYLE) as u32;
+                let child =
+                    (style & !(WS_POPUP | WS_CAPTION | WS_THICKFRAME)) | WS_CHILD | WS_CLIPSIBLINGS;
+                SetLastError(0);
+                if SetWindowLongPtrW(window, GWL_STYLE, child as isize) == 0 && GetLastError() != 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                SetLastError(0);
+                if SetParent(window, parent).is_null() && GetLastError() != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            if !visible || width < 1 || height < 1 {
+                if width > 0 && height > 0 {
+                    if SetWindowPos(
+                        window,
+                        HWND_TOP,
+                        x,
+                        y,
+                        width,
+                        height,
+                        SWP_NOACTIVATE | SWP_HIDEWINDOW,
+                    ) == 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                } else {
+                    self.hide();
+                }
+                return Ok(());
+            }
+            let region = CreateRectRgn(0, 0, width, height);
+            if region.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            for &[left, top, w, h] in cutouts {
+                let hole = CreateRectRgn(left - x, top - y, left - x + w, top - y + h);
+                if hole.is_null() || CombineRgn(region, region, hole, RGN_DIFF) == 0 {
+                    DeleteObject(hole);
+                    DeleteObject(region);
+                    return Err(io::Error::other("串流区域裁剪失败"));
+                }
+                DeleteObject(hole);
+            }
+            if SetWindowRgn(window, region, 1) == 0 {
+                DeleteObject(region);
+                return Err(io::Error::last_os_error());
+            }
+            if SetWindowPos(
+                window,
+                HWND_TOP,
+                x,
+                y,
+                width,
+                height,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+}

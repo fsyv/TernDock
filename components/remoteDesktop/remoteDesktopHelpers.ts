@@ -79,6 +79,7 @@ export interface RemoteDesktopCanvasHandle {
   sendSpecialKey: (id: RemoteDesktopSpecialKeyId) => void;
   typeText: (text: string) => void;
   releaseAllInputs: () => void;
+  isLocalInputHeld?: () => boolean;
   captureScreenshot: () => Promise<Blob | null>;
   captureThumbnailJpeg?: () => Promise<Uint8Array | null>;
   captureFrame?: (

@@ -13,6 +13,7 @@ import {
   stripBuiltInConnectionFieldsForPluginHost,
 } from './pluginConnection.ts';
 import { sanitizeRdpConfig, sanitizeVncConfig } from './remoteDesktop.ts';
+import { getSunshinePort, hasSunshine, normalizeSunshineConfig } from './sunshine.ts';
 
 export type HostLabelRenameResult =
   | { ok: true; changed: true; hosts: Host[] }
@@ -353,6 +354,15 @@ export const preserveConcurrentHostLineTimestampUpdate = ({
   ) {
     next = { ...next, sftpFollowTerminalCwd: latestHost.sftpFollowTerminalCwd };
   }
+  if (hasSunshine(draft) && hasSunshine(openedHost) && hasSunshine(latestHost)) {
+    const baseline = normalizeSunshineConfig(openedHost.sunshineConfig);
+    const edited = normalizeSunshineConfig(draft.sunshineConfig);
+    const latest = normalizeSunshineConfig(latestHost.sunshineConfig);
+    const changed = Object.entries(edited).filter(([field, value]) =>
+      baseline[field as keyof typeof baseline] !== value);
+    const sunshineConfig = { ...latest, ...Object.fromEntries(changed) };
+    next = { ...next, sunshineConfig, ...(draft.protocol === 'sunshine' ? { port: sunshineConfig.port } : {}) };
+  }
   return next;
 };
 
@@ -469,6 +479,10 @@ export const sanitizeHost = (host: Host, snippets: Snippet[] = []): Host => {
       : undefined;
   const sanitized: Host = {
     ...migrated,
+    ...(hasSunshine(host) ? {
+      sunshineConfig: normalizeSunshineConfig({ ...host.sunshineConfig, port: getSunshinePort(host), enabled: true }),
+      ...(host.protocol === 'sunshine' ? { port: getSunshinePort(host) } : {}),
+    } : host.sunshineConfig !== undefined ? { sunshineConfig: undefined } : {}),
     rdpConfig,
     vncConfig,
     connectProtocolBehavior,

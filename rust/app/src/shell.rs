@@ -58,7 +58,13 @@ pub fn default_shell() -> String {
             |path| path.display().to_string(),
         )
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        // A Finder launch can omit SHELL. portable-pty falls back to the
+        // current user's configured login shell in the account database.
+        portable_pty::CommandBuilder::new_default_prog().get_shell()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into())
     }

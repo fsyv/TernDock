@@ -19,7 +19,7 @@
     "security": {
       "capabilities": [{
         "identifier": "desktop-events",
-        "windows": ["main", "settings", "tray-panel", "terminal-popup-*", "session-window-*", "editor-window-*"],
+        "windows": ["main", "settings", "tray-panel", "terminal-popup-*", "session-window-*", "editor-window-*", "sunshine-*"],
         "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
       }],
       "headers": {
@@ -31,10 +31,6 @@
   },
   "bundle": {
     "publisher": "TernDock",
-    "resources": {
-      "../../resources/mosh": "mosh",
-      "../../resources/et": "et"
-    },
     "windows": {
       "nsis": {
         "installerIcon": "../../build/icon.ico",

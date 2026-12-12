@@ -5,12 +5,16 @@ import type { PassphraseRequest } from '../../components/PassphraseModal';
 import type { TerminalPopupPayload } from '../../domain/systemManager/types';
 import { getEffectiveHostDistro, classifyDistroId, hostRestrictsExtraSshChannels, shouldProbeSessionCwd } from '../../domain/host';
 import { resolveHostDefaultLocalShell } from '../../domain/localShellHost';
+import { sunshineConnection } from '../../domain/sunshine';
+import { sunshine } from '../../infrastructure/sunshine/bridge';
+import { isSunshineAvailable } from '../../infrastructure/sunshine/availability';
 import { getAvailablePaneMagnificationController } from '../../domain/paneMagnification';
 import { sanitizeHostIconFields } from '../../domain/hostIcon';
 import { resolveEffectiveTerminalProtocol } from '../../domain/terminalProtocol';
 import { isPluginHostProtocol } from '../../domain/pluginConnection';
 import {
   applyHostDefaultConnectProtocol,
+  resolveHostDefaultConnectProtocol,
   buildHostForProtocolOverride,
   isRemoteDesktopProtocol,
   resolveRemoteDesktopConnectionSpec,
@@ -207,6 +211,12 @@ export function handleTrayPanelConnectImpl(getCtx: AppContextGetter, hostId: str
     }
 
     const effectiveHost = resolveEffectiveHost(host);
+
+    // The tray must use the same availability check and credential policy
+    // as double-clicking a host in the vault.
+    if (resolveHostDefaultConnectProtocol(effectiveHost) === 'sunshine') {
+      return handleConnectToHostImpl(getCtx, host);
+    }
 
     const { username, hostname: localHost } = systemInfoRef.current;
     if (effectiveHost.protocol === 'serial') {
@@ -681,6 +691,10 @@ export async function copySessionWithCurrentShellImpl(
   options?: { reuseConnection?: boolean },
 ) {
   const { classifyLocalShellType, copySession, discoveredShells, resolveShellSetting, sessions, terminalSettings } = getCtx();
+  if (sessions?.some((s: TerminalSession) => s.id === sessionId && s.protocol === 'sunshine')) {
+    getCtx().setActiveTabId?.(sessionId);
+    return sessionId;
+  }
   const resolved = resolveShellSetting(terminalSettings.localShell, discoveredShells);
   // A fresh remote login may stop at a bastion's host-selection prompt. Do
   // not probe the old target or send its directory command to the new login.
@@ -801,6 +815,14 @@ export async function moveSessionToNewWindowImpl(getCtx: AppContextGetter, sessi
     toast?.error?.(error || (t?.('tabs.moveTabToNewWindowFailed') ?? 'Failed to move tab to a new window'));
     return false;
   };
+  if (session.protocol === 'sunshine') {
+    try {
+      await sunshine.detach(sessionId);
+      return true;
+    } catch (error) {
+      return fail(String(error));
+    }
+  }
   const bridge = netcattyBridge?.get?.();
   if (!bridge?.openTerminalPopup) return fail();
 
@@ -942,7 +964,7 @@ export function stampRemoteDesktopSessionEndTimes(
     });
     if (!matchingLog || matchingLog.endTime) continue;
     const protocol = session?.protocol ?? matchingLog.protocol;
-    if (!isRemoteDesktopProtocol(protocol)) continue;
+    if (protocol !== 'sunshine' && !isRemoteDesktopProtocol(protocol)) continue;
     void Promise.resolve(updateLog(matchingLog.id, { endTime: now })).catch(() => {});
     stamped += 1;
   }
@@ -1417,15 +1439,23 @@ export function handleCreateLocalTerminalImpl(
 }
 
 export function handleConnectToHostImpl(getCtx: AppContextGetter, host: Host, hidden = false) {
-  const { addConnectionLog, connectToHost, discoveredShells, identities, keys, resolveEffectiveHost, resolveHostAuth, resolveShellSetting, systemInfoRef, terminalSettings } = getCtx();
+  const { addConnectionLog, connectToHost, discoveredShells, identities, keys, resolveEffectiveHost, resolveHostAuth, resolveShellSetting, setProtocolSelectHost, systemInfoRef, terminalSettings } = getCtx();
 {
     const { username, hostname: localHost } = systemInfoRef.current;
 
-    const effectiveHost = resolveHostDefaultLocalShell(resolveEffectiveHost(host), {
+    const resolvedHost = resolveHostDefaultLocalShell(resolveEffectiveHost(host), {
       discoveredShells,
       resolveShellSetting,
       terminalSettings,
     });
+    const useSunshine = resolveHostDefaultConnectProtocol(resolvedHost) === 'sunshine';
+    if (useSunshine && !isSunshineAvailable()) {
+      // Do not dial SSH or RDP with a streaming host's port or credentials.
+      // A mixed host can still be opened by choosing another protocol.
+      if (!hidden) setProtocolSelectHost(resolvedHost);
+      return null;
+    }
+    const effectiveHost = useSunshine ? sunshineConnection(resolvedHost) : resolvedHost;
 
     // Handle serial hosts separately
     if (effectiveHost.protocol === 'serial') {
@@ -1449,7 +1479,7 @@ export function handleConnectToHostImpl(getCtx: AppContextGetter, host: Host, hi
     }
 
     const protocol = resolveEffectiveTerminalProtocol(effectiveHost);
-    const resolvedAuth = resolveHostAuth({ host: effectiveHost, keys, identities });
+    const resolvedAuth = protocol === 'sunshine' ? { username: '' } : resolveHostAuth({ host: effectiveHost, keys, identities });
     const sessionId = connectToHost(effectiveHost, { hidden });
     if (!sessionId) return null;
     addConnectionLog({
@@ -1460,7 +1490,7 @@ export function handleConnectToHostImpl(getCtx: AppContextGetter, host: Host, hi
       // Local-shell vault hosts carry no SSH credentials, so log the system
       // user like local terminals do (see handleCreateLocalTerminalImpl)
       // instead of 'root' or an inherited group SSH username.
-      username: protocol === 'local'
+      username: protocol === 'sunshine' ? '' : protocol === 'local'
         ? username
         : isRemoteDesktopProtocol(protocol)
           ? (effectiveHost.username || '')
@@ -1657,7 +1687,7 @@ export function handleProtocolSelectImpl(
       if (
         rememberDefault &&
         typeof updateHosts === 'function' &&
-        (protocol === 'ssh' || protocol === 'mosh' || protocol === 'et' || protocol === 'rdp' || protocol === 'vnc' || protocol === 'telnet')
+        (protocol === 'ssh' || protocol === 'mosh' || protocol === 'et' || protocol === 'rdp' || protocol === 'vnc' || protocol === 'telnet' || protocol === 'sunshine')
       ) {
         updateHosts((prev: Host[]) =>
           prev.map((h) =>

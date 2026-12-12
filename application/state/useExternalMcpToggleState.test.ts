@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import { createSessionIdleManager } from '../../electron/bridges/mcpServerBridge/sessionIdleManager.cjs';
-import { STORAGE_KEY_AI_SESSION_IDLE_TIMEOUT_MINUTES, STORAGE_KEY_AI_PRIVACY, STORAGE_KEY_AI_EXTERNAL_MCP_REDACTION, STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED, STORAGE_KEY_AI_EXTERNAL_MCP_MODE } from '../../infrastructure/config/storageKeys';
+import {
+  STORAGE_KEY_AI_SESSION_IDLE_TIMEOUT_MINUTES, STORAGE_KEY_AI_PRIVACY, STORAGE_KEY_AI_EXTERNAL_MCP_REDACTION,
+  STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED, STORAGE_KEY_AI_EXTERNAL_MCP_MODE, STORAGE_KEY_AI_EXTERNAL_MCP_IDLE_TIMEOUT_MINUTES,
+} from '../../infrastructure/config/storageKeys';
 import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
+import { useExternalMcpSessionSync } from './useExternalMcpSessionSync';
 import {
   readExternalMcpHttpAllowCustomBind,
   readExternalMcpHttpEnabled,
@@ -31,6 +35,7 @@ import {
   normalizeExternalMcpMode,
   normalizeSessionIdleTimeoutMinutes,
   readExternalMcpApprovalAlertMode,
+  readExternalMcpActivation,
   readExternalMcpFocusOnHostOpen,
   readExternalMcpSilentSessions,
   readExternalMcpStoredEnabled,
@@ -41,6 +46,7 @@ import {
   syncExternalMcpConfig,
   syncExternalMcpStartupState,
   syncExternalMcpStartupStateOnce,
+  useExternalMcpToggleState,
   waitForExternalMcpStartupReady,
   writeExternalMcpApprovalAlertMode,
   writeExternalMcpFocusOnHostOpen,
@@ -156,7 +162,7 @@ describe('useExternalMcpToggleState helpers', () => {
     assert.equal(plan.runtimeEnabled, false);
     assert.equal(plan.storedEnabled, false);
     assert.equal(plan.shouldPersistStoredEnabled, true);
-    assert.equal(plan.config.idleTimeoutMinutes, 15);
+    assert.equal('idleTimeoutMinutes' in plan.config, false, 'the retired endpoint timer is ignored');
     assert.equal(plan.config.sessionIdleTimeoutMinutes, 30);
   });
 
@@ -223,6 +229,9 @@ describe('useExternalMcpToggleState startup ready gate', () => {
     assert.equal(shouldWaitForExternalMcpStartupReady('#/settings'), false);
     assert.equal(shouldWaitForExternalMcpStartupReady('#/tray'), false);
     assert.equal(shouldWaitForExternalMcpStartupReady('#/session-window'), false);
+    assert.equal(shouldWaitForExternalMcpStartupReady('#/editor-window'), false);
+    assert.equal(shouldWaitForExternalMcpStartupReady('#/sunshine'), false);
+    assert.equal(shouldWaitForExternalMcpStartupReady('#/terminal-popup'), false);
 
     let resolved = false;
     const pending = waitForExternalMcpStartupReady('').then(() => {
@@ -268,7 +277,7 @@ describe('useExternalMcpToggleState startup ready gate', () => {
     assert.match(hookSource, /export async function syncExternalMcpStartupState/);
     assert.match(hookSource, /await Promise\.resolve\(bridge\?\.externalMcpSetEnabled\?\.\(plan\.runtimeEnabled\)\)/);
     assert.match(hookSource, /shouldWaitForExternalMcpStartupReady/);
-    assert.match(hookSource, /!status\.enabled && !status\.error/);
+    assert.match(hookSource, /status\.enabled === false && !status\.error/);
     assert.match(hookSource, /if \(isPeerSessionWindow \|\| !enabled\) return;/);
   });
 
@@ -714,6 +723,199 @@ describe('Shared AI privacy settings', () => {
   });
 });
 
+async function mountActivationControls(t: TestContext, bridge: object, hash = '#/settings', initial?: 'temporary' | 'persistent') {
+  const React = await import('react');
+  const { act, create } = await import('react-test-renderer');
+  const restoreStorage = installMemoryLocalStorage();
+  resetExternalMcpStartupReadyForTests();
+  if (initial) {
+    globalThis.localStorage.setItem(STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED, 'true');
+    globalThis.localStorage.setItem(STORAGE_KEY_AI_EXTERNAL_MCP_MODE, initial);
+  }
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const previousAct = Object.getOwnPropertyDescriptor(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+  const events = Object.assign(new EventTarget(), { netcatty: bridge, location: { hash }, setTimeout, clearTimeout });
+  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { value: true, configurable: true });
+  Object.defineProperty(globalThis, 'window', { value: events, configurable: true });
+  const controls: Array<ReturnType<typeof useExternalMcpToggleState>> = [];
+  const history: string[] = [];
+  function Capture({ index }: { index: number }) {
+    controls[index] = useExternalMcpToggleState();
+    history.push(controls[index].activation);
+    return null;
+  }
+  let renderer: ReturnType<typeof create> | undefined;
+  t.after(async () => {
+    if (renderer) await act(async () => renderer!.unmount());
+    resetExternalMcpStartupReadyForTests();
+    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+    if (previousAct) Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', previousAct);
+    else Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+    restoreStorage();
+  });
+  await act(async () => {
+    renderer = create(React.createElement(React.Fragment, null,
+      React.createElement(Capture, { index: 0 }), React.createElement(Capture, { index: 1 })));
+  });
+  return { controls, history, act };
+}
+
+describe('External MCP activation', () => {
+  it('publishes already-connected desktops only after a slow persistent restore, without waiting for a tab change', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const React = await import('react');
+    const { create } = await import('react-test-renderer');
+    const calls: string[] = [];
+    const bridge = {
+      aiMcpUpdateLiveSessions: () => { calls.push('live'); },
+      aiMcpUpdateSessions: (sessions: Array<{ protocol: string }>) => { calls.push(sessions[0].protocol); },
+      externalMcpSetConfig: () => ({ ok: true }),
+      externalMcpSetEnabled: (enabled: boolean) => { calls.push('restore'); return { ok: true, enabled }; },
+    };
+    const { act, controls } = await mountActivationControls(t, bridge, '', 'persistent');
+    const options: Parameters<typeof useExternalMcpSessionSync>[0] = {
+      hosts: [], portForwardingRules: [],
+      sessions: [{ id: 'session', hostId: 'host', username: '', hostname: 'fixture', hostLabel: 'PC',
+        status: 'connected', protocol: 'rdp' }],
+    };
+    function Sync() {
+      useExternalMcpSessionSync(options);
+      return null;
+    }
+    let renderer!: ReturnType<typeof create>;
+    await act(async () => { renderer = create(React.createElement(Sync)); });
+    try {
+      await act(async () => t.mock.timers.tick(1000));
+      assert.deepEqual(calls, ['live']);
+      await act(async () => {
+        await syncExternalMcpStartupStateOnce(bridge);
+        markExternalMcpStartupReady();
+      });
+      await act(async () => t.mock.timers.tick(300));
+      assert.deepEqual(calls, ['live', 'restore', 'rdp']);
+      await act(async () => controls[1].setActivation('temporary'));
+      await act(async () => t.mock.timers.tick(300));
+      assert.deepEqual(calls, ['live', 'restore', 'rdp'], 'a live mode change keeps the current scope');
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  });
+
+  it('applies one mode at a time across both controls and never restarts an active endpoint', async t => {
+    const calls: unknown[] = [];
+    let running = false;
+    const bridge = {
+      externalMcpSetConfig: async (config: { mode?: string }) => {
+        calls.push(config);
+        return { ok: true, mode: config.mode, enabled: running };
+      },
+      externalMcpSetEnabled: async (enabled: boolean) => {
+        calls.push(enabled);
+        running = enabled;
+        return { ok: true, enabled };
+      },
+    };
+    const { controls, act, history } = await mountActivationControls(t, bridge);
+    globalThis.localStorage.setItem(STORAGE_KEY_AI_EXTERNAL_MCP_MODE, 'persistent');
+    globalThis.localStorage.setItem(STORAGE_KEY_AI_EXTERNAL_MCP_IDLE_TIMEOUT_MINUTES, '1');
+    globalThis.localStorage.setItem(STORAGE_KEY_AI_SESSION_IDLE_TIMEOUT_MINUTES, '47');
+    await act(async () => controls[0].setActivation('temporary'));
+    assert.deepEqual(controls.map(c => c.activation), ['temporary', 'temporary']);
+    assert.equal(history.includes('persistent'), false, 'the previous mode must never flash when enabling');
+    assert.equal(readExternalMcpActivation(), 'temporary');
+    assert.equal((calls[0] as Record<string, unknown>).mode, 'temporary');
+    assert.equal((calls[0] as Record<string, unknown>).sessionIdleTimeoutMinutes, 47);
+    assert.equal('idleTimeoutMinutes' in (calls[0] as object), false);
+    assert.equal(calls[1], true);
+    calls.length = 0;
+    history.length = 0;
+    await act(async () => controls[1].setActivation('persistent'));
+    assert.deepEqual(controls.map(c => c.activation), ['persistent', 'persistent']);
+    await act(async () => controls[0].setActivation('temporary'));
+    assert.equal(history.includes('off'), false, 'live mode changes never appear disabled');
+    assert.deepEqual(calls, [{ mode: 'persistent' }, { mode: 'temporary' }]);
+    await act(async () => controls[1].setActivation('off'));
+    assert.deepEqual(controls.map(c => c.activation), ['off', 'off']);
+    assert.equal(calls.at(-1), false);
+    assert.equal(readExternalMcpActivation(), 'off');
+  });
+
+  for (const mode of ['temporary', 'persistent'] as const) {
+    it(`restores ${mode} only if requested at launch, without an endpoint idle timer`, async t => {
+      const calls: boolean[] = [];
+      const bridge = {
+        externalMcpSetConfig: async (config: object) => {
+          assert.equal('idleTimeoutMinutes' in config, false);
+          return { ok: true };
+        },
+        externalMcpSetEnabled: async (enabled: boolean) => { calls.push(enabled); return { ok: true, enabled }; },
+      };
+      const { controls, act, history } = await mountActivationControls(t, bridge, '', mode);
+      await act(async () => {
+        await syncExternalMcpStartupStateOnce(bridge);
+        markExternalMcpStartupReady();
+      });
+      const expected = mode === 'persistent' ? 'persistent' : 'off';
+      assert.deepEqual([...new Set(history)], [expected]);
+      assert.deepEqual(controls.map(c => c.activation), [expected, expected]);
+      assert.equal(readExternalMcpActivation(), expected);
+      assert.deepEqual(calls, [mode === 'persistent']);
+    });
+  }
+
+  it('keeps the old mode visible while applying and after rejected changes or stops', async t => {
+    let finish!: (reply: object) => void;
+    const { controls, act } = await mountActivationControls(t, {
+      externalMcpSetConfig: () => new Promise(resolve => { finish = resolve; }),
+      externalMcpSetEnabled: () => ({ ok: false, error: 'stop rejected' }),
+    }, '#/settings', 'temporary');
+    let pending!: Promise<void>;
+    await act(async () => { pending = controls[0].setActivation('persistent'); });
+    assert.ok(controls.every(c => c.applying && c.activation === 'temporary'));
+    assert.equal(readExternalMcpActivation(), 'temporary');
+    await act(async () => { finish({ ok: false, error: 'mode rejected' }); await pending; });
+    assert.ok(controls.every(c => !c.applying && c.activation === 'temporary' && c.error === 'mode rejected'));
+    await act(async () => controls[1].setActivation('off'));
+    assert.ok(controls.every(c => !c.applying && c.activation === 'temporary' && c.error === 'stop rejected'));
+    assert.equal(readExternalMcpActivation(), 'temporary');
+  });
+
+  it('never saves a rejected start, including an OK response with an offline runtime', async t => {
+    const calls: boolean[] = [];
+    const { controls, act } = await mountActivationControls(t, {
+      externalMcpSetConfig: () => ({ ok: true }),
+      externalMcpSetEnabled: (enabled: boolean) => {
+        calls.push(enabled);
+        return { ok: true, enabled: false, error: enabled ? 'address in use' : null };
+      },
+    });
+    await act(async () => controls[0].setActivation('persistent'));
+    assert.deepEqual(calls, [true, false]);
+    assert.ok(controls.every(c => !c.enabled && c.error === 'address in use'));
+    assert.equal(readExternalMcpActivation(), 'off');
+    assert.equal(globalThis.localStorage.getItem(STORAGE_KEY_AI_EXTERNAL_MCP_MODE), null);
+  });
+
+  it('ignores a stale poll and rolls back only the live mode if persistence fails', async t => {
+    const modes: string[] = [];
+    let finish!: (reply: object) => void;
+    const { controls, act } = await mountActivationControls(t, {
+      externalMcpGetStatus: () => new Promise(resolve => { finish = resolve; }),
+      externalMcpSetConfig: ({ mode }: { mode: string }) => {
+        modes.push(mode);
+        return { ok: true, enabled: true, mode };
+      },
+    }, '#/settings', 'temporary');
+    t.mock.method(localStorageAdapter, 'writeString', () => false);
+    await act(async () => controls[1].setActivation('persistent'));
+    await act(async () => { finish({ ok: true, enabled: false }); });
+    assert.deepEqual(modes, ['persistent', 'temporary']);
+    assert.equal(readExternalMcpActivation(), 'temporary');
+    assert.ok(controls.every(c => c.activation === 'temporary' && c.error?.includes('saved')));
+  });
+});
+
 describe('External MCP manual enable privacy gate', () => {
   it('waits for validated config and keeps rejected or superseded enables off', async () => {
     const React = await import('react');
@@ -888,7 +1090,7 @@ describe('External MCP manual enable privacy gate', () => {
       await act(async () => t.mock.timers.tick(30_000));
       assert.equal(statusCalls, 3, 'hidden document must not poll externalMcpGetStatus');
 
-      // Runtime idles off while hidden; returning to visible immediately catches up and updates both hooks
+      // If the runtime stops while hidden, becoming visible updates both hooks immediately.
       runtimeEnabled = false;
       await setVisibility('visible');
       assert.equal(statusCalls, 4, 'returning to visible must immediately check runtime status');

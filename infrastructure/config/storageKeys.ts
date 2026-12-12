@@ -254,9 +254,9 @@ export const STORAGE_KEY_AI_TITLE_MODEL = 'netcatty_ai_title_model_v1';
 export const STORAGE_KEY_AI_TITLE_NAMING_PREFERENCE = 'netcatty_ai_title_naming_preference_v1';
 /** External MCP: whether the user last enabled the public catalog MCP endpoint. */
 export const STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED = 'netcatty_ai_external_mcp_enabled_v1';
-/** External MCP lifecycle mode: temporary (idle timeout) or persistent (restore on launch). */
+/** External MCP lifecycle: temporary (this launch only) or persistent (restore on launch). */
 export const STORAGE_KEY_AI_EXTERNAL_MCP_MODE = 'netcatty_ai_external_mcp_mode_v1';
-/** External MCP idle timeout in minutes (temporary mode only). */
+/** Legacy endpoint timeout. Never apply it to the running service or to silent sessions. */
 export const STORAGE_KEY_AI_EXTERNAL_MCP_IDLE_TIMEOUT_MINUTES = 'netcatty_ai_external_mcp_idle_timeout_minutes_v1';
 /** External MCP: whether host_open should surface/focus the main window (default true). */
 export const STORAGE_KEY_AI_EXTERNAL_MCP_FOCUS_ON_HOST_OPEN = 'netcatty_ai_external_mcp_focus_on_host_open_v1';
@@ -392,9 +392,11 @@ export const STORAGE_KEY_REMOTE_DESKTOP_RECORDING_RETENTION_DAYS = 'netcatty_rem
 
 // Remote Desktop AI Computer Use audit log (device-local)
 export const STORAGE_KEY_REMOTE_DESKTOP_AI_AUDIT = 'netcatty_remote_desktop_ai_audit_v1';
+export const SUNSHINE_DESKTOP_PRIVACY_PREFIX = 'terndock_sunshine_privacy_v1:';
 
 // Remote Desktop RDPDR local shared folders per host (device-local, never synced to cloud/iOS)
 export const STORAGE_KEY_REMOTE_DESKTOP_SHARED_FOLDERS = 'netcatty_remote_desktop_shared_folders_v1';
+export const STORAGE_KEY_VNC_VIEW_PREFIX = 'terndock_vnc_view_v1:';
 
 // External Editor remote SSH integration settings (device-local: executable paths & host trust)
 export const STORAGE_KEY_EXTERNAL_EDITOR = 'netcatty_external_editor_v1';

@@ -7,6 +7,7 @@ import {
   classifyNetworkQualityTier,
   computeMonitorLayoutEntries,
   computeMonitorVirtualBounds,
+  resolveRdpViewport,
   DEFAULT_RDP_PORT,
   DEFAULT_VNC_PORT,
   formatBandwidthBps,
@@ -395,6 +396,21 @@ test('classifyNetworkQualityTier and formatBandwidthBps format telemetry accurat
   assert.equal(formatBandwidthBps(3.2 * 1024 * 1024), '3.2 MB/s');
 });
 
+test('RDP monitor pixels share rounded edges after scaling and translating a negative origin', () => {
+  const layout = [0, -1920].map(left => ({
+    left, top: 0, width: 1920, height: 1080, scaleFactor: 100, isPrimary: left === 0,
+  }));
+  const framebuffer = { width: 2731, height: 768 };
+  assert.deepEqual(resolveRdpViewport(framebuffer, layout, 1), { left: 0, top: 0, width: 1366, height: 768 });
+  assert.deepEqual(resolveRdpViewport(framebuffer, layout, 0), { left: 1366, top: 0, width: 1365, height: 768 });
+  const stacked = [layout[0], { ...layout[1], left: 0, top: -1080 }];
+  assert.deepEqual(resolveRdpViewport(framebuffer, stacked, 0), { left: 0, top: 384, width: 2731, height: 384 });
+  assert.deepEqual(resolveRdpViewport(framebuffer, [], 'all'), { left: 0, top: 0, ...framebuffer });
+  assert.equal(resolveRdpViewport(framebuffer, layout, 2), null);
+  assert.equal(resolveRdpViewport(framebuffer, [layout[0]], 0), null);
+  assert.equal(resolveRdpViewport({ width: 0, height: 768 }, layout, 1), null);
+});
+
 test('mapViewportToVirtualDesktopCoords maps full view and cropped single-monitor view accurately', () => {
   const rect = { left: 100, top: 50, width: 1000, height: 500 };
   const virtualSize = { width: 3840, height: 1080 };
@@ -405,13 +421,13 @@ test('mapViewportToVirtualDesktopCoords maps full view and cropped single-monito
     { x: 1920, y: 540 },
   );
 
-  // Monitor 1 slice: [0..1920, 0..1080]
+  // Monitor 1 pixels: [0..1919, 0..1079]
   assert.deepEqual(
     mapViewportToVirtualDesktopCoords(600, 300, rect, virtualSize, { left: 0, top: 0, width: 1920, height: 1080 }),
     { x: 960, y: 540 },
   );
 
-  // Monitor 2 slice: [1920..3840, 0..1080]
+  // Monitor 2 pixels: [1920..3839, 0..1079]
   assert.deepEqual(
     mapViewportToVirtualDesktopCoords(600, 300, rect, virtualSize, { left: 1920, top: 0, width: 1920, height: 1080 }),
     { x: 2880, y: 540 },
@@ -422,6 +438,30 @@ test('mapViewportToVirtualDesktopCoords maps full view and cropped single-monito
     mapViewportToVirtualDesktopCoords(1200, 600, rect, virtualSize, { left: 1920, top: 0, width: 1920, height: 1080 }),
     { x: 3839, y: 1079 },
   );
+});
+
+test('a captured drag stays on the visible monitor when released at or beyond its edges', () => {
+  const rect = { left: 100, top: 50, width: 960, height: 540 };
+  const desktop = { width: 3840, height: 2160 };
+  const first = { left: 0, top: 0, width: 1920, height: 1080 };
+  for (const offset of [-0.1, 0, 100]) {
+    assert.deepEqual(
+      mapViewportToVirtualDesktopCoords(1060 + offset, 590 + offset, rect, desktop, first),
+      { x: 1919, y: 1079 },
+    );
+  }
+  const last = { ...first, left: 1920, top: 1080 };
+  assert.deepEqual(mapViewportToVirtualDesktopCoords(0, 0, rect, desktop, last), { x: 1920, y: 1080 });
+});
+
+test('scaled monitor edges meet at a shared pixel boundary and stay inside the framebuffer', () => {
+  const rect = { left: 0, top: 0, width: 800, height: 600 };
+  const desktop = { width: 2560, height: 1440 };
+  const slice = { left: 512.4, top: 120.4, width: 853.4, height: 719.4 };
+  assert.deepEqual(mapViewportToVirtualDesktopCoords(801, 601, rect, desktop, slice), { x: 1365, y: 839 });
+  const next = { ...slice, left: slice.left + slice.width, top: slice.top + slice.height };
+  assert.deepEqual(mapViewportToVirtualDesktopCoords(-1, -1, rect, desktop, next), { x: 1366, y: 840 });
+  assert.deepEqual(mapViewportToVirtualDesktopCoords(801, 601, rect, desktop, next), { x: 2218, y: 1439 });
 });
 
 test('fixed RDP resolution validation rejects invalid drafts before sanitization', () => {
