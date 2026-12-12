@@ -717,7 +717,10 @@ test("app file exclusions prune dev schemas, test helpers/fixtures, svg sources,
   assert.equal(linuxFilter(macosVariantIcon, stat), false);
 });
 
-test("merged electron-builder config never falls back to **/* and excludes repo sources/tests/docs/public on all platforms", async () => {
+test("merged electron-builder config never falls back to **/* and excludes repo sources/tests/docs/public on all platforms", async (t) => {
+  // builder-util writes directly to stdout, which node --test also uses for
+  // serialized worker events. Keep the real config loader and its assertions.
+  t.mock.method(require("builder-util").log, "info", () => {});
   const { getConfig } = require("app-builder-lib/out/util/config/config");
   const { getMainFileMatchers } = require("app-builder-lib/out/fileMatcher");
   const root = path.resolve(__dirname, "..");
