@@ -54,7 +54,7 @@ function createMoshSessionApi(ctx) {
     getAvailableAgentSocket, getAvailableForwardingAgentSocket, isExecutableFile,
     openTerminalOutputSession, os, path, prepareSystemSshAgentForAuth, randomUUID,
     resolvePosixExecutable, sessionLogStreamManager, stripAnsi, tempDirBridge,
-    trackSessionIdlePrompt,
+    trackSessionIdlePrompt, process = globalThis.process,
   } = ctx;
   {
     function resolveBareMoshClient(_options, opts = {}) {
