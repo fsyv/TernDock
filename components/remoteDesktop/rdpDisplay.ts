@@ -1,3 +1,5 @@
+import { watchDevicePixelRatio } from '../terminal/runtime/rendererDprWatch';
+
 type DesktopSize = { width: number; height: number };
 type DisplayRequest = DesktopSize & { scaleFactor: number };
 
@@ -114,6 +116,15 @@ export function observeRdpDisplay(options: {
   framebuffer.observe(canvas, { attributes: true, attributeFilter: ['width', 'height'] });
   const viewport = win.ResizeObserver ? new win.ResizeObserver(refresh) : undefined;
   viewport?.observe(container);
+  // Moving between Retina and standard displays can change only the backing
+  // scale. A CSS resize or focus event is not guaranteed on that transition.
+  const stopWatchingScale = typeof win.matchMedia === 'function'
+    ? watchDevicePixelRatio({
+        getDevicePixelRatio: () => win.devicePixelRatio,
+        matchMedia: (query) => win.matchMedia(query),
+        onChange: refresh,
+      })
+    : undefined;
   win.addEventListener('resize', refresh);
   win.addEventListener('focus', refresh);
   doc.addEventListener('visibilitychange', refresh);
@@ -123,6 +134,7 @@ export function observeRdpDisplay(options: {
     dispose() {
       framebuffer.disconnect();
       viewport?.disconnect();
+      stopWatchingScale?.();
       win.removeEventListener('resize', refresh);
       win.removeEventListener('focus', refresh);
       doc.removeEventListener('visibilitychange', refresh);

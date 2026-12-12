@@ -14,7 +14,14 @@ function fixture(t: TestContext) {
   let onLayout: (() => void) | undefined;
   let active = true;
   let highDpi = true;
-  Object.defineProperty(win, 'devicePixelRatio', { value: 1.5 });
+  let scale = 1.5;
+  let query: EventTarget | undefined;
+  Object.defineProperty(win, 'devicePixelRatio', { get: () => scale });
+  Object.defineProperty(win, 'matchMedia', { value: (condition: string) => {
+    assert.equal(condition, `(resolution: ${scale}dppx)`);
+    query = new win.EventTarget();
+    return query;
+  } });
   container.getBoundingClientRect = () => new win.DOMRect(0, 0, width, height);
   const timers = new Map<number, () => void>();
   let nextTimer = 0;
@@ -45,6 +52,10 @@ function fixture(t: TestContext) {
   });
   return {
     requests, confirmations, observer,
+    scale(value: number) {
+      scale = value;
+      query?.dispatchEvent(new win.Event('change'));
+    },
     viewport(w: number, h: number) {
       width = w;
       height = h;
@@ -69,6 +80,25 @@ function fixture(t: TestContext) {
     },
   };
 }
+
+test('RDP follows backing scale without any CSS resize, including a hidden display transition', (t) => {
+  const f = fixture(t);
+  f.flush();
+  f.scale(2);
+  f.flush();
+  assert.deepEqual(f.requests, [[3414, 1894, 200]]);
+  f.setHidden(true);
+  f.scale(1);
+  f.flush();
+  assert.equal(f.requests.length, 1);
+  f.setHidden(false);
+  f.flush();
+  assert.deepEqual(f.requests[1], [1706, 946, 100]);
+  f.observer.dispose();
+  f.scale(2);
+  f.flush();
+  assert.equal(f.requests.length, 2);
+});
 
 test('RDP ignores invalid WebView sizes and preserves DPR, codec alignment and upper limits', () => {
   assert.equal(rdpDynamicSize({ width: 0, height: 0 }, true, 1.5), null);
