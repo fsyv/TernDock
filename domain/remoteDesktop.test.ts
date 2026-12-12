@@ -17,6 +17,7 @@ import {
   hasCompanionRdp,
   hasCompanionVnc,
   hasValidRdpFixedResolution,
+  initialRemoteDesktopAction,
   parseRdpDimensionDraft,
   isRdpProtocol,
   isRemoteDesktopProtocol,
@@ -34,6 +35,17 @@ import {
   sanitizeVncConfig,
   splitWindowsUserDomain,
 } from './remoteDesktop';
+
+test('Mac RDP restores a disconnected tab without taking over the console or prompting', () => {
+  const saved = { protocol: 'rdp' as const, username: 'user', needsPasswordPrompt: false };
+  const missing = { ...saved, needsPasswordPrompt: true };
+  for (const spec of [saved, missing]) {
+    assert.equal(initialRemoteDesktopAction(spec, true, true), 'wait');
+    assert.equal(initialRemoteDesktopAction(spec, false, true), spec === saved ? 'connect' : 'prompt');
+    assert.equal(initialRemoteDesktopAction(spec, true, false), spec === saved ? 'connect' : 'prompt');
+  }
+  assert.equal(initialRemoteDesktopAction({ ...missing, protocol: 'vnc' }, true, true), 'connect');
+});
 
 test('macOS RDP disconnect hints only match the specific transport or session message', () => {
   const unreachable = 'received an RDCleanPath error: target unreachable (code 103)';

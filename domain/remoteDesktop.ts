@@ -791,6 +791,18 @@ export interface RemoteDesktopConnectionSpec {
   vncConfig?: NormalizedVncConfig;
 }
 
+export function initialRemoteDesktopAction(
+  spec: Pick<RemoteDesktopConnectionSpec, 'protocol' | 'needsPasswordPrompt' | 'username'>,
+  restoredDisconnected: boolean,
+  isMac: boolean,
+): 'connect' | 'prompt' | 'wait' {
+  // Opening a saved RDP session can displace the active Windows console.
+  // On Mac, restoring the tab alone is not an instruction to take it over.
+  if (spec.protocol !== 'rdp') return 'connect';
+  if (restoredDisconnected && isMac) return 'wait';
+  return spec.needsPasswordPrompt || !spec.username ? 'prompt' : 'connect';
+}
+
 const findIdentity = (
   identities: readonly Identity[] | undefined,
   id: string | undefined,

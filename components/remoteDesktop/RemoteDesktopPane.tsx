@@ -24,6 +24,7 @@ import {
 import {
   computeMonitorLayoutEntries,
   formatStandardRdpSecurityBadge,
+  initialRemoteDesktopAction,
   resolveEffectiveRdpSecurityMode,
   resolveRdpViewport,
   resolveRemoteDesktopConnectionSpec,
@@ -131,6 +132,7 @@ export interface RemoteDesktopPaneProps {
   knownHosts?: KnownHost[];
   isVisible: boolean;
   isFocused: boolean;
+  restoredDisconnected?: boolean;
   inWorkspace?: boolean;
   onStatusChange?: (sessionId: string, status: TerminalSession['status']) => void;
   onCloseSession?: (sessionId: string) => void;
@@ -203,6 +205,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   knownHosts,
   isVisible,
   isFocused,
+  restoredDisconnected = false,
   onStatusChange,
   onCloseSession,
   onPopOut,
@@ -241,19 +244,17 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     domain: spec.domain,
   }));
 
-  // For RDP with missing password or username, prompt immediately; for VNC, allow trying None auth
-  // if no password is configured unless user was already prompted.
-  const [needsAuthPrompt, setNeedsAuthPrompt] = useState<boolean>(
-    () => isRdp && (spec.needsPasswordPrompt || !spec.username),
-  );
+  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
+  const initialAction = initialRemoteDesktopAction(spec, restoredDisconnected, isMac);
+  const [needsAuthPrompt, setNeedsAuthPrompt] = useState(initialAction === 'prompt');
   // Explicit connection intent prevents dismissing the credential prompt from auto-connecting.
   const [connectionIntent, setConnectionIntent] = useState<'active' | 'idle'>(
-    () => (isRdp && (spec.needsPasswordPrompt || !spec.username) ? 'idle' : 'active'),
+    initialAction === 'connect' ? 'active' : 'idle',
   );
   const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null);
 
   const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected'>(
-    needsAuthPrompt ? 'disconnected' : 'connecting',
+    initialAction === 'connect' ? 'connecting' : 'disconnected',
   );
   const statusRef = useRef<'connecting' | 'connected' | 'disconnected'>(status);
   statusRef.current = status;
@@ -275,7 +276,6 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   });
   const [quality, setQuality] = useState<RemoteDesktopQualityPreset>('auto');
   const [highDpi, setHighDpi] = useState<boolean>(true);
-  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
   const [mapCmdToCtrl, setMapCmdToCtrl] = useState<boolean>(isMac);
   const [showRemoteCursor, setShowRemoteCursor] = useState<boolean>(() => Boolean(spec.vncConfig?.showRemoteCursor ?? true));
   const [supportsDynamicResize, setSupportsDynamicResize] = useState<boolean>(isRdp);
@@ -1159,9 +1159,14 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   const handleReconnect = useCallback(() => {
     setDisconnectError(null);
     setAutoFallbackStage('none');
+    if (initialAction === 'wait' && (!credentials.username || !credentials.password)) {
+      setNeedsAuthPrompt(true);
+      setConnectionIntent('idle');
+      return;
+    }
     setConnectionIntent('active');
     setConnectAttempt((n) => n + 1);
-  }, []);
+  }, [initialAction, credentials]);
 
   const handleDisconnect = useCallback(() => {
     releaseKeyboardGrab();
