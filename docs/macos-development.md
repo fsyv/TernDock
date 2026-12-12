@@ -2,6 +2,8 @@
 
 日常开发使用同一份 TernDock 源码。Windows 上可以修改界面、桥接和 Rust 平台代码，执行共享测试，检查 Intel 和 Apple 芯片的依赖及可执行文件。AppKit、WKWebView 和 macOS 应用包的最终验证需要带 Apple SDK 的 Mac。当前构建基线为 macOS 13，通用包同时包含 arm64 和 x86_64。
 
+本指南覆盖源码审查、原生构建与安装。配对流程及编解码限制见 [Sunshine](features/sunshine-macos.md)，后台控制和授权流程见 [外部 MCP](features/macos-mcp.md)。本次机器与实测范围见 [安装验收记录](macos-acceptance.md)。
+
 ## 跨平台检查
 
 在仓库根目录使用 Node.js 22 和稳定版 Rust。新环境先安装锁定依赖，已有开发环境可以直接运行检查。
@@ -21,21 +23,37 @@ npm run build:rust:frontend
 
 ## Mac 原生构建
 
-Mac 端需要 Xcode 命令行工具、可用的 macOS SDK、rustup 和 Node.js 22。使用同一份工作区内容，包含新增的源码、资源脚本和配置。以下版本号仅用于本地验收，发布时跟随上游正式标签。
+Mac 端需要 Xcode 命令行工具、可用的 macOS SDK、rustup、Node.js 22 和 CMake。安装 Homebrew 的 node@22 后将其 bin 目录放在 PATH 前面。FFmpeg 用于录像转换和媒体测试。可用 `brew install node@22 cmake ffmpeg` 补齐缺少的工具。打包脚本自动准备 Mosh、ET 和静态 libcrypto，首次构建需要网络、Perl 和 make。仅启动时可用原生 Rust 目标。构建 Universal 包必须备齐两个目标。
 
 ```sh
 xcrun --sdk macosx --show-sdk-path
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 npm ci --ignore-scripts
-npm run smoke:rust:macos -- v1.2.3
-cargo test --locked --manifest-path rust/app/Cargo.toml macos_
-npm run pack:rust:macos -- v1.2.3
+npm run build:plugin-runtime-deps
+npm run smoke:rust:macos -- v1.2.3.5
+target="$(rustc -vV | awk '/^host:/ { print $2 }')"
+node scripts/check-macos-mcp.mjs "rust/app/target/$target/debug/bundle/macos/TernDock.app" --smoke
+cargo test --locked --target "$target" --manifest-path rust/app/Cargo.toml
+npm run pack:rust:macos -- v1.2.3.5
 ```
 
 - 启动检查使用当前 Mac 的原生架构和专用标识符 `app.terndock.smoke`。只有主窗口可见且 React 通过 WebView 桥报告就绪才接受成功，进程还须在 90 秒内正常退出。启动检查需要有图形登录会话。
-- 正式目录标识符为 `app.terndock.desktop`。默认输出 `release/macos/TernDock_1.2.3_universal.dmg`。需要单架构验证时可追加 `--arch=arm64` 或 `--arch=x64`。
+- 正式目录标识符为 `app.terndock.desktop`。默认输出 `release/macos/TernDock_1.2.3.5_universal.dmg`。需要单架构验证时可追加 `--arch=arm64` 或 `--arch=x64`。
 - [打包脚本](../scripts/package-macos.mjs) 先对客户端和应用执行本机临时签名，核对 Info.plist、执行权限、架构和签名，再生成并只读挂载 DMG 复核。其中没有 Developer ID 签名、公证、线上发布或自动更新。
 - [macOS 工作流](../.github/workflows/verify-macos.yml) 供手动触发。默认执行原生启动和终端测试，可勾选构建通用测试镜像。工作流没有写入 Releases 的权限，执行前要确保分支含全部对应源码。
+
+### 版本与可重现构建
+
+- [共享版本解析](../scripts/release-version.mjs) 接受四段 `vX.Y.Z.R`。前三段跟随上游，修订号从 1 开始。历史三段标签用于本地构建时补 1。Windows 继续使用四段版本，Tauri 内部使用 `X.Y.Z+R`。本地命令不会创建 Git 标签。
+- [Short version](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleshortversionstring) 使用 `X.Y.Z`。[Build version](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleversion) 在本地包采用 `X.Y.(Z × 65536 + R)`，保留版本顺序。例子 `1.2.3.5` 对应 `1.2.3` 和 `1.2.196613`。打包脚本在签名前修正 Tauri 的短版本。此规则用于本地包，未经过 App Store Connect 验证。
+- 直接执行 Cargo 前可用 `node scripts/prepare-macos-openssl.mjs arm64 x86_64` 预热两个静态库。源码摘要、缓存库摘要和架构均会校验。显式指定 `DESKFERRY_OPENSSL_ROOT_ARM64` 或 `DESKFERRY_OPENSSL_ROOT_X86_64` 时由开发者负责来源可信。切勿把 Homebrew 路径或当前机器的动态库打进安装包。
+- 两个平台共用主机模型、版本解析、RFB 消息、RDP 视口与 Sunshine 协议。同步上游时保留 Rust 的目标依赖边界、macOS 通知与钥匙串、AppKit 窗口事件和 Windows 播放器分支。对 Windows 实机复测安装、播放器启动、跨屏坐标及 MCP 拒绝路径。升级 Tauri 后复查签名前版本覆盖逻辑及两个 Cargo.lock。
+
+### RDP 首次连接与恢复
+
+如果显示 RDCleanPath 103，先核对地址、端口和 Mac 系统设置中「隐私与安全性 → 本地网络」的 TernDock 授权。这个错误发生在拨号阶段，不能据此判定密码错误。若提示其他用户已连接，先确认谁在使用 Windows 桌面，避免互相切断会话。
+
+Mac 重启 TernDock 后，恢复的 RDP 和 Sunshine 标签保持断开，手动点「重新连接」才开始会话。正常双击主机直接发起连接。Windows 的恢复逻辑不变。VNC 的隐藏标签保留暂停机制，后台读屏只请求一次完整刷新，等待当前视口的新像素绘制完成。若超时、断线或切屏，调用方应重新读屏，避免重放刚完成的输入。
 
 ## 原生验收清单
 
@@ -46,6 +64,7 @@ npm run pack:rust:macos -- v1.2.3
 | SSH、SFTP 和凭据 | 保存测试主机，重启后可从钥匙串读取凭据。核对中文命令、文件传输、Mosh 和 ET 实际连接。 |
 | RDP 与 VNC | 在两块屏幕间切换，检查鼠标拖拽、截图边界、录制、缩放和恢复。WebView 录制 MP4 时需要 FFmpeg 转换为 WebM，支持 PATH 和两种 Homebrew 默认目录。 |
 | 跨端设置 | 在 Mac 上编辑 Windows 保存的多协议主机，再次读回时保留 Sunshine 配置。无法使用的默认协议由用户明确改选，避免误连。 |
-| 更新与外部控制 | 当前仅手动查看 Releases。Windows Sunshine 播放器、外部 MCP 和原生自动更新均未在 Mac 开启。 |
+| 更新与外部控制 | 更新仍为手动查看 Releases。实测外部 MCP 的三种启用状态、鉴权、拒绝、最小化和重连。 |
+| Sunshine | 用获授权的基地版主机执行配对、重启直连、音视频、手柄、全屏和切屏。核对仅观看和 AI 隐私锁。 |
 
 测试镜像的架构、签名和启动检查不能替代实际连接和跨设备验收。安装前应在对应架构的 Mac 上确认上述操作。
