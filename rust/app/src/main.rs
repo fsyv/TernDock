@@ -594,6 +594,8 @@ fn main() {
                 ssh::auth::totp::scan_totp_screen,
                 crash_logs::crash_log,
                 desktop_settings::settings_changed,
+                #[cfg(target_os = "macos")]
+                desktop_settings::set_window_theme,
                 #[cfg(any(windows, target_os = "macos"))]
                 desktop_settings::get_system_info,
                 #[cfg(any(windows, target_os = "macos"))]
