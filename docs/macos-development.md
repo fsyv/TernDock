@@ -40,6 +40,7 @@ npm run pack:rust:macos -- v1.2.3.5
 - 启动检查使用当前 Mac 的原生架构和专用标识符 `app.terndock.smoke`。只有主窗口可见且 React 通过 WebView 桥报告就绪才接受成功，进程还须在 90 秒内正常退出。启动检查需要有图形登录会话。
 - 正式目录标识符为 `app.terndock.desktop`。默认输出 `release/macos/TernDock_1.2.3.5_universal.dmg`。需要单架构验证时可追加 `--arch=arm64` 或 `--arch=x64`。
 - [打包脚本](../scripts/package-macos.mjs) 先对客户端和应用执行本机临时签名，核对 Info.plist、执行权限、架构和签名，再生成并只读挂载 DMG 复核。其中没有 Developer ID 签名、公证、线上发布或自动更新。
+- 本地临时签名随构建变化。升级后若系统询问 TernDock 能否读取 `app.terndock.credentials`，请先核对请求来源并在系统弹窗中授权。等待钥匙串时主机列表可能暂时显示 0 条。此时不要重建、导入或清空主机。先完成系统授权，再核对主机和已配对设备。
 - [macOS 工作流](../.github/workflows/verify-macos.yml) 供手动触发。默认执行原生启动和终端测试，可勾选构建通用测试镜像。工作流没有写入 Releases 的权限，执行前要确保分支含全部对应源码。
 
 ### 版本与可重现构建
@@ -54,6 +55,12 @@ npm run pack:rust:macos -- v1.2.3.5
 如果显示 RDCleanPath 103，先核对地址、端口和 Mac 系统设置中「隐私与安全性 → 本地网络」的 TernDock 授权。这个错误发生在拨号阶段，不能据此判定密码错误。若提示其他用户已连接，先确认谁在使用 Windows 桌面，避免互相切断会话。
 
 Mac 重启 TernDock 后，恢复的 RDP 和 Sunshine 标签保持断开，手动点「重新连接」才开始会话。正常双击主机直接发起连接。Windows 的恢复逻辑不变。VNC 的隐藏标签保留暂停机制，后台读屏只请求一次完整刷新，等待当前视口的新像素绘制完成。若超时、断线或切屏，调用方应重新读屏，避免重放刚完成的输入。
+
+### WKWebView 与远程剪贴板
+
+RDP 和 VNC 在画布聚焦、组合输入框聚焦或主机请求同步时使用应用的原生剪贴板桥。原生读取被拒绝时不要回退到 DOM 读取。在 WKWebView 中，自动调用 `navigator.clipboard.readText()` 可能把主线程留在 `requestDOMPasteAccess` 弹出的粘贴菜单内，表现为标签和审批窗口一起无响应。复测时反复切换标签、点击远端画布，检查不会弹出菜单，并确认关闭同步、仅观看和后台标签都不会自动发送剪贴板内容。
+
+Sunshine 无头主机的连接条件及黑屏排查见 [macOS 串流说明](features/sunshine-macos.md)。验收临时虚拟屏时记录主机是否实际返回虚拟屏、能否读到有内容的帧以及连接是否需要 RDP。避免把性能面板中的帧率当成显示器验证。
 
 ## 原生验收清单
 
