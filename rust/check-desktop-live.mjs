@@ -10,9 +10,10 @@ import process from "node:process";
 import console from "node:console";
 
 const [protocol, host, seconds = "60", mode] = process.argv.slice(2);
-if (!["rdp", "vnc", "sunshine"].includes(protocol) || !host || !/^\d+$/.test(seconds)
+const protocols = protocol === "rdp+sunshine" ? ["rdp", "sunshine"] : [protocol];
+if (!protocols.every(name => ["rdp", "vnc", "sunshine"].includes(name)) || !host || !/^\d+$/.test(seconds)
     || Number(seconds) > 43200 || (mode && mode !== "--verify-wait")) {
-  throw new Error("Usage: node rust/check-desktop-live.mjs rdp|vnc|sunshine hostname [0..43200] [--verify-wait]");
+  throw new Error("Usage: node rust/check-desktop-live.mjs rdp|vnc|sunshine|rdp+sunshine hostname [0..43200] [--verify-wait]");
 }
 const transport = new StdioClientTransport({
   command: process.env.TERNDOCK_INSTALLED_EXE || join(process.env.LOCALAPPDATA, "Programs", "TernDock", "terndock.exe"),
@@ -30,12 +31,7 @@ const call = async (name, args = {}) => {
   return [body, result.content[1]];
 };
 
-async function sample() {
-  const [env] = await call("get_environment");
-  stage = "match connected host";
-  const matches = env.hosts.filter(h => h.connected && h.protocol === protocol && h.hostname === host);
-  if (matches.length !== 1 || !matches[0].sessionId) throw new Error("Need one matching connected desktop");
-  const { sessionId } = matches[0];
+async function readFrame({ sessionId, protocol }) {
   const start = performance.now();
   const [frame, image] = await call("remote_desktop_read_screen", { sessionId });
   stage = "verify screenshot";
@@ -44,24 +40,44 @@ async function sample() {
       || !(frame.naturalWidth > 0 && frame.naturalHeight > 0) || image?.type !== "image" || !image.data) {
     throw new Error("Missing or mismatched frame");
   }
+  return { frame, image, readMs };
+}
+
+async function verifyReceipt({ frame }) {
+  const { sessionId, protocol } = frame;
+  const [receipt, returned] = await call("remote_desktop_act", {
+    sessionId, actions: JSON.stringify([{ type: "wait", ms: 100 }]), settleMs: 100,
+  });
+  stage = "verify action receipt";
+  if (receipt.completedActions !== 1 || receipt.capture?.connectionId !== frame.connectionId
+      || receipt.capture?.sessionId !== sessionId || receipt.capture?.protocol !== protocol || !receipt.capture?.captureId
+      || receipt.capture.captureId === frame.captureId || returned?.type !== "image" || !returned.data) {
+    throw new Error("Missing or mismatched follow-up frame");
+  }
+}
+
+async function sample() {
+  const [env] = await call("get_environment");
+  stage = "match connected host";
+  const targets = protocols.map(name => {
+    const matches = env.hosts.filter(h => h.connected && h.protocol === name && h.hostname === host);
+    if (matches.length !== 1 || !matches[0].sessionId) throw new Error("Need one matching desktop per protocol");
+    return matches[0];
+  });
+  if (new Set(targets.map(h => h.sessionId)).size !== targets.length) throw new Error("Shared session ID");
+  const frames = await Promise.all(targets.map(readFrame));
+  stage = "verify distinct connections";
+  if (new Set(frames.map(({ frame }) => frame.connectionId)).size !== targets.length) throw new Error("Shared connection");
   if (mode) {
-    // Query the list again to exercise multi-host selection without invalidating the frame.
+    // Query again between reads and actions. Listing hosts must not invalidate either frame.
     await call("get_environment");
-    const [receipt, returned] = await call("remote_desktop_act", {
-      sessionId, actions: JSON.stringify([{ type: "wait", ms: 100 }]), settleMs: 100,
-    });
-    stage = "verify action receipt";
-    if (receipt.completedActions !== 1 || receipt.capture?.connectionId !== frame.connectionId
-        || receipt.capture?.sessionId !== sessionId || receipt.capture?.protocol !== protocol || !receipt.capture?.captureId
-        || receipt.capture.captureId === frame.captureId || returned?.type !== "image" || !returned.data) {
-      throw new Error("Missing or mismatched follow-up frame");
-    }
+    await Promise.all(frames.map(verifyReceipt));
   }
   return {
-    connection: frame.connectionId,
-    size: frame.naturalWidth + "x" + frame.naturalHeight,
-    hash: createHash("sha256").update(image.data).digest("hex"),
-    readMs,
+    connection: JSON.stringify(frames.map(({ frame }) => frame.connectionId)),
+    size: frames.map(({ frame }) => frame.naturalWidth + "x" + frame.naturalHeight).join(" + "),
+    hash: frames.map(({ image }) => createHash("sha256").update(image.data).digest("hex")).join("/"),
+    readMs: Math.max(...frames.map(f => f.readMs)),
   };
 }
 
