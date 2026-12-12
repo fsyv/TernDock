@@ -1,6 +1,9 @@
-/* eslint-disable no-undef */
 function createExternalWindowApi(ctx) {
-  with (ctx) {
+  const {
+    OAUTH_DEFAULT_HEIGHT, OAUTH_DEFAULT_WIDTH, THEME_COLORS, V8_CACHE_OPTIONS, oauthBridge,
+    parseWindowOpenFeatures, require: bridgeRequire = require,
+  } = ctx;
+  {
     const fallbackBrowserWindows = new Set();
 
     function resolveAppIconFromOptions(options = {}) {
@@ -29,14 +32,14 @@ function createExternalWindowApi(ctx) {
     function openFallbackBrowser(url, options = {}) {
       const { backgroundColor, appIcon, getAppIcon } = options;
       const icon = resolveAppIconFromOptions(options);
-      const electron = require("electron");
+      const electron = bridgeRequire("electron");
       const { BrowserWindow, screen } = electron;
     
       // Size and center relative to the main window when possible.
       let bounds = { width: 1100, height: 740 };
       try {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          const mainBounds = mainWindow.getBounds();
+        if (ctx.mainWindow && !ctx.mainWindow.isDestroyed()) {
+          const mainBounds = ctx.mainWindow.getBounds();
           const display = screen.getDisplayMatching(mainBounds);
           const area = display.workArea;
           const w = Math.min(1200, Math.round(area.width * 0.85));
@@ -55,7 +58,7 @@ function createExternalWindowApi(ctx) {
       const win = new BrowserWindow({
         ...bounds,
         title: url,
-        backgroundColor: backgroundColor || THEME_COLORS[currentTheme]?.background,
+        backgroundColor: backgroundColor || THEME_COLORS[ctx.currentTheme]?.background,
         icon,
         show: false,
         autoHideMenuBar: true,

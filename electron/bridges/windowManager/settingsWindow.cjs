@@ -1,4 +1,3 @@
-/* eslint-disable no-undef */
 const {
   windowsFramelessContentChromeOptions,
 } = require("./windowsWindowChrome.cjs");
@@ -8,7 +7,13 @@ const {
 
 function createSettingsWindowApi(ctx) {
   // The extracted window helpers intentionally share the parent window-manager state.
-  with (ctx) {
+  const {
+    THEME_COLORS, V8_CACHE_OPTIONS, __dirname: bridgeDir = __dirname,
+    applyWindowOpacityToWindow, createAppWindowOpenHandler,
+    createExternalOnlyWindowOpenHandler, debugLog, getDevRendererBaseUrl,
+    resolveFrontendBackgroundColor, resolveLiveAppIcon,
+  } = ctx;
+  {
     function restoreWindowInputFocus(win, options = {}) {
       if (!win || win.isDestroyed()) return false;
       const shouldShow = options.show === true;
@@ -131,9 +136,9 @@ function createSettingsWindowApi(ctx) {
       if (delayMs <= 0) return;
       settingsIdleDestroyTimer = setTimeout(() => {
         settingsIdleDestroyTimer = null;
-        if (isQuitting) return;
+        if (ctx.isQuitting) return;
         try {
-          if (settingsWindow === win && win && !win.isDestroyed() && !win.isVisible()) {
+          if (ctx.settingsWindow === win && win && !win.isDestroyed() && !win.isVisible()) {
             win.destroy();
           }
         } catch {
@@ -148,16 +153,16 @@ function createSettingsWindowApi(ctx) {
       const { preload, devServerUrl, isDev, appIcon, isMac, electronDir, sourceWindow } = options;
     
       // If settings window already exists, show and focus it
-      if (settingsWindow && !settingsWindow.isDestroyed()) {
+      if (ctx.settingsWindow && !ctx.settingsWindow.isDestroyed()) {
         clearSettingsIdleDestroyTimer();
-        centerSettingsWindowOnSourceDisplay(settingsWindow, electronModule, sourceWindow || mainWindow);
-        showAndFocusWindow(settingsWindow);
-        return settingsWindow;
+        centerSettingsWindowOnSourceDisplay(ctx.settingsWindow, electronModule, sourceWindow || ctx.mainWindow);
+        showAndFocusWindow(ctx.settingsWindow);
+        return ctx.settingsWindow;
       }
     
       const osTheme = electronModule?.nativeTheme?.shouldUseDarkColors ? "dark" : "light";
-      const effectiveTheme = currentTheme === "dark" || currentTheme === "light" ? currentTheme : osTheme;
-      const frontendBackground = resolveFrontendBackgroundColor(electronDir || __dirname, effectiveTheme);
+      const effectiveTheme = ctx.currentTheme === "dark" || ctx.currentTheme === "light" ? ctx.currentTheme : osTheme;
+      const frontendBackground = resolveFrontendBackgroundColor(electronDir || bridgeDir, effectiveTheme);
       const backgroundColor = frontendBackground || "#1a1a1a";
       const themeConfig = THEME_COLORS[effectiveTheme] || THEME_COLORS.light;
     
@@ -165,7 +170,7 @@ function createSettingsWindowApi(ctx) {
       const settingsWidth = 980;
       const settingsHeight = 720;
       const { x: settingsX, y: settingsY } = resolveSettingsWindowBounds(electronModule, {
-        sourceWindow: sourceWindow || mainWindow,
+        sourceWindow: sourceWindow || ctx.mainWindow,
         settingsWidth,
         settingsHeight,
       });
@@ -204,7 +209,7 @@ function createSettingsWindowApi(ctx) {
         },
       });
     
-      settingsWindow = win;
+      ctx.settingsWindow = win;
     
       // Open external links in system browser by default, and allow only known OAuth hosts in-app.
       try {
@@ -299,7 +304,7 @@ function createSettingsWindowApi(ctx) {
       // so the settings renderer process does not stay resident indefinitely.
       // When the app is quitting, allow normal close/destroy.
       win.on('close', (event) => {
-        if (!isQuitting) {
+        if (!ctx.isQuitting) {
           event.preventDefault();
           try {
             win.hide();
@@ -313,8 +318,8 @@ function createSettingsWindowApi(ctx) {
       // Clean up reference when actually destroyed
       win.on('closed', () => {
         clearSettingsIdleDestroyTimer();
-        if (settingsWindow === win) {
-          settingsWindow = null;
+        if (ctx.settingsWindow === win) {
+          ctx.settingsWindow = null;
         }
       });
     
@@ -346,13 +351,13 @@ function createSettingsWindowApi(ctx) {
      * Destroy the settings window (used when the app is quitting).
      */
     function closeSettingsWindow() {
-      if (settingsWindow && !settingsWindow.isDestroyed()) {
+      if (ctx.settingsWindow && !ctx.settingsWindow.isDestroyed()) {
         try {
-          settingsWindow.destroy();
+          ctx.settingsWindow.destroy();
         } catch {
           // ignore
         }
-        settingsWindow = null;
+        ctx.settingsWindow = null;
       }
     }
     
@@ -360,9 +365,9 @@ function createSettingsWindowApi(ctx) {
      * Hide the settings window without destroying it (used when main window hides to tray).
      */
     function hideSettingsWindow() {
-      if (settingsWindow && !settingsWindow.isDestroyed()) {
+      if (ctx.settingsWindow && !ctx.settingsWindow.isDestroyed()) {
         try {
-          settingsWindow.hide();
+          ctx.settingsWindow.hide();
         } catch {
           // ignore
         }
@@ -374,7 +379,7 @@ function createSettingsWindowApi(ctx) {
      * The window is created hidden and fully loaded; `openSettingsWindow` will simply show it.
      */
     async function prewarmSettingsWindow(electronModule, options) {
-      if (settingsWindow && !settingsWindow.isDestroyed()) return;
+      if (ctx.settingsWindow && !ctx.settingsWindow.isDestroyed()) return;
       try {
         await openSettingsWindow(electronModule, options, { showOnLoad: false });
       } catch (err) {

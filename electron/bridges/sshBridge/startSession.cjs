@@ -1,4 +1,3 @@
-/* eslint-disable no-undef */
 const { emitTerminalSessionData } = require("../emitTerminalSessionData.cjs");
 const {
   setBufferedOutputBytes,
@@ -279,7 +278,27 @@ function sendConnectionTestResult(sender, sessionId, ok, error) {
 }
 
 function createStartSessionApi(ctx) {
-  with (ctx) {
+  const {
+    acquireConnectionRef, attachSshDebugLogger, attachX11Forwarding, beginTransportDial,
+    buildAlgorithms, buildConnectionReuseEndpoint, canRepeatKeyboardInteractive,
+    clearCachedAuthMethod, closeTerminalOutputSession, completeTransportDial,
+    connectThroughChain, consumePendingShellReconnectRisk, createAuthPhase,
+    createConnectionRef, createKeyboardInteractiveHandler, createOrderedStringAuthHandler,
+    createProxySocket, createPtyOutputBuffer, createSshDiagnosticLogger, createZmodemSentry,
+    crypto: bridgeCrypto = crypto, enableSshNoDelay, enableTcpNoDelay, encodeTerminalInput,
+    failTransportDial, findAllDefaultPrivateKeys, findReusableSession,
+    findTransportByEndpoint, getAvailableAgentSocket, getAvailableForwardingAgentSocket,
+    getCachedAuthMethod, getSessionDecoder, hasUserConfiguredKey, hostKeyVerifier,
+    isPasswordProvided, loadFirstIdentityFileForAuth, logSshAlgorithms,
+    looksLikeIdleAutoLogout, markAuthPhasePartialSuccess, markEndpointNoIdlePark,
+    normalizeEndpoint, normalizeTerminalEncoding, openTerminalOutputSession,
+    preparePrivateKeyForAuth, prepareSystemSshAgentForAuth, quoteShellArg, randomUUID,
+    releaseConnectionRef, resolveConnectionKeepalivePolicy, safeSend, sessionDecoders,
+    sessionEncodings, sessionLogStreamManager, setCachedAuthMethod,
+    shouldSkipKiPasswordAutoFill, trackSessionIdlePrompt, transferConnectionRef,
+    waitForTransportDial, waitForWritableDrain, zmodemOverwritePending,
+  } = ctx;
+  {
     const listInteractiveShellPids = (conn) => listInteractiveShellPidsShared(conn, {
       quoteShellArg,
     });
@@ -305,7 +324,7 @@ function createStartSessionApi(ctx) {
     const ensureConcurrentJoinShellIdentity = async (connRef, options) => {
       if (!connRef || options.skipShellPidDiscovery) return true;
 
-      const current = [...sessions.entries()].filter(([, candidate]) => (
+      const current = [...ctx.sessions.entries()].filter(([, candidate]) => (
         candidate?.connRef === connRef
         && candidate?.stream
       ));
@@ -315,7 +334,7 @@ function createStartSessionApi(ctx) {
 
       const [[sessionId, candidate]] = current;
       const discovery = await listInteractiveShellPids(connRef.conn);
-      const live = sessions.get(sessionId);
+      const live = ctx.sessions.get(sessionId);
       if (
         discovery.available
         && discovery.pids.length === 1
@@ -436,7 +455,7 @@ function createStartSessionApi(ctx) {
         rows: options.rows || 24,
       };
       const { claimSessionSlot } = require("../sessionBootEpoch.cjs");
-      const claim = claimSessionSlot(sessions, sessionId, session, options.bootEpoch);
+      const claim = claimSessionSlot(ctx.sessions, sessionId, session, options.bootEpoch);
       if (!claim.ok) {
         const supersededError = new Error("Connection superseded by a newer reconnect");
         supersededError.code = "NETCATTY_BOOT_SUPERSEDED";
@@ -446,7 +465,7 @@ function createStartSessionApi(ctx) {
       }
       if (session.singleChannelSsh) {
         require("./sessionSftpDial.cjs").attachSessionSftpDial(session, options, {
-          sessions, sessionId, sender: event.sender, acceptedHostKeys,
+          sessions: ctx.sessions, sessionId, sender: event.sender, acceptedHostKeys,
           openSftp: (...args) => require("../sftpBridge.cjs").openSftp(...args),
           closeSftp: (...args) => require("../sftpBridge.cjs").closeSftp(...args),
         });
@@ -488,7 +507,7 @@ function createStartSessionApi(ctx) {
         takePendingEntry: takePendingBuffer,
         discard: discardBuffer,
       } = createPtyOutputBuffer((data, meta) => {
-        if (sessions.get(sessionId) !== session) return;
+        if (ctx.sessions.get(sessionId) !== session) return;
         const contents = event.sender;
         emitTerminalSessionData(contents, sessionId, data, {
           session,
@@ -498,18 +517,18 @@ function createStartSessionApi(ctx) {
         });
       }, {
         onPendingBytesChange: (bytes) => {
-          if (sessions.get(sessionId) === session) setBufferedOutputBytes(session, bytes);
+          if (ctx.sessions.get(sessionId) === session) setBufferedOutputBytes(session, bytes);
         },
-        shouldAcceptOutput: () => sessions.get(sessionId) === session && shouldAcceptSessionOutput(session),
+        shouldAcceptOutput: () => ctx.sessions.get(sessionId) === session && shouldAcceptSessionOutput(session),
       });
       session.flushPendingData = flushBufferPaced;
       session.takePendingData = takePendingBuffer;
       session.discardPendingData = discardBuffer;
 
       const getCurrentSessionWebContents = () => {
-        const currentId = sessions.get(sessionId)?.webContentsId;
+        const currentId = ctx.sessions.get(sessionId)?.webContentsId;
         if (typeof currentId === "number") {
-          const current = electronModule?.webContents?.fromId?.(currentId);
+          const current = ctx.electronModule?.webContents?.fromId?.(currentId);
           if (current) return current;
         }
         return event.sender;
@@ -520,7 +539,7 @@ function createStartSessionApi(ctx) {
       const sshZmodemSentry = createZmodemSentry({
         sessionId,
         onData(buf) {
-          if (sessions.get(sessionId) !== session) return;
+          if (ctx.sessions.get(sessionId) !== session) return;
           const decoder = getSessionDecoder(sessionId, "stdout");
           const decoded = decoder.write(buf);
           const output = filterTerminalInterruptOutput(session, decoded);
@@ -580,13 +599,13 @@ function createStartSessionApi(ctx) {
           try { stream.signal?.("INT"); } catch { /* ignore */ }
         },
         probeReceiveConflicts(names, { signal } = {}) {
-          return probeReceiveConflicts(sessions.get(sessionId), names, { signal });
+          return ctx.probeReceiveConflicts(ctx.sessions.get(sessionId), names, { signal });
         },
         removeRemoteFiles(paths, { signal } = {}) {
-          return removeRemoteFiles(sessions.get(sessionId), paths, { signal });
+          return ctx.removeRemoteFiles(ctx.sessions.get(sessionId), paths, { signal });
         },
         restoreRemoteModes(entries, { signal } = {}) {
-          return restoreRemoteModes(sessions.get(sessionId), entries, { signal });
+          return ctx.restoreRemoteModes(ctx.sessions.get(sessionId), entries, { signal });
         },
         requestOverwriteDecision(filename, { signal } = {}) {
           return new Promise((resolve) => {
@@ -624,18 +643,18 @@ function createStartSessionApi(ctx) {
         getWebContents() {
           return getCurrentSessionWebContents();
         },
-        selectUploadFiles: selectZmodemUploadFiles
-          ? () => selectZmodemUploadFiles(getCurrentSessionWebContentsId(), sessionId)
+        selectUploadFiles: ctx.selectZmodemUploadFiles
+          ? () => ctx.selectZmodemUploadFiles(getCurrentSessionWebContentsId(), sessionId)
           : undefined,
-        selectDownloadDirectory: selectZmodemDownloadDirectory
-          ? () => selectZmodemDownloadDirectory(getCurrentSessionWebContentsId(), sessionId)
+        selectDownloadDirectory: ctx.selectZmodemDownloadDirectory
+          ? () => ctx.selectZmodemDownloadDirectory(getCurrentSessionWebContentsId(), sessionId)
           : undefined,
         label: "SSH",
       });
       session.zmodemSentry = sshZmodemSentry;
 
       stream.on("data", (data) => {
-        if (sessions.get(sessionId) !== session) return;
+        if (ctx.sessions.get(sessionId) !== session) return;
         if (!shouldProcessSessionOutput(session, sshZmodemSentry)) {
           logTerminalOutputDropSample(session, {
             sessionId,
@@ -654,7 +673,7 @@ function createStartSessionApi(ctx) {
       });
 
       stream.stderr?.on("data", (data) => {
-        if (sessions.get(sessionId) !== session) return;
+        if (ctx.sessions.get(sessionId) !== session) return;
         if (!shouldProcessSessionOutput(session)) {
           logTerminalOutputDropSample(session, {
             sessionId,
@@ -714,10 +733,10 @@ function createStartSessionApi(ctx) {
         // conn "close" can win the race against this channel's paced
         // finalize. Stamp the signal so that path can still tell an
         // administrative exit-signal from a transport drop.
-        if (streamExitSignal && sessions.get(sessionId) === session) {
+        if (streamExitSignal && ctx.sessions.get(sessionId) === session) {
           session._remoteExitSignal = streamExitSignal;
         }
-        if (streamExited && sessions.get(sessionId) === session) {
+        if (streamExited && ctx.sessions.get(sessionId) === session) {
           session._remoteExitCode = streamExitCode;
         }
       });
@@ -731,7 +750,7 @@ function createStartSessionApi(ctx) {
           streamExitSignal,
           streamExited,
           reused: !!isReused,
-          transportError: sessions.get(sessionId)?._transportError,
+          transportError: ctx.sessions.get(sessionId)?._transportError,
         });
         const finalizeClose = () => {
           if (closeFinalized) return;
@@ -745,14 +764,14 @@ function createStartSessionApi(ctx) {
           // Only send exit if session hasn't already been cleaned up by
           // conn.once("close") — which fires before stream.on("close")
           // in ssh2 when the transport drops.
-          const liveSession = sessions.get(sessionId);
+          const liveSession = ctx.sessions.get(sessionId);
           if (liveSession === session) {
             const contents = event.sender;
             const transportError = liveSession?._transportError;
             if (liveSession?.closed) {
               // Explicit close already notified every attached renderer.
             } else if (transportError) {
-              safeSendSessionExit({ safeSend, electronModule, sessions }, contents, sessionId, {
+              safeSendSessionExit({ safeSend, electronModule: ctx.electronModule, sessions: ctx.sessions }, contents, sessionId, {
                 sessionId,
                 exitCode: 1,
                 error: transportError,
@@ -774,7 +793,7 @@ function createStartSessionApi(ctx) {
                 shellExited: streamExited,
                 idleTimedOut,
               });
-              safeSendSessionExit({ safeSend, electronModule, sessions }, contents, sessionId, exitPayload);
+              safeSendSessionExit({ safeSend, electronModule: ctx.electronModule, sessions: ctx.sessions }, contents, sessionId, exitPayload);
             }
             liveSession?.zmodemSentry?.cancel();
             // Release this channel's hold on the shared connection. The transport
@@ -783,7 +802,7 @@ function createStartSessionApi(ctx) {
             // still open — leaves the siblings connected.
             releaseConnectionRef(liveSession);
             closeTerminalOutputSession?.(sessionId);
-            sessions.delete(sessionId);
+            ctx.sessions.delete(sessionId);
             sessionEncodings.delete(sessionId);
             sessionDecoders.delete(sessionId);
           }
@@ -850,7 +869,7 @@ function createStartSessionApi(ctx) {
       const discoveryBackoffMs = Number.isFinite(configuredBackoffMs) && configuredBackoffMs > 0
         ? configuredBackoffMs
         : 150;
-      const shellPidsBeforeOpen = [...sessions.values()]
+      const shellPidsBeforeOpen = [...ctx.sessions.values()]
         .filter((candidate) => candidate?.connRef === connRef && candidate.shellPid)
         .map((candidate) => String(candidate.shellPid));
 
@@ -1021,7 +1040,7 @@ function createStartSessionApi(ctx) {
                 }
                 const reconnectAfterLastShellClose =
                   consumePendingShellReconnectRisk(connRef);
-                const copiedSession = sessions.get(sessionId);
+                const copiedSession = ctx.sessions.get(sessionId);
                 if (copiedSession && reconnectAfterLastShellClose) {
                   copiedSession.blockUntargetedCwdProbe = true;
                   copiedSession.parkedReconnectRisk = reconnectAfterLastShellClose;
@@ -1040,7 +1059,7 @@ function createStartSessionApi(ctx) {
                 void discoverCopiedShellPid(copiedSession).then((newShellPid) => {
                   // Bind PID only to the session this reuse opened. A higher
                   // bootEpoch reconnect may already own sessionId in the map.
-                  const liveSession = sessions.get(sessionId);
+                  const liveSession = ctx.sessions.get(sessionId);
                   if (liveSession && liveSession === copiedSession && newShellPid) {
                     liveSession.shellPid = newShellPid;
                   }
@@ -1051,14 +1070,14 @@ function createStartSessionApi(ctx) {
 
               const discoverCopiedShellPid = async (copiedSession) => {
                 if (options.skipShellPidDiscovery) return null;
-                const liveBaseline = () => [...sessions.values()]
+                const liveBaseline = () => [...ctx.sessions.values()]
                   .filter((candidate) => (
                     candidate?.connRef === connRef
                     && candidate !== copiedSession
                     && candidate.shellPid
                   ))
                   .map((candidate) => String(candidate.shellPid));
-                const listUnassignedSiblings = () => [...sessions.values()].filter(
+                const listUnassignedSiblings = () => [...ctx.sessions.values()].filter(
                   (candidate) => (
                     candidate?.connRef === connRef
                     && candidate !== copiedSession
@@ -1376,7 +1395,7 @@ function createStartSessionApi(ctx) {
 
       if (canAttemptSourceReuse) {
         if (sourceReuseState) sourceReuseState.attempted = true;
-        const sourceSession = findReusableSession(sessions, options.sourceSessionId, reuseEndpoint)
+        const sourceSession = findReusableSession(ctx.sessions, options.sourceSessionId, reuseEndpoint)
           || (sourceReuseState?.session
             ? findReusableSession(
               new Map([[options.sourceSessionId, sourceReuseState.session]]),
@@ -1548,7 +1567,7 @@ function createStartSessionApi(ctx) {
           tcpConnectTimeoutMs,
           authReadyTimeoutMs,
         });
-        const conn = new SSHClient();
+        const conn = new ctx.SSHClient();
         let chainConnections = [];
         let connectionSocket = null;
 
@@ -1768,7 +1787,7 @@ function createStartSessionApi(ctx) {
         // Soft-key certificates use NetcattyAgent local signing. FIDO SK + cert
         // must keep the system/owned agent (hardware signs via ssh-sk-helper).
         if (hasCertificate && !forceSystemAgentForFido) {
-          authAgent = new NetcattyAgent({
+          authAgent = new ctx.NetcattyAgent({
             mode: "certificate",
             webContents: event.sender,
             meta: {
@@ -2479,7 +2498,7 @@ function createStartSessionApi(ctx) {
 
             let establishedOwnerSession = null;
             const sendTerminalMessage = (data) => {
-              const current = sessions.get(sessionId);
+              const current = ctx.sessions.get(sessionId);
               if (establishedOwnerSession && current !== establishedOwnerSession) return;
               emitTerminalSessionData(event.sender, sessionId, data, {
                 ...(establishedOwnerSession ? { session: establishedOwnerSession } : {}),
@@ -2489,7 +2508,7 @@ function createStartSessionApi(ctx) {
             };
 
             const x11FakeCookie = options.x11Forwarding
-              ? crypto.randomBytes(16).toString("hex")
+              ? bridgeCrypto.randomBytes(16).toString("hex")
               : null;
 
             if (options.x11Forwarding) {
@@ -2622,13 +2641,13 @@ function createStartSessionApi(ctx) {
               // ssh2 closes every channel when the transport errors, so each
               // affected session (the owner and any reused siblings) gets the
               // flag and reports the error via its own stream close handler.
-              const currentSession = sessions.get(sessionId);
+              const currentSession = ctx.sessions.get(sessionId);
               const ownsCurrentSession = Boolean(connRef && currentSession?.connRef === connRef);
               if (ownsCurrentSession) {
                 currentSession._transportError = err.message;
               }
               if (connRef) {
-                for (const sibling of sessions.values()) {
+                for (const sibling of ctx.sessions.values()) {
                   if (sibling !== currentSession && sibling.connRef === connRef) {
                     sibling._transportError = err.message;
                   }
@@ -2688,16 +2707,16 @@ function createStartSessionApi(ctx) {
                 hostname: options.hostname,
               });
             } else {
-              safeSendSessionExit({ safeSend, electronModule, sessions }, contents, sessionId, { sessionId, exitCode: 1, error: visibleError, reason: "error" });
+              safeSendSessionExit({ safeSend, electronModule: ctx.electronModule, sessions: ctx.sessions }, contents, sessionId, { sessionId, exitCode: 1, error: visibleError, reason: "error" });
             }
             sessionLogStreamManager.stopStream(sessionId, ownerLogStreamToken);
             if (detachX11Forwarding) {
               detachX11Forwarding();
               detachX11Forwarding = null;
             }
-            sessions.get(sessionId)?.zmodemSentry?.cancel();
+            ctx.sessions.get(sessionId)?.zmodemSentry?.cancel();
             closeTerminalOutputSession?.(sessionId);
-            sessions.delete(sessionId);
+            ctx.sessions.delete(sessionId);
             sessionEncodings.delete(sessionId);
             sessionDecoders.delete(sessionId);
             teardownTransport();
@@ -2726,11 +2745,11 @@ function createStartSessionApi(ctx) {
             });
             const contents = event.sender;
             sendProgress(totalHops, totalHops, targetProgressLabel, 'error', err.message);
-            safeSendSessionExit({ safeSend, electronModule, sessions }, contents, sessionId, { sessionId, exitCode: 1, error: err.message, reason: "timeout" });
+            safeSendSessionExit({ safeSend, electronModule: ctx.electronModule, sessions: ctx.sessions }, contents, sessionId, { sessionId, exitCode: 1, error: err.message, reason: "timeout" });
             sessionLogStreamManager.stopStream(sessionId, ownerLogStreamToken);
-            sessions.get(sessionId)?.zmodemSentry?.cancel();
+            ctx.sessions.get(sessionId)?.zmodemSentry?.cancel();
             closeTerminalOutputSession?.(sessionId);
-            sessions.delete(sessionId);
+            ctx.sessions.delete(sessionId);
             sessionEncodings.delete(sessionId);
             sessionDecoders.delete(sessionId);
             teardownTransport();
@@ -2746,7 +2765,7 @@ function createStartSessionApi(ctx) {
             clearAuthReadyTimer();
             unregisterTestConnectionTransport(sessionId);
             const contents = event.sender;
-            const currentSession = sessions.get(sessionId);
+            const currentSession = ctx.sessions.get(sessionId);
             const ownsCurrentSession = Boolean(connRef && currentSession?.connRef === connRef);
             log("connection closed", {
               sessionId,
@@ -2769,7 +2788,7 @@ function createStartSessionApi(ctx) {
               const transportError = session?._transportError;
               if (transportError) {
                 // A transport error was recorded — report it as an error exit
-                safeSendSessionExit({ safeSend, electronModule, sessions }, contents, sessionId, {
+                safeSendSessionExit({ safeSend, electronModule: ctx.electronModule, sessions: ctx.sessions }, contents, sessionId, {
                   sessionId,
                   exitCode: 1,
                   error: transportError,
@@ -2780,7 +2799,7 @@ function createStartSessionApi(ctx) {
                 // The shell already reported an exit-signal. This connection
                 // close is the server finishing that administrative kick, not
                 // a transport flap — keep it out of the reconnect loop.
-                safeSendSessionExit({ safeSend, electronModule, sessions }, contents, sessionId, buildRemoteShellExitPayload({
+                safeSendSessionExit({ safeSend, electronModule: ctx.electronModule, sessions: ctx.sessions }, contents, sessionId, buildRemoteShellExitPayload({
                   sessionId,
                   generation: session?._terminalSessionGeneration,
                   exitSignal: session._remoteExitSignal,
@@ -2791,7 +2810,7 @@ function createStartSessionApi(ctx) {
                 // Preserve a shell status already received before transport
                 // close; otherwise do not invent a successful exit code.
                 const shellExited = typeof session?._remoteExitCode === "number";
-                safeSendSessionExit({ safeSend, electronModule, sessions }, contents, sessionId, buildRemoteShellExitPayload({
+                safeSendSessionExit({ safeSend, electronModule: ctx.electronModule, sessions: ctx.sessions }, contents, sessionId, buildRemoteShellExitPayload({
                   sessionId,
                   generation: session?._terminalSessionGeneration,
                   exitCode: session?._remoteExitCode,
@@ -2810,7 +2829,7 @@ function createStartSessionApi(ctx) {
               // stream close handlers run.
               releaseConnectionRef(session);
               closeTerminalOutputSession?.(sessionId);
-              sessions.delete(sessionId);
+              ctx.sessions.delete(sessionId);
               sessionEncodings.delete(sessionId);
               sessionDecoders.delete(sessionId);
             } else {
@@ -2971,7 +2990,7 @@ function createStartSessionApi(ctx) {
         if (!suppressPreShellAuthExit) {
           const contents = event.sender;
           safeSendSessionExit(
-            { safeSend, electronModule, sessions },
+            { safeSend, electronModule: ctx.electronModule, sessions: ctx.sessions },
             contents,
             sessionId,
             { sessionId, exitCode: 1, error: userVisibleSshErrorMessage(err, options) },

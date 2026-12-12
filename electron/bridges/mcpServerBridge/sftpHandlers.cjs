@@ -1,17 +1,19 @@
-/* eslint-disable no-undef */
 function createSftpHandlerApi(ctx) {
-  with (ctx) {
+  const {
+    createTransferId, registerSftpOp, reportTransferEvent, sftpBridge,
+  } = ctx;
+  {
     function getSessionSftpEncodingStateKey(chatSessionId, sessionId) {
       if (!chatSessionId || !sessionId) return null;
       return `chat:${chatSessionId}:session:${sessionId}`;
     }
 
     function getWorkerManager() {
-      return typeof terminalWorkerManager !== "undefined" ? terminalWorkerManager : null;
+      return typeof ctx.terminalWorkerManager !== "undefined" ? ctx.terminalWorkerManager : null;
     }
 
     function getMainSessions() {
-      return typeof sessions !== "undefined" ? sessions : null;
+      return typeof ctx.sessions !== "undefined" ? ctx.sessions : null;
     }
 
     function getStableTransferHostId(params) {
@@ -267,7 +269,7 @@ function createSftpHandlerApi(ctx) {
       const cancelledResult = () => ({ transferId: payload.transferId, error: "Transfer cancelled", cancelled: true });
       const unregister = registerSftpOp(params?.chatSessionId, params?.sessionId, () => {
         cancelled = true;
-        if (queued) return transferBridge.cancelTransfer?.(null, { transferId: payload.transferId });
+        if (queued) return ctx.transferBridge.cancelTransfer?.(null, { transferId: payload.transferId });
       });
       const releaseRegistration = () => {
         if (!registered) return;
@@ -278,7 +280,7 @@ function createSftpHandlerApi(ctx) {
         // Registration may synchronously cancel an already-closing terminal.
         if (cancelled) return cancelledResult();
         queued = true;
-        return await transferBridge.runAdmittedTransfer(event, payload, undefined, async () => {
+        return await ctx.transferBridge.runAdmittedTransfer(event, payload, undefined, async () => {
           queued = false;
           releaseRegistration();
           if (cancelled) return cancelledResult();
@@ -295,7 +297,7 @@ function createSftpHandlerApi(ctx) {
       const entries = await withSessionBackedSftp(
         params,
         (payload) => sftpBridge.listSftp(null, payload),
-        { ...executionContext, timeoutMs: commandTimeoutMs, operationName: "SFTP list", workerChannel: "netcatty:sftp:list" },
+        { ...executionContext, timeoutMs: ctx.commandTimeoutMs, operationName: "SFTP list", workerChannel: "netcatty:sftp:list" },
       );
       return { ok: true, entries };
     }
@@ -305,7 +307,7 @@ function createSftpHandlerApi(ctx) {
       const content = await withSessionBackedSftp(
         params,
         (payload) => sftpBridge.readSftp(null, payload),
-        { ...executionContext, timeoutMs: commandTimeoutMs, operationName: "SFTP read", workerChannel: "netcatty:sftp:read" },
+        { ...executionContext, timeoutMs: ctx.commandTimeoutMs, operationName: "SFTP read", workerChannel: "netcatty:sftp:read" },
       );
       return { ok: true, path: params.path, content };
     }
@@ -316,7 +318,7 @@ function createSftpHandlerApi(ctx) {
       await withSessionBackedSftp(
         params,
         (payload) => sftpBridge.writeSftp(null, payload),
-        { ...executionContext, timeoutMs: commandTimeoutMs, operationName: "SFTP write", workerChannel: "netcatty:sftp:write" },
+        { ...executionContext, timeoutMs: ctx.commandTimeoutMs, operationName: "SFTP write", workerChannel: "netcatty:sftp:write" },
       );
       return { ok: true, path: params.path };
     }
@@ -353,11 +355,11 @@ function createSftpHandlerApi(ctx) {
         };
         // Admit before opening the handle so the execution guard runs after
         // queue waits for main-process transfers as well as worker transfers.
-        const useOuterAdmission = typeof transferBridge?.runAdmittedTransfer === "function";
+        const useOuterAdmission = typeof ctx.transferBridge?.runAdmittedTransfer === "function";
         const runDownload = (skipAdmission) => withSessionBackedSftp(
           params,
-          (payload) => transferBridge
-            ? transferBridge.startTransfer({ sender }, {
+          (payload) => ctx.transferBridge
+            ? ctx.transferBridge.startTransfer({ sender }, {
                 transferId,
                 sourcePath: params.remotePath,
                 targetPath: params.localPath,
@@ -366,17 +368,17 @@ function createSftpHandlerApi(ctx) {
                 sourceSftpId: payload.sftpId,
                 sourceHostId,
                 resumable: true,
-                globalConcurrency: transferBridge.getGlobalTransferConcurrency?.(),
+                globalConcurrency: ctx.transferBridge.getGlobalTransferConcurrency?.(),
                 // Only skip when outer runAdmittedTransfer already owns the slot.
                 skipAdmission: skipAdmission === true,
               })
             : sftpBridge.downloadSftpToLocal(null, payload),
           {
             ...executionContext,
-            timeoutMs: commandTimeoutMs,
+            timeoutMs: ctx.commandTimeoutMs,
             operationName: "SFTP download",
-            workerChannel: transferBridge ? "netcatty:transfer:start" : "netcatty:sftp:downloadToLocal",
-            buildWorkerPayload: transferBridge ? (_workerParams, sftpId) => ({
+            workerChannel: ctx.transferBridge ? "netcatty:transfer:start" : "netcatty:sftp:downloadToLocal",
+            buildWorkerPayload: ctx.transferBridge ? (_workerParams, sftpId) => ({
               transferId,
               sourcePath: params.remotePath,
               targetPath: params.localPath,
@@ -394,7 +396,7 @@ function createSftpHandlerApi(ctx) {
             ? runAdmittedSessionTransfer(
                 params,
                 { sender },
-                { transferId, sourceHostId, globalConcurrency: transferBridge.getGlobalTransferConcurrency?.() },
+                { transferId, sourceHostId, globalConcurrency: ctx.transferBridge.getGlobalTransferConcurrency?.() },
                 () => runDownload(true),
               )
             : runDownload(false)
@@ -442,11 +444,11 @@ function createSftpHandlerApi(ctx) {
             }
           },
         };
-        const useOuterAdmissionUpload = typeof transferBridge?.runAdmittedTransfer === "function";
+        const useOuterAdmissionUpload = typeof ctx.transferBridge?.runAdmittedTransfer === "function";
         const runUpload = (skipAdmission) => withSessionBackedSftp(
           params,
-          (payload) => transferBridge
-            ? transferBridge.startTransfer({ sender }, {
+          (payload) => ctx.transferBridge
+            ? ctx.transferBridge.startTransfer({ sender }, {
                 transferId,
                 sourcePath: params.localPath,
                 targetPath: params.remotePath,
@@ -455,17 +457,17 @@ function createSftpHandlerApi(ctx) {
                 targetSftpId: payload.sftpId,
                 targetHostId,
                 resumable: true,
-                globalConcurrency: transferBridge.getGlobalTransferConcurrency?.(),
+                globalConcurrency: ctx.transferBridge.getGlobalTransferConcurrency?.(),
                 // Only skip when outer runAdmittedTransfer already owns the slot.
                 skipAdmission: skipAdmission === true,
               })
             : sftpBridge.uploadLocalToSftp(null, payload),
           {
             ...executionContext,
-            timeoutMs: commandTimeoutMs,
+            timeoutMs: ctx.commandTimeoutMs,
             operationName: "SFTP upload",
-            workerChannel: transferBridge ? "netcatty:transfer:start" : "netcatty:sftp:uploadLocal",
-            buildWorkerPayload: transferBridge ? (_workerParams, sftpId) => ({
+            workerChannel: ctx.transferBridge ? "netcatty:transfer:start" : "netcatty:sftp:uploadLocal",
+            buildWorkerPayload: ctx.transferBridge ? (_workerParams, sftpId) => ({
               transferId,
               sourcePath: params.localPath,
               targetPath: params.remotePath,
@@ -483,7 +485,7 @@ function createSftpHandlerApi(ctx) {
             ? runAdmittedSessionTransfer(
                 params,
                 { sender },
-                { transferId, targetHostId, globalConcurrency: transferBridge.getGlobalTransferConcurrency?.() },
+                { transferId, targetHostId, globalConcurrency: ctx.transferBridge.getGlobalTransferConcurrency?.() },
                 () => runUpload(true),
               )
             : runUpload(false)
@@ -506,7 +508,7 @@ function createSftpHandlerApi(ctx) {
       await withSessionBackedSftp(
         params,
         (payload) => sftpBridge.mkdirSftp(null, payload),
-        { ...executionContext, timeoutMs: commandTimeoutMs, operationName: "SFTP mkdir", workerChannel: "netcatty:sftp:mkdir" },
+        { ...executionContext, timeoutMs: ctx.commandTimeoutMs, operationName: "SFTP mkdir", workerChannel: "netcatty:sftp:mkdir" },
       );
       return { ok: true, path: params.path };
     }
@@ -516,7 +518,7 @@ function createSftpHandlerApi(ctx) {
       await withSessionBackedSftp(
         params,
         (payload) => sftpBridge.deleteSftp(null, payload),
-        { ...executionContext, timeoutMs: commandTimeoutMs, operationName: "SFTP delete", workerChannel: "netcatty:sftp:delete" },
+        { ...executionContext, timeoutMs: ctx.commandTimeoutMs, operationName: "SFTP delete", workerChannel: "netcatty:sftp:delete" },
       );
       return { ok: true, path: params.path };
     }
@@ -528,7 +530,7 @@ function createSftpHandlerApi(ctx) {
       await withSessionBackedSftp(
         params,
         (payload) => sftpBridge.renameSftp(null, payload),
-        { ...executionContext, timeoutMs: commandTimeoutMs, operationName: "SFTP rename", workerChannel: "netcatty:sftp:rename" },
+        { ...executionContext, timeoutMs: ctx.commandTimeoutMs, operationName: "SFTP rename", workerChannel: "netcatty:sftp:rename" },
       );
       return { ok: true, oldPath: params.oldPath, newPath: params.newPath };
     }
@@ -538,7 +540,7 @@ function createSftpHandlerApi(ctx) {
       const stat = await withSessionBackedSftp(
         params,
         (payload) => sftpBridge.statSftp(null, payload),
-        { ...executionContext, timeoutMs: commandTimeoutMs, operationName: "SFTP stat", workerChannel: "netcatty:sftp:stat" },
+        { ...executionContext, timeoutMs: ctx.commandTimeoutMs, operationName: "SFTP stat", workerChannel: "netcatty:sftp:stat" },
       );
       return { ok: true, stat };
     }
@@ -548,7 +550,7 @@ function createSftpHandlerApi(ctx) {
       await withSessionBackedSftp(
         params,
         (payload) => sftpBridge.chmodSftp(null, payload),
-        { ...executionContext, timeoutMs: commandTimeoutMs, operationName: "SFTP chmod", workerChannel: "netcatty:sftp:chmod" },
+        { ...executionContext, timeoutMs: ctx.commandTimeoutMs, operationName: "SFTP chmod", workerChannel: "netcatty:sftp:chmod" },
       );
       return { ok: true, path: params.path, mode: params.mode };
     }
@@ -557,7 +559,7 @@ function createSftpHandlerApi(ctx) {
       const result = await withSessionBackedSftp(
         params,
         (payload) => sftpBridge.getSftpHomeDir(null, payload),
-        { ...executionContext, timeoutMs: commandTimeoutMs, operationName: "SFTP home", workerChannel: "netcatty:sftp:homeDir" },
+        { ...executionContext, timeoutMs: ctx.commandTimeoutMs, operationName: "SFTP home", workerChannel: "netcatty:sftp:homeDir" },
       );
       if (!result?.success) {
         throw new Error(result?.error || "Could not determine home directory");

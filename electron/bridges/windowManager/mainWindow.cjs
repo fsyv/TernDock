@@ -1,4 +1,3 @@
-/* eslint-disable no-undef */
 const {
   windowsFramelessContentChromeOptions,
 } = require("./windowsWindowChrome.cjs");
@@ -419,7 +418,22 @@ function hasTerminalKeyboardFocus(win) {
 }
 
 function createMainWindowApi(ctx) {
-  with (ctx) {
+  const {
+    setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout,
+    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+    THEME_COLORS, V8_CACHE_OPTIONS, __dirname: bridgeDir = __dirname,
+    applyWindowOpacityToWindow, attachOAuthLoadingOverlay, clearRendererReadyForWebContents,
+    closeEditorTabsForSource, closeSettingsWindow, createAppWindowOpenHandler,
+    createExternalOnlyWindowOpenHandler, debugLog, getDevRendererBaseUrl,
+    getGlobalShortcutBridge, getMainWindowCount, getWindowBoundsState, hasEditorTabsForSource,
+    hideSettingsWindow, loadWindowState, notifyAppContentWindowClosed, queryDirtyEditors,
+    queueWindowStateSave, registerAppContentWindow, registerMainWindow,
+    registerWindowHandlers, rendererReadySeenByWebContentsId, requestWindowCommandClose,
+    require: bridgeRequire = require, resolveFrontendBackgroundColor, resolveLiveAppIcon,
+    saveWindowStateSync, setupDeferredShow, shouldCloseWindowFromInput,
+    unhealthyWebContentsIds, unregisterAppContentWindow, unregisterMainWindow,
+  } = ctx;
+  {
     async function createWindow(electronModule, options) {
       const { BrowserWindow, nativeTheme, app, screen, shell } = electronModule;
       const {
@@ -494,11 +508,11 @@ function createMainWindowApi(ctx) {
       };
     
       // Store app reference for window state persistence
-      electronApp = app;
+      ctx.electronApp = app;
     
       const osTheme = nativeTheme?.shouldUseDarkColors ? "dark" : "light";
-      const effectiveTheme = currentTheme === "dark" || currentTheme === "light" ? currentTheme : osTheme;
-      const frontendBackground = resolveFrontendBackgroundColor(electronDir || __dirname, effectiveTheme);
+      const effectiveTheme = ctx.currentTheme === "dark" || ctx.currentTheme === "light" ? ctx.currentTheme : osTheme;
+      const frontendBackground = resolveFrontendBackgroundColor(electronDir || bridgeDir, effectiveTheme);
       const backgroundColor = frontendBackground || "#1a1a1a";
       const themeConfig = THEME_COLORS[effectiveTheme] || THEME_COLORS.light;
     
@@ -564,7 +578,7 @@ function createMainWindowApi(ctx) {
         if (typeof registerMainWindow === "function") {
           registerMainWindow(win);
         } else {
-          mainWindow = win;
+          ctx.mainWindow = win;
         }
       } else if (registerAsAppContentWindow && typeof registerAppContentWindow === "function") {
         registerAppContentWindow(win, { queryDirtyEditors: true });
@@ -632,8 +646,8 @@ function createMainWindowApi(ctx) {
         if (registerAsMainWindow) {
           if (typeof unregisterMainWindow === "function") {
             unregisterMainWindow(win);
-          } else if (mainWindow === win) {
-            mainWindow = null;
+          } else if (ctx.mainWindow === win) {
+            ctx.mainWindow = null;
           }
         } else if (registerAsAppContentWindow && typeof unregisterAppContentWindow === "function") {
           unregisterAppContentWindow(win);
@@ -662,7 +676,7 @@ function createMainWindowApi(ctx) {
           // ignore
         }
         try {
-          const crashLogBridge = require("./crashLogBridge.cjs");
+          const crashLogBridge = bridgeRequire("./crashLogBridge.cjs");
           crashLogBridge.captureError("render-process-gone", new Error(
             `Renderer process gone: reason=${details?.reason}, exitCode=${details?.exitCode}`
           ), { reason: details?.reason, exitCode: details?.exitCode });
@@ -671,7 +685,7 @@ function createMainWindowApi(ctx) {
 
         if (
           !isRecoverableRendererCrashReason(details?.reason) ||
-          isQuitting ||
+          ctx.isQuitting ||
           win.isDestroyed?.() ||
           crashReloadTimer
         ) {
@@ -691,7 +705,7 @@ function createMainWindowApi(ctx) {
         );
         crashReloadTimer = setTimeout(() => {
           crashReloadTimer = null;
-          if (isQuitting || win.isDestroyed?.() || !win.webContents || win.webContents.isDestroyed?.()) {
+          if (ctx.isQuitting || win.isDestroyed?.() || !win.webContents || win.webContents.isDestroyed?.()) {
             return;
           }
           try {
@@ -895,14 +909,14 @@ function createMainWindowApi(ctx) {
         if (typeof hasEditorTabsForSource === "function" && hasEditorTabsForSource(win.webContents)) {
           dirtyEditorCloseConfirmed = false;
         }
-        if (!registerAsMainWindow && registerAsAppContentWindow && !isQuitting && !dirtyEditorCloseConfirmed) {
+        if (!registerAsMainWindow && registerAsAppContentWindow && !ctx.isQuitting && !dirtyEditorCloseConfirmed) {
           queryDirtyEditorsBeforeClose(event, { markCloseRequested: true });
           return;
         }
 
         // Check if close-to-tray is enabled
         const trackedMainWindowCount = typeof getMainWindowCount === "function" ? getMainWindowCount() : 1;
-        if (registerAsMainWindow && trackedMainWindowCount <= 1 && !isQuitting && getGlobalShortcutBridge().handleWindowClose(event, win)) {
+        if (registerAsMainWindow && trackedMainWindowCount <= 1 && !ctx.isQuitting && getGlobalShortcutBridge().handleWindowClose(event, win)) {
           // Window was hidden to tray - save state before returning
           if (saveStateTimer) clearTimeout(saveStateTimer);
           const state = persistWindowState ? getWindowBoundsState(win, lastNormalBounds) : null;
@@ -911,7 +925,7 @@ function createMainWindowApi(ctx) {
           return;
         }
 
-        if (registerAsMainWindow && registerAsAppContentWindow && !isQuitting && !dirtyEditorCloseConfirmed) {
+        if (registerAsMainWindow && registerAsAppContentWindow && !ctx.isQuitting && !dirtyEditorCloseConfirmed) {
           queryDirtyEditorsBeforeClose(event);
           return;
         }
@@ -922,10 +936,10 @@ function createMainWindowApi(ctx) {
         thisWindowCloseRequested = true;
         if (saveStateTimer) clearTimeout(saveStateTimer);
         const state = persistWindowState ? getWindowBoundsState(win, lastNormalBounds) : null;
-        if (pendingWindowStateWrite) {
+        if (ctx.pendingWindowStateWrite) {
           event.preventDefault();
-          if (state) queuedWindowState = state;
-          pendingWindowStateWrite
+          if (state) ctx.queuedWindowState = state;
+          ctx.pendingWindowStateWrite
             .catch(() => {
               // ignore async write errors before closing
             })
