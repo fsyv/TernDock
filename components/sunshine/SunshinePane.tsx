@@ -12,6 +12,7 @@ import { RemoteDesktopAuditDialog } from '../remoteDesktop/RemoteDesktopAuditDia
 import { Button } from '../ui/button';
 import { SunshinePairDialog } from './SunshinePairDialog';
 import { SunshineToolbar, type SunshinePanel } from './SunshineToolbar';
+import { useSunshineWebInput } from './useSunshineWebInput';
 import { useSunshineLayout } from './useSunshineLayout';
 import { useSunshineText } from './useSunshineText';
 
@@ -84,6 +85,12 @@ function StreamingPane(props: SunshinePaneProps) {
     setRevealed(true);
     hideTimer.current = window.setTimeout(() => setRevealed(false), 2200);
   }, []);
+
+  useSunshineWebInput({
+    sessionId, surface, enabled: isVisible && playing && !panel && !audit, fullscreen, config,
+    size: { width: stats?.width || config.width, height: stats?.height || config.height },
+    notify, reveal, onFocus,
+  });
 
   const changeFullscreen = useCallback(async (enabled: boolean) => {
     if (nativeFullscreen.current === enabled) return;

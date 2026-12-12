@@ -56,8 +56,14 @@ fn save_frame(output: &Output) -> Result<String, String> {
 
 impl Controls {
     pub(super) fn release(&mut self, link: &mut Connection) -> Result<(), String> {
-        self.user.release(|up| up.send(link, (0, 0)))?;
         self.agent.release(|up| up.send(link, (0, 0)))?;
+        self.release_manual(link)
+    }
+
+    // A minimized viewer relinquishes local devices, not an independently
+    // authorized protocol action running in the background.
+    fn release_manual(&mut self, link: &mut Connection) -> Result<(), String> {
+        self.user.release(|up| up.send(link, (0, 0)))?;
         self.pad = false;
         link.release_gamepads().map_err(error)?;
         self.blur(link);
@@ -154,7 +160,7 @@ impl Controls {
             return Err("仅观看模式已禁止输入。".into());
         }
         if event["type"] == "blur" {
-            return self.release(link);
+            return self.release_manual(link);
         }
         if event["type"] == "focus" {
             self.focus = true;
@@ -244,10 +250,10 @@ impl Controls {
         let result = match msg["type"].as_str() {
             Some("focus") => {
                 if msg["active"] != true {
-                    self.release(link)?;
-                } else if cfg["viewOnly"] == false {
-                    self.focus = true;
+                    self.release_manual(link)?;
                 }
+                // Visible layout alone must never begin local clipboard sync.
+                // A click in the video surface grants focus explicitly.
                 return Ok(());
             }
             Some("release") => {
@@ -297,6 +303,11 @@ impl Controls {
                 }
             }
             Some("desktopRequest") => {
+                if msg["op"] != "release"
+                    && !session.desktop.owns(&msg, &session.view.lock().unwrap())
+                {
+                    return Ok(());
+                }
                 let id = msg["requestId"].take();
                 let result = if targeting_current {
                     self.desktop(link, output, cfg, size, msg)

@@ -363,7 +363,8 @@ impl Session {
         }
         self.view.lock().unwrap().surface = Some(output.surface.clone());
         output.verified.store(true, Ordering::Release);
-        self.notify_player(json!({"type":"ready","desktopGeneration":generation}));
+        let mut desktop_generation = generation << 32;
+        self.notify_player(json!({"type":"ready","desktopGeneration":desktop_generation}));
         self.place()?;
         let mut controls = controls::Controls::default();
         let mut stats = Instant::now() - Duration::from_secs(1);
@@ -379,7 +380,9 @@ impl Session {
             if video.size != size {
                 // The next approval must refer to the newly decoded desktop.
                 self.notify_player(json!({"type":"desktopPreempt"}));
-                self.notify_player(json!({"type":"ready","desktopGeneration":generation}));
+                controls.release(&mut link)?;
+                desktop_generation += 1;
+                self.notify_player(json!({"type":"ready","desktopGeneration":desktop_generation}));
                 size = video.size;
                 self.place()?;
             }
@@ -419,7 +422,13 @@ impl Session {
                     let result = validate(&next);
                     let reopen = needs_reopen(&config, &next);
                     if result.is_ok() {
-                        controls.release(&mut link)?;
+                        if reopen
+                            || ["gamepad", "viewOnly", "clipboard", "lockMouse"]
+                                .iter()
+                                .any(|key| next[*key] != config[*key])
+                        {
+                            controls.release(&mut link)?;
+                        }
                         output.volume.store(volume(&next), Ordering::Release);
                     }
                     self.notify_player(json!({"type":"configReply","requestId":msg["requestId"],
@@ -432,7 +441,15 @@ impl Session {
                         self.place()?;
                     }
                 }
-                _ => controls.command(self, &mut link, &output, &config, generation, size, msg)?,
+                _ => controls.command(
+                    self,
+                    &mut link,
+                    &output,
+                    &config,
+                    desktop_generation,
+                    size,
+                    msg,
+                )?,
             }
         }
         Ok(Next::Closed)

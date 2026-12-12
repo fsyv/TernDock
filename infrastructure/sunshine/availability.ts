@@ -5,3 +5,7 @@ import { netcattyBridge } from '../services/netcattyBridge';
 export function isSunshineAvailable(): boolean {
   return netcattyBridge.get()?.sunshineAvailable !== false;
 }
+
+export function usesSunshineWebInput(): boolean {
+  return netcattyBridge.get()?.sunshineWebInput === true;
+}
