@@ -1,3 +1,4 @@
+use crate::notifications::{NotificationRequest, js_whitespace, sanitize_notification};
 use std::collections::{HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
@@ -293,10 +294,6 @@ fn alpha(value: &Value) -> u8 {
     (opacity * 255.0).round() as u8
 }
 
-fn js_whitespace(c: char) -> bool {
-    matches!(c, '\u{9}'..='\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
-}
-
 fn parse_number(value: &str) -> Option<f64> {
     let value = value.trim_matches(js_whitespace);
     if value.is_empty() {
@@ -346,16 +343,6 @@ fn normalize_background(input: &str) -> Option<String> {
     }
     .map(|channel| ((channel + m) * 255.0).round() as u8);
     Some(format!("#{r:02x}{g:02x}{b:02x}"))
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct NotificationRequest {
-    title: Option<String>,
-    body: Option<String>,
-    session_id: Option<String>,
-    dedupe_key: Option<String>,
-    when_unfocused: bool,
 }
 
 #[tauri::command]
@@ -422,31 +409,4 @@ fn notify(window: WebviewWindow, request: NotificationRequest) -> Value {
         }
         Err(error) => json!({ "shown": false, "reason": error.to_string() }),
     }
-}
-
-fn sanitize_notification(input: &str, max: usize) -> String {
-    if max == 0 {
-        return String::new();
-    }
-    let cleaned: String = input
-        .chars()
-        .filter(
-            |c| !matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{7f}'),
-        )
-        .collect();
-    let cleaned = cleaned
-        .split(js_whitespace)
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if cleaned.encode_utf16().count() <= max {
-        return cleaned;
-    }
-    let shortened = String::from_utf16_lossy(
-        &cleaned
-            .encode_utf16()
-            .take(max.saturating_sub(1))
-            .collect::<Vec<_>>(),
-    );
-    format!("{}…", shortened.trim_end_matches(js_whitespace))
 }

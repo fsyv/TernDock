@@ -50,6 +50,8 @@ mod local_files;
 mod log_shutdown;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
+#[cfg(any(windows, target_os = "macos"))]
+mod notifications;
 mod oauth_callback;
 mod open_file;
 #[cfg(windows)]
@@ -666,6 +668,8 @@ fn main() {
                 appearance::set_appearance,
                 #[cfg(windows)]
                 appearance::show_notification,
+                #[cfg(target_os = "macos")]
+                notifications::macos::show_notification,
                 #[cfg(windows)]
                 ai_cli_request,
                 #[cfg(windows)]
@@ -826,6 +830,8 @@ fn main() {
             let lock = app_lock::AppLock::load(lock_path)?;
             let locked = lock.require_unlocked().is_err();
             app.manage(lock);
+            #[cfg(target_os = "macos")]
+            notifications::macos::install(app.handle());
             app.manage(temp_dirs::TempDirs::load(
                 app.path().app_cache_dir()?.join("TernDock"),
                 app.path().app_data_dir()?.join("temp-dir-pref.json"),

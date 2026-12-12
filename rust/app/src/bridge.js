@@ -740,6 +740,7 @@
     sunshineAvailable: isWindows,
     ...(isMac ? { updateSource: "manual" } : {}),
     ...(isMac || isWindows ? {
+      showSystemNotification: (payload) => invoke("show_notification", { payload: payload ?? {} }),
       getSessionPwd: (sessionId, options) => invoke("session_pwd", { sessionId, options: options ?? null }),
       ptyGetChildProcesses: (sessionId) => invoke("pty_get_child_processes", { sessionId }),
       getSystemInfo: () => invoke("get_system_info"),
@@ -1766,7 +1767,6 @@
       setLanguage: (language) => setAppearance("language", { language }),
       onLanguageChanged: (callback) => subscribe("netcatty:languageChanged", callback, undefined, ownWindowEvent()),
       onSystemThemeChanged: (callback) => subscribe("netcatty:system-theme-changed", callback, undefined, ownWindowEvent()),
-      showSystemNotification: (payload) => invoke("show_notification", { payload: payload ?? {} }),
       aiDiscoverAgents: (options) => aiCli("discover", options),
       aiPrewarmShellEnv: () => aiCli("prewarm"),
       aiResolveCli: (options) => aiCli("resolve", options),

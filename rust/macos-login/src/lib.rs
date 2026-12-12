@@ -57,3 +57,5 @@ pub fn set_enabled(want_enabled: bool) -> Result<(), String> {
         }
     }
 }
+
+pub mod notifications;

@@ -90,6 +90,18 @@ test('macOS Command-W is delivered to the owning window until unmounted', async 
   assert.equal(listeners.size, 0);
 });
 
+test('native notifications are requested only on demand on macOS and Windows', async () => {
+  for (const system of ['Macintosh', 'Windows NT 10.0']) {
+    const { api, calls } = loadBridge(system);
+    assert.equal(calls.length, 0);
+    const payload = { title: 'TernDock', body: 'Review', whenUnfocused: true, dedupeKey: 'approval' };
+    await api.showSystemNotification!(payload);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].cmd, 'show_notification');
+    assert.equal(calls[0].args.payload, payload);
+  }
+});
+
 test('Windows keeps streaming, updates, MCP and ConPTY support', () => {
   const { api } = loadBridge('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
   assert.equal(api.sunshineAvailable, true);
