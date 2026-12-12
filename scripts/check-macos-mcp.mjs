@@ -1,20 +1,23 @@
-// Exercise the installed stdio launchers. Only --live reads a discovery file.
+// Exercise installed stdio launchers, or launch a separate debug bundle with --smoke.
 // Never print service output: errors may contain credentials or host metadata.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import console from "node:console";
 import { randomUUID } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import { once } from "node:events";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { request } from "node:http";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
+import { createInterface } from "node:readline";
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
 }
 
 const [app, option, file, ...extra] = process.argv.slice(2);
-check(app && !extra.length && (option === undefined || (option === "--live" && file)),
-  "Usage: node scripts/check-macos-mcp.mjs /path/to/TernDock.app [--live /path/to/discovery.json]");
+check(app && !extra.length && (option === undefined || (option === "--smoke" && !file) || (option === "--live" && file)),
+  "Usage: node scripts/check-macos-mcp.mjs /path/to/TernDock.app [--smoke | --live /path/to/discovery.json]");
 const binary = resolve(app, "Contents/MacOS/terndock");
 const desktop = "--desktop-mcp-stdio";
 const initialize = { method: "initialize", params: { protocolVersion: "2025-11-25" } };
@@ -80,22 +83,61 @@ check(replies[3].error?.message?.includes("only supports remote desktops"), "Des
 check(replies[4].error?.message?.includes("read_screen"), "Input was not gated on a fresh observation");
 console.log("Passed offline MCP initialization, desktop-only catalog, scope isolation and input guard.");
 
-if (option === "--live") {
-  const stat = lstatSync(file);
+async function checkLive(path, childPid) {
+  const stat = lstatSync(path);
   check(stat.isFile() && stat.uid === process.getuid() && !(stat.mode & 0o077) && stat.size <= 65536,
     "MCP discovery file must be private to the current user");
-  const { host, port } = decode(readFileSync(file, "utf8"));
+  const { host, port, pid, permissionMode } = decode(readFileSync(path, "utf8"));
+  if (childPid) check(pid === childPid && permissionMode === "observer", "Wrong MCP smoke scope");
   check(host === "127.0.0.1" && Number.isInteger(port) && port > 0 && port <= 65535, "Invalid local MCP endpoint");
   check(await unauthenticatedStatus(port) === 401, "Unauthenticated MCP request was not rejected");
   check(await unauthenticatedStatus(port, { Origin: "https://example.invalid" }) === 403,
     "Browser-origin MCP request was not rejected");
   const commands = [initialize, list, call("get_environment")];
-  const full = run("--external-mcp-stdio", file, commands);
+  const full = run("--external-mcp-stdio", path, childPid ? [...commands, call("session_reconnect")] : commands);
+  if (childPid) check(full.replies[3].error?.message?.includes("Observer"), "Observer mode was not enforced");
   check(["terminal_execute", "terminal_read_context", "sftp_list", "session_recover"].every(name => full.tools.includes(name)),
     "Expected full MCP tool catalog");
   const sessions = environment(full.replies[2], "netcatty-terminal");
-  const visible = environment(run(desktop, file, commands).replies[2], "terndock-desktop");
+  const visible = environment(run(desktop, path, commands).replies[2], "terndock-desktop");
   check(visible.every(view => view.connected && ["rdp", "vnc", "sunshine"].includes(view.protocol)),
     "Desktop profile listed a disconnected or non-graphical session");
   console.log("Passed local MCP authentication, Origin check and enumeration.", sessions.length, "sessions,", visible.length, "desktops.");
 }
+
+async function smoke() {
+  const id = spawnSync("/usr/bin/plutil", [
+    "-extract", "CFBundleIdentifier", "raw", "-o", "-", resolve(app, "Contents/Info.plist"),
+  ], { encoding: "utf8" });
+  check(id.status === 0 && id.stdout.trim() === "app.terndock.smoke", "Use the isolated macOS debug smoke app");
+  const path = join(homedir(), "Library/Application Support/app.terndock.smoke/external-mcp/discovery.json");
+  check(!existsSync(path), "An existing smoke discovery file is present. Close the other test instance first.");
+  const child = spawn(binary, [], {
+    env: { ...process.env, TERNDOCK_MACOS_SMOKE: "mcp" },
+    stdio: ["pipe", "ignore", "pipe"], timeout: 90_000, killSignal: "SIGKILL",
+  });
+  const closed = once(child, "close");
+  let checked = false;
+  let stopped = false;
+  try {
+    for await (const line of createInterface({ input: child.stderr })) {
+      if (line === "TERNDOCK_MACOS_MCP_READY") {
+        await checkLive(path, child.pid);
+        checked = true;
+        child.stdin.end("1");
+      } else if (line === "TERNDOCK_MACOS_MCP_STOPPED") {
+        stopped = true;
+      } else if (line.startsWith("TernDock MCP smoke failed:")) {
+        throw new Error(line);
+      }
+    }
+  } finally {
+    if (!child.stdin.writableEnded) child.stdin.end();
+    await closed;
+  }
+  check(checked && stopped && child.exitCode === 0 && !existsSync(path), "MCP smoke app failed to start or stop cleanly");
+  console.log("Passed isolated activation changes, minimized observer service and shutdown cleanup.");
+}
+
+if (option === "--live") await checkLive(file);
+if (option === "--smoke") await smoke();

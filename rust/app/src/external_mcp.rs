@@ -10,6 +10,8 @@ pub(crate) mod screen;
 #[cfg(windows)]
 pub(crate) mod agent;
 mod server;
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub(crate) mod smoke;
 pub(crate) mod session_recovery;
 pub(crate) use launcher::bootstrap;
 
@@ -639,6 +641,10 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
                 running.stop().await;
             }
             state.http_error = None;
+            #[cfg(all(target_os = "macos", debug_assertions))]
+            if window.label() == "main" && app.config().identifier == "app.terndock.smoke" {
+                smoke::DISABLED.notify_one();
+            }
             Ok(())
         }
         "configure" => match state.settings.updated(&input) {

@@ -35,4 +35,11 @@ node scripts/check-macos-mcp.mjs "$app" --live "$discovery"
 
 脚本只输出验证结果和会话数量，不打印令牌、会话名称或地址。它不会注册客户端、打开新连接到远端、读屏、执行命令或发送键鼠事件。
 
+完成 `npm run smoke:rust:macos` 后，可在独立的调试包中验证 MCP 启停。以下命令只接受 `app.terndock.smoke`，使用内存中的观察模式切换两种开启方式，最小化主窗口后验证两个 stdio 入口，并检查退出后发现文件已移除。这个步骤不写入正式应用配置，也不验证持久设置能否跨进程恢复。
+
+```sh
+target="$(rustc -vV | awk '/^host:/ {print $2}')"
+node scripts/check-macos-mcp.mjs "rust/app/target/$target/debug/bundle/macos/TernDock.app" --smoke
+```
+
 实机验收需另用获授权的测试主机，记录每个协议和操作系统版本。先验证拒绝操作及权限切换，再在远端测试文本框中输入，检查切换标签和最小化后的画面变化、本地指针与焦点、远端输入记录及重连后重新读屏。RDP/VNC 依赖所属窗口的实时 WebView，Sunshine 还依赖相应原生串流后端支持。离线检查和会话枚举均不能证明后台读屏或输入已经通过。

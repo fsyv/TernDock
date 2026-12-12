@@ -135,12 +135,17 @@ fn window_action(window: WebviewWindow, action: &str, title: Option<String>) -> 
     if action == "renderer-ready"
         && window.label() == "main"
         && window.app_handle().config().identifier == "app.terndock.smoke"
-        && std::env::var_os("TERNDOCK_MACOS_SMOKE").as_deref() == Some(std::ffi::OsStr::new("1"))
         && result.is_ok()
         && window.is_visible().unwrap_or(false)
     {
-        eprintln!("TERNDOCK_MACOS_MAIN_RENDERER_READY");
-        window.app_handle().exit(0);
+        match std::env::var("TERNDOCK_MACOS_SMOKE").as_deref() {
+            Ok("1") => {
+                eprintln!("TERNDOCK_MACOS_MAIN_RENDERER_READY");
+                window.app_handle().exit(0);
+            }
+            Ok("mcp") => external_mcp::smoke::start(window.clone()),
+            _ => {}
+        }
     }
     result.map_err(|error| error.to_string())
 }

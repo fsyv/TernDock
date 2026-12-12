@@ -1,6 +1,6 @@
 import process from "node:process";
 import { build } from "esbuild";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 import { writeRustMcpCatalog, writeRustAgentMcpCatalog } from "./build-rust-mcp-catalog.cjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
