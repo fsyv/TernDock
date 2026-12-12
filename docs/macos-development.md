@@ -60,7 +60,7 @@ Mac 重启 TernDock 后，恢复的 RDP 和 Sunshine 标签保持断开，手动
 
 RDP 和 VNC 在画布聚焦、组合输入框聚焦或主机请求同步时使用应用的原生剪贴板桥。原生读取被拒绝时不要回退到 DOM 读取。在 WKWebView 中，自动调用 `navigator.clipboard.readText()` 可能把主线程留在 `requestDOMPasteAccess` 弹出的粘贴菜单内，表现为标签和审批窗口一起无响应。复测时反复切换标签、点击远端画布，检查不会弹出菜单，并确认关闭同步、仅观看和后台标签都不会自动发送剪贴板内容。
 
-Sunshine 无头主机的连接条件及黑屏排查见 [macOS 串流说明](features/sunshine-macos.md)。验收临时虚拟屏时记录主机是否实际返回虚拟屏、能否读到有内容的帧以及连接是否需要 RDP。避免把性能面板中的帧率当成显示器验证。
+Sunshine 无头主机的连接条件及黑屏排查见 [macOS 串流说明](features/sunshine-macos.md)。验收临时虚拟屏时记录主机是否实际返回虚拟屏、能否读到有内容的帧以及连接是否需要 RDP。无物理屏的主机也可能列出一个逻辑显示器。先对照基地版输出和实际采集源，再执行[帧检查与重连隔离测试](features/macos-mcp.md)。避免把性能面板中的帧率当成显示器验证。
 
 ## 原生验收清单
 
