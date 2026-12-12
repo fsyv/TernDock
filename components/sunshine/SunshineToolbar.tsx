@@ -340,7 +340,9 @@ export function SunshineToolbar({
             </div>
           ) : panel !== 'settings' ? (
             <div inert={!playing} aria-busy={!playing} className={cn('p-3', !playing && 'opacity-60')}>
-              <SunshineSettings config={config} onChange={configure} inSession section="advanced" group={panel} displays={displays} />
+              {/* Portaled pickers sit outside the inert panel. Discard them on a stream transition. */}
+              <SunshineSettings key={playing ? 'ready' : 'waiting'} config={config} onChange={configure}
+                inSession section="advanced" group={panel} displays={displays} />
             </div>
           ) : (
             <>

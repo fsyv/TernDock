@@ -210,6 +210,15 @@ test('a fullscreen toolbar stays open during selection and preserves More while 
   await click(byText('Advanced settings'));
   assert.ok(combo('Open next time in'));
   assert.ok(document.querySelector('section[aria-label="Advanced settings"] [aria-label="Scaling"]'));
+  await openPicker('Open next time in');
+  assert.ok(portal.querySelector('[role="listbox"]'));
+  await render(<Toolbar playing={false} revealed />);
+  assert.equal(!!portal.querySelector('[role="listbox"]'), false, 'advanced popups must close on reconnect');
+  assert.ok(document.querySelector('section[aria-label="Advanced settings"]'));
+  await render(<Toolbar playing revealed />);
+  const reopened = await openPicker('Open next time in');
+  await key(reopened, 'Escape');
+  await tick();
 });
 
 test('toolbar shortcuts update session preferences and view only preserves the original controls', async t => {
