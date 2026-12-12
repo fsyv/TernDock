@@ -434,11 +434,22 @@ mod tests {
             .unwrap()
             .cancelled()
             .await;
-        assert!(
-            TcpListener::bind((Ipv4Addr::LOCALHOST, later.port))
-                .await
-                .is_ok()
-        );
+        // A concurrent fork (e.g. the login-shell test) can briefly inherit
+        // a closed listener until exec. Still require reuse of the exact port.
+        let deadline = Instant::now() + Duration::from_millis(250);
+        loop {
+            match TcpListener::bind((Ipv4Addr::LOCALHOST, later.port)).await {
+                Ok(_) => break,
+                Err(err)
+                    if cfg!(target_os = "macos")
+                        && err.kind() == io::ErrorKind::AddrInUse
+                        && Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                Err(err) => panic!("cannot rebind cancelled OAuth port {}: {err}", later.port),
+            }
+        }
         assert!(
             matches!(callback.arm(Some(&later.session_id), None), Err(error) if error == CANCELLED)
         );
