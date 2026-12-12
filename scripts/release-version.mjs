@@ -1,20 +1,35 @@
 import { execFileSync } from "node:child_process";
-import process from "node:process";
 
-const component = "(0|[1-9][0-9]*)";
-const stableTag = new RegExp("^v" + component + "\\." + component + "\\." + component + "$");
+// Tauri's signed updater needs SemVer. Windows uses its fourth numeric field.
+const stableTag = /^(v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:\.([1-9]\d*))?$/;
 
+// Keep historical three-part artifact names intact when reading old releases.
 export function releaseVersion(tag) {
-  if (typeof tag !== "string" || !stableTag.test(tag)) {
-    throw new Error("Pass a stable TernDock version tag such as v1.2.3.");
-  }
+  forkRelease(tag, { allowUpstreamTag: true });
   return tag.slice(1);
 }
 
-export function packageVersion(tag, cwd = process.cwd()) {
-  if (tag !== undefined) return releaseVersion(tag);
+export function forkRelease(tag, { allowUpstreamTag = false } = {}) {
+  const match = typeof tag === "string" && stableTag.exec(tag);
+  if (!match || (!allowUpstreamTag && !match[2])) {
+    throw new Error("Expected a TernDock release tag such as v1.2.3.1.");
+  }
+  const upstreamTag = match[1];
+  const revision = match[2] ?? "1";
+  const base = upstreamTag.slice(1);
+  const version = base + "." + revision;
+  if (version.split(".").some(part => Number(part) > 65535)) {
+    throw new Error("Each TernDock version component must fit in 16 bits.");
+  }
+  return { upstreamTag, version, tauriVersion: base + "+" + revision };
+}
+
+export function packageVersion(explicitTag, cwd = process.cwd()) {
+  if (explicitTag !== undefined) return forkRelease(explicitTag, { allowUpstreamTag: true });
   const tags = execFileSync("git", ["tag", "--points-at", "HEAD"], { cwd, encoding: "utf8" })
     .trim().split(/\s+/).filter(value => stableTag.test(value));
-  if (tags.length !== 1) throw new Error("Pass the release tag or build from a checkout with one stable tag.");
-  return releaseVersion(tags[0]);
+  const forkTags = tags.filter(value => value.split(".").length === 4);
+  if (forkTags.length === 1) return forkRelease(forkTags[0]);
+  if (tags.length === 1) return forkRelease(tags[0], { allowUpstreamTag: true });
+  throw new Error("Pass a TernDock release tag or build a checkout with one stable tag.");
 }

@@ -5,15 +5,21 @@ import test from "node:test";
 import { URL } from "node:url";
 import { macBuildPlan, smokeCheck, verifyMacBundle } from "./package-macos.mjs";
 import { checkMacDependencies, checkMacResources } from "./check-macos.mjs";
-import { releaseVersion, windowsInstallerName } from "./windows-release.mjs";
+import { windowsPackageVersion, windowsInstallerName } from "./windows-release.mjs";
 
 const config = name => JSON.parse(readFileSync(new URL("../rust/app/" + name, import.meta.url), "utf8"));
 
 test("macOS shares Windows stable versions, and smoke runs use a separate native profile", () => {
-  const plan = macBuildPlan(["v1.2.3"]);
-  assert.equal(plan.version, releaseVersion("v1.2.3"));
-  assert.equal(windowsInstallerName(plan.version), "TernDock_1.2.3_x64-setup.exe");
-  assert.equal(plan.image, "TernDock_1.2.3_universal.dmg");
+  const plan = macBuildPlan(["v1.2.3.5"]);
+  assert.equal(plan.version, windowsPackageVersion("v1.2.3.5").version);
+  assert.equal(plan.tauriVersion, "1.2.3+5");
+  assert.equal(plan.shortVersion, "1.2.3");
+  assert.equal(plan.buildVersion, "1.2.196613");
+  assert.equal(macBuildPlan(["v1.2.3"]).version, "1.2.3.1");
+  assert.equal(macBuildPlan(["v1.2.3.65535"]).buildVersion, "1.2.262143");
+  assert.equal(macBuildPlan(["v1.2.4.1"]).buildVersion, "1.2.262145");
+  assert.equal(windowsInstallerName(plan.version), "TernDock_1.2.3.5_x64-setup.exe");
+  assert.equal(plan.image, "TernDock_1.2.3.5_universal.dmg");
   assert.equal(plan.identifier, config("tauri.release.windows.json").identifier);
   assert.equal(plan.target, "universal-apple-darwin");
   for (const [arch, triple] of [["x64", "x86_64"], ["arm64", "aarch64"]]) {
@@ -23,9 +29,9 @@ test("macOS shares Windows stable versions, and smoke runs use a separate native
     assert.equal(smoke.image, null);
     const thin = macBuildPlan(["v1.2.3", "--arch=" + arch]);
     assert.equal(thin.target, smoke.target);
-    assert.equal(thin.image, "TernDock_1.2.3_" + arch + ".dmg");
+    assert.equal(thin.image, "TernDock_1.2.3.1_" + arch + ".dmg");
   }
-  for (const args of [["v1.2.3-beta"], ["v1.02.3"], ["v1.2.3", "v2.3.4"], ["--arch=../a"], ["--smoke", "--arch=arm64"]]) {
+  for (const args of [["v1.2.3-beta"], ["v1.2.3.0"], ["v1.2.3.65536"], ["v1.02.3"], ["v1.2.3", "v2.3.4"], ["--arch=../a"], ["--smoke", "--arch=arm64"]]) {
     assert.throws(() => macBuildPlan(args));
   }
 });
@@ -60,8 +66,9 @@ test("Darwin dependency graph needs keychain and login support and excludes Wind
 
 test("native bundle checks reject a different version, missing architecture, or invalid code signature", () => {
   const app = join("local build", "TernDock.app");
-  const plan = macBuildPlan(["v1.2.3"]);
-  const values = { CFBundleIdentifier: plan.identifier, CFBundleExecutable: "terndock", CFBundleShortVersionString: plan.version };
+  const plan = macBuildPlan(["v1.2.3.5"]);
+  const values = { CFBundleIdentifier: plan.identifier, CFBundleExecutable: "terndock", CFBundleName: "TernDock",
+    CFBundleShortVersionString: plan.shortVersion, CFBundleVersion: plan.buildVersion };
   const run = (program, args) => program.endsWith("/plutil") ? values[args[1]] : "";
   const checked = [];
   const exe = verifyMacBundle(app, plan, (program, args) => {
@@ -70,7 +77,8 @@ test("native bundle checks reject a different version, missing architecture, or 
   }, file => checked.push(file));
   assert.equal(exe, join(app, "Contents/MacOS/terndock"));
   assert.equal(checked.length, 3);
-  assert.throws(() => verifyMacBundle(app, { ...plan, version: "1.2.4" }, run), /CFBundleShortVersionString/);
+  assert.throws(() => verifyMacBundle(app, { ...plan, shortVersion: "1.2.4" }, run), /CFBundleShortVersionString/);
+  assert.throws(() => verifyMacBundle(app, { ...plan, buildVersion: "5" }, run), /CFBundleVersion/);
   for (const tool of ["codesign", "lipo"]) {
     assert.throws(() => verifyMacBundle(app, plan, (program, args) => {
       if (program.endsWith("/" + tool)) throw new Error("tool rejected bundle");

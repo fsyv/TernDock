@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable version for the local build, for example v1.2.3"
+        description: "Stable version for the local build, for example v1.2.3.5"
         type: string
         required: true
       build_image:

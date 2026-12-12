@@ -23,15 +23,22 @@ export function macBuildPlan(args, hostArch = process.arch) {
     if (arg === "--smoke" && !smoke) smoke = true;
     else if (arg.startsWith("--arch=") && arch === undefined) arch = arg.slice(7);
     else if (arg.startsWith("v") && tag === undefined) tag = arg;
-    else throw new Error("Usage: npm run pack:rust:macos -- vX.Y.Z [--arch=universal|arm64|x64]");
+    else throw new Error("Usage: npm run pack:rust:macos -- vX.Y.Z.R [--arch=universal|arm64|x64]");
   }
   if (smoke && arch !== undefined) throw new Error("The smoke test always runs on the native architecture.");
   arch ??= smoke ? hostArch : "universal";
   const target = targets.get(arch);
   if (!target) throw new Error("Unsupported macOS architecture: " + arch);
-  const version = smoke && tag === undefined ? "0.0.0" : packageVersion(tag, root);
+  const { version, tauriVersion } = smoke && tag === undefined
+    ? { version: "0.0.0.0", tauriVersion: "0.0.0" }
+    : packageVersion(tag, root);
+  const [major, minor, patch, revision] = version.split(".").map(Number);
+  // Keep the build increasing when the fork revision resets on an upstream bump.
+  // The last field packs two 16-bit components without dropping the revision.
+  const shortVersion = [major, minor, patch].join(".");
+  const buildVersion = [major, minor, patch * 65536 + revision].join(".");
   return {
-    target, arch, smoke, version,
+    target, arch, smoke, version, tauriVersion, shortVersion, buildVersion,
     identifier: smoke ? "app.terndock.smoke" : "app.terndock.desktop",
     architectures: arch === "universal" ? ["arm64", "x86_64"] : [arch === "arm64" ? "arm64" : "x86_64"],
     image: smoke ? null : "TernDock_" + version + "_" + arch + ".dmg",
@@ -43,7 +50,9 @@ export function verifyMacBundle(app, plan, output = readCommand, checkAccess = a
   const plist = join(contents, "Info.plist");
   const expected = {
     CFBundleIdentifier: plan.identifier,
-    CFBundleShortVersionString: plan.version,
+    CFBundleName: "TernDock",
+    CFBundleShortVersionString: plan.shortVersion,
+    CFBundleVersion: plan.buildVersion,
     CFBundleExecutable: "terndock",
   };
   for (const [key, value] of Object.entries(expected)) {
@@ -132,7 +141,10 @@ async function main() {
   await prepareMacosResources(root, env);
   execFileSync(process.execPath, [env.npm_execpath, "run", "build:rust:frontend"], { cwd: root, env, stdio: "inherit" });
   const tauri = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
-  const overlay = JSON.stringify({ version: plan.version, identifier: plan.identifier });
+  const overlay = JSON.stringify({
+    version: plan.tauriVersion, identifier: plan.identifier,
+    bundle: { macOS: { bundleVersion: plan.buildVersion, bundleShortVersion: plan.shortVersion } },
+  });
   execFileSync(process.execPath, [
     tauri, "build", ...(plan.smoke ? ["--debug"] : []), "--target", plan.target,
     "--config", overlay, "--bundles", "app", "--", "--locked",

@@ -16,6 +16,7 @@ fn parts(version: &str) -> Option<[u16; 4]> {
     numbers.next().is_none().then_some(result)
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn newer(installed: &str, candidate: &str) -> bool {
     matches!((parts(installed), parts(candidate)), (Some(from), Some(to)) if to > from)
 }

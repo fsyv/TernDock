@@ -74,7 +74,7 @@ mod terminal_popup;
 mod tool_outputs;
 mod upload_stages;
 mod vault_backups;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod windows_version;
 
 use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -152,7 +152,7 @@ fn window_state(window: WebviewWindow, kind: &str) -> Result<bool, String> {
 fn app_info(app: tauri::AppHandle) -> serde_json::Value {
     let package = app.package_info();
     let version = package.version.to_string();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let version = windows_version::display(&version);
     let platform = match std::env::consts::OS {
         "windows" => "win32",
