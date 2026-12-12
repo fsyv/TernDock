@@ -143,13 +143,21 @@ async function main() {
   const tauri = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
   const overlay = JSON.stringify({
     version: plan.tauriVersion, identifier: plan.identifier,
-    bundle: { macOS: { bundleVersion: plan.buildVersion, bundleShortVersion: plan.shortVersion } },
+    bundle: { macOS: { bundleVersion: plan.buildVersion } },
   });
   execFileSync(process.execPath, [
     tauri, "build", ...(plan.smoke ? ["--debug"] : []), "--target", plan.target,
     "--config", overlay, "--bundles", "app", "--", "--locked",
   ], { cwd: appRoot, env, stdio: "inherit" });
   const app = join(env.CARGO_TARGET_DIR, plan.target, plan.smoke ? "debug" : "release", "bundle/macos/TernDock.app");
+  // Tauri 2.13 maps the full SemVer (including +revision) to the short
+  // version and only exposes a configuration key for CFBundleVersion.
+  const plist = join(app, "Contents/Info.plist");
+  const current = readCommand("/usr/bin/plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", plist]);
+  if (current !== plan.tauriVersion && current !== plan.shortVersion) {
+    throw new Error("Unexpected embedded Tauri version: " + current);
+  }
+  readCommand("/usr/bin/plutil", ["-replace", "CFBundleShortVersionString", "-string", plan.shortVersion, plist]);
   signLocalBundle(app);
   const executable = verifyMacBundle(app, plan);
   if (plan.smoke) {
