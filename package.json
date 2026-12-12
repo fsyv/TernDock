@@ -59,6 +59,7 @@
     "generate:plugin-contract": "node scripts/generate-plugin-contract.mjs",
     "generate:autocomplete-descriptions-zh-TW": "node scripts/generate-autocomplete-descriptions-zh-TW.mjs",
     "check:plugin-contract": "node scripts/generate-plugin-contract.mjs --check",
+    "precheck:references": "npm run build:plugin-runtime-deps",
     "check:references": "node --max-old-space-size=4096 scripts/check-references.mjs",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

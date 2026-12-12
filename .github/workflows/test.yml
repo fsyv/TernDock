@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - codex/windows
 
 concurrency:
   group: test-${{ github.workflow }}-${{ github.ref }}
