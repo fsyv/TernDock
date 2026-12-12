@@ -29,6 +29,7 @@ struct Frame {
     connection: Uuid,
     capture_id: Option<String>,
     received: Instant,
+    issued: u64,
 }
 
 #[derive(Default)]
@@ -128,7 +129,7 @@ impl Desktop {
         Ok(())
     }
 
-    fn observe(&mut self, request: &Value, reply: &Value) -> Result<(), String> {
+    fn observe(&mut self, issued: u64, request: &Value, reply: &Value) -> Result<(), String> {
         let Some(result) = reply.get("result") else {
             return Ok(());
         };
@@ -144,11 +145,14 @@ impl Desktop {
                 return Err("Restart TernDock with the matching desktop MCP version.".into());
             }
             if let Some(hosts) = meta["hosts"].as_array() {
+                // A host-list request can finish after a newer read or action.
+                // Its snapshot must not invalidate a newer connection's frame.
                 self.observed.retain(|id, frame| {
                     frame.received.elapsed() < FRAME_LIFETIME
-                        && hosts
-                            .iter()
-                            .any(|h| h["sessionId"] == *id && h["connected"] != false)
+                        && (frame.issued > issued
+                            || hosts
+                                .iter()
+                                .any(|h| h["sessionId"] == *id && h["connected"] == true))
                 });
             }
             return Ok(());
@@ -204,6 +208,7 @@ impl Desktop {
                 connection,
                 capture_id,
                 received: Instant::now(),
+                issued,
             },
         );
         Ok(())
@@ -211,6 +216,7 @@ impl Desktop {
 }
 
 struct Pending {
+    issued: u64,
     request: Value,
     cancel: CancellationToken,
     endpoint: Option<EndpointId>,
@@ -252,6 +258,8 @@ pub(super) async fn serve(path: &Path, client: &reqwest::Client) -> Result<(), S
     let mut output = io::stdout().lock();
     let mut calls = FuturesUnordered::new();
     let mut pending: HashMap<Value, Pending> = HashMap::new();
+    // JSON-RPC ids are caller-chosen strings or numbers, not a request order.
+    let mut issued = 0_u64;
     loop {
         let line = tokio::select! {
             line = rx.recv() => match line {Some(line)=>line?,None=>return Ok(())},
@@ -263,7 +271,7 @@ pub(super) async fn serve(path: &Path, client: &reqwest::Client) -> Result<(), S
                     desktop.endpoint(path)?;
                     if job.endpoint != desktop.endpoint { return Err(CHANGED.into()); }
                     if reply["id"] != id || reply["jsonrpc"] != "2.0" { return Err(CHANGED.into()); }
-                    desktop.observe(&job.request,&reply)?;
+                    desktop.observe(job.issued, &job.request, &reply)?;
                     Ok(reply)
                 });
                 write_reply(&mut output, &result.unwrap_or_else(|e|rpc_error(id,-32000,&e)))?;
@@ -347,9 +355,11 @@ pub(super) async fn serve(path: &Path, client: &reqwest::Client) -> Result<(), S
                 }
                 let cancel = CancellationToken::new();
                 calls.push(send(client, endpoint, payload, id.clone(), cancel.clone()));
+                issued += 1;
                 pending.insert(
                     id,
                     Pending {
+                        issued,
                         request,
                         cancel,
                         endpoint: desktop.endpoint,
@@ -400,9 +410,9 @@ mod tests {
         let m = json!({"ok":true,"sessionId":"a","connectionId":connection,"captureId":"frame-a"});
         let frame = json!({"result":{"content":[{"type":"text","text":m.to_string()},{"type":"image","data":"AA=="}]}});
         assert!(desktop.prepare(&mut call(ACT, "a")).is_err());
-        desktop.observe(&call(READ, "a"), &frame).unwrap();
+        desktop.observe(1, &call(READ, "a"), &frame).unwrap();
         assert!(desktop.prepare(&mut call(ACT, "b")).is_err());
-        desktop.observe(&call(READ, "a"), &frame).unwrap();
+        desktop.observe(2, &call(READ, "a"), &frame).unwrap();
         let mut action = call(ACT, "a");
         action["params"]["arguments"]["observedCaptureId"] = json!("forged");
         desktop.prepare(&mut action).unwrap();
@@ -415,19 +425,20 @@ mod tests {
             json!(connection)
         );
         assert!(desktop.prepare(&mut action).is_err());
-        assert!(desktop.observe(&call(READ, "b"), &frame).is_err());
+        assert!(desktop.observe(3, &call(READ, "b"), &frame).is_err());
     }
 
     #[test]
     fn stale_missing_and_failed_frames_never_authorize_input() {
         let mut desktop = Desktop::default();
-        for session in ["expired", "disconnected", "live", "failed"] {
+        for session in ["expired", "disconnected", "live", "failed", "newer"] {
             desktop.observed.insert(
                 session.to_owned(),
                 Frame {
                     connection: Uuid::new_v4(),
                     capture_id: None,
                     received: Instant::now(),
+                    issued: if session == "newer" { 3 } else { 1 },
                 },
             );
         }
@@ -435,19 +446,25 @@ mod tests {
         assert!(desktop.prepare(&mut call(ACT, "expired")).is_err());
         desktop.prepare(&mut call(READ, "failed")).unwrap();
         desktop
-            .observe(&call(READ, "failed"), &json!({"result":{"isError":true}}))
+            .observe(
+                4,
+                &call(READ, "failed"),
+                &json!({"result":{"isError":true}}),
+            )
             .unwrap();
         assert!(desktop.prepare(&mut call(ACT, "failed")).is_err());
         let environment = json!({"environment":"terndock-desktop",
             "hosts":[{"sessionId":"live","connected":true}]});
         desktop
             .observe(
+                2,
                 &call(ENVIRONMENT, ""),
                 &json!({"result":{"content":[{"text":environment.to_string()}]}}),
             )
             .unwrap();
         assert!(desktop.prepare(&mut call(ACT, "disconnected")).is_err());
         desktop.prepare(&mut call(ACT, "live")).unwrap();
+        desktop.prepare(&mut call(ACT, "newer")).unwrap();
     }
 
     #[test]
@@ -461,7 +478,7 @@ mod tests {
                 "ok":true, "sessionId":"a","connectionId":connection}});
             let result = json!({"result":{"content":[{"type":"text","text":meta.to_string()},
                 {"type":"image","data":data}]}});
-            assert!(desktop.observe(&action, &result).is_err());
+            assert!(desktop.observe(1, &action, &result).is_err());
             assert!(desktop.prepare(&mut call(ACT, "a")).is_err());
         }
     }

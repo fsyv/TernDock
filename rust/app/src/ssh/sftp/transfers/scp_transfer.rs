@@ -221,7 +221,7 @@ pub(super) async fn run(
 }
 
 async fn receive_local(job: &Job<'_>, source: &SftpConnection) -> Result<u64, TransferError> {
-    let stage = Stage::local(job.transfer)?;
+    let stage = Stage::local(job.transfer).await?;
     let Stage::Local { at, .. } = &stage else {
         unreachable!("local download must use local staging");
     };

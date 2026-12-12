@@ -22,7 +22,7 @@ const second = randomUUID();
 const connections = new Map([[second, randomUUID()]]);
 const captures = new Map();
 let withCaptureId = false;
-let token, reads = 0, actions = 0, pause, mismatch;
+let token, reads = 0, actions = 0, pause, mismatch, deferList;
 const interrupt = () => {
   const started = Promise.withResolvers();
   const closed = Promise.withResolvers();
@@ -46,6 +46,11 @@ const server = createServer(async (request, response) => {
   if (name === 'get_environment') {
     assert.deepEqual(args, { desktopOnly: true });
     const hosts = Array.from(connections.keys(), (sessionId) => ({ sessionId, connected: true }));
+    if (deferList) {
+      const started = deferList;
+      deferList = null;
+      await new Promise((resume) => started.resolve(resume));
+    }
     return send({ result: { content: [text({ environment: 'terndock-desktop', hosts })] } });
   }
   const connectionId = connections.get(args.sessionId);
@@ -159,6 +164,22 @@ try {
   await assert.rejects(act(), /read_screen/);
   await read();
   await act();
+  // A slow host-list response was taken during a disconnect. A new screen
+  // read after the reconnect must survive that older snapshot.
+  connections.delete(sessionId);
+  const deferred = deferList = Promise.withResolvers();
+  const oldList = call('get_environment');
+  const sendOldList = await within(deferred.promise);
+  try {
+    connections.set(sessionId, randomUUID());
+    await within(read());
+  } finally { sendOldList(); }
+  await within(oldList);
+  await act();
+  // A listing issued after this frame must still revoke it when disconnected.
+  connections.delete(sessionId);
+  await call('get_environment');
+  await assert.rejects(act(), /read_screen/);
   console.log('TernDock desktop stdio passed offline startup, scope, frame binding, rotation, reconnect, parallel sessions and cancellation.');
 } finally {
   await client.close();
