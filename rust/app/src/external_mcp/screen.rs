@@ -152,11 +152,15 @@ impl Request<'_> {
     async fn act(&self, params: &Value) -> Result<Value, String> {
         let mode = self.scope.permission_mode();
         let mut args = action_args(self.session.id(), params, mode)?;
+        let mut plan_args = json!({"sessionId":self.session.id(),"actions":args["actions"]});
+        if let Some(capture_id) = args.get("observedCaptureId") {
+            plan_args["observedCaptureId"] = capture_id.clone();
+        }
         let plan = renderer_request(
             self.app,
             &self.target.owner,
             "remoteDesktop.prepareActions",
-            json!({"sessionId":self.session.id(),"actions":args["actions"]}),
+            plan_args,
         )
         .await?;
         self.current()?;
@@ -185,8 +189,11 @@ impl Request<'_> {
             run_id,
             armed: true,
         };
-        let input = json!({"sessionId":self.session.id(),"actions":args["actions"].take(),
+        let mut input = json!({"sessionId":self.session.id(),"actions":args["actions"].take(),
             "highRiskApproved":high_risk,"runId":run_id,"expiresAt":timestamp()+75_000});
+        if let Some(capture_id) = args.get("observedCaptureId") {
+            input["observedCaptureId"] = capture_id.clone();
+        }
         let access = (self.session.protocol() == "sunshine")
             .then(|| stream::authorize(self.app, self.session.id(), &self.target, true))
             .transpose()?;
@@ -253,10 +260,17 @@ fn action_args(id: &str, params: &Value, mode: PermissionMode) -> Result<Value, 
             .filter(|q| matches!(*q, "high" | "standard"))
             .ok_or("Invalid quality")?,
     };
-    Ok(
-        json!({"sessionId":id,"actions":actions,"settleMs":settle,"quality":quality,
-        "grid":flag(params,"grid",false)?,"captureAfter":flag(params,"captureAfter",true)?}),
-    )
+    let mut args = json!({"sessionId":id,"actions":actions,"settleMs":settle,"quality":quality,
+        "grid":flag(params,"grid",false)?,"captureAfter":flag(params,"captureAfter",true)?});
+    if let Some(capture_id) = params.get("observedCaptureId") {
+        args["observedCaptureId"] = json!(
+            capture_id
+                .as_str()
+                .filter(|id| !id.trim().is_empty() && id.len() <= 256)
+                .ok_or("Invalid observedCaptureId")?
+        );
+    }
+    Ok(args)
 }
 
 // Also runs when the HTTP client disconnects, the listener stops or the
@@ -379,6 +393,15 @@ mod tests {
         assert_eq!(filtered["settleMs"], 3000);
         assert_eq!(filtered["captureAfter"], true);
         assert_eq!(filtered["grid"], true);
+        assert!(filtered.get("observedCaptureId").is_none());
+        let mut with_capture = args.clone();
+        with_capture["observedCaptureId"] = json!("frame-a");
+        assert_eq!(
+            action_args("a", &with_capture, Auto).unwrap()["observedCaptureId"],
+            "frame-a"
+        );
+        with_capture["observedCaptureId"] = json!("");
+        assert!(action_args("a", &with_capture, Auto).is_err());
         for key in ["highRiskApproved", "runId", "expiresAt"] {
             assert!(filtered.get(key).is_none());
         }

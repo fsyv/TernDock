@@ -114,6 +114,7 @@ const PREVIEW_MAX_EDGE = 200;
 const providers = new Map<string, RemoteDesktopSnapshotProvider>();
 const aiReadBlockedSessions = new Set<string>();
 const aiReadBlockedListeners = new Map<string, Set<(blocked: boolean) => void>>();
+const viewportListeners = new Map<string, Set<() => void>>();
 const captureEventListeners = new Map<string, Set<(event: RemoteDesktopCaptureEvent) => void>>();
 const captureCache = new Map<string, CapturedRemoteDesktopFrame>();
 
@@ -523,14 +524,35 @@ export function captureFrameFromCanvas(
   };
 }
 
+/** A change of source invalidates pending input even between equal-sized displays. */
+function invalidateViewport(sessionId: string) {
+  clearCapturedRemoteDesktopFramesForSession(sessionId);
+  for (const stop of viewportListeners.get(sessionId) ?? []) stop();
+}
+
+export function onRemoteDesktopViewportChange(sessionId: string, stop: () => void) {
+  let listeners = viewportListeners.get(sessionId);
+  if (!listeners) {
+    listeners = new Set();
+    viewportListeners.set(sessionId, listeners);
+  }
+  listeners.add(stop);
+  return () => {
+    listeners.delete(stop);
+    if (!listeners.size && viewportListeners.get(sessionId) === listeners) viewportListeners.delete(sessionId);
+  };
+}
+
 export function registerRemoteDesktopSnapshotProvider(
   sessionId: string,
   provider: RemoteDesktopSnapshotProvider,
 ): () => void {
+  if (providers.has(sessionId) && providers.get(sessionId) !== provider) invalidateViewport(sessionId);
   providers.set(sessionId, provider);
   return () => {
     if (providers.get(sessionId) === provider) {
       providers.delete(sessionId);
+      invalidateViewport(sessionId);
     }
   };
 }
@@ -543,6 +565,7 @@ export function setRemoteDesktopAiReadBlocked(sessionId: string, blocked: boolea
   const wasBlocked = aiReadBlockedSessions.has(sessionId);
   if (blocked) {
     aiReadBlockedSessions.add(sessionId);
+    clearCapturedRemoteDesktopFramesForSession(sessionId);
   } else {
     aiReadBlockedSessions.delete(sessionId);
   }
@@ -796,6 +819,7 @@ export function clearAllCapturedRemoteDesktopFrames(): void {
 }
 
 export function resetRemoteDesktopSnapshotRegistryForTests(): void {
+  viewportListeners.clear();
   providers.clear();
   aiReadBlockedSessions.clear();
   aiReadBlockedListeners.clear();

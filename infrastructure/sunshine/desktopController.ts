@@ -7,7 +7,6 @@ import {
 } from '../remoteDesktop/remoteDesktopControlRegistry';
 import {
   captureFrameFromCanvas,
-  clearCapturedRemoteDesktopFramesForSession,
   isRemoteDesktopAiReadBlocked,
   registerRemoteDesktopSnapshotProvider,
   setRemoteDesktopAiReadBlocked,
@@ -20,7 +19,6 @@ export function forgetSunshinePrivacy(id: string) {
 
 export function setSunshinePrivacy(id: string, blocked: boolean) {
   setRemoteDesktopAiReadBlocked(id, blocked);
-  if (blocked) clearCapturedRemoteDesktopFramesForSession(id);
   // Transferred sessions require an explicit unlocked marker. If storage is
   // full, removing a stale marker keeps the receiving WebView locked.
   try {
@@ -103,6 +101,5 @@ export function registerSunshineDesktop(sessionId: string, hostLabel: string, ho
     unsubscribe();
     unregister();
     snapshot();
-    clearCapturedRemoteDesktopFramesForSession(sessionId);
   };
 }

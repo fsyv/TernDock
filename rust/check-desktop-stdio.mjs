@@ -18,7 +18,23 @@ const transport = new StdioClientTransport({
   command, args: ['--desktop-mcp-stdio', file], stderr: 'inherit',
 });
 const sessionId = randomUUID();
-let token, connectionId, reads = 0, actions = 0;
+const second = randomUUID();
+const connections = new Map([[second, randomUUID()]]);
+const captures = new Map();
+let withCaptureId = false;
+let token, reads = 0, actions = 0, pause, mismatch;
+const interrupt = () => {
+  const started = Promise.withResolvers();
+  const closed = Promise.withResolvers();
+  pause = { started, closed };
+  return pause;
+};
+const within = (p) => {
+  const result = Promise.withResolvers();
+  const timer = setTimeout(() => result.reject(new Error('No stdio cancellation or progress')), 5000);
+  p.then(result.resolve, result.reject);
+  return result.promise.finally(() => clearTimeout(timer));
+};
 const server = createServer(async (request, response) => {
   assert.equal(request.url, '/mcp');
   assert.equal(request.headers.authorization, 'Bearer ' + token);
@@ -29,30 +45,52 @@ const server = createServer(async (request, response) => {
   const text = (x) => ({ type: 'text', text: JSON.stringify(x) });
   if (name === 'get_environment') {
     assert.deepEqual(args, { desktopOnly: true });
-    return send({ result: { content: [text({ environment: 'terndock-desktop', hosts: [{ sessionId }] })] } });
+    const hosts = Array.from(connections.keys(), (sessionId) => ({ sessionId, connected: true }));
+    return send({ result: { content: [text({ environment: 'terndock-desktop', hosts })] } });
   }
-  assert.equal(args.sessionId, sessionId);
+  const connectionId = connections.get(args.sessionId);
+  assert.ok(connectionId);
   if (name === 'remote_desktop_act') {
     actions++;
     if (args.connectionId !== connectionId) {
       return send({ error: { code: -32000, message: 'Connection changed' } });
     }
+    assert.equal(args.observedCaptureId, captures.get(args.sessionId), 'Wrong observed capture for session');
   } else {
     assert.equal(name, 'remote_desktop_read_screen');
     reads++;
   }
-  const frame = { ok: true, sessionId, connectionId };
-  const meta = name === 'remote_desktop_act' ? { ok: true, sessionId, capture: frame } : frame;
+  const frame = { ok: true, sessionId: args.sessionId, connectionId };
+  if (withCaptureId) {
+    frame.captureId = 'rdcap-' + randomUUID();
+    captures.set(args.sessionId, frame.captureId);
+  }
+  if (mismatch) {
+    mismatch = false;
+    frame.sessionId = second;
+    frame.connectionId = connections.get(second);
+  }
+  const meta = name === 'remote_desktop_act' ? { ok: true, sessionId: args.sessionId, capture: frame } : frame;
+  if (pause && args.sessionId === sessionId) {
+    const delay = pause;
+    pause = null;
+    response.once('close', delay.closed.resolve);
+    await new Promise((resume) => delay.started.resolve(resume));
+  }
+  if (args.captureAfter === false) {
+    return send({ result: { content: [text({ ok: true, sessionId: args.sessionId, completedActions: 1 })] } });
+  }
   send({ result: { content: [text(meta), { type: 'image', mimeType: 'image/png', data: 'AA==' }] } });
 });
 const call = (name, args = {}) => client.callTool({ name, arguments: args }, undefined, { timeout: 8000 });
-const read = () => call('remote_desktop_read_screen', { sessionId });
-const act = (id = sessionId) => call('remote_desktop_act', {
-  sessionId: id, actions: '[{"type":"move","x":200,"y":200}]',
-});
+const read = (id = sessionId) => call('remote_desktop_read_screen', { sessionId: id });
+const act = (id = sessionId, options = {}, signal) => client.callTool({
+  name: 'remote_desktop_act',
+  arguments: { sessionId: id, actions: '[{"type":"move","x":200,"y":200}]', ...options },
+}, undefined, { timeout: 8000, signal });
 const publish = async () => {
   token = randomBytes(32).toString('hex');
-  connectionId = randomUUID();
+  connections.set(sessionId, randomUUID());
   await writeFile(file, JSON.stringify({ host: '127.0.0.1', port: server.address().port, token }));
 };
 try {
@@ -69,7 +107,7 @@ try {
   await read();
   await assert.rejects(act('other'), /read_screen/);
   await read();
-  await act();
+  await act(sessionId, { observedCaptureId: 'forged' });
   await act();
   await publish();
   await assert.rejects(act(), /Connection changed/);
@@ -77,10 +115,54 @@ try {
   await read();
   await act();
   assert.equal(reads, 3);
-  assert.equal(actions, 4);
-  console.log('TernDock desktop stdio passed offline startup, scoped tools, frame binding, rotation and reconnect.');
+  assert.equal(actions, 3, 'An input crossed a token rotation');
+  connections.set(sessionId, randomUUID());
+  await assert.rejects(act(), /Connection changed/);
+  await assert.rejects(act(), /read_screen/);
+  assert.equal(actions, 4, 'Do not replay after a reconnect');
+
+  withCaptureId = true;
+  await Promise.all([read(), read(second)]);
+  await call('get_environment');
+  await Promise.all([act(second), act(sessionId, { observedCaptureId: 'forged' })]);
+  await act(second, { captureAfter: false });
+  await assert.rejects(act(second), /read_screen/);
+  mismatch = true;
+  await assert.rejects(act(), /Connection changed/);
+  await assert.rejects(act(second), /read_screen/);
+  await assert.rejects(act(), /read_screen/);
+
+  await read();
+  const blocked = interrupt();
+  const controller = new AbortController();
+  const cancelled = assert.rejects(act(sessionId, {}, controller.signal));
+  const resume = await within(blocked.started.promise);
+  const count = actions;
+  try {
+    // Host A must not block host B or enqueue a second write behind an approval.
+    await within(assert.rejects(act(), /busy/));
+    await within(read(second));
+    await within(act(second));
+    controller.abort();
+    await within(cancelled);
+    await within(blocked.closed.promise);
+    assert.equal(actions, count + 1);
+    await assert.rejects(act(), /read_screen/);
+  } finally { resume(); }
+  await read();
+  await act();
+  const pending = interrupt();
+  const obsolete = assert.rejects(read(), /Connection changed/);
+  const finish = await within(pending.started.promise);
+  try { await publish(); } finally { finish(); }
+  await obsolete;
+  await assert.rejects(act(), /read_screen/);
+  await read();
+  await act();
+  console.log('TernDock desktop stdio passed offline startup, scope, frame binding, rotation, reconnect, parallel sessions and cancellation.');
 } finally {
   await client.close();
   server.close();
+  server.closeAllConnections();
   await rm(dir, { recursive: true, force: true });
 }
