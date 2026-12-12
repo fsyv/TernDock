@@ -79,7 +79,9 @@ export async function checkSshUbuntu(evaluate, container, ui) {
       await input("printf 'TD_%s_%s\\n' \"$(uname -s)\" '中文正常'\r");
       await expect("TD_Linux_中文正常\n");
       await evaluate(`netcatty.resizeSession(${JSON.stringify(id)}, 113, 37)`);
-      await input("printf 'TD_SIZE_%s\\n' \"$(stty size)\"\r");
+      // resizeSession sends an asynchronous notification. Give the remote PTY
+      // a bounded window to apply it, without resending the resize request.
+      await input("for i in $(seq 1 40); do size=$(stty size); [ \"$size\" = '37 113' ] && break; sleep 0.05; done; printf 'TD_SIZE_%s\\n' \"$size\"\r");
       await expect("TD_SIZE_37 113\n");
       await input("printf 'TD_%s\\n' STARTED; sleep 15\r");
       await expect("TD_STARTED\n");
