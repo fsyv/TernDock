@@ -234,7 +234,17 @@ async fn handle(
                             Endpoint::Agent(_) => {}
                         }
                         let privacy_revision = endpoint.revision();
+                        #[cfg(target_os = "macos")]
+                        let audit = match &endpoint {
+                            Endpoint::External(scope) => {
+                                scope.audit.begin(&message, scope.permission_mode())
+                            }
+                        };
                         let result = dispatch(message, &app, &endpoint).await;
+                        #[cfg(target_os = "macos")]
+                        if let Some(call) = audit {
+                            call.finish(result.as_ref());
+                        }
                         if privacy_revision != endpoint.revision()
                             || !endpoint.authorized(&token)
                             || app.state::<AppLock>().require_unlocked().is_err()

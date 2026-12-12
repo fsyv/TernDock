@@ -1,4 +1,6 @@
 mod approval;
+#[cfg(target_os = "macos")]
+mod audit;
 mod catalog;
 pub(crate) use catalog::{catty_vault_review_tools, use_vault};
 mod client_setup;
@@ -58,6 +60,8 @@ pub(crate) struct Scope {
     approvals: approval::Approvals,
     recovery: session_recovery::Recovery,
     last_activity: AtomicU64,
+    #[cfg(target_os = "macos")]
+    audit: audit::Audit,
 }
 
 impl Scope {
@@ -537,6 +541,8 @@ impl State {
             approvals: approval::Approvals::default(),
             recovery: session_recovery::Recovery::default(),
             last_activity: AtomicU64::new(timestamp()),
+            #[cfg(target_os = "macos")]
+            audit: audit::Audit::new(file.clone()),
         });
         let internal =
             server::Listener::start(app.clone(), SocketAddr::new(LOOPBACK, 0), scope.clone())

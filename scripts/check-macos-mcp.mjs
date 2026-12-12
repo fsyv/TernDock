@@ -7,9 +7,10 @@ import { once } from "node:events";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { request } from "node:http";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
@@ -105,6 +106,30 @@ async function checkLive(path, childPid) {
   console.log("Passed local MCP authentication, Origin check and enumeration.", sessions.length, "sessions,", visible.length, "desktops.");
 }
 
+async function checkSmokeActivity(path, since) {
+  // Only inspect the dedicated smoke profile, never the user's log.
+  const file = join(dirname(path), "activity.jsonl");
+  for (let attempt = 0; attempt < 50; attempt++) {
+    if (existsSync(file)) {
+      const stat = lstatSync(file);
+      check(stat.isFile() && stat.uid === process.getuid() && (stat.mode & 0o777) === 0o600 && stat.size <= 256 * 1024,
+        "Unsafe smoke MCP activity file");
+      const text = readFileSync(file, "utf8");
+      if (text.endsWith("\n")) {
+        const entry = decode(text.trimEnd().split("\n").at(-1));
+        if (entry.at >= since && entry.tool === "get_environment" && entry.status === "returned") {
+          check(Object.keys(entry).sort().join(",") === "at,durationMs,mode,status,tool" && entry.mode === "observer",
+            "Unexpected MCP activity fields");
+          console.log("Passed private, metadata-only MCP activity recording.");
+          return;
+        }
+      }
+    }
+    await delay(50);
+  }
+  throw new Error("Missing MCP activity record for the smoke session");
+}
+
 async function smoke() {
   const id = spawnSync("/usr/bin/plutil", [
     "-extract", "CFBundleIdentifier", "raw", "-o", "-", resolve(app, "Contents/Info.plist"),
@@ -122,7 +147,9 @@ async function smoke() {
   try {
     for await (const line of createInterface({ input: child.stderr })) {
       if (line === "TERNDOCK_MACOS_MCP_READY") {
+        const since = Date.now();
         await checkLive(path, child.pid);
+        await checkSmokeActivity(path, since);
         checked = true;
         child.stdin.end("1");
       } else if (line === "TERNDOCK_MACOS_MCP_STOPPED") {
