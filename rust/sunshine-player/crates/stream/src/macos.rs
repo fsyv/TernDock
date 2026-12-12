@@ -197,9 +197,58 @@ mod tests {
         }
     }
 
+    fn assert_snapshot_color(png: &[u8], expected: [u8; 3]) {
+        use std::{io::Write, process::Stdio};
+
+        let mut ffmpeg = std::process::Command::new("ffmpeg")
+            .args([
+                "-loglevel",
+                "error",
+                "-f",
+                "image2pipe",
+                "-c:v",
+                "png",
+                "-i",
+                "pipe:0",
+                "-frames:v",
+                "1",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        ffmpeg.stdin.take().unwrap().write_all(png).unwrap();
+        let output = ffmpeg.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), 320 * 240 * 3);
+        // Allow for YUV range and color matrix conversions on different Macs.
+        let tolerance = if expected == [0; 3] { 8 } else { 48 };
+        let matching = output
+            .stdout
+            .chunks_exact(3)
+            .filter(|rgb| {
+                rgb.iter()
+                    .zip(expected)
+                    .all(|(&value, target)| value.abs_diff(target) <= tolerance)
+            })
+            .count();
+        assert!(
+            matching >= 320 * 240 * 99 / 100,
+            "expected RGB {expected:?}, only {matching} of 76800 pixels matched, first pixel {:?}",
+            &output.stdout[..3]
+        );
+    }
+
     #[test]
     #[ignore = "requires FFmpeg with libx264 and macOS audio output"]
     fn macos_video_toolbox_and_opus() {
+        // A red IDR followed by black and blue delta frames catches both
+        // permanently black snapshots and stale frames after a black scene.
         let ffmpeg = std::process::Command::new("ffmpeg")
             .args([
                 "-loglevel",
@@ -207,26 +256,59 @@ mod tests {
                 "-f",
                 "lavfi",
                 "-i",
-                "testsrc2=size=320x240",
+                concat!(
+                    "color=red:size=320x240:rate=30,",
+                    "drawbox=color=black:t=fill:enable='eq(n,1)',",
+                    "drawbox=color=blue:t=fill:enable='eq(n,2)'"
+                ),
                 "-vframes",
-                "1",
+                "3",
                 "-c:v",
                 "libx264",
                 "-tune",
                 "zerolatency",
+                "-x264-params",
+                "aud=1:scenecut=0:bframes=0",
                 "-f",
                 "h264",
                 "pipe:1",
             ])
             .output()
             .unwrap();
-        assert!(ffmpeg.status.success());
-        let media = Media::new().unwrap();
-        let (w, h, hardware) = media.decode(&ffmpeg.stdout, true).unwrap();
-        assert_eq!((w, h), (320, 240));
-        eprintln!("VideoToolbox hardware decoding: {hardware}");
-        assert!(media.snapshot().unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
-        assert!(media.setup_audio(960));
-        assert!(media.audio(&[0xfc, 0xff, 0xfe], 0));
+        assert!(
+            ffmpeg.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ffmpeg.stderr)
+        );
+        // Deliver one Annex B access unit at a time, as Moonlight does.
+        let mut offsets: Vec<_> = ffmpeg
+            .stdout
+            .windows(5)
+            .enumerate()
+            .filter_map(|(i, bytes)| (bytes == [0, 0, 0, 1, 9]).then_some(i))
+            .collect();
+        assert_eq!(offsets.len(), 3);
+        offsets.push(ffmpeg.stdout.len());
+        for prefer_hardware in [true, false] {
+            let media = Media::new().unwrap();
+            let colors = [[255, 0, 0], [0, 0, 0], [0, 0, 255]];
+            for (bounds, expected) in offsets.windows(2).zip(colors) {
+                let unit = &ffmpeg.stdout[bounds[0]..bounds[1]];
+                let (w, h, hardware) = media.decode(unit, prefer_hardware).unwrap();
+                assert_eq!((w, h), (320, 240));
+                assert!(
+                    prefer_hardware || !hardware,
+                    "software decoder was requested"
+                );
+                assert_snapshot_color(&media.snapshot().unwrap(), expected);
+                eprintln!(
+                    "VideoToolbox prefer_hardware={prefer_hardware} hardware={hardware} RGB {expected:?} passed"
+                );
+            }
+            if prefer_hardware {
+                assert!(media.setup_audio(960));
+                assert!(media.audio(&[0xfc, 0xff, 0xfe], 0));
+            }
+        }
     }
 }
