@@ -135,6 +135,24 @@ function buildImage(app, plan) {
   }
 }
 
+// Compile just the observer preference into the debug probe. Use the real
+// adapter and key so React's independent startup effects agree on the mode.
+export async function smokeObserverInit() {
+  const { build } = await import("esbuild");
+  const result = await build({
+    stdin: {
+      resolveDir: root,
+      contents: `
+        import { localStorageAdapter } from "./infrastructure/persistence/localStorageAdapter";
+        import { STORAGE_KEY_AI_PERMISSION_MODE } from "./infrastructure/config/storageKeys";
+        localStorageAdapter.writeString(STORAGE_KEY_AI_PERMISSION_MODE, "observer");
+      `,
+    },
+    bundle: true, write: false, platform: "browser", format: "iife", minify: true,
+  });
+  return result.outputFiles[0].text.trim();
+}
+
 async function main() {
   if (process.platform !== "darwin") throw new Error("Use npm run check:rust:macos on this host. AppKit and the Apple SDK are required to build the app.");
   const plan = macBuildPlan(process.argv.slice(2));
@@ -151,6 +169,7 @@ async function main() {
   await prepareMacosResources(root, env);
   prepareMacCrypto(plan.architectures, env);
   execFileSync(process.execPath, [env.npm_execpath, "run", "build:rust:frontend"], { cwd: root, env, stdio: "inherit" });
+  if (plan.smoke) env.TERNDOCK_MACOS_OBSERVER_INIT = await smokeObserverInit();
   const tauri = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
   const overlay = JSON.stringify({
     version: plan.tauriVersion, identifier: plan.identifier,

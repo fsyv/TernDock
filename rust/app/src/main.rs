@@ -238,6 +238,8 @@ fn desktop_window<'a>(
         .decorations(cfg!(target_os = "macos"));
     #[cfg(windows)]
     let builder = builder.additional_browser_args(DESKTOP_WEBVIEW_ARGS);
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    let builder = external_mcp::smoke::isolate_webview(app, builder);
     // WKWebView can suspend timers after minimization. Keep terminal output,
     // remote frames and MCP responses live only in session-bearing WebViews.
     // Wry checks for macOS 14+ before setting the WebKit scheduling policy.

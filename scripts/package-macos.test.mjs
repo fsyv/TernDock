@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import test from "node:test";
 import { URL } from "node:url";
-import { macBuildPlan, smokeCheck, verifyMacBundle } from "./package-macos.mjs";
+import { runInNewContext } from "node:vm";
+import { macBuildPlan, smokeCheck, smokeObserverInit, verifyMacBundle } from "./package-macos.mjs";
 import { checkMacDependencies, checkMacResources } from "./check-macos.mjs";
 import { windowsPackageVersion, windowsInstallerName } from "./windows-release.mjs";
 
@@ -107,4 +108,18 @@ test("startup requires the main WebView acknowledgement and a clean exit within 
   for (const result of [{ status: 0, stderr: "" }, { status: 1, stderr }, { error: new Error("timeout") }]) {
     assert.throws(() => smokeCheck("app", {}, () => result));
   }
+});
+
+test("MCP smoke bootstrap writes only the observer preference before React mounts", async () => {
+  const values = new Map();
+  const init = await smokeObserverInit();
+  runInNewContext(init, {
+    localStorage: {
+      getItem: key => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
+    },
+    setTimeout: () => 1,
+  });
+  assert.equal(values.size, 1);
+  assert.deepEqual([...values.values()], ["observer"]);
 });

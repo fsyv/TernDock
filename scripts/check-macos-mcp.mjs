@@ -89,7 +89,10 @@ async function checkLive(path, childPid) {
   check(stat.isFile() && stat.uid === process.getuid() && !(stat.mode & 0o077) && stat.size <= 65536,
     "MCP discovery file must be private to the current user");
   const { host, port, pid, permissionMode } = decode(readFileSync(path, "utf8"));
-  if (childPid) check(pid === childPid && permissionMode === "observer", "Wrong MCP smoke scope");
+  if (childPid) {
+    check(pid === childPid, "MCP discovery belongs to a different process");
+    check(permissionMode === "observer", "MCP smoke service lost its observer policy");
+  }
   check(host === "127.0.0.1" && Number.isInteger(port) && port > 0 && port <= 65535, "Invalid local MCP endpoint");
   check(await unauthenticatedStatus(port) === 401, "Unauthenticated MCP request was not rejected");
   check(await unauthenticatedStatus(port, { Origin: "https://example.invalid" }) === 403,
@@ -101,6 +104,7 @@ async function checkLive(path, childPid) {
     "Expected full MCP tool catalog");
   const sessions = environment(full.replies[2], "netcatty-terminal");
   const visible = environment(run(desktop, path, commands).replies[2], "terndock-desktop");
+  if (childPid) check(!sessions.length && !visible.length, "Isolated smoke profile must start without sessions");
   check(visible.every(view => view.connected && ["rdp", "vnc", "sunshine"].includes(view.protocol)),
     "Desktop profile listed a disconnected or non-graphical session");
   console.log("Passed local MCP authentication, Origin check and enumeration.", sessions.length, "sessions,", visible.length, "desktops.");

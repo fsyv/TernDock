@@ -2,10 +2,28 @@
 use std::{sync::Once, time::Duration};
 
 use serde_json::{Value, json};
-use tauri::{Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, WebviewWindow, WebviewWindowBuilder, Wry};
 use tokio::{io::AsyncReadExt, sync::Notify, time::timeout};
 
 use super::{discovery_path, external_mcp};
+
+// Automated runs must not inherit accounts, sessions or settings from an
+// interactive test previously performed in the same debug bundle.
+pub(crate) fn isolate_webview<'a>(
+    app: &AppHandle,
+    builder: WebviewWindowBuilder<'a, Wry, AppHandle>,
+) -> WebviewWindowBuilder<'a, Wry, AppHandle> {
+    if app.config().identifier != "app.terndock.smoke" {
+        return builder;
+    }
+    match std::env::var("TERNDOCK_MACOS_SMOKE").as_deref() {
+        Ok("1") => builder.incognito(true),
+        Ok("mcp") => builder
+            .incognito(true)
+            .initialization_script(option_env!("TERNDOCK_MACOS_OBSERVER_INIT").unwrap_or_default()),
+        _ => builder,
+    }
+}
 
 // Wait for React's startup reconciliation before changing native settings.
 // A notification sent before the main window becomes visible is retained.
@@ -38,7 +56,9 @@ async fn probe(window: &WebviewWindow) -> Result<(), &'static str> {
     if initial["enabled"] != false || !initial["redaction"].is_object() {
         return Err("startup reconciliation");
     }
-    let policy = invoke("permissionMode", json!({"mode":"observer"})).await;
+    if initial["permissionMode"] != "observer" {
+        return Err("renderer did not initialize the observer policy");
+    }
     let config = invoke(
         "configure",
         json!({
@@ -47,11 +67,14 @@ async fn probe(window: &WebviewWindow) -> Result<(), &'static str> {
         }),
     )
     .await;
-    if policy["permissionMode"] != "observer" || config["ok"] != true {
+    if config["permissionMode"] != "observer" || config["ok"] != true {
         return Err("observer configuration");
     }
     let started = invoke("enabled", json!({"enabled":true})).await;
-    if started["enabled"] != true || started["http"]["listening"] != false {
+    if started["enabled"] != true
+        || started["http"]["listening"] != false
+        || started["permissionMode"] != "observer"
+    {
         return Err("loopback startup");
     }
     let path = discovery_path(window.app_handle()).map_err(|_| "discovery path")?;

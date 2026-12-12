@@ -39,7 +39,7 @@ node scripts/check-macos-mcp.mjs "$app" --live "$discovery"
 
 脚本只输出验证结果和会话数量，不打印令牌、会话名称或地址。它不会注册客户端、打开新连接到远端、读屏、执行命令或发送键鼠事件。
 
-完成 `npm run smoke:rust:macos` 后，可在独立的调试包中验证 MCP 启停。以下命令只接受 `app.terndock.smoke`，使用内存中的观察模式切换两种开启方式，最小化主窗口后验证两个 stdio 入口，并检查退出后发现文件已移除。这个步骤不写入正式应用配置，也不验证持久设置能否跨进程恢复。
+完成 `npm run smoke:rust:macos` 后，可在独立的调试包中验证 MCP 启停。以下命令只接受 `app.terndock.smoke`，创建非持久化的 WKWebView，使用前端存储适配器预置观察模式。脚本验证 React 启动时已同步该权限、切换两种开启方式、最小化主窗口后两个 stdio 入口均无会话、拒绝重连、操作日志不包含请求内容，以及退出后发现文件已移除。这个步骤不会读取之前手动测试保留的 WebView 设置，也不验证持久设置能否跨进程恢复。
 
 ```sh
 target="$(rustc -vV | awk '/^host:/ {print $2}')"
