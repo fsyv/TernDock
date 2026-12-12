@@ -125,6 +125,32 @@ test('host settings use themed selectors, round-trip automatic display and edit 
   assert.deepEqual(updates.at(-1), { codec: 'hevc' });
 });
 
+test('host display selection preserves an inactive saved screen but cannot newly select it', async t => {
+  const render = mount(t);
+  const updates: SunshineConfig[] = [];
+  function Host() {
+    const [config, setConfig] = useState<SunshineConfig>({ displayId: 'inactive' });
+    return <SunshineSettings config={config} onChange={patch => {
+      updates.push(patch);
+      setConfig(old => ({ ...old, ...patch }));
+    }} displays={[
+      { id: 'inactive', name: 'Dock', active: false },
+      { id: 'current', name: 'Desktop', active: true },
+    ]} />;
+  }
+  await render(<Host />);
+  await click(byText('More settings'));
+  assert.equal(combo('Remote display').textContent, 'Dock (inactive)');
+  assert.deepEqual(updates, []);
+  await choose('Remote display', 'Auto');
+  assert.deepEqual(updates, [{ displayId: '' }]);
+  const list = await openPicker('Remote display');
+  assert.match(list.textContent!, /Desktop/);
+  assert.doesNotMatch(list.textContent!, /Dock/);
+  await key(list, 'Escape');
+  await tick();
+});
+
 test('a fullscreen toolbar stays open during selection and preserves More while reconnecting', async t => {
   const render = mount(t);
   const noop = () => {};
@@ -221,6 +247,10 @@ test('toolbar shortcuts update session preferences and view only preserves the o
   await click(toolbarButton('Volume'));
   await click(document.querySelector('button[aria-label="Mute"]')!);
   assert.deepEqual(updates.at(-1), { audio: false, volume: 100 });
+  assert.equal(document.querySelector<HTMLInputElement>('input[aria-label="Volume"]')!.value, '0');
+  await click(document.querySelector('button[aria-label="Unmute"]')!);
+  assert.deepEqual(updates.at(-1), { audio: true, volume: 100 });
+  assert.equal(document.querySelector<HTMLInputElement>('input[aria-label="Volume"]')!.value, '100');
   await click(toolbarButton('More'));
   assert.equal(byText('Type clipboard text').disabled, true);
   assert.equal(byText('Send Ctrl+Alt+Del').disabled, true);
@@ -245,6 +275,46 @@ test('toolbar shortcuts update session preferences and view only preserves the o
   assert.match(bar.textContent ?? '', /Reconnecting.*8 s/);
   await click(toolbarButton('Cancel reconnect'));
   assert.deepEqual(actions, ['paste', 'screenshot', 'lock', 'cancel']);
+});
+
+test('an in-place reconnect discards a USB confirmation and refreshes folder permissions', async t => {
+  const render = mount(t);
+  const noop = () => {};
+  const calls: string[] = [];
+  let generation = 1;
+  t.mock.method(sunshine, 'displays', async () => ({ displays: [{ id: 'v1', name: 'Test' }], currentId: 'v1' }));
+  Object.assign(dom.window, { __TAURI__: { core: { invoke: async (_: string, { action }: { action: string }) => {
+    calls.push(action);
+    if (action === 'usbStatus') return { local: 'ready', host: 'ready', links: [], devices: [
+      { busId: '1-2', deviceId: String(generation), name: 'Printer ' + generation, state: 'ready' },
+    ] };
+    if (action === 'folderList') return { entries: [{ kind: 'mapping', name: 'Share ' + generation, id: String(generation) }] };
+    throw new Error('Unexpected action ' + action);
+  } } } });
+  t.after(() => { Reflect.deleteProperty(dom.window, '__TAURI__'); });
+  const show = (panel: SunshinePanel, playing: boolean) => render(<SunshineToolbar
+    sessionId="same" desktop={{ blocked: false, viewing: false, controlling: false, stop: () => false, toggle: noop }}
+    config={normalizeSunshineConfig({})} onAudit={noop} configure={noop} displays={[]} playing={playing}
+    reconfiguring={!playing} fullscreen={false} detached={false} revealed notice="" panel={panel}
+    setPanel={noop} onHover={noop} onFullscreen={noop} onMove={noop} onClose={noop}
+    onReconnect={noop} onCommand={noop} />);
+  await show('usb', true);
+  await click(byText('Map'));
+  assert.ok(byText('Confirm mapping'));
+  await show('usb', false);
+  assert.equal(byText('Confirm mapping'), undefined);
+  generation++;
+  await show('usb', true);
+  assert.equal(byText('Confirm mapping'), undefined);
+  assert.match(document.body.textContent!, /Printer 2/);
+  await show('folders', true);
+  assert.ok(byText('Share 2'));
+  await show('folders', false);
+  assert.equal(byText('Share 2'), undefined);
+  generation++;
+  await show('folders', true);
+  assert.ok(byText('Share 3'));
+  assert.deepEqual(calls, ['usbStatus', 'usbStatus', 'folderList', 'folderList']);
 });
 
 test('each in-session setting issues one update, including dependent controls and explicit reset', async t => {

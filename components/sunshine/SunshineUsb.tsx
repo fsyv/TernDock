@@ -69,14 +69,24 @@ function DeviceList({ sessionId }: { sessionId: string }) {
   const [confirm, setConfirm] = useState<Device>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
+  const [pollError, setPollError] = useState('');
   const version = useRef<symbol | null>(null);
   const connected = links.some(link => link.state !== 'failed');
+
+  // Keep the last known links available for disconnect, but never offer a
+  // stale bus/device pair after enumeration or a mapping request failed.
+  function invalidate(cause: unknown) {
+    setStatus(undefined);
+    setConfirm(undefined);
+    setError(cause instanceof Error ? cause.message : String(cause));
+  }
 
   const refresh = useCallback(async () => {
     const generation = Symbol();
     version.current = generation;
     setConfirm(undefined);
     setError('');
+    setPollError('');
     setPending(true);
     try {
       const result = await sunshineRequest<Status>('usbStatus', { sessionId });
@@ -84,7 +94,7 @@ function DeviceList({ sessionId }: { sessionId: string }) {
       setStatus(result);
       setLinks(result.links);
     } catch (cause) {
-      if (version.current === generation) setError((cause as Error).message);
+      if (version.current === generation) invalidate(cause);
     } finally {
       if (version.current === generation) setPending(false);
     }
@@ -104,9 +114,15 @@ function DeviceList({ sessionId }: { sessionId: string }) {
     const update = async () => {
       try {
         const result = await sunshineRequest<Links>('usbStatus', { sessionId, linksOnly: true });
-        if (active) setLinks(result.links);
+        if (active) {
+          setPollError('');
+          setLinks(result.links);
+        }
       } catch (cause) {
-        if (active) setError((cause as Error).message);
+        if (active) {
+          setConfirm(undefined);
+          setPollError((cause as Error).message);
+        }
       }
       if (active) timer = setTimeout(update, 1000);
     };
@@ -128,14 +144,15 @@ function DeviceList({ sessionId }: { sessionId: string }) {
       setLinks(result.links);
       if (!deviceId) await refresh();
     } catch (cause) {
-      if (version.current === generation) setError((cause as Error).message);
+      if (version.current === generation) invalidate(cause);
     } finally {
       if (version.current === generation) setPending(false);
     }
   }
 
   const available = status?.devices.filter(device => !links.some(link => link.busId === device.busId)) ?? [];
-  const warnings = [status?.host, status?.local, error].filter((value): value is string => !!value && value !== 'ready');
+  const warnings = [status?.host, status?.local, error, pollError].filter((value): value is string => !!value && value !== 'ready');
+  const canMap = !pending && !pollError && status?.host === 'ready' && status.local === 'ready';
   return (
     <div className="space-y-3 p-3 text-xs leading-5">
       <div className="flex items-center justify-between gap-3">
@@ -152,6 +169,7 @@ function DeviceList({ sessionId }: { sessionId: string }) {
             <div className="break-words font-medium">{link.name} · {link.busId}</div>
             <div className={link.state === 'failed' ? 'text-destructive' : 'text-muted-foreground'}>
               {link.state === 'failed' ? explain(link.reason ?? 'closed', text)
+                : pollError || !status ? text('连接状态待确认', 'Connection status unknown')
                 : link.state === 'mapped' ? text('USB/IP 已连接', 'USB/IP connected') : text('正在映射…', 'Connecting…')}
             </div>
           </div>
@@ -163,6 +181,7 @@ function DeviceList({ sessionId }: { sessionId: string }) {
       ))}
       {warnings.length > 0 && <div role="status" className="space-y-1 rounded-lg bg-muted p-2">
         {warnings.map((code, i) => <p key={i}>{explain(code, text)}</p>)}
+        {error && <p>{text('请刷新设备列表后再映射。', 'Refresh the device list before mapping again.')}</p>}
       </div>}
       {!status && pending && <p role="status">{text('正在检查主机和本机设备…', 'Checking host and local devices…')}</p>}
       <details className="text-muted-foreground">
@@ -193,7 +212,7 @@ function DeviceList({ sessionId }: { sessionId: string }) {
               </div>
               {device.state !== 'ready'
                 ? <span className="text-muted-foreground">{explain(device.state, text)}</span>
-                : confirm !== device && <Button type="button" size="sm" variant="outline" className="h-7" disabled={pending || status?.host !== 'ready'}
+                : confirm !== device && <Button type="button" size="sm" variant="outline" className="h-7" disabled={!canMap}
                   onClick={() => setConfirm(device)}>{text('映射', 'Map')}</Button>}
             </div>
             {confirm === device && <div className="space-y-2 rounded-lg bg-muted p-2">
@@ -201,7 +220,7 @@ function DeviceList({ sessionId }: { sessionId: string }) {
                 'This host will have exclusive use of the device. Disconnecting keeps the existing usbipd-win share.')}</p>
               <div className="flex justify-end gap-2">
                 <Button type="button" size="sm" variant="ghost" className="h-7" onClick={() => setConfirm(undefined)}>{text('取消', 'Cancel')}</Button>
-                <Button type="button" size="sm" className="h-7" disabled={pending}
+                <Button type="button" size="sm" className="h-7" disabled={!canMap}
                   onClick={() => void change(device.busId, device.deviceId)}>{text('确认映射', 'Confirm mapping')}</Button>
               </div>
             </div>}

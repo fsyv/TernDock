@@ -38,6 +38,9 @@ export function SunshineDisplaysPanel({ displayState, config, configure, onClose
         </Button>
       </div>
       {error && <p role="alert" className="break-words text-destructive">{error}</p>}
+      {!inventory && !error && busy && <p role="status" className="text-muted-foreground">
+        {text('正在读取当前屏幕和可用显示器…', 'Checking the current display and available outputs…')}
+      </p>}
       {message && <p role="status">{message}</p>}
       {unconfirmed && (
         <div role="status" className="flex items-center gap-2.5 rounded-lg border p-2">
@@ -57,6 +60,10 @@ export function SunshineDisplaysPanel({ displayState, config, configure, onClose
           </div>
         </div>
       )}
+      {fixed && output && <p className="leading-relaxed text-muted-foreground">{text(
+        '此端口固定采集一块屏幕。要使用其他屏幕，请连接它对应的端口。',
+        'This port captures a fixed display. To use a different screen, connect to its assigned port.',
+      )}</p>}
       {inventory?.displays.map(display => {
         const current = output?.id === display.id;
         return (

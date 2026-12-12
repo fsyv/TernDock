@@ -9,7 +9,10 @@ const INVENTORY_RECHECK_MS = 3100;
 function capturedDisplay(inventory: SunshineDisplays) {
   const { currentId, captureOutputId, displays } = inventory;
   if (!currentId || (captureOutputId && captureOutputId !== currentId)) return;
-  return displays.find(d => d.id === currentId && d.active !== false);
+  // A driver can reuse the same output ID while the cached list still
+  // describes the old monitor. Do not offer another VDD on a conflicting ID.
+  return displays.find(d => d.id === currentId && d.active !== false
+    && (inventory.currentVirtual == null || d.isVirtual == null || inventory.currentVirtual === d.isVirtual));
 }
 
 /** One inventory and one set of in-flight operations for the strip and panel. */
@@ -66,8 +69,10 @@ export function useSunshineDisplays(sessionId: string, playing: boolean, display
     setRevision(n => n + 1);
   }
   useEffect(() => {
-    if (panelOpen && !wasOpen.current && playing && inventory && !busy && !error
-        && Date.now() - lastRead.current >= INVENTORY_RECHECK_MS) refresh();
+    if (panelOpen && !wasOpen.current && playing && !busy
+        && ((!inventory && error) || (inventory && !error && Date.now() - lastRead.current >= INVENTORY_RECHECK_MS))) {
+      refresh();
+    }
     wasOpen.current = panelOpen;
   }, [panelOpen, playing, inventory, busy, error]);
 

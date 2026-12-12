@@ -305,7 +305,13 @@ export function SunshineToolbar({
           </header>
           {devices ? (
             <div inert={!playing} aria-busy={!playing} className={cn(!playing && 'opacity-60')}>
-              {panel === 'folders' ? <SunshineFolders sessionId={sessionId} />
+              {/* A reconnect can keep the same session ID but revokes USB links
+                  and share access. Drop pending confirmations and stale listings. */}
+              {!playing && panel !== 'displays' ? (
+                <p role="status" className="p-3 text-xs text-muted-foreground">
+                  {text('恢复串流后将重新检查映射状态。', 'Mappings will be checked when the stream resumes.')}
+                </p>
+              ) : panel === 'folders' ? <SunshineFolders sessionId={sessionId} />
                 : panel === 'usb' ? <SunshineUsb sessionId={sessionId} />
                 : <SunshineDisplaysPanel displayState={displayState} config={config} configure={configure} paused={!playing} stats={stats}
                   onClose={() => setPanel(null)} />}
@@ -328,7 +334,7 @@ export function SunshineToolbar({
                 {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
               </Button>
               <input type="range" min={0} max={100} className="min-w-0 flex-1 accent-primary"
-                disabled={!playing} aria-label={soundLabel} value={config.volume}
+                disabled={!playing} aria-label={soundLabel} value={muted ? 0 : config.volume}
                 onChange={event => configure({ audio: true, volume: Number(event.target.value) })} />
               <span className="w-10 text-right text-xs tabular-nums">{muted ? 0 : config.volume}%</span>
             </div>

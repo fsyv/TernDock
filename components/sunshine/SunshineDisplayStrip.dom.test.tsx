@@ -96,7 +96,42 @@ test('the add control requests a virtual screen only when ready and honors fixed
   assert.equal(manage.mock.callCount(), 1);
   await render(true, true);
   assert.match(document.querySelector('[role=alert]')!.textContent!, /Peer changed/);
+  assert.match(document.body.textContent!, /This port captures a fixed display/);
   assert.equal(updates.length, 1);
+});
+
+test('opening the display panel retries a failed background probe without requiring another refresh', async t => {
+  let failed = true;
+  const { render, fetch } = mount(t, async () => {
+    if (failed) throw new Error('host is starting');
+    return single;
+  });
+  await render();
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(button('Screen 1'), null);
+  failed = false;
+  await render(true, true);
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.equal(document.querySelector('[role=alert]'), null);
+  assert.equal(button('Screen 1')?.getAttribute('aria-pressed'), 'true');
+});
+
+test('conflicting live and cached output types never offer a duplicate virtual display', async t => {
+  let data: SunshineDisplays = {
+    ...single, displays: [{ ...primary, isVirtual: false }], currentName: 'Zako HDR', currentVirtual: true,
+  };
+  const { render, updates } = mount(t, async () => data);
+  await render(true, true);
+  assert.match(button('Manage displays')!.title, /Zako HDR/);
+  assert.equal(button('Add virtual display'), null);
+  assert.equal(button('Screen 1'), null);
+  assert.match(document.body.textContent!, /Rechecking host displays/);
+  await render(false);
+  data = { ...data, displays: [{ ...primary, name: 'Zako HDR', isVirtual: true }] };
+  await render();
+  assert.match(button('Screen 1')!.title, /Zako HDR/);
+  assert.equal(button('Add virtual display'), null);
+  assert.deepEqual(updates, []);
 });
 
 test('stale results cannot replace a newer single virtual screen or offer removal', async t => {

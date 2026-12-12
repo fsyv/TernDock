@@ -14,7 +14,7 @@ export type SessionOptionsGroup = "input" | "video" | "audio" | "options";
 interface SettingsProps {
   config: SunshineConfig;
   onChange: (patch: SunshineConfig) => void;
-  displays?: { id: string; name: string }[];
+  displays?: { id: string; name: string; active?: boolean }[];
   vddState?: string | null;
   fixedOutput?: string | null;
   inSession?: boolean;
@@ -208,11 +208,18 @@ function AdvancedSettings({ config, onChange, displays = [], inSession, vddState
   if (!fixedOutput && (vddState === "ready" || prefs.displayId === VIRTUAL_SECONDARY_ID)) {
     displayOptions.set(VIRTUAL_SECONDARY_ID, text("虚拟副屏（保留主屏）", "Virtual secondary display"));
   }
-  for (const { id, name } of displays) {
-    if (id && !displayOptions.has(id) && (!fixedOutput || id === fixedOutput)) displayOptions.set(id, name || id);
+  for (const { id, name, active } of displays) {
+    // Probing the host returns disabled monitors too, while the player can
+    // only start a named stream on an active output.
+    if (active !== false && id && !displayOptions.has(id) && (!fixedOutput || id === fixedOutput)) {
+      displayOptions.set(id, name || id);
+    }
   }
   if (!displayOptions.has(prefs.displayId)) {
-    displayOptions.set(prefs.displayId, text("上次使用的屏幕", "Last used display"));
+    const inactive = displays.find(display => display.id === prefs.displayId && display.active === false);
+    displayOptions.set(prefs.displayId, inactive
+      ? (inactive.name || inactive.id) + text("（未启用）", " (inactive)")
+      : text("上次使用的屏幕", "Last used display"));
   }
   const hdrUnavailable = !prefs.hardware || prefs.codec === "h264";
   const chromaUnavailable = prefs.resolution === "fixed" && (Math.max(prefs.width, prefs.height) > 1920 || Math.min(prefs.width, prefs.height) > 1080)
@@ -230,7 +237,7 @@ function AdvancedSettings({ config, onChange, displays = [], inSession, vddState
           {text("画面缩放", "Scaling")}
           <ScalingSelect config={prefs} onChange={onChange} />
         </div>
-        {!inSession && (displays.length > 1 || prefs.displayId || vddState === "ready") &&
+        {!inSession && displayOptions.size > 1 &&
           choice("displayId", text("远端屏幕", "Remote display"), [...displayOptions])}
         {toggle("rememberWindow", text("记住窗口位置", "Remember window position"))}
       </section>}
