@@ -4,6 +4,7 @@ declare global {
     // Auto-update
     updateSource?: 'native' | 'manual';
     readonly sunshineAvailable?: boolean;
+    readonly sunshineWebInput?: boolean;
     checkForUpdate?(): Promise<{
       available: boolean;
       supported?: boolean;

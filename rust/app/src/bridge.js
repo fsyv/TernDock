@@ -737,7 +737,8 @@
   }
 
   const api = {
-    sunshineAvailable: isWindows,
+    sunshineAvailable: isWindows || isMac,
+    ...(isMac ? { sunshineWebInput: true } : {}),
     ...(isMac ? { updateSource: "manual" } : {}),
     ...(isMac || isWindows ? {
       showSystemNotification: (payload) => invoke("show_notification", { payload: payload ?? {} }),
@@ -1546,6 +1547,7 @@
     windowIsMaximized: () => windowState("maximized"),
     windowIsFullscreen: () => windowState("fullscreen"),
     windowFocus: () => windowAction("focus"),
+    ...(isMac ? { setTheme: (theme) => invoke("set_window_theme", { theme }) } : {}),
     setTerminalKeyboardFocus: (focused) => { terminalKeyboardFocus = focused === true; },
     setCloseToTray: (enabled) => trayPreferences("close", enabled),
     isCloseToTray: () => trayPreferences("close"),

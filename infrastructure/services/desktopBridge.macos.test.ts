@@ -34,7 +34,8 @@ function loadBridge(userAgent: string) {
 
 test('macOS WebKit can report readiness and inspect PTY sessions without Windows commands', async () => {
   const { api, calls } = loadBridge('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15');
-  assert.equal(api.sunshineAvailable, false);
+  assert.equal(api.sunshineAvailable, true);
+  assert.equal(api.sunshineWebInput, true);
   assert.equal(api.updateSource, 'manual');
   for (const key of ['checkForUpdate', 'installUpdate', 'getAutoUpdate', 'getWindowsPtyInfo', 'readLocalSessionDirectory']) {
     assert.equal(key in api, false, key);
@@ -100,6 +101,14 @@ test('native notifications are requested only on demand on macOS and Windows', a
     assert.equal(calls[0].cmd, 'show_notification');
     assert.equal(calls[0].args.payload, payload);
   }
+});
+
+test('macOS theme selection forwards the system preference without forcing light mode', async () => {
+  const { api, calls } = loadBridge('Macintosh');
+  for (const theme of ['dark', 'light', 'system'] as const) await api.setTheme!(theme);
+  assert.deepEqual(calls.map(({ cmd, args }) => [cmd, args.theme]), [
+    ['set_window_theme', 'dark'], ['set_window_theme', 'light'], ['set_window_theme', 'system'],
+  ]);
 });
 
 test('Windows keeps streaming, updates, MCP and ConPTY support', () => {
