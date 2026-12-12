@@ -968,7 +968,12 @@ windowsChecks: try {
       assert.ok(host.name);
       console.log("TernDock reached the specified Sunshine host via serverinfo. Probe only.");
     }
+    const saveFixture = rdpClipboard ? { acceptSaveDialog: acceptWindowsSaveDialog, profile, transferFiles: true } : undefined;
+    if (saveFixture) await checkNativeClipboardSaves({ evaluate }, saveFixture);
     await checkRemoteDesktop({ request, evaluate }, process.env.NETCATTY_RDP_FIXTURE, {
+      saveFixture,
+      drag: process.argv.includes("--rdp-drag"),
+      driveProfile: process.argv.includes("--rdp-drive-fixture") ? profile : undefined,
       inspectScope: async (screen, id) => {
         await checkExternalMcpDesktop(screen, id);
         await checkSunshinePairTab(screen, id, profile);

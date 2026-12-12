@@ -66,6 +66,7 @@ Windows 将 RDP 用户会话切回控制台时，基地版服务可能重新启�
 
 - 运行 `node scripts/run-tests.mjs --filter sunshine --filter Sunshine` 覆盖主机配置、配对、会话和面板。
 - 编译 Windows 调试程序，将 `NETCATTY_TEST_EXECUTABLE` 指向其 debug 目录下的可执行文件，`NETCATTY_RDP_FIXTURE` 指向按 [xrdp 脚本](../../rust/xrdp-test-server.sh) 准备的测试容器，运行 `node rust/check-windows-terminal.mjs --external-mcp-rdp-only`。该用例使用隔离的 WebView 与原生数据目录、真实 xrdp 连接和本地 Sunshine 配对测试端点。需要 OpenSSL 生成测试证书。测试验证后台配对、双向 TLS、返回后请求应用列表和忘记测试配对。可选变量 `TERNDOCK_SUNSHINE_PROBE_HOST` 指定已授权的主机，另外验证 TD 能否读取该主机的服务信息，不会向它发起配对。
+- 在上述命令后追加 `--rdp-drag --rdp-drive-fixture --rdp-clipboard-fixture`。测试在最小化和切换标签前后各拖选一次，由容器内的 xterm 回读随机文本，再校验共享目录读写、截图尺寸和双向剪贴板文件哈希。需要在可交互的 Windows 桌面上运行。
 - 运行 Sunshine 播放器工作区的 Rust 测试，再运行 `rust/sunshine-player/scripts/test-video.ps1` 检查本机 GPU。协议模拟和本地视频素材无法验证具体主机的显卡、驱动、共享目录授权和端到端串流。
 - 运行 `node rust/check-sunshine-recovery.mjs` 检查启动、恢复请求及超时。可用环境变量 `TERNDOCK_STREAM_EXE` 指向已安装的播放器。进入 `rust/sunshine-player` 后运行 `cargo test --locked --release --target x86_64-pc-windows-msvc --bin terndock-stream unlock_reuses -- --ignored` 验证旧虚拟屏复用、错误采集回读、新虚拟屏重建和其他应用接管。两组测试都在本机模拟主机，止于 RTSP 视频传输之前。
 - 实机验收需单独覆盖 Windows 锁屏切换到用户桌面、主机服务重启及恢复后的键鼠输入。以同一标签自动出现正确桌面、能持续交互且 MCP 读回新画面为准。只看到登录页或手动重连成功均不能算通过。

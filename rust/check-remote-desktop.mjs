@@ -135,7 +135,66 @@ async function type(view, text, protocol = "RDP") {
   }
 }
 
-export async function checkRemoteDesktop(view, container, { saveFixture, driveProfile, recording, openPeer, inspectScope } = {}) {
+// Select text through the WebView's normal mouse path. The isolated xrdp
+// desktop starts a 100x34 navy xterm. Read X11 PRIMARY in the container to
+// prove the drag reached the remote application without using the host clipboard.
+async function checkRdpDrag(view, container) {
+  const marker = "tddrag" + randomBytes(8).toString("hex");
+  await until(() => view.evaluate(`(() => {
+    const canvas = document.querySelector('textarea[aria-label="RDP keyboard input"]')?.parentElement.querySelector("canvas");
+    if (!canvas) return false;
+    const rect = canvas.getBoundingClientRect();
+    return rect.width > 300 && rect.height > 150 && rect.left >= 0 && rect.right <= innerWidth + 1;
+  })()`), "RDP tab back inside the viewport");
+  const box = await view.evaluate(`(() => {
+    const canvas = document.querySelector('textarea[aria-label="RDP keyboard input"]').parentElement.querySelector("canvas");
+    const {width, height} = canvas;
+    const test = document.createElement("canvas");
+    test.width = width; test.height = height;
+    const ctx = test.getContext("2d");
+    ctx.drawImage(canvas, 0, 0);
+    const pixels = ctx.getImageData(0, 0, width, height).data;
+    let x1 = width, x2 = 0, y1 = height, y2 = 0;
+    for (let y = 0; y < height; ++y) {
+      for (let x = 0; x < width; ++x) {
+        const offset = (y * width + x) * 4;
+        if (pixels[offset] > 30 || pixels[offset+1] > 30 || pixels[offset+2] < 90) continue;
+        x1 = Math.min(x1, x); x2 = Math.max(x2, x);
+        y1 = Math.min(y1, y); y2 = Math.max(y2, y);
+      }
+    }
+    const rect = canvas.getBoundingClientRect();
+    return { x: rect.left + x1 * rect.width / width, y: rect.top + y1 * rect.height / height,
+      w: (x2 + 1 - x1) * rect.width / width, h: (y2 + 1 - y1) * rect.height / height };
+  })()`);
+  assert.ok(box.w > 100 && box.h > 100, "expected the visible xterm");
+  // Xterm uses 6x13 cells and a two-pixel border. Measure from the bottom
+  // to avoid matching navy pixels from the icon in the window title.
+  const point = col => ({ x: box.x + col * box.w / 100, y: box.y + box.h - (32.5 * box.w * 13 / 604) });
+  const mouse = (type, col, buttons) => view.request("Input.dispatchMouseEvent",
+    { type, ...point(col), button: "left", buttons, clickCount: 1 });
+  await mouse("mousePressed", 5, 1);
+  await mouse("mouseReleased", 5, 0);
+  await delay(200);
+  await type(view, "clear");
+  await type(view, "echo " + marker);
+  await delay(400);
+  await mouse("mousePressed", 0.4, 1);
+  try {
+    for (let col = 2; col < 30; col += 3) await mouse("mouseMoved", col, 1);
+  } finally {
+    await mouse("mouseReleased", 30, 0);
+  }
+  const command = 'pid=$(pgrep -u netcatty-rdp-fixture -x xterm | tail -1); '
+    + 'export DISPLAY=$(tr "\\0" "\\n" </proc/$pid/environ | sed -n "s/^DISPLAY=//p"); '
+    + 'timeout 2 xclip -o -selection primary';
+  await until(() => run("docker", ["exec", "-u", "netcatty-rdp-fixture", container, "sh", "-c", command],
+    { windowsHide: true, timeout: 4000 }).then(result => result.stdout.trim() === marker, () => false),
+  "the entire xterm marker selected by RDP mouse drag");
+  console.log("WebView RDP mouse drag selected the full marker in the remote xterm.");
+}
+
+export async function checkRemoteDesktop(view, container, { saveFixture, driveProfile, recording, openPeer, inspectScope, drag = false } = {}) {
   const { evaluate } = view;
   const invoke = (method, ...args) => evaluate("window.netcatty.remoteDesktop." + method + "(..." + json(args) + ")");
   const real = await relayFixture(container, 3391);
@@ -239,7 +298,7 @@ export async function checkRemoteDesktop(view, container, { saveFixture, drivePr
     const host = { id: "rdp-ui-fixture", label: "Netcatty RDP Fixture", hostname: loopback,
       port: real.port, protocol: "rdp", username: "netcatty-rdp-fixture", password,
       rdpConfig: { securityMode: "tls", clipboardFilesEnabled: Boolean(saveFixture?.transferFiles),
-        clipboardSync: !saveFixture?.transferFiles }, createdAt: Date.now() };
+        clipboardSync: !drag && !saveFixture?.transferFiles }, createdAt: Date.now() };
     if (driveProfile) {
       const shared = path.join(driveProfile, "live-redirected-drive");
       await mkdir(shared);
@@ -269,11 +328,13 @@ export async function checkRemoteDesktop(view, container, { saveFixture, drivePr
     await type(view, "touch " + marker);
     await until(async () => run("docker", ["exec", container, "test", "-f", marker], { timeout: 5000, windowsHide: true })
       .then(() => true, () => false), "remote marker written through the original RDP keyboard input");
+    if (drag) await checkRdpDrag(view, container);
     if (inspectScope) {
       const sessionId = await evaluate(`Array.from(document.querySelectorAll('[data-tab-type="session"]'))
         .find(tab => tab.textContent.includes('Netcatty RDP Fixture'))?.dataset.tabId`);
       assert(sessionId, "the original RDP session tab");
       await inspectScope(evaluate, sessionId);
+      if (drag) await checkRdpDrag(view, container);
     }
     if (driveFixture) await checkRemoteDrive(view, container, driveFixture);
     if (recording) recordingId = await checkLiveRecording(view, host.id);
