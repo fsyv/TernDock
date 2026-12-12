@@ -667,7 +667,7 @@ pub async fn sunshine(
         }
         "layout" => {
             let layout: Layout = serde_json::from_value(input["layout"].clone()).map_err(error)?;
-            let parent = window_id(window)?;
+            let parent = window_id(&window)?;
             {
                 let mut view = session.view.lock().unwrap();
                 if view.owner != window.label() {

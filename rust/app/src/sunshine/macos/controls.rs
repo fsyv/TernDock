@@ -17,7 +17,7 @@ pub(super) struct Controls {
     focus: bool,
     pad: bool,
     clipboard: Option<arboard::Clipboard>,
-    previous: Option<ring::digest::Digest>,
+    previous: Option<[u8; 32]>,
     next_poll: Option<Instant>,
 }
 
@@ -33,8 +33,11 @@ struct Pad {
     right_y: i16,
 }
 
-fn digest(text: &str) -> ring::digest::Digest {
+fn digest(text: &str) -> [u8; 32] {
     ring::digest::digest(&ring::digest::SHA256, text.as_bytes())
+        .as_ref()
+        .try_into()
+        .expect("SHA-256 length")
 }
 
 fn save_frame(output: &Output) -> Result<String, String> {
@@ -149,6 +152,9 @@ impl Controls {
     ) -> Result<(), String> {
         if config["viewOnly"] != false {
             return Err("仅观看模式已禁止输入。".into());
+        }
+        if event["type"] == "blur" {
+            return self.release(link);
         }
         if event["type"] == "focus" {
             self.focus = true;
