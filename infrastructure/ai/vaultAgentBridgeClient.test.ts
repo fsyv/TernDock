@@ -13,21 +13,21 @@ it('terminal reconnect is immediate and leaves vault mutations serialized', () =
 
 it('expired reconnect requests cannot execute after a delayed renderer delivery', async () => {
   let called = false;
-  const result = await handleVaultAgentOp('session.reconnect', { sessionId: 's', expiresAt: Date.now() - 1000 }, {
+  const result = await handleVaultAgentOp('session.reconnect', { sessionId: 's', expiresAt: Date.now() - 1000 }, createDeps({
     reconnectSession: () => { called = true; return { ok: true }; },
-  } as VaultAgentApiDeps);
+  }));
   assert.equal(result.code, 'RECONNECT_EXPIRED');
   assert.equal(result.started, false);
   assert.equal(called, false);
 });
 
 it('session reconnect forwards runtime acknowledgement without claiming a connection', async () => {
-  const result = await handleVaultAgentOp('session.reconnect', { sessionId: 's' }, {
+  const result = await handleVaultAgentOp('session.reconnect', { sessionId: 's' }, createDeps({
     reconnectSession: (id) => ({ ok: true, sessionId: id, started: true, status: 'reconnecting' }),
-  } as VaultAgentApiDeps);
+  }));
   assert.equal(result.status, 'reconnecting');
   assert.equal(result.sessionId, 's');
-  assert.equal((await handleVaultAgentOp('session.reconnect', { sessionId: 's' }, {} as VaultAgentApiDeps)).started, false);
+  assert.equal((await handleVaultAgentOp('session.reconnect', { sessionId: 's' }, createDeps())).started, false);
 });
 
 type DepsSeed = {
@@ -379,6 +379,7 @@ describe('handleVaultAgentOp vault notes', () => {
 
   it('host.notes.set still updates host metadata separately from vault notes', async () => {
     const host: Host = {
+      tags: [], os: 'linux',
       id: 'host-1',
       label: 'prod',
       hostname: '10.0.0.1',
@@ -427,6 +428,7 @@ describe('handleVaultAgentOp vault hosts', () => {
 
   it('host.list returns metadata without passwords', async () => {
     const host: Host = {
+      tags: [], os: 'linux',
       id: 'host-1',
       label: 'prod',
       hostname: '10.0.0.1',
@@ -646,6 +648,7 @@ describe('handleVaultAgentOp vault hosts', () => {
 
   it('host.open creates a terminal session for a vault host', async () => {
     const host: Host = {
+      tags: [], os: 'linux',
       id: 'host-open-1',
       label: 'edge',
       hostname: 'edge.example.com',
@@ -666,6 +669,7 @@ describe('handleVaultAgentOp vault hosts', () => {
 
   it('host.open marks in-app chat opens (with chatSessionId) as not an external MCP call', async () => {
     const host: Host = {
+      tags: [], os: 'linux',
       id: 'host-open-2',
       label: 'edge',
       hostname: 'edge.example.com',
@@ -692,6 +696,7 @@ describe('handleVaultAgentOp vault hosts', () => {
     // so that reserved value — not a missing chatSessionId — is what identifies
     // a real external MCP client.
     const host: Host = {
+      tags: [], os: 'linux',
       id: 'host-open-3',
       label: 'edge',
       hostname: 'edge.example.com',
@@ -766,6 +771,7 @@ describe('handleVaultAgentOp vault hosts', () => {
       },
     } as unknown as NetcattyBridge));
     const host: Host = {
+      tags: [], os: 'linux',
       id: 'host-reuse-1',
       label: 'edge',
       hostname: 'edge.example.com',
@@ -803,7 +809,7 @@ describe('handleVaultAgentOp vault hosts', () => {
   });
 
   it('host.open reuse reports a connected session as connected', async () => {
-    const host: Host = { id: 'host-reuse-2', label: 'edge', hostname: 'edge.example.com' };
+    const host: Host = { tags: [], os: 'linux', username: '', id: 'host-reuse-2', label: 'edge', hostname: 'edge.example.com' };
     let openHostCalls = 0;
     const deps = createDeps({
       hosts: [host],
@@ -826,7 +832,7 @@ describe('handleVaultAgentOp vault hosts', () => {
   });
 
   it('host.open newTab forces a fresh session even when one exists', async () => {
-    const host: Host = { id: 'host-reuse-3', label: 'edge', hostname: 'edge.example.com' };
+    const host: Host = { tags: [], os: 'linux', username: '', id: 'host-reuse-3', label: 'edge', hostname: 'edge.example.com' };
     const deps = createDeps({
       hosts: [host],
       findExistingSessionForHost: () => ({ sessionId: 'session-existing-3', connected: true }),
@@ -844,7 +850,7 @@ describe('handleVaultAgentOp vault hosts', () => {
   });
 
   it('host.open still opens a new tab when no session exists for the host', async () => {
-    const host: Host = { id: 'host-reuse-4', label: 'edge', hostname: 'edge.example.com' };
+    const host: Host = { tags: [], os: 'linux', username: '', id: 'host-reuse-4', label: 'edge', hostname: 'edge.example.com' };
     const deps = createDeps({
       hosts: [host],
       findExistingSessionForHost: () => undefined,
@@ -860,6 +866,7 @@ describe('handleVaultAgentOp vault hosts', () => {
 
   it('host.open does not treat a missing chatSessionId as an external MCP call', async () => {
     const host: Host = {
+      tags: [], os: 'linux',
       id: 'host-open-4',
       label: 'edge',
       hostname: 'edge.example.com',
@@ -1305,7 +1312,7 @@ describe('handleVaultAgentOp vault hosts', () => {
         id: 'host-1', label: 'host', hostname: 'key.example.com', username: 'deploy',
         tags: [], os: 'linux', identityFilePaths: ['~/.ssh/id_old'], authMethod: 'key',
       }],
-      removeKeyPassphrases: (keyPaths) => removedKeyPaths.push(keyPaths),
+      removeKeyPassphrases: (keyPaths) => { removedKeyPaths.push(keyPaths); },
     });
 
     const result = await handleVaultAgentOp(
@@ -1326,7 +1333,7 @@ describe('handleVaultAgentOp vault hosts', () => {
         id: 'host-1', label: 'host', hostname: 'key.example.com', username: 'deploy',
         tags: [], os: 'linux', identityFilePaths: ['~/.ssh/id_old'], authMethod: 'key',
       }],
-      removeKeyPassphrases: (keyPaths) => removedKeyPaths.push(keyPaths),
+      removeKeyPassphrases: (keyPaths) => { removedKeyPaths.push(keyPaths); },
     });
 
     const result = await handleVaultAgentOp(
@@ -1596,6 +1603,7 @@ describe('handleVaultAgentOp vault hosts', () => {
 
   it('host.import blocks alias conflicts involving a skipped duplicate host', async () => {
     const existing: Host = {
+      tags: [], os: 'linux',
       id: 'existing',
       label: 'old',
       hostname: 'old.example.com',
@@ -1649,6 +1657,7 @@ describe('handleVaultAgentOp vault hosts', () => {
 
   it('host.import keeps a new host credential when a skipped alias has the same passphrase', async () => {
     const existing: Host = {
+      tags: [], os: 'linux',
       id: 'existing',
       label: 'old',
       hostname: 'old.example.com',

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { mergeSyncPayloads } from "./syncMerge.ts";
 import { withSyncReliabilityMeta } from "./syncReliability.ts";
+import type { PortForwardingRule } from "./models.ts";
 import type { SyncPayload } from "./sync.ts";
 
 const bookmark = (id: string, title = id) => ({
@@ -559,16 +560,17 @@ test("mergeSyncPayloads treats missing optional arrays as legacy payloads, not d
     authMethod: "password" as const,
     created: 1,
   };
-  const rule = {
+  const rule: PortForwardingRule = {
     id: "rule-1",
-    name: "Web",
+    label: "Web",
     hostId: "host-1",
-    type: "local" as const,
-    localHost: "127.0.0.1",
+    type: "local",
+    bindAddress: "127.0.0.1",
     localPort: 8080,
     remoteHost: "127.0.0.1",
     remotePort: 80,
-    enabled: true,
+    autoStart: true,
+    status: "inactive",
     createdAt: 1,
   };
 

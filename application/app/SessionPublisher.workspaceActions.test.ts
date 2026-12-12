@@ -77,7 +77,7 @@ test('workspace actions reach the terminal shell through SessionPublisher and Te
   const hint = { direction: 'horizontal', position: 'top', targetSessionId: 'pane-b' };
   (terminal?.moveWorkspacePane as typeof moveWorkspacePane)('workspace', 'pane-a', hint);
   (terminal?.setWorkspaceAnchorChat as typeof setWorkspaceAnchorChat)('workspace', 'chat');
-  assert.deepEqual(calls, [
+  assert.deepEqual([...calls], [
     ['move', 'workspace', 'pane-a', hint],
     ['anchor', 'workspace', 'chat'],
   ]);

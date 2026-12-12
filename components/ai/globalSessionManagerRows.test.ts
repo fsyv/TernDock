@@ -3,6 +3,7 @@ import test from "node:test";
 
 import type { AISession } from "../../infrastructure/ai/types.ts";
 import {
+  type GlobalManagerTerminalInfo,
   buildGlobalManagerRebindTargets,
   buildGlobalManagerRows,
   collectGlobalManagerAgentIds,
@@ -32,16 +33,18 @@ const externalAgents = [
   { id: "codex", name: "Codex" },
 ] as never[];
 
+const baseTerminals = (): GlobalManagerTerminalInfo[] => [
+  { sessionId: "t-1", hostId: "h-1", label: "edge", hostname: "edge.example", connected: true },
+  { sessionId: "t-2", hostId: "h-2", label: "core", hostname: "core.example", connected: true },
+];
+
 const baseInput = () => ({
   sessions: [] as AISession[],
   activeSessionIdMap: {} as Record<string, string | null>,
   currentScopeType: "terminal" as const,
   currentScopeTargetId: "t-1",
   workspaces: [{ id: "w-1", title: "Prod" }],
-  terminalInfos: [
-    { sessionId: "t-1", hostId: "h-1", label: "edge", hostname: "edge.example", connected: true },
-    { sessionId: "t-2", hostId: "h-2", label: "core", hostname: "core.example", connected: true },
-  ],
+  terminalInfos: baseTerminals(),
   externalAgents,
   t,
 });

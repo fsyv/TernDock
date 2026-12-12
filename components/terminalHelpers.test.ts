@@ -17,6 +17,8 @@ import {
 
 const host = (overrides: Partial<Host> = {}): Host => ({
   id: "host-1",
+  tags: [],
+  os: "linux",
   label: "Host",
   hostname: "example.com",
   username: "alice",
@@ -94,7 +96,7 @@ test("disconnected dialog leaves Enter to focused buttons and inputs", () => {
 test("disconnected dialog focus claim never steals from other panes", () => {
   class FakeNode {
     constructor(
-      private readonly opts: {
+      readonly opts: {
         id: string;
         parent?: FakeNode | null;
         interactive?: boolean;

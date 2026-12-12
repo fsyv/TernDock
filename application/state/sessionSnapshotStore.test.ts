@@ -64,6 +64,11 @@ test('session actions register and unregister', () => {
   const calls: string[] = [];
   const noop = (() => {}) as never;
   registerSessionSnapshotActions({
+    canUseGlobalBroadcast: false,
+    toggleGlobalBroadcast: noop,
+    isGlobalBroadcastEnabled: false,
+    setWorkspaceAnchorChat: noop,
+    moveWorkspacePane: noop,
     setActiveTabId: ((id: string) => calls.push(id)) as never,
     closeSession: noop,
     closeSessions: noop,

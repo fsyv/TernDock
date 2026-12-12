@@ -191,7 +191,7 @@ test('magnifying a side pane moves only its stable portal host into the overlay'
 
   const resolved = resolveMagnifiedSidePanelHosts(
     paneHosts,
-    { id: 'pane-scripts', type: 'pane', tool: 'scripts' },
+    { tool: 'scripts' },
     overlayHost,
   );
 

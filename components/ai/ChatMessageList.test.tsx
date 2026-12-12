@@ -533,46 +533,46 @@ test("ChatMessageList renders Copilot MCP-prefixed wrapped vault results as arti
   assert.doesNotMatch(markup, /copilot-call-1/);
 });
 
-test('ChatMessageList renders script create tool results as artifact cards', () => {
-  const messages: ChatMessage[] = [
-    {
-      id: 'tool-script-1',
-      role: 'tool',
-      content: '',
-      timestamp: 1,
-      toolResults: [
-        {
-          toolCallId: 'call-script-1',
-          toolName: 'scripts_create',
-          content: {
-            ok: true,
-            script: {
-              id: 'script-1',
-              label: 'Disk cleanup',
-              language: 'javascript',
-            },
-          },
-        },
-      ],
-    },
-  ];
+for (const format of ['JSON', 'object']) {
+  test(`ChatMessageList renders ${format} script create tool results as artifact cards`, () => {
+    const payload = {
+      ok: true,
+      script: { id: 'script-1', label: 'Disk cleanup', language: 'javascript' },
+    };
+    const toolResult = {
+      toolCallId: 'call-script-1',
+      toolName: 'scripts_create',
+      content: JSON.stringify(payload),
+    };
+    // External tools may supply an unencoded object despite the string contract.
+    if (format === 'object') Object.defineProperty(toolResult, 'content', { value: payload });
+    const messages: ChatMessage[] = [
+      {
+        id: 'tool-script-1',
+        role: 'tool',
+        content: '',
+        timestamp: 1,
+        toolResults: [toolResult],
+      },
+    ];
 
-  const markup = renderToStaticMarkup(
-    React.createElement(
-      I18nProvider,
-      { locale: 'en' },
+    const markup = renderToStaticMarkup(
       React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(ChatMessageList, { messages }),
+        I18nProvider,
+        { locale: 'en' },
+        React.createElement(
+          TooltipProvider,
+          null,
+          React.createElement(ChatMessageList, { messages }),
+        ),
       ),
-    ),
-  );
+    );
 
-  assert.match(markup, /Disk cleanup/);
-  assert.match(markup, /javascript script/);
-  assert.doesNotMatch(markup, /call-script-1/);
-});
+    assert.match(markup, /Disk cleanup/);
+    assert.match(markup, /javascript script/);
+    assert.doesNotMatch(markup, /call-script-1/);
+  });
+}
 
 test("ChatMessageList wires vault artifact navigation when only note open is available", () => {
   assert.equal(shouldProvideVaultArtifactNavigation({

@@ -196,7 +196,7 @@ test('plan updates replace the same activity across tool message boundaries', as
     { text: 'Run command', completed: true },
   ]);
   assert.equal(
-    session.messages.findLast(message => message.role === 'assistant')?.statusText,
+    [...session.messages].reverse().find(message => message.role === 'assistant')?.statusText,
     'Context compacted (localized)',
   );
 });

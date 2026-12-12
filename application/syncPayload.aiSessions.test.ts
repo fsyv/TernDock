@@ -72,7 +72,7 @@ test('a sync round before boot hydration skips chat collection and never overwri
     assert.equal(collectAiSessionsForSync(), undefined);
     await snapshots.__flushIdbWritesForTests();
     assert.equal(
-      idb.db.dumpStore('sessions').find((s) => (s as AISession).id === 'chat')?.title,
+      idb.db.dumpStore('sessions').find((s): s is AISession => (s as AISession).id === 'chat')?.title,
       'Newer IndexedDB copy',
     );
     // After hydration the collector returns the live snapshot again.

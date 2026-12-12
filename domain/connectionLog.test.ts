@@ -276,7 +276,7 @@ test("selectConnectionLogForTerminalDataCapture reuses the latest log for repeat
 });
 
 test("selectConnectionLogForTerminalDataCapture does not cross-match localhost logs without sessionId", () => {
-  const openLocalWithoutSession = {
+  const openLocalWithoutSession: ConnectionLog = {
     ...baseLog,
     id: "open-local",
     sessionId: undefined,
@@ -284,7 +284,7 @@ test("selectConnectionLogForTerminalDataCapture does not cross-match localhost l
     protocol: "local",
     startTime: 3000,
   };
-  const targetLocal = {
+  const targetLocal: ConnectionLog = {
     ...baseLog,
     id: "target-local",
     sessionId: "session-local-a",

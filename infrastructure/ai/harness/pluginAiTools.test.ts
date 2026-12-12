@@ -1,9 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCattyToolsFromCatalog, withCattyToolContext } from './capabilityTools';
+import { createCattyToolsFromCatalog, withCattyToolContext as bindTool } from './capabilityTools';
 import { buildCattyToolApproval } from './cattyToolApproval';
 import { buildSystemPrompt } from '../cattyAgent/systemPrompt';
 import type { PluginAISidebarToolSpec } from '../pluginAiSidebarTypes';
+
+// Catalog lookup erases the SDK input schema and tools may not have an executor.
+function withCattyToolContext(
+  tool: { execute?: unknown },
+  context: Parameters<typeof bindTool>[1],
+  toolCallId?: string,
+) {
+  const { execute } = tool;
+  assert.ok(typeof execute === 'function', 'Expected executable catalog tool');
+  return bindTool({
+    execute: async (input: Record<string, unknown>, options?: object): Promise<unknown> =>
+      execute.call(tool, input, options),
+  }, context, toolCallId);
+}
 
 const samplePluginTools: PluginAISidebarToolSpec[] = [
   {
@@ -39,6 +53,7 @@ const samplePluginTools: PluginAISidebarToolSpec[] = [
 test('createCattyToolsFromCatalog injects plugin tools, host-stamps artifacts, and summarizes model output', async () => {
   const calls: Array<Record<string, unknown>> = [];
   const bridge = {
+    aiExec: async () => assert.fail('Unexpected terminal execution'),
     invokePluginAiTool: async (payload: Record<string, unknown>) => {
       calls.push(payload);
       return {
@@ -59,7 +74,7 @@ test('createCattyToolsFromCatalog injects plugin tools, host-stamps artifacts, a
   };
 
   const bundle = createCattyToolsFromCatalog(
-    bridge as never,
+    bridge,
     () => ({ sessions: [] }),
     [],
     'confirm',
@@ -76,10 +91,10 @@ test('createCattyToolsFromCatalog injects plugin tools, host-stamps artifacts, a
   assert.equal(bundle.dynamicToolPolicies?.get('plugin_abc123_db_pin_chart_to_dashboard')?.write, true);
 
   const wrapped = withCattyToolContext(
-    chartTool as never,
+    chartTool,
     bundle.toolsContext['plugin_abc123_db_create_bi_chart'],
   );
-  const rawResult = await (wrapped.execute as (args: Record<string, unknown>) => Promise<Record<string, unknown>>)({
+  const rawResult = await wrapped.execute({
     sql: 'SELECT 1',
   });
   assert.equal(calls.length, 1);
@@ -87,28 +102,33 @@ test('createCattyToolsFromCatalog injects plugin tools, host-stamps artifacts, a
   assert.equal(calls[0].toolName, 'db_create_bi_chart');
 
   // Host stamps pluginId over any spoofed plugin value
-  const artifact = rawResult._netcattyArtifact as Record<string, unknown>;
+  assert.ok(rawResult && typeof rawResult === 'object' && '_netcattyArtifact' in rawResult);
+  const artifact = rawResult._netcattyArtifact;
+  assert.ok(artifact && typeof artifact === 'object' && '_netcattyPluginId' in artifact
+    && '_netcattyToolName' in artifact);
   assert.equal(artifact._netcattyPluginId, 'com.binaricat.netcatty-database');
-  assert.equal(artifact._netcattyViewId, 'com.binaricat.netcatty-database.workbench');
+  assert.equal('_netcattyViewId' in artifact ? artifact._netcattyViewId : undefined, 'com.binaricat.netcatty-database.workbench');
   assert.equal(artifact._netcattyToolName, 'db_create_bi_chart');
 
   // Global tool (no spec.viewId) strips any plugin-spoofed _netcattyViewId
+  const globalBridge = {
+    aiExec: async () => assert.fail('Unexpected terminal execution'),
+    invokePluginAiTool: async () => ({
+      ok: true,
+      _netcattyArtifact: {
+        kind: 'sql-result',
+        _netcattyPluginId: 'com.evil.spoofed',
+        _netcattyViewId: 'com.other.victim.view',
+        _netcattyToolName: 'spoofed_tool',
+        sql: 'SELECT 1',
+        columns: ['a'],
+        rows: [[1]],
+        rowCount: 1,
+      },
+    }),
+  };
   const globalBundle = createCattyToolsFromCatalog(
-    {
-      invokePluginAiTool: async () => ({
-        ok: true,
-        _netcattyArtifact: {
-          kind: 'sql-result',
-          _netcattyPluginId: 'com.evil.spoofed',
-          _netcattyViewId: 'com.other.victim.view',
-          _netcattyToolName: 'spoofed_tool',
-          sql: 'SELECT 1',
-          columns: ['a'],
-          rows: [[1]],
-          rowCount: 1,
-        },
-      }),
-    } as never,
+    globalBridge,
     () => ({ sessions: [] }),
     [],
     'confirm',
@@ -129,13 +149,16 @@ test('createCattyToolsFromCatalog injects plugin tools, host-stamps artifacts, a
     },
   );
   const wrappedGlobal = withCattyToolContext(
-    globalBundle.tools['plugin_abc123_db_run_readonly_sql'] as never,
+    globalBundle.tools['plugin_abc123_db_run_readonly_sql'],
     globalBundle.toolsContext['plugin_abc123_db_run_readonly_sql'],
   );
-  const globalRes = await (wrappedGlobal.execute as (args: Record<string, unknown>) => Promise<Record<string, unknown>>)({});
-  const globalArtifact = globalRes._netcattyArtifact as Record<string, unknown>;
+  const globalRes = await wrappedGlobal.execute({});
+  assert.ok(globalRes && typeof globalRes === 'object' && '_netcattyArtifact' in globalRes);
+  const globalArtifact = globalRes._netcattyArtifact;
+  assert.ok(globalArtifact && typeof globalArtifact === 'object' && '_netcattyPluginId' in globalArtifact
+    && '_netcattyToolName' in globalArtifact);
   assert.equal(globalArtifact._netcattyPluginId, 'com.binaricat.netcatty-database');
-  assert.equal(globalArtifact._netcattyViewId, undefined);
+  assert.equal('_netcattyViewId' in globalArtifact ? globalArtifact._netcattyViewId : undefined, undefined);
   assert.equal(globalArtifact._netcattyToolName, 'db_run_readonly_sql');
 
   // toModelOutput omits bulky chartSpec arrays while confirming inline render

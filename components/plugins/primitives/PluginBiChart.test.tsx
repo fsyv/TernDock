@@ -100,7 +100,8 @@ test('PluginBiChart renders all 10 chart types, supports datumClick cross-filter
     });
     assert.equal(events.length, 1);
     assert.equal(events[0].name, 'datumClick');
-    assert.deepEqual(events[0].detail, {
+    const clickedDatum = events[0].detail;
+    assert.deepEqual(clickedDatum, {
       seriesIndex: 0,
       seriesName: 'Revenue',
       datumIndex: 1,

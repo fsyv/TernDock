@@ -6,7 +6,9 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { useSessionState } from "./useSessionState.ts";
 import { installTestLocalStorage } from "./testSupport/localStorage.ts";
 
-test.beforeEach((t) => { t.after(installTestLocalStorage()); });
+let restoreLocalStorage: () => void;
+test.beforeEach(() => { restoreLocalStorage = installTestLocalStorage(); });
+test.afterEach(() => restoreLocalStorage());
 
 type SessionState = ReturnType<typeof useSessionState>;
 
@@ -42,7 +44,7 @@ test("compose send target follows toolbar broadcast and then flips independently
     await act(async () => { current().createLocalTerminal({ shellName: "02" }); });
     const [first, second] = current().orphanSessions;
     await act(async () => {
-      current().createWorkspaceFromSessions(first.id, second.id, "right");
+      current().createWorkspaceFromSessions(first.id, second.id, { direction: "vertical", position: "right" });
     });
     const workspaceId = current().workspaces[0]?.id;
     assert.ok(workspaceId);

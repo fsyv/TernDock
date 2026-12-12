@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import XTerm from "@xterm/xterm";
 import { createMockTerminalBackend } from "./testSupport/starterHarness";
+import type { Host } from "../../../types";
 
 import {
   createTerminalSessionStarters,
@@ -85,7 +87,7 @@ test("getMissingChainHostIds reports unresolved jump hosts", () => {
 });
 
 test("startPluginConnection preserves the namespaced provider configuration and attaches the host session", async () => {
-  let captured: NetcattyPluginConnectionStartRequest | null = null;
+  let captured: (NetcattyPluginConnectionStartRequest & { signal?: AbortSignal }) | null = null;
   const attached: string[] = [];
   const statuses: string[] = [];
   let progressLogs: string[] = [];
@@ -138,9 +140,7 @@ test("startPluginConnection preserves the namespaced provider configuration and 
 
   assert.ok(captured?.requestId?.startsWith("plugin-connection-"));
   assert.equal(captured?.signal instanceof AbortSignal, true);
-  const { requestId: _requestId, signal: _signal, ...capturedRequest } = captured as NetcattyPluginConnectionStartRequest & {
-    signal?: AbortSignal;
-  };
+  const { requestId: _requestId, signal: _signal, ...capturedRequest } = captured;
   assert.deepEqual(capturedRequest, {
     sessionId: "session-1",
     protocol: "plugin:com.example.transport.connection",
@@ -3405,7 +3405,7 @@ test("restored SSH attach ignores a live startup command for a different dial ta
 
   for (const { label, patch } of mismatches) {
     const sessionWrites: Array<{ id: string; data: string; automated?: boolean }> = [];
-    const hostRef = { current: bootHost };
+    const hostRef: { current: Partial<Host> } = { current: bootHost };
     let releaseDial: (() => void) | undefined;
     const dialStarted = new Promise<void>((resolve) => {
       releaseDial = resolve;
@@ -3463,7 +3463,7 @@ test("restored SSH attach still runs a hydrated startup command when only the de
     protocol: "ssh" as const,
     password: "secret",
   };
-  const hostRef = { current: bootHost };
+  const hostRef: { current: Partial<Host> } = { current: bootHost };
   let releaseDial: (() => void) | undefined;
   const dialStarted = new Promise<void>((resolve) => {
     releaseDial = resolve;
@@ -4079,7 +4079,7 @@ test("startSSH allows jump hosts that use reference key files with unavailable s
   assert.equal(jumpHosts[0]?.passphrase, undefined);
 });
 
-test("startSSH forwards per-host SSH settings to the native bridge", async () => {
+test("startSSH forwards per-host SSH settings to the native bridge", async (t) => {
   let capturedOptions: Record<string, unknown> | null = null;
 
   const terminalBackend = createMockTerminalBackend({
@@ -4131,12 +4131,8 @@ test("startSSH forwards per-host SSH settings to the native bridge", async () =>
     onSessionAttached: noop,
   };
 
-  const term = {
-    cols: 120,
-    rows: 32,
-    write: (_data: string, cb?: () => void) => cb?.(),
-    loadAddon: noop,
-  };
+  const term = new XTerm.Terminal({ cols: 120, rows: 32 });
+  t.after(() => term.dispose());
   await createTerminalSessionStarters(ctx as unknown as TerminalSessionStartersContext).startSSH(term);
 
   assert.equal(capturedOptions?.sshDebugLogEnabled, true);

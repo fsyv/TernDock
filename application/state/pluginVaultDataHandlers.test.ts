@@ -233,6 +233,7 @@ test('views.open resolves visible contribution, triggers open without polluting 
             id: 'com.example.db',
             version: '1.0.0',
             displayName: 'Database',
+            description: 'Database views',
             commands: [],
             keybindings: [],
             menus: [],

@@ -6,7 +6,9 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { useSessionState } from "./useSessionState.ts";
 import { installTestLocalStorage } from "./testSupport/localStorage.ts";
 
-test.beforeEach((t) => { t.after(installTestLocalStorage()); });
+let restoreLocalStorage: () => void;
+test.beforeEach(() => { restoreLocalStorage = installTestLocalStorage(); });
+test.afterEach(() => restoreLocalStorage());
 
 type SessionState = ReturnType<typeof useSessionState>;
 
@@ -82,7 +84,7 @@ test("global broadcast availability follows visible orphan session count", async
     await act(async () => { current().toggleGlobalBroadcast(); });
     const [first, second] = current().orphanSessions;
     await act(async () => {
-      current().createWorkspaceFromSessions(first.id, second.id, "right");
+      current().createWorkspaceFromSessions(first.id, second.id, { direction: "vertical", position: "right" });
     });
     assert.equal(current().canUseGlobalBroadcast, false);
     assert.equal(current().isGlobalBroadcastEnabled, false);

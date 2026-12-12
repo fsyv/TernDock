@@ -16,7 +16,13 @@ test('normal turn and step preparation preserve exact user literals alongside no
       { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'noise', toolName: 'terminal_execute', output: { type: 'text', value: 'log '.repeat(10000) } }] },
     ];
     const turn = await prepareTurnContext({ messages, backend: 'catty', contextWindow: 1_300_000, trigger: 'pre-turn' });
-    const step = await prepareStepContext({ messages: turn.messages, contextWindow: 1_300_000, stepNumber: 0 });
+    const step = await prepareStepContext({
+      sessionId: 'chat-1',
+      runtimeContext: {
+        chatSessionId: 'chat-1', turnId: 'turn-1', agentKind: 'sidebar', permissionMode: 'confirm', scopeType: 'terminal',
+      },
+      messages: turn.messages, contextWindow: 1_300_000, stepNumber: 0,
+    });
     for (const prepared of [turn, step]) {
       assert.deepEqual(prepared.messages.find(message => message.role === 'user')?.content, userContent);
       assert.ok(JSON.stringify(prepared.messages).length < JSON.stringify(messages).length);
@@ -382,6 +388,10 @@ test('normal turn and step preparation keep user attachment parts', async () => 
     trigger: 'pre-turn',
   });
   const step = await prepareStepContext({
+    sessionId: 'chat-1',
+    runtimeContext: {
+      chatSessionId: 'chat-1', turnId: 'turn-1', agentKind: 'sidebar', permissionMode: 'confirm', scopeType: 'terminal',
+    },
     messages: turn.messages,
     contextWindow: 1_300_000,
     stepNumber: 0,

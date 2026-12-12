@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { ToolOutputStore } from './toolOutputStore';
+import { ToolResultDedup } from './toolResultDedup';
+import { SessionStateStore } from './sessionState';
 import { CattyTurnDriver } from './turnDrivers/cattyTurnDriver';
 import type { TurnDriverContext, TurnInput } from './turnDrivers/types';
 
@@ -38,27 +41,10 @@ function createTurnContext(): TurnDriverContext {
     backend: 'catty',
     signal: new AbortController().signal,
     emit: () => {},
-    toolOutputStore: {
-      store: () => ({ id: 'handle-1', contentLength: 0 }),
-      read: () => null,
-      clearSession: () => {},
-    },
-    toolResultDedup: {
-      fingerprintFor: () => 'fingerprint',
-      check: () => null,
-      remember: () => {},
-      buildCachedNotice: () => ({}),
-      clearTurn: () => {},
-    },
-    sessionStateStore: {
-      mergeFromUserGoal: () => {},
-      toReinjectionText: () => undefined,
-      get: () => ({ decisions: [], activeHosts: {}, blockers: [], updatedAt: Date.now() }),
-      clear: () => {},
-      updateFromToolResult: () => {},
-      mergeFromAssistantContent: () => {},
-    },
-  } as TurnDriverContext;
+    toolOutputStore: new ToolOutputStore(),
+    toolResultDedup: new ToolResultDedup(),
+    sessionStateStore: new SessionStateStore(),
+  };
 }
 
 test('Catty turn registers current message file attachments for attachment tools', async (t) => {

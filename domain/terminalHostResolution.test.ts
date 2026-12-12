@@ -17,7 +17,6 @@ const baseSession: TerminalSession = {
   port: 22,
   protocol: "ssh",
   status: "connected",
-  createdAt: 1,
 };
 
 const proxyProfiles: ProxyProfile[] = [{

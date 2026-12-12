@@ -9,14 +9,15 @@ test("master key replacement from another window locks the current window and cl
   const oldConfig = await EncryptionService.createMasterKeyConfig("old-master-password");
   const newConfig = await EncryptionService.createMasterKeyConfig("new-master-password");
   const fakeStorage = {};
-  const originalWindow = globalThis.window;
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   let notifyCount = 0;
   let stopAutoSyncCount = 0;
   let syncSecurityGenerationCount = 0;
 
-  (globalThis as typeof globalThis & { window?: unknown }).window = {
-    localStorage: fakeStorage,
-  };
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { localStorage: fakeStorage },
+  });
 
   const manager = {
     state: {
@@ -44,7 +45,8 @@ test("master key replacement from another window locks the current window and cl
       newValue: JSON.stringify(newConfig),
     } as StorageEvent);
   } finally {
-    (globalThis as typeof globalThis & { window?: unknown }).window = originalWindow;
+    if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+    else Reflect.deleteProperty(globalThis, "window");
   }
 
   assert.equal(manager.state.masterKeyConfig.verificationHash, newConfig.verificationHash);

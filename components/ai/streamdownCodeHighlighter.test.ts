@@ -12,6 +12,9 @@ import {
 
 type HighlightResult = NonNullable<ReturnType<CodeHighlighterPlugin['highlight']>>;
 
+// Markdown can supply fence labels outside the highlighter's bundled languages.
+const fenceLabel = (label: 'conf' | 'text') => label as HighlightOptions['language'];
+
 const createFakeHighlighter = (
   supportedLanguages: string[],
   highlightImpl?: CodeHighlighterPlugin['highlight'],
@@ -42,7 +45,7 @@ test('falls back to plain tokens for unsupported languages', () => {
 
   const result = highlighter.highlight({
     code: '*.* action(type="omfwd"\n           Target="10.185.3.1")\n',
-    language: 'conf',
+    language: fenceLabel('conf'),
     themes: ['github-light', 'github-dark'],
   });
 
@@ -63,7 +66,7 @@ test('uses supported aliases when highlighting generic config blocks', () => {
 
   const result = highlighter.highlight({
     code: '*.* action(type="omfwd")',
-    language: 'conf',
+    language: fenceLabel('conf'),
     themes: ['github-light', 'github-dark'],
   });
 
@@ -80,7 +83,7 @@ test('treats text fences as plain code without calling the delegate', () => {
 
   const result = highlighter.highlight({
     code: 'hello\nworld',
-    language: 'text',
+    language: fenceLabel('text'),
     themes: ['github-light', 'github-dark'],
   });
 

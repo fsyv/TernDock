@@ -5,6 +5,7 @@ import { buildCattyToolApproval } from './cattyToolApproval';
 describe('buildCattyToolApproval', () => {
   it('auto-approves read-only tools', async () => {
     const approval = buildCattyToolApproval({ permissionMode: 'confirm', chatSessionId: 'chat-1' });
+    assert.ok(typeof approval === 'function');
     const result = await approval({
       toolCall: {
         toolCallId: 'call-1',
@@ -17,6 +18,7 @@ describe('buildCattyToolApproval', () => {
 
   it('allows observer-bypass write tools in observer mode', async () => {
     const approval = buildCattyToolApproval({ permissionMode: 'observer', chatSessionId: 'chat-1' });
+    assert.ok(typeof approval === 'function');
     const result = await approval({
       toolCall: {
         toolCallId: 'call-stop',
@@ -29,6 +31,7 @@ describe('buildCattyToolApproval', () => {
 
   it('denies write tools in observer mode', async () => {
     const approval = buildCattyToolApproval({ permissionMode: 'observer', chatSessionId: 'chat-1' });
+    assert.ok(typeof approval === 'function');
     const result = await approval({
       toolCall: {
         toolCallId: 'call-2',
@@ -44,6 +47,7 @@ describe('buildCattyToolApproval', () => {
 
   it('auto-approves write tools in auto mode', async () => {
     const approval = buildCattyToolApproval({ permissionMode: 'auto', chatSessionId: 'chat-1' });
+    assert.ok(typeof approval === 'function');
     const result = await approval({
       toolCall: {
         toolCallId: 'call-3',
@@ -66,6 +70,7 @@ describe('buildCattyToolApproval', () => {
         return true;
       },
     });
+    assert.ok(typeof approval === 'function');
     const result = await approval({
       toolCall: {
         toolCallId: 'call-4',
@@ -83,6 +88,7 @@ describe('buildCattyToolApproval', () => {
       chatSessionId: 'chat-1',
       requestApproval: async () => false,
     });
+    assert.ok(typeof approval === 'function');
     const result = await approval({
       toolCall: {
         toolCallId: 'call-5',
@@ -108,6 +114,7 @@ describe('buildCattyToolApproval', () => {
     });
 
     // Benign click in auto mode requires no prompt
+    assert.ok(typeof approval === 'function');
     const benign = await approval({
       toolCall: {
         toolCallId: 'call-rd-1',

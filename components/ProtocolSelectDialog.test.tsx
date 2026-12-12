@@ -14,6 +14,8 @@ import {
 
 const host = (overrides: Partial<Host> = {}): Host => ({
   id: "host-1",
+  tags: [],
+  os: "linux",
   label: "prod-db",
   hostname: "10.2.0.31",
   port: 22,

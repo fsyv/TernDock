@@ -2,6 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { JsonValue, HostDrawnViewMessage } from '@netcatty/plugin-contract';
 import { JSDOM } from 'jsdom';
+import type { PluginViews } from './index.js';
+
+const viewServices = {
+  getState: async () => undefined,
+  setState: async () => {},
+  setBadge: async () => {},
+  open: async () => ({ opened: true, focused: true }),
+} satisfies Pick<PluginViews, 'getState' | 'setState' | 'setBadge' | 'open'>;
 
 test('ordinary React view renders data updates and responds to its own forwarded clicks', async () => {
   const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost', pretendToBeVisual: true });
@@ -16,7 +24,7 @@ test('ordinary React view renders data updates and responds to its own forwarded
   let receive: (value: JsonValue) => void = () => {};
   const messages: Array<Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>> = [];
   const views = { onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) { receive = listener; return { dispose() {} }; },
-    postMessage(_id: string, value: JsonValue) { messages.push(value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>); }, getState: async () => undefined, setState: async () => {} };
+    postMessage(_id: string, value: JsonValue) { messages.push(value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>); }, ...viewServices };
   let submissions = 0; let selected: string[] = [];
   function Example() {
     const [count, setCount] = useState(0); const [name, setName] = useState('');
@@ -91,8 +99,7 @@ test('hostDom eliminates polling intervals and syncs async programmatic form-con
   const views = {
     onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) { receive = listener; return { dispose() {} }; },
     postMessage(_id: string, value: JsonValue) { messages.push(value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>); },
-    getState: async () => undefined,
-    setState: async () => {},
+    ...viewServices,
   };
 
   function AsyncControls() {
@@ -125,8 +132,7 @@ test('hostDom eliminates polling intervals and syncs async programmatic form-con
   const secondViews = {
     onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) { receiveSecond = listener; return { dispose() {} }; },
     postMessage(_id: string, value: JsonValue) { secondMessages.push(value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>); },
-    getState: async () => undefined,
-    setState: async () => {},
+    ...viewServices,
   };
   let secondInput: HTMLInputElement | null = null;
   let secondOption: HTMLOptionElement | null = null;
@@ -208,8 +214,7 @@ test('hostDom maintains O(1) element index across recursive subtree additions an
   const views = {
     onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) { receive = listener; return { dispose() {} }; },
     postMessage(_id: string, value: JsonValue) { messages.push(value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>); },
-    getState: async () => undefined,
-    setState: async () => {},
+    ...viewServices,
   };
 
   let clicks = 0;
@@ -281,8 +286,7 @@ test('hostDom delivers structural insertion before control property updates in t
   const views = {
     onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) { receive = listener; return { dispose() {} }; },
     postMessage(_id: string, value: JsonValue) { messages.push(value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>); },
-    getState: async () => undefined,
-    setState: async () => {},
+    ...viewServices,
   };
 
   let rootRef: HTMLElement | null = null;
@@ -356,8 +360,7 @@ test('hostDom syncs valueAsNumber, valueAsDate, stepUp, stepDown, and setRangeTe
   const views = {
     onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) { receive = listener; return { dispose() {} }; },
     postMessage(_id: string, value: JsonValue) { messages.push(value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>); },
-    getState: async () => undefined,
-    setState: async () => {},
+    ...viewServices,
   };
 
   let numberInput: HTMLInputElement | null = null;
@@ -451,8 +454,7 @@ test('hostReact widgets and extended surface events round-trip cleanly through h
   const views = {
     onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) { receive = listener; return { dispose() {} }; },
     postMessage(_id: string, value: JsonValue) { messages.push(value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>); },
-    getState: async () => undefined,
-    setState: async () => {},
+    ...viewServices,
   };
 
   const received: Record<string, unknown> = {};
@@ -571,8 +573,7 @@ test('PluginBiChart serializes props and forwards datumClick, exportSvg, exportP
   const views = {
     onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) { receive = listener; return { dispose() {} }; },
     postMessage() {},
-    getState: async () => undefined,
-    setState: async () => {},
+    ...viewServices,
   };
 
   const received: Record<string, unknown> = {};
@@ -632,8 +633,7 @@ test('registerHostReactView still completes initial loading for components that 
   const views = {
     onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) { receive = listener; return { dispose() {} }; },
     postMessage(_id: string, value: JsonValue) { messages.push(value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>); },
-    getState: async () => undefined,
-    setState: async () => {},
+    ...viewServices,
   };
   const registration = registerHostReactView(views, 'com.example.empty', () => null, '.x{display:block}');
   try {
@@ -668,9 +668,7 @@ test('hostDom dispatches pointer drag, pan, cancel, and wheel zoom events into a
   const views = {
     onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) { receive = listener; return { dispose() {} }; },
     postMessage(_id: string, value: JsonValue) { messages.push(value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>); },
-    getState: async () => undefined,
-    setState: async () => {},
-    setBadge: async () => {},
+    ...viewServices,
   };
 
   const log: Array<Record<string, unknown>> = [];
@@ -887,10 +885,7 @@ test('registerHostReactView ignores host-ui.activate without remounting or dropp
     postMessage(_id: string, value: JsonValue) {
       messages.push(value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>);
     },
-    getState: async () => undefined,
-    setState: async () => {},
-    setBadge: async () => {},
-    open: async () => ({ opened: true, focused: true }),
+    ...viewServices,
   };
   const deliver = (value: JsonValue) => { for (const listener of listeners) listener(value); };
 
@@ -965,8 +960,7 @@ test('registerHostReactView keeps host remote tree valid when keyed siblings reo
         latestTree = staged.apply(msg.mutations);
       }
     },
-    getState: async () => undefined,
-    setState: async () => {},
+    ...viewServices,
   };
 
   let setOrder!: (next: string[]) => void;
@@ -1072,8 +1066,7 @@ test('hostDom reconciles physical DOM moves across parents, newly created wrappe
       const msg = value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>;
       if (msg.kind === 'host-ui.update') latestTree = staged.apply(msg.mutations);
     },
-    getState: async () => undefined,
-    setState: async () => {},
+    ...viewServices,
   };
 
   let boxA!: HTMLDivElement;
@@ -1175,8 +1168,7 @@ test('hostDom preserves leading header and nav siblings across React Suspense la
       const msg = value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>;
       if (msg.kind === 'host-ui.update') latestTree = staged.apply(msg.mutations);
     },
-    getState: async () => undefined,
-    setState: async () => {},
+    ...viewServices,
   };
 
   const makeLazyTab = (name: string) => React.lazy(
@@ -1283,8 +1275,7 @@ test('hostDom omits unchanged css after sequence 1 when host advertises supports
   const views = {
     onDidReceiveMessage(_id: string, listener: (value: JsonValue) => void) { receive = listener; return { dispose() {} }; },
     postMessage(_id: string, value: JsonValue) { messages.push(value as unknown as Extract<HostDrawnViewMessage, { kind: 'host-ui.update' }>); },
-    getState: async () => undefined,
-    setState: async () => {},
+    ...viewServices,
   };
   function Counter() {
     const [count, setCount] = useState(0);

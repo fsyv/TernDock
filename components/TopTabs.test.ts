@@ -208,6 +208,7 @@ test("host tree tab surface is hidden without work tabs", () => {
 test("disabling dynamic titles freezes a stored coding CLI icon and stops title fallback", () => {
   assert.deepEqual(
     resolveSessionTabCodingCliIconState({
+      hostLabel: "Test",
       codingCliProviderId: "claude",
       dynamicTitle: "⠋ Reading files",
     }, undefined, "off"),
@@ -224,18 +225,21 @@ test("disabling dynamic titles freezes a stored coding CLI icon and stops title 
   );
   assert.equal(
     resolveSessionTabCodingCliIconState({
+      hostLabel: "Test",
       dynamicTitle: "OpenAI Codex",
     }, undefined, "off"),
     null,
   );
   assert.equal(
     resolveSessionTabCodingCliIconState({
+      hostLabel: "Test",
       startupCommand: "claude",
     }, undefined, "off")?.provider.id,
     "claude",
   );
   assert.equal(
     resolveSessionTabCodingCliIconState({
+      hostLabel: "Test",
       dynamicTitle: "OpenAI Codex",
     }, undefined, "agent")?.provider.id,
     "codex",

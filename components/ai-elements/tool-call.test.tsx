@@ -177,7 +177,7 @@ test('approvalArgsHaveExtraContext keeps commandActions visible beside the comma
 });
 
 test('isNestedInteractiveApprovalTarget ignores Enter on Copy/Expand review controls', () => {
-  const card = { id: 'card' };
+  const card = { id: 'card', closest: () => card };
   const copyBtn = {
     closest: (selector: string) => (selector.includes('button') ? copyBtn : null),
   };

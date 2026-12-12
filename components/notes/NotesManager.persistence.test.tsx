@@ -139,6 +139,8 @@ for (const mode of ["source", "edit"] as const) {
     const { I18nProvider } = await import("../../application/i18n/I18nProvider.tsx");
     const { TooltipProvider } = await import("../ui/tooltip.tsx");
     const { NotesManager } = await import("./NotesManager.tsx");
+    // Load the real editor after the DOM shims, outside the persistence assertions' deadlines.
+    await import("./InlineMarkdownEditor.lazy.tsx");
     const { createRoot } = await import("react-dom/client");
     const rootNode = window.document.getElementById("root")!;
     const root = createRoot(rootNode);
@@ -298,7 +300,7 @@ for (const mode of ["source", "edit"] as const) {
             if (operation === "clear") vault.clearVaultData();
             else await vault.importDataFromString(JSON.stringify({ notes: replacement }));
           });
-          const contents = (notes: VaultNote[]) => notes.map(({ id, content }) => [id, content]);
+          const contents = (notes: readonly VaultNote[]) => notes.map(({ id, content }) => [id, content]);
           assert.deepEqual(contents(vault.notes), contents(replacement));
           assert.deepEqual(contents(persisted()), contents([original, second]), "replacement has not reached disk");
           const peer = [
