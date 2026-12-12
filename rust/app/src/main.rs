@@ -349,7 +349,7 @@ fn desktop_context() -> tauri::Context<tauri::Wry> {
 }
 
 fn main() {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     #[cfg(any(windows, target_os = "macos"))]
     if let Some(code) = external_mcp::bootstrap() {
