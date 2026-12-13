@@ -2375,8 +2375,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       {
         type: scopeType,
         targetId: scopeTargetId,
-        label: '',
-        hostIds: destinationHostIds,
       },
       workspaces,
       onSetWorkspaceAnchorChat,

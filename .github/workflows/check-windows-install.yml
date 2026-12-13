@@ -1,0 +1,54 @@
+name: Windows installer acceptance
+
+on:
+  push:
+    branches: [codex/windows]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-install:
+    if: >-
+      github.repository == 'fsyv/TernDock' &&
+      github.ref == 'refs/heads/codex/windows' &&
+      contains(github.event.head_commit.message, '[windows-install v')
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/rust/app/target
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Read the requested test version from the push event
+        run: |
+          $message = (Get-Content -Raw -LiteralPath $env:GITHUB_EVENT_PATH | ConvertFrom-Json).head_commit.message
+          $tags = [regex]::Matches($message, '\[windows-install v([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)\]')
+          if ($tags.Count -ne 1) { throw 'Use a single marker such as [windows-install v1.2.3.8].' }
+          "TEST_VERSION=$($tags[0].Groups[1].Value)" >> $env:GITHUB_ENV
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Prepare the Windows build environment
+        run: |
+          rustup default stable-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Could not initialize Rust.' }
+          vcpkg install openssl:x64-windows
+          if ($LASTEXITCODE) { throw 'Could not install the x64 OpenSSL SDK.' }
+          "DESKFERRY_OPENSSL_ROOT=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows" >> $env:GITHUB_ENV
+
+      - run: npm ci --ignore-scripts --no-audit
+
+      - name: Build a local unsigned NSIS installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: npm run pack:rust:windows -- "v$env:TEST_VERSION"
+
+      - name: Test fresh install, MCP, same-version repair and uninstall
+        timeout-minutes: 8
+        run: ./scripts/check-windows-install-ci.ps1 -Version $env:TEST_VERSION

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import process from "node:process";
 
 // Tauri's signed updater needs SemVer. Windows uses its fourth numeric field.
 const stableTag = /^(v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:\.([1-9]\d*))?$/;

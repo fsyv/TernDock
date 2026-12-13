@@ -157,7 +157,7 @@ test("deleting a Windows reference clears remembered path aliases", async (t) =>
     ...referenceKey(),
     filePath: "~/.ssh/id_ed25519",
   };
-  let keys = [key];
+  let keys: SSHKey[] = [key];
   globalThis.localStorage.setItem(
     STORAGE_KEY_DEFAULT_KEY_PASSPHRASES,
     JSON.stringify({
@@ -779,16 +779,14 @@ test("rememberKeyPassphrase reads the latest keys after saving the credential", 
   installLocalStorage(t);
   const keyPath = "/Users/alice/.ssh/id_ed25519";
   let currentKeys: SSHKey[] = [{
+    ...referenceKey(),
     id: "key-1",
-    name: "Original",
-    type: "ed25519",
-    source: "reference",
+    label: "Original",
     filePath: keyPath,
-    createdAt: 1,
   }];
   const staleKeys = currentKeys;
   const updatedNames: string[] = [];
-  currentKeys = [{ ...currentKeys[0], name: "Concurrent edit" }];
+  currentKeys = [{ ...currentKeys[0], label: "Concurrent edit" }];
 
   await rememberKeyPassphrase({
     keyPath,
@@ -797,7 +795,7 @@ test("rememberKeyPassphrase reads the latest keys after saving the credential", 
     getKeys: () => currentKeys,
     updateKeys: (updated) => {
       currentKeys = updated;
-      updatedNames.push(updated[0]?.name ?? "");
+      updatedNames.push(updated[0]?.label ?? "");
     },
   });
 

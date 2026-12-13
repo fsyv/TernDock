@@ -79,6 +79,7 @@ test("terminal layer memo skips equivalent active workspace objects", () => {
 test("terminal layer memo ignores activeWorkspace-only tab flips (live store owns them)", () => {
   const prevWorkspace = workspace();
   const nextWorkspace = cloneWorkspace(prevWorkspace);
+  assert.equal(nextWorkspace.root.type, "split");
   nextWorkspace.root = {
     ...nextWorkspace.root,
     type: "split",
@@ -105,7 +106,10 @@ test("terminal layer memo ignores activeWorkspace-only tab flips (live store own
 });
 
 test("solo tab id change still invalidates workspace ctx; panes host does not read it", () => {
-  const sessions = [{ id: "session-a" }, { id: "session-b" }];
+  const sessions = ["session-a", "session-b"].map((id) => ({
+    id, hostId: "host", hostname: "host.example", username: "user",
+    hostLabel: "Host", status: "connected" as const,
+  }));
   assert.equal(
     terminalLayerWorkspaceCtxEqual(
       { activeTabId: "session-a", sessions },

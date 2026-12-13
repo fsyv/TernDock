@@ -209,8 +209,8 @@ test("zh-CN and zh-TW overlays do not leak across later lookups", async () => {
 
 test("committed zh-TW dictionary keeps zh-CN keys and Taiwan terminology", () => {
   const dictDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "autocomplete");
-  const simplified = JSON.parse(fs.readFileSync(path.join(dictDir, "descriptions.zh-CN.json"), "utf8"));
-  const traditional = JSON.parse(fs.readFileSync(path.join(dictDir, "descriptions.zh-TW.json"), "utf8"));
+  const simplified: Record<string, string> = JSON.parse(fs.readFileSync(path.join(dictDir, "descriptions.zh-CN.json"), "utf8"));
+  const traditional: Record<string, string> = JSON.parse(fs.readFileSync(path.join(dictDir, "descriptions.zh-TW.json"), "utf8"));
 
   // zh-TW is community-maintained: new zh-CN keys may not have a zh-TW value
   // yet, but zh-TW must not keep keys that no longer exist in zh-CN.

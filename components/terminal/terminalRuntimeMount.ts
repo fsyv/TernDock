@@ -86,7 +86,7 @@ export type WakeTerminalFromHibernateOptions = {
   resumeAfterReattach?: () => void;
   reattachSession: (term: XTerm) => void;
   safeFit: (options?: { force?: boolean; requireVisible?: boolean }) => void;
-  resizeSession: () => void;
+  resizeSession: (id: string, cols: number, rows: number) => void;
   forceSyncRenderAfterResize: (term: XTerm) => void;
   lastFittedSizeRef: MutableRefObject<{ width: number; height: number; dpr?: number } | null>;
   isBootActiveRef: MutableRefObject<boolean>;
@@ -228,7 +228,9 @@ export async function wakeTerminalFromHibernate(
     runtime.clearTextureAtlas();
 
     safeFit({ force: true });
-    resizeSession();
+    // The backend session ID may differ from the UI tab ID after reattachment.
+    const backendId = runtimeContext.sessionRef.current;
+    if (shouldReattach && backendId) resizeSession(backendId, term.cols, term.rows);
     forceSyncRenderAfterResize(term);
     if (initialPayload.alternateScreen) {
       nudgeAlternateScreenRedraw(term);

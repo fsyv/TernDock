@@ -20,7 +20,7 @@ function withUniqueViewIds(tree: WireTree): WireTree {
   let n = 0;
   const rewrite = (node: WireNode): WireNode => {
     const id = `n${n++}`;
-    if (node.type === 3 || node.type === 8) return { id, type: node.type, data: node.data };
+    if (node.type !== 1) return { id, type: node.type, data: node.data };
     return { id, type: 1, element: node.element, attributes: node.attributes, children: node.children.map(rewrite) };
   };
   return { children: tree.children.map(rewrite) };

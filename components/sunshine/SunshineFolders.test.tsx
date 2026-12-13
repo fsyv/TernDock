@@ -19,6 +19,7 @@ test('Sunshine browses host shares, saves nested files and folders and cancels b
   let finish!: (result: object) => void;
   const shares = { entries: [{ id: 'share-id', kind: 'mapping', name: 'Projects' }] };
   let truncated = false;
+  let downloadable = true;
   Object.assign(window, {
     __TAURI__: {
       core: {
@@ -27,13 +28,12 @@ test('Sunshine browses host shares, saves nested files and folders and cancels b
           calls.push(req);
           if (req.action === 'folderList') {
             if (!req.input.mapping) return shares;
-            return { downloadable: true, truncated, entries: req.input.path
+            return { downloadable, truncated, entries: req.input.path
               ? [{ name: 'hello.txt', kind: 'file', size: 123 }]
               : [{ name: '测试', kind: 'directory' }] };
           }
           if (req.action === 'folderDownload') return new Promise(resolve => { finish = resolve; });
           assert.equal(req.action, 'folderCancel');
-          finish({ cancelled: true });
         },
       },
       webviewWindow: {
@@ -78,15 +78,36 @@ test('Sunshine browses host shares, saves nested files and folders and cancels b
     assert.equal(whole.input.path, '');
     assert.equal(whole.input.mapping, 'share-id');
     await renderer.render(null);
+    await runWithAct(() => emit({ payload: { type: 'folderProgress', sessionId: 'stream',
+      hostId: 'remote', bytes: 214, files: 2, transferId: whole.input.transferId } }));
+    await runWithAct(() => emit({ payload: { type: 'folderProgress', sessionId: 'stream',
+      hostId: 'remote', bytes: 77, files: 1, transferId } }));
+    await renderer.render(<I18nProvider locale="en"><SunshineFolders sessionId="another" /></I18nProvider>);
+    assert.doesNotMatch(container.textContent!, /Cancel download|214 B/);
     await renderer.render(panel);
+    assert.match(container.textContent!, /2 files · 214 B/);
     await click('Cancel download');
     assert.deepEqual(calls.at(-1), { action: 'folderCancel',
       input: { sessionId: 'stream', transferId: whole.input.transferId } });
+    await renderer.render(null);
+    await renderer.render(panel);
+    assert.ok(button('Cancelling…').disabled);
+    assert.equal(calls.filter(call => call.action === 'folderCancel').length, 1);
+    await runWithAct(() => finish({ cancelled: true }));
     assert.match(container.textContent!, /Download cancelled/);
     truncated = true;
     await click('Projects');
     assert.ok(button('Download this folder').disabled);
     assert.match(container.textContent!, /partial list/);
+    downloadable = false;
+    truncated = false;
+    await click('Refresh');
+    assert.match(container.textContent!, /Browse only · Downloads not authorized/);
+    assert.equal(container.querySelector('[aria-label^="Download "]'), null);
+    assert.doesNotMatch(container.textContent!, /Download this folder/);
+    await click('测试');
+    assert.match(container.textContent!, /hello.txt/);
+    assert.equal(container.querySelector('[aria-label^="Download "]'), null);
     await click('Back to shares');
     assert.equal(calls.at(-1)?.input.mapping, undefined);
   } finally {

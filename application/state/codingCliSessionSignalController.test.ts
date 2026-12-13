@@ -140,7 +140,7 @@ test('useCodingCliSessionSignals preserves scan state and follows current props'
     return null;
   };
 
-  const session = { id: 'session-hook' };
+  const session: ProbeProps['session'] = { id: 'session-hook' };
   const firstUpdates: Array<CodingCliProviderId | null> = [];
   const latestUpdates: Array<CodingCliProviderId | null> = [];
   let renderer: ReactTestRenderer | null = null;

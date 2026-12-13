@@ -42,7 +42,7 @@ interface UseTerminalThemePanelStateOptions {
   onUpdateTerminalThemeId?: (themeId: string) => void;
   onUpdateSessionFontSize?: (sessionId: string, fontSize: number) => void;
   onClearSessionFontSizeOverride?: (sessionId: string) => void;
-  pickTheme: (themeId: string) => void;
+  pickTheme: (themeId: string, options?: { followApp: boolean; scopeHostId: string | null }) => void;
   resolveFocusedAppearance: (hostScope: TerminalAppearanceHostScope) => ResolvedAppearance;
   sessionHostsMap: Map<string, Host>;
   terminalFontFamilyId: string;

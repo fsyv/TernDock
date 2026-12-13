@@ -187,7 +187,7 @@ export const SystemManagerSidePanel = memo(function SystemManagerSidePanel({
           locked: id === 'overview',
         } satisfies ToolbarCustomizeItem;
       })
-      .filter((item): item is ToolbarCustomizeItem => item != null);
+      .filter((item) => item != null);
   }, [availableTabs, tabDefById, tabLayout.layout.order]);
 
   const [activeTab, setActiveTab] = useState<SystemManagerSubTab>('overview');
@@ -542,7 +542,7 @@ export const SystemManagerSidePanel = memo(function SystemManagerSidePanel({
           <SystemOverviewTab
             sessionId={sessionId}
             isVisible={isVisible && resolvedTab === 'overview'}
-            isSupportedOs={isStatsSupportedOs && peerSingleChannel !== true}
+            isSupportedOs={isStatsSupportedOs && systemManagerSupported}
             refreshIntervalSec={terminalSettings.serverStatsRefreshInterval}
           />
         </div>

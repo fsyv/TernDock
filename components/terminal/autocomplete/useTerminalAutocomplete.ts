@@ -205,7 +205,7 @@ export function reconcileAutocompletePopupState(
   };
 }
 
-type HostCompletionProviderOptions = Parameters<typeof getCompletions>[1] & {
+export type HostCompletionProviderOptions = Parameters<typeof getCompletions>[1] & {
   /** Host-owned prompt identity used to gate third-party Provider access. */
   promptText: string;
   /**
@@ -332,7 +332,7 @@ export function useTerminalAutocomplete(
   isNetworkDeviceRef.current = isNetworkDevice;
   const getCwdRef = useRef(getCwd);
   getCwdRef.current = getCwd;
-  const provideCompletionsRef = useRef(provideCompletions ?? getCompletions);
+  const provideCompletionsRef = useRef<NonNullable<UseTerminalAutocompleteOptions["provideCompletions"]>>(provideCompletions ?? getCompletions);
   provideCompletionsRef.current = provideCompletions ?? getCompletions;
 
   const [state, setState] = useState<AutocompleteState>(EMPTY_STATE);

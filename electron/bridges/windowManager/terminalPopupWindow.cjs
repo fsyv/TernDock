@@ -1,4 +1,3 @@
-/* eslint-disable no-undef */
 
 const { randomUUID } = require("node:crypto");
 
@@ -26,7 +25,13 @@ const { finalizeSessionLogs } = require("../sessionLogShutdown.cjs");
 const ATTACH_CLOSE_PREPARE_TIMEOUT_MS = 2000;
 
 function createTerminalPopupWindowApi(ctx) {
-  with (ctx) {
+  const {
+    V8_CACHE_OPTIONS, __dirname: bridgeDir = __dirname, applyWindowOpacityToWindow,
+    createExternalOnlyWindowOpenHandler, getDevRendererBaseUrl, notifyAppContentWindowClosed,
+    registerAppContentWindow, resolveFrontendBackgroundColor, resolveSettingsWindowBounds,
+    showAndFocusWindow, unregisterAppContentWindow,
+  } = ctx;
+  {
     const terminalPopupWindows = new Map();
     /** attachSessionId -> popupId for AI silent-session observe windows */
     const attachSessionPopups = new Map();
@@ -96,7 +101,7 @@ function createTerminalPopupWindowApi(ctx) {
       const { preload, devServerUrl, isDev, appIcon, isMac, electronDir, sourceWindow } = options;
       // Pin the home window at open time so a later mainWindow reassignment
       // cannot redirect a moved tab's restore or close notification elsewhere.
-      const homeWindow = sourceWindow || mainWindow;
+      const homeWindow = sourceWindow || ctx.mainWindow;
 
       const attachSessionId = typeof payload?.attachSessionId === "string" && payload.attachSessionId
         ? payload.attachSessionId
@@ -120,13 +125,13 @@ function createTerminalPopupWindowApi(ctx) {
       }
 
       const osTheme = electronModule?.nativeTheme?.shouldUseDarkColors ? "dark" : "light";
-      const effectiveTheme = currentTheme === "dark" || currentTheme === "light" ? currentTheme : osTheme;
-      const frontendBackground = resolveFrontendBackgroundColor(electronDir || __dirname, effectiveTheme);
+      const effectiveTheme = ctx.currentTheme === "dark" || ctx.currentTheme === "light" ? ctx.currentTheme : osTheme;
+      const frontendBackground = resolveFrontendBackgroundColor(electronDir || bridgeDir, effectiveTheme);
       const backgroundColor = frontendBackground || "#1a1a1a";
 
       const preferredWidth = 920;
       const preferredHeight = 580;
-      const placed = resolveTerminalPopupFrame(electronModule, sourceWindow || mainWindow, payload?.avoidClientRect, {
+      const placed = resolveTerminalPopupFrame(electronModule, sourceWindow || ctx.mainWindow, payload?.avoidClientRect, {
         width: preferredWidth,
         height: preferredHeight,
       });

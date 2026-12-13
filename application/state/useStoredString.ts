@@ -74,7 +74,7 @@ export const useStoredString = <T extends string = string>(
   fallback: T,
   isAllowedValue?: (value: string | null) => value is T,
 ) => {
-  const validator = isAllowedValue ?? defaultIsAllowedString;
+  const validator = isAllowedValue ?? defaultIsAllowedString<T>;
   const [value, setValue] = useState<T>(() => readStoredStringValue(
     storageKey,
     fallback,
@@ -101,7 +101,7 @@ export const useStoredString = <T extends string = string>(
     const {
       handleAdapterChange,
       handleBrowserStorage,
-    } = createStoredStringSyncHandlers({
+    } = createStoredStringSyncHandlers<T>({
       storageKey,
       fallback,
       isAllowedValue: validator,

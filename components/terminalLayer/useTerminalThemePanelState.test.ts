@@ -181,8 +181,9 @@ function createBaseOptions(overrides: Partial<HookOptions> = {}): {
       return {
         themeId,
         theme: makeTheme(themeId),
-        themeSource: hostScope.host?.themeOverride ? 'host' : 'global',
-      } as ResolvedAppearance;
+        source: hostScope.host?.themeOverride ? 'host-override' : 'manual-global',
+        appThemeUpdate: null,
+      };
     },
     sessionHostsMap: new Map([
       [sessionA.id, hostA],

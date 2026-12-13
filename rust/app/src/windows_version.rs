@@ -1,7 +1,11 @@
 // Tauri passes SemVer to its signature verifier. Only convert the numeric
 // build component at the display boundary. Legacy versions have revision 0.
 fn parts(version: &str) -> Option<[u16; 4]> {
-    let (base, revision) = version.split_once('+').unwrap_or((version, "0"));
+    let (base, revision) = match version.split_once('+') {
+        Some((_, "0")) => return None,
+        Some(parts) => parts,
+        None => (version, "0"),
+    };
     let mut numbers = base.split('.');
     let component = |value: &str| {
         let number = value.parse::<u16>().ok()?;
@@ -57,6 +61,7 @@ mod tests {
         for version in [
             "1.2.4-alpha",
             "1.2.4+abc",
+            "1.2.4+0",
             "1.2.4+01",
             "1.2.4+65536",
             "65536.1.1",

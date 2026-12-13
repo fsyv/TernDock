@@ -1,3 +1,4 @@
+import { generateFixtureIdentity } from "./fixture-ssh-identity.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createConnection, createServer } from "node:net";
@@ -52,7 +53,7 @@ export async function checkPortForwards(evaluate, inspectActive, verifyExternalC
   }
   const echo = createServer((socket) => remember(socket).pipe(socket));
   const echoPort = await listen(echo);
-  const server = new ssh2.Server({ hostKeys: [ssh2.utils.generateKeyPairSync("ed25519").private] }, (client) => {
+  const server = new ssh2.Server({ hostKeys: [generateFixtureIdentity().private] }, (client) => {
     stats.ssh++;
     clients.add(client);
     client.on("error", () => {});

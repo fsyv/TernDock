@@ -1,3 +1,4 @@
+import { generateFixtureIdentity } from "./fixture-ssh-identity.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -170,14 +171,6 @@ async function prepareAgentFixture(preferredIdentity, directory) {
       cygwin.close();
     },
   };
-}
-
-function generateFixtureIdentity() {
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const pair = ssh2.utils.generateKeyPairSync("ed25519");
-    if (!(ssh2.utils.parseKey(pair.private) instanceof Error)) return pair;
-  }
-  throw new Error("ssh2 did not generate a readable OpenSSH fixture key");
 }
 
 function openFixtureAgentChannel(ssh) {
@@ -354,6 +347,18 @@ const nativeSdkTools = process.argv.includes("--sdk-scoped-tools");
 const aiScopedReads = process.argv.includes("--ai-scoped-reads") ? await import("./check-ai-scoped-reads.mjs") : null;
 const externalMcp = process.argv.includes("--external-mcp");
 const desktopMcpOnly = process.argv.includes("--external-mcp-rdp-only");
+const cycleArg = process.argv.find(arg => arg.startsWith("--protocol-cycles="));
+const protocolCycles = cycleArg ? Number(cycleArg.split("=")[1]) : 0;
+if (cycleArg) {
+  assert(desktopMcpOnly && Number.isInteger(protocolCycles) && protocolCycles >= 1 && protocolCycles <= 200,
+    "Use --external-mcp-rdp-only --protocol-cycles=1..200 with the isolated Ubuntu xrdp/sshd fixture");
+}
+const enduranceArg = process.argv.find(arg => arg.startsWith("--protocol-soak="));
+const soakSeconds = enduranceArg ? Number(enduranceArg.split("=")[1]) : 0;
+if (enduranceArg) {
+  assert(desktopMcpOnly && Number.isInteger(soakSeconds) && soakSeconds >= 1 && soakSeconds <= 43200,
+    "Use --external-mcp-rdp-only --protocol-soak=1..43200 (seconds) with the isolated Ubuntu xrdp/sshd fixture");
+}
 const vncMultiOnly = process.argv.includes("--vnc-multi-only");
 const sshUbuntuOnly = process.argv.includes("--ssh-ubuntu-only");
 const externalMcpHarness = externalMcp ? await import("./check-external-mcp.mjs") : null;
@@ -968,9 +973,29 @@ windowsChecks: try {
       assert.ok(host.name);
       console.log("TernDock reached the specified Sunshine host via serverinfo. Probe only.");
     }
+    if (protocolCycles) {
+      const { checkSshUbuntu } = await import("./check-sftp-sudo.mjs");
+      for (let round = 1; round <= protocolCycles; round++) {
+        await checkSshUbuntu(evaluate, process.env.NETCATTY_RDP_FIXTURE);
+        await checkRemoteDesktop({ request, evaluate }, process.env.NETCATTY_RDP_FIXTURE, { drag: true, drop: round % 10 === 0 });
+        console.log("Protocol cycle " + round + "/" + protocolCycles + " passed");
+      }
+    }
+    const saveFixture = rdpClipboard ? { acceptSaveDialog: acceptWindowsSaveDialog, profile, transferFiles: true } : undefined;
+    if (saveFixture) await checkNativeClipboardSaves({ evaluate }, saveFixture);
     await checkRemoteDesktop({ request, evaluate }, process.env.NETCATTY_RDP_FIXTURE, {
+      saveFixture,
+      drag: process.argv.includes("--rdp-drag"),
+      drop: process.argv.includes("--rdp-drop"),
+      driveProfile: process.argv.includes("--rdp-drive-fixture") ? profile : undefined,
       inspectScope: async (screen, id) => {
-        await checkExternalMcpDesktop(screen, id);
+        if (soakSeconds) {
+          const { checkSshUbuntu } = await import("./check-sftp-sudo.mjs");
+          await checkSshUbuntu(screen, process.env.NETCATTY_RDP_FIXTURE, undefined,
+            checkSsh => checkExternalMcpDesktop(screen, id, { checkSsh, seconds: soakSeconds }));
+        } else {
+          await checkExternalMcpDesktop(screen, id);
+        }
         await checkSunshinePairTab(screen, id, profile);
       },
     });
@@ -2858,7 +2883,7 @@ windowsChecks: try {
 
     const offers = agentFixture.offered.length;
     const emptySelector = await evaluate(`window.netcatty.openSftp(${JSON.stringify({
-      ...options, agentPublicKeys: [ssh2.utils.generateKeyPairSync("ed25519").public], identityFilePaths: [],
+      ...options, agentPublicKeys: [generateFixtureIdentity().public], identityFilePaths: [],
     })}).then(() => "", (error) => error.message)`);
     assert.match(emptySelector, /no SSH Agent identities match/i);
     assert.equal(agentFixture.offered.length, offers);

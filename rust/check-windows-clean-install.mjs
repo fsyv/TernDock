@@ -1,3 +1,4 @@
+import { generateFixtureIdentity } from "./fixture-ssh-identity.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -24,7 +25,7 @@ function click(evaluate, selector, labelPattern) {
 export async function checkCleanInstall({ evaluate, connectWebView, eventually, restart, profile }) {
   const clients = new Set();
   let opened = 0;
-  const fixture = new ssh2.Server({ hostKeys: [ssh2.utils.generateKeyPairSync("ed25519").private] }, client => {
+  const fixture = new ssh2.Server({ hostKeys: [generateFixtureIdentity().private] }, client => {
     clients.add(client);
     client.on("error", () => {});
     client.on("close", () => clients.delete(client));

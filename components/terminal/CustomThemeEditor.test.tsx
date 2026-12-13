@@ -19,16 +19,20 @@ test('intense foreground can be enabled, edited, disabled and saved without chan
   }
   await act(async () => { renderer = create(<Editor />); });
   const toggle = () => renderer.root.findByProps({ role: 'switch' });
+  const clickTrack = () => toggle().props.onClick({
+    target: { tagName: 'DIV' },
+    currentTarget: { closest: () => null },
+  });
   const color = () => renderer.root.findAllByType('input').find((input) =>
     input.props.type === 'color' && input.props['aria-label'] === 'terminal.customTheme.color.foregroundIntense')!;
   assert.equal(toggle().props['aria-checked'], false);
   assert.equal(color().props.disabled, true);
-  await act(async () => toggle().props.onClick());
+  await act(async () => clickTrack());
   assert.equal(theme.colors.foregroundIntense, theme.colors.foreground);
   await act(async () => color().props.onChange({ target: { value: '#ff8800' } }));
   assert.equal(theme.colors.foregroundIntense, '#ff8800');
   assert.equal(JSON.parse(JSON.stringify(theme)).colors.foregroundIntense, '#ff8800');
-  await act(async () => toggle().props.onClick());
+  await act(async () => clickTrack());
   assert.equal(theme.colors.foregroundIntense, undefined);
   assert.deepEqual(JSON.parse(JSON.stringify(theme.colors)), palette);
   await act(async () => renderer.unmount());

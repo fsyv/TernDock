@@ -7,6 +7,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { useSunshineDesktop } from '../../application/state/useSunshineDesktop';
 import type { SunshineConfig } from '../../domain/sunshine';
 import type { SunshineEvent } from '../../infrastructure/sunshine/bridge';
+import { usesSunshineWebInput } from '../../infrastructure/sunshine/availability';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { Switch } from '../ui/switch';
@@ -118,7 +119,7 @@ export function SunshineToolbar({
   const titles = {
     settings: text('会话设置', 'Session options'), sound: soundLabel,
     clipboard: text('剪贴板', 'Clipboard'),
-    displays: text('显示器与扩展屏', 'Displays and extensions'),
+    displays: text('显示器和缩放', 'Displays and scaling'),
     folders: text('文件夹映射', 'Folder mapping'), usb: text('USB 设备映射', 'USB devices'),
     input: text('操控设置', 'Input settings'), video: text('画质设置', 'Video settings'),
     audio: text('音频设置', 'Audio settings'), options: text('高级设置', 'Advanced settings'),
@@ -305,7 +306,13 @@ export function SunshineToolbar({
           </header>
           {devices ? (
             <div inert={!playing} aria-busy={!playing} className={cn(!playing && 'opacity-60')}>
-              {panel === 'folders' ? <SunshineFolders sessionId={sessionId} />
+              {/* A reconnect can keep the same session ID but revokes USB links
+                  and share access. Drop pending confirmations and stale listings. */}
+              {!playing && panel !== 'displays' ? (
+                <p role="status" className="p-3 text-xs text-muted-foreground">
+                  {text('恢复串流后将重新检查映射状态。', 'Mappings will be checked when the stream resumes.')}
+                </p>
+              ) : panel === 'folders' ? <SunshineFolders sessionId={sessionId} />
                 : panel === 'usb' ? <SunshineUsb sessionId={sessionId} />
                 : <SunshineDisplaysPanel displayState={displayState} config={config} configure={configure} paused={!playing} stats={stats}
                   onClose={() => setPanel(null)} />}
@@ -328,13 +335,15 @@ export function SunshineToolbar({
                 {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
               </Button>
               <input type="range" min={0} max={100} className="min-w-0 flex-1 accent-primary"
-                disabled={!playing} aria-label={soundLabel} value={config.volume}
+                disabled={!playing} aria-label={soundLabel} value={muted ? 0 : config.volume}
                 onChange={event => configure({ audio: true, volume: Number(event.target.value) })} />
               <span className="w-10 text-right text-xs tabular-nums">{muted ? 0 : config.volume}%</span>
             </div>
           ) : panel !== 'settings' ? (
             <div inert={!playing} aria-busy={!playing} className={cn('p-3', !playing && 'opacity-60')}>
-              <SunshineSettings config={config} onChange={configure} inSession section="advanced" group={panel} displays={displays} />
+              {/* Portaled pickers sit outside the inert panel. Discard them on a stream transition. */}
+              <SunshineSettings key={playing ? 'ready' : 'waiting'} config={config} onChange={configure}
+                inSession section="advanced" group={panel} displays={displays} />
             </div>
           ) : (
             <>
@@ -343,7 +352,7 @@ export function SunshineToolbar({
                   label={detached ? text('合并到主窗口', 'Return to main window') : text('移动到独立窗口', 'Move to new window')} onClick={onMove} />
                 <Action disabled={!playing} icon={<MonitorCog size={14} />} label={titles.displays} next onClick={() => setPanel('displays')} />
                 <Action disabled={!playing} icon={<FolderOpen size={14} />} label={titles.folders} next onClick={() => setPanel('folders')} />
-                <Action disabled={!playing} icon={<Usb size={14} />} label={titles.usb} next onClick={() => setPanel('usb')} />
+                {!usesSunshineWebInput() && <Action disabled={!playing} icon={<Usb size={14} />} label={titles.usb} next onClick={() => setPanel('usb')} />}
                 <Action icon={<History size={14} />} label={text('AI 操作记录', 'AI activity')} onClick={onAudit} />
               </div>
               <div className="space-y-0.5 border-b border-border/60 p-2">

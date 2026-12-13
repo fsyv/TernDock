@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import figSpecs from '../electron/main/registerBridges.cjs';
+import figSpecs from '../electron/main/figSpecs.cjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const electronDir = path.join(root, 'electron');

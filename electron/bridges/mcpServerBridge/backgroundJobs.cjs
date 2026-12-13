@@ -1,4 +1,3 @@
-/* eslint-disable no-undef */
 const {
   readBackgroundJobSnapshot: sharedReadBackgroundJobSnapshot,
   createOutputWindow: sharedCreateOutputWindow,
@@ -10,7 +9,11 @@ const {
 } = require("../ai/backgroundJobOutput.cjs");
 
 function createBackgroundJobApi(ctx) {
-  with (ctx) {
+  const {
+    SESSION_CLOSE_CLEANUP_TIMEOUT_MS, activeSessionExecutions, activeSessionSftpOps,
+    backgroundJobs, closingTerminalSessions, crypto: bridgeCrypto = crypto,
+  } = ctx;
+  {
     async function waitForSessionCloseCleanup(pending) {
       if (!pending.length) return;
       const allSettled = Promise.allSettled(pending);
@@ -26,7 +29,7 @@ function createBackgroundJobApi(ctx) {
     }
 
     function createBackgroundJobId() {
-      return `job_${Date.now().toString(36)}_${crypto.randomBytes(6).toString("hex")}`;
+      return `job_${Date.now().toString(36)}_${bridgeCrypto.randomBytes(6).toString("hex")}`;
     }
     
     function cancelBackgroundJobsForSession(chatSessionId) {
@@ -87,7 +90,7 @@ function createBackgroundJobApi(ctx) {
         }
         return () => {};
       }
-      const opId = `sftp_${Date.now().toString(36)}_${(++activeSftpOpSeq).toString(36)}`;
+      const opId = `sftp_${Date.now().toString(36)}_${(++ctx.activeSftpOpSeq).toString(36)}`;
       activeSessionSftpOps.set(opId, { chatSessionId, sessionId, cancel });
       return () => {
         activeSessionSftpOps.delete(opId);
@@ -187,7 +190,7 @@ function createBackgroundJobApi(ctx) {
     function reserveSessionExecution(sessionId, kind) {
       const existing = getSessionBusyError(sessionId);
       if (existing) return existing;
-      const token = `${kind}_${Date.now().toString(36)}_${crypto.randomBytes(6).toString("hex")}`;
+      const token = `${kind}_${Date.now().toString(36)}_${bridgeCrypto.randomBytes(6).toString("hex")}`;
       activeSessionExecutions.set(sessionId, {
         kind,
         startedAt: Date.now(),

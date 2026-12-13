@@ -3,7 +3,7 @@ import type { MutableRefObject } from "react";
 import { netcattyBridge } from "../../../infrastructure/services/netcattyBridge";
 import type { Host, Identity, KnownHost, SftpConnection, SftpFileEntry, SftpFilenameEncoding, SSHKey } from "../../../domain/models";
 import { createKnownHostFromHostKeyInfo } from "../../../domain/knownHosts";
-import type { SftpHostKeyInfo, SftpHostKeyVerificationState, SftpPane } from "./types";
+import type { SftpHostKeyInfo, SftpHostKeyVerificationState, SftpPane, SftpStateOptions } from "./types";
 import { unwrapSftpIpcError } from "./errors";
 import { useSftpDirectoryListing } from "./useSftpDirectoryListing";
 import { useSftpHostCredentials } from "./useSftpHostCredentials";
@@ -22,7 +22,7 @@ interface UseSftpConnectionsParams {
   identities: Identity[];
   knownHosts?: KnownHost[];
   onAddKnownHost?: (knownHost: KnownHost) => void;
-  terminalSettings?: { keepaliveInterval: number; keepaliveCountMax: number };
+  terminalSettings?: SftpStateOptions["terminalSettings"];
   leftTabsRef: MutableRefObject<{ tabs: SftpPane[]; activeTabId: string | null }>;
   rightTabsRef: MutableRefObject<{ tabs: SftpPane[]; activeTabId: string | null }>;
   leftTabs: { tabs: SftpPane[] };

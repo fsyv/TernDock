@@ -36,7 +36,7 @@ interface AppLockOverlayProps {
   reopenSignal?: number;
 }
 
-export function getAppLockErrorMessageKey(error: AppLockUnlockResult['error'] | null): string | null {
+export function getAppLockErrorMessageKey(error: Extract<AppLockUnlockResult, { ok: false }>['error'] | null): string | null {
   switch (error) {
     case 'empty':
       return 'appLock.error.emptyPassword';
@@ -60,7 +60,7 @@ export const AppLockOverlay: React.FC<AppLockOverlayProps> = ({
   const { t } = useI18n();
   const passwordRef = useRef<HTMLInputElement>(null);
   const [password, setPassword] = useState('');
-  const [error, setError] = useState<AppLockUnlockResult['error'] | null>(null);
+  const [error, setError] = useState<Extract<AppLockUnlockResult, { ok: false }>['error'] | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSystemUnlocking, setIsSystemUnlocking] = useState(false);
   const [isAutoPromptPending, setIsAutoPromptPending] = useState(false);
@@ -304,7 +304,7 @@ export const AppLockOverlay: React.FC<AppLockOverlayProps> = ({
     setIsSubmitting(true);
     setError(null);
     const result = await onUnlock(password);
-    if (!result.ok) {
+    if (result.ok === false) {
       setError(result.error);
       setIsSubmitting(false);
       return;

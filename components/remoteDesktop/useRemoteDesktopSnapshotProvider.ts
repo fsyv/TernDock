@@ -22,10 +22,6 @@ export function useRemoteDesktopSnapshotProvider(
     }
     // The registry compares provider identity after awaiting a capture. Even
     // returning to the same monitor must give it a new identity before paint.
-    const unregister = registerRemoteDesktopSnapshotProvider(sessionId, req => captureFrame(req));
-    return () => {
-      unregister();
-      clearCapturedRemoteDesktopFramesForSession(sessionId);
-    };
+    return registerRemoteDesktopSnapshotProvider(sessionId, req => captureFrame(req));
   }, [sessionId, captureFrame, id, left, top, width, height, resetSelection]);
 }

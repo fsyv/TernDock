@@ -1,4 +1,3 @@
-/* eslint-disable no-undef */
 const { executeBoundedSshCommand } = require("../boundedSshExec.cjs");
 const { isValidUtf8, hasThreeOrFourByteUtf8 } = require("./filenameEncoding.cjs");
 const MAX_IN_MEMORY_SFTP_READ_BYTES = 10 * 1024 * 1024;
@@ -129,7 +128,16 @@ function readSftpStreamIntoBuffer(stream, signal = null) {
 }
 
 function createFileOpsApi(ctx) {
-  with (ctx) {
+  const {
+    clearSftpEncodingState, copySftpEncodingState, decodeName, detectEncodingFromList,
+    encodePath, ensureRemoteDirForSession, execRemoteShellCommand, fileWatcherBridge,
+    isAsciiString, jumpConnectionsMap, lstatAsync, normalizeEncoding,
+    normalizeRemotePathString, path, readdirAsync, realpathAsync, removeRemoteDirectory,
+    removeRemotePathInternal, requireSftpChannel, resolveEncodingForRequest,
+    sftpEncodingState, statAsync, statResultFromAttrs, throwIfAborted, unlinkAsync,
+    updateResolvedEncoding,
+  } = ctx;
+  {
     const {
       getScpBackendForClient,
       isScpModeClient,
@@ -137,7 +145,7 @@ function createFileOpsApi(ctx) {
     } = require("./scpBackend.cjs");
 
     async function listSftp(event, payload) {
-      const client = sftpClients.get(payload.sftpId);
+      const client = ctx.sftpClients.get(payload.sftpId);
       if (!client) throw new Error("SFTP session not found");
 
       if (isScpModeClient(client)) {
@@ -364,7 +372,7 @@ function createFileOpsApi(ctx) {
     }
 
     async function realpathSftp(event, payload) {
-      const client = sftpClients.get(payload.sftpId);
+      const client = ctx.sftpClients.get(payload.sftpId);
       if (!client) throw new Error("SFTP session not found");
       const signal = payload?.abortSignal || null;
       const encoding = resolveEncodingForRequest(payload.sftpId, payload.encoding);
@@ -381,7 +389,7 @@ function createFileOpsApi(ctx) {
      */
     async function readSftp(event, payload) {
       return runBoundedSftpMemoryRead(payload, async (signal) => {
-        const client = sftpClients.get(payload.sftpId);
+        const client = ctx.sftpClients.get(payload.sftpId);
         if (!client) throw new Error("SFTP session not found");
 
         if (isScpModeClient(client)) {
@@ -424,7 +432,7 @@ function createFileOpsApi(ctx) {
      */
     async function readSftpBinary(event, payload) {
       return runBoundedSftpMemoryRead(payload, async (signal) => {
-        const client = sftpClients.get(payload.sftpId);
+        const client = ctx.sftpClients.get(payload.sftpId);
         if (!client) throw new Error("SFTP session not found");
 
         if (isScpModeClient(client)) {
@@ -471,7 +479,7 @@ function createFileOpsApi(ctx) {
      * files edited through the built-in text editor.
      */
     async function writeSftp(event, payload) {
-      const client = sftpClients.get(payload.sftpId);
+      const client = ctx.sftpClients.get(payload.sftpId);
       if (!client) throw new Error("SFTP session not found");
 
       // Normalize CRLF → LF so scripts edited on Windows don't break when
@@ -540,7 +548,7 @@ function createFileOpsApi(ctx) {
      * Write binary data
      */
     async function writeSftpBinary(event, payload) {
-      const client = sftpClients.get(payload.sftpId);
+      const client = ctx.sftpClients.get(payload.sftpId);
       if (!client) throw new Error("SFTP session not found");
 
       if (isScpModeClient(client)) {
@@ -605,7 +613,7 @@ function createFileOpsApi(ctx) {
      */
     async function closeSftp(event, payload) {
       const sftpId = payload?.sftpId;
-      const client = sftpClients.get(sftpId);
+      const client = ctx.sftpClients.get(sftpId);
       if (!client) {
         try {
           const { sftpTransferSessionLeaseStore } = require("../sftpTransferSessionLease.cjs");
@@ -750,7 +758,7 @@ function createFileOpsApi(ctx) {
         }
       } catch { /* optional */ }
       copySftpEncodingState(sftpId, payload?.encodingStateKey);
-      sftpClients.delete(sftpId);
+      ctx.sftpClients.delete(sftpId);
       clearSftpEncodingState(sftpId);
       try {
         const { sftpTransferSessionLeaseStore } = require("../sftpTransferSessionLease.cjs");
@@ -773,7 +781,7 @@ function createFileOpsApi(ctx) {
      * Create a directory
      */
     async function mkdirSftp(event, payload) {
-      const client = sftpClients.get(payload.sftpId);
+      const client = ctx.sftpClients.get(payload.sftpId);
       if (client && isScpModeClient(client)) {
         const encoding = resolveEncodingForRequest(payload.sftpId, payload.encoding);
         await getScpBackendForClient(client).mkdir(payload.path, {
@@ -791,7 +799,7 @@ function createFileOpsApi(ctx) {
      * Delete a file or directory
      */
     async function deleteSftp(event, payload) {
-      const client = sftpClients.get(payload.sftpId);
+      const client = ctx.sftpClients.get(payload.sftpId);
       if (!client) throw new Error("SFTP session not found");
 
       if (isScpModeClient(client)) {
@@ -913,7 +921,7 @@ function createFileOpsApi(ctx) {
      * Rename a file or directory
      */
     async function renameSftp(event, payload) {
-      const client = sftpClients.get(payload.sftpId);
+      const client = ctx.sftpClients.get(payload.sftpId);
       if (!client) throw new Error("SFTP session not found");
 
       if (isScpModeClient(client)) {
@@ -958,7 +966,7 @@ function createFileOpsApi(ctx) {
      * Resume and transfer sizing rely on target bytes, not the link node.
      */
     async function statSftp(event, payload) {
-      const client = sftpClients.get(payload.sftpId);
+      const client = ctx.sftpClients.get(payload.sftpId);
       if (!client) throw new Error("SFTP session not found");
 
       if (isScpModeClient(client)) {
@@ -991,7 +999,7 @@ function createFileOpsApi(ctx) {
      * writing through it via in-place upload.
      */
     async function lstatSftp(event, payload) {
-      const client = sftpClients.get(payload.sftpId);
+      const client = ctx.sftpClients.get(payload.sftpId);
       if (!client) throw new Error("SFTP session not found");
 
       if (isScpModeClient(client)) {
@@ -1062,7 +1070,7 @@ function createFileOpsApi(ctx) {
      * Change file permissions
      */
     async function chmodSftp(event, payload) {
-      const client = sftpClients.get(payload.sftpId);
+      const client = ctx.sftpClients.get(payload.sftpId);
       if (!client) throw new Error("SFTP session not found");
 
       if (isScpModeClient(client)) {
@@ -1083,7 +1091,7 @@ function createFileOpsApi(ctx) {
 
     /** Create a remote archive with an explicit, non-destructive publish step. */
     async function createSftpArchive(_event, payload) {
-      const client = sftpClients.get(payload?.sftpId);
+      const client = ctx.sftpClients.get(payload?.sftpId);
       if (!client) throw new Error("SFTP session not found");
       if (client.__netcattySingleChannelSsh || client.client?.__netcattySingleChannelSsh) {
         const error = new Error(
@@ -1119,7 +1127,7 @@ function createFileOpsApi(ctx) {
      * Extract a remote archive into its parent directory via SSH exec.
      */
     async function extractSftpArchive(event, payload) {
-      const client = sftpClients.get(payload.sftpId);
+      const client = ctx.sftpClients.get(payload.sftpId);
       if (!client) throw new Error("SFTP session not found");
 
       const archivePath = payload.path;
@@ -1186,7 +1194,7 @@ function createFileOpsApi(ctx) {
      */
     async function getSftpHomeDir(_event, payload) {
       const { sftpId } = payload;
-      const client = sftpClients.get(sftpId);
+      const client = ctx.sftpClients.get(sftpId);
       if (!client) return { success: false, error: "SFTP session not found" };
       const signal = payload?.abortSignal || null;
       throwIfAborted(signal);

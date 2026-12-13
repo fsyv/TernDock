@@ -325,7 +325,7 @@ export function buildVaultHostFromDraft(
     return { ok: false, error: 'keyPath is required when passphrase is provided.' };
   }
   const tags = parseTags(draft.tags);
-  if (!tags.ok) return tags;
+  if (tags.ok === false) return tags;
   if (draft.group !== undefined && draft.group !== null && typeof draft.group !== 'string') {
     return { ok: false, error: 'group must be a string.' };
   }
@@ -834,7 +834,7 @@ export function applyVaultHostUpdate(
   }
   if (tags.provided) {
     const nextTags = parseTags(tags.value);
-    if (!nextTags.ok) return nextTags;
+    if (nextTags.ok === false) return nextTags;
     updated.tags = nextTags.tags;
   }
   if (notes.provided) {
@@ -983,7 +983,7 @@ export function buildVaultHostsFromDrafts(
 
   drafts.forEach((draft, index) => {
     const built = buildVaultHostFromDraft(draft);
-    if (!built.ok) {
+    if (built.ok === false) {
       issues.push({ index, error: built.error });
       return;
     }
@@ -1030,7 +1030,7 @@ export function applyVaultHostCreates(
   ) as string[];
 
   return {
-    hosts: [...existingHosts, ...newHosts].map(sanitizeHost),
+    hosts: [...existingHosts, ...newHosts].map(host => sanitizeHost(host)),
     customGroups,
     addedCount: newHosts.length,
     skippedExistingCount,

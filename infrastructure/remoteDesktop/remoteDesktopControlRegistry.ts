@@ -1,10 +1,13 @@
 import type { DesktopControlProtocol, RemoteDesktopAction } from '../../domain/remoteDesktopActionCodec';
-import { isRemoteDesktopAiReadBlocked, subscribeRemoteDesktopAiReadBlocked } from './remoteDesktopSnapshotRegistry';
+import {
+  isRemoteDesktopAiReadBlocked, onRemoteDesktopViewportChange, subscribeRemoteDesktopAiReadBlocked,
+} from './remoteDesktopSnapshotRegistry';
 
 export type RemoteDesktopControlErrorCode =
   | 'AI_READ_BLOCKED'
   | 'SESSION_VIEW_ONLY'
   | 'SESSION_DISCONNECTED'
+  | 'SCREEN_CHANGED'
   | 'UNAVAILABLE'
   | 'USER_PREEMPTED'
   | 'ABORTED'
@@ -177,7 +180,7 @@ function interruptibleSleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Register a VNC/RDP canvas input controller for a live session.
+ * Register the input controller for a live RDP, VNC or Sunshine session.
  * Returns an unsubscribe function that cleans up only if this controller is still active.
  */
 export function registerRemoteDesktopController(
@@ -268,7 +271,7 @@ export function preemptRemoteDesktopControl(sessionId: string, reason?: string):
 
 /**
  * Execute a validated sequence of AI Computer Use actions against a registered
- * VNC or RDP session controller, enforcing privacy lock, view-only lock,
+ * VNC, RDP or Sunshine session controller, enforcing privacy lock, view-only lock,
  * connection state, abort signal, and physical user preemption between every action.
  */
 export async function executeRemoteDesktopActions(
@@ -406,6 +409,9 @@ export async function executeRemoteDesktopActions(
   activeRuns.set(sessionId, run);
   const onAbort = () => run.stop('ABORTED', 'AI remote desktop action sequence was aborted.');
   abortSignal?.addEventListener('abort', onAbort, { once: true });
+  const stopWatchingViewport = onRemoteDesktopViewportChange(sessionId, () => {
+    run.stop('SCREEN_CHANGED', 'The visible display changed. Read the current screen before continuing.');
+  });
   const unsubscribe = subscribeRemoteDesktopAiReadBlocked(sessionId, (blocked) => {
     if (blocked) run.stop('AI_READ_BLOCKED', 'The session privacy lock stopped AI control.');
   });
@@ -467,6 +473,7 @@ export async function executeRemoteDesktopActions(
       durationMs: Date.now() - startedAt,
     };
   } finally {
+    stopWatchingViewport();
     unsubscribe();
     abortSignal?.removeEventListener('abort', onAbort);
     if (activeRuns.get(sessionId) === run) {

@@ -7,6 +7,7 @@ import {
   HIDDEN_TERMINAL_PANE_SNAPSHOT,
   parseTerminalPaneRenderSnapshot,
   resolveInactiveTerminalPaneStyle,
+  type TerminalPaneStyle,
   resolveTerminalLayerSurfaceStyle,
   shouldMeasureTerminalLayerLayout,
   shouldUseTerminalPaneSplitLayout,
@@ -228,7 +229,7 @@ test("hidden terminal layers measure once when their layout must stay active", (
 });
 
 test("inactive terminal pane parks its screen without changing live dimensions", () => {
-  const inactiveStyle = resolveInactiveTerminalPaneStyle(
+  const inactiveStyle = resolveInactiveTerminalPaneStyle<TerminalPaneStyle>(
     { left: "40px", top: 0, width: "640px", height: "480px" },
     { width: 1180, height: 720 },
     false,
@@ -245,7 +246,7 @@ test("inactive terminal pane parks its screen without changing live dimensions",
 });
 
 test("inactive full-size panes keep their last visible dimensions without hibernate", () => {
-  const inactiveStyle = resolveInactiveTerminalPaneStyle(
+  const inactiveStyle = resolveInactiveTerminalPaneStyle<TerminalPaneStyle>(
     { left: 0, top: 0, width: "100%", height: "100%" },
     { width: 1180, height: 720 },
     false,
@@ -258,7 +259,7 @@ test("inactive full-size panes keep their last visible dimensions without hibern
 });
 
 test("inactive terminal pane is hidden only when hibernate is enabled", () => {
-  const inactiveStyle = resolveInactiveTerminalPaneStyle(
+  const inactiveStyle = resolveInactiveTerminalPaneStyle<TerminalPaneStyle>(
     { left: 0, top: 0, width: "100%", height: "100%" },
     { width: 1180, height: 720 },
     true,

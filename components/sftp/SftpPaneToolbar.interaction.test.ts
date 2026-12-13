@@ -8,6 +8,7 @@ test("inline bookmark actions navigate and confirm current-path removal", async 
     url: "http://localhost",
   });
   const window = dom.window;
+  const doc: Document = window.document;
   const previousGlobals = new Map<string, PropertyDescriptor | undefined>();
   const installGlobal = (key: string, value: unknown) => {
     previousGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -72,7 +73,7 @@ test("inline bookmark actions navigate and confirm current-path removal", async 
       }));
     });
   };
-  const findRemovalDialog = () => Array.from(window.document.querySelectorAll("h2"))
+  const findRemovalDialog = () => Array.from(doc.querySelectorAll("h2"))
     .find((heading) => heading.textContent?.trim() === "Remove bookmark")
     ?.closest<HTMLElement>('[role="dialog"]') ?? null;
 
@@ -90,7 +91,8 @@ test("inline bookmark actions navigate and confirm current-path removal", async 
           connection: {
             id: "conn-1",
             hostId: "host-1",
-            name: "Example",
+            hostLabel: "Example",
+            status: "connected" as const,
             currentPath,
             homeDir: "/home/app",
             isLocal: false,
@@ -100,7 +102,7 @@ test("inline bookmark actions navigate and confirm current-path removal", async 
           reconnecting: false,
           error: null,
           connectionLogs: [],
-          selectedFiles: new Set(),
+          selectedFiles: new Set<string>(),
           filter: "",
           filenameEncoding: "auto",
           showHiddenFiles: false,
@@ -163,7 +165,7 @@ test("inline bookmark actions navigate and confirm current-path removal", async 
     assert.ok(trigger);
     await act(async () => trigger.click());
 
-    const bookmark = Array.from(window.document.querySelectorAll("button")).find((button) =>
+    const bookmark = Array.from(doc.querySelectorAll("button")).find((button) =>
       button.textContent?.includes("Web root"),
     );
     assert.ok(bookmark, "bookmark path should be visible after opening the popover");
@@ -171,7 +173,7 @@ test("inline bookmark actions navigate and confirm current-path removal", async 
 
     assert.deepEqual(navigatedPaths, ["/srv/www"]);
     assert.equal(
-      Array.from(window.document.querySelectorAll("button")).some((button) =>
+      Array.from(doc.querySelectorAll("button")).some((button) =>
         button.textContent?.includes("Web root"),
       ),
       false,
@@ -179,7 +181,7 @@ test("inline bookmark actions navigate and confirm current-path removal", async 
     );
 
     await act(async () => trigger.click());
-    const removeCurrentPath = Array.from(window.document.querySelectorAll("button")).find(
+    const removeCurrentPath = Array.from(doc.querySelectorAll("button")).find(
       (button) => button.textContent?.trim() === "Remove bookmark",
     );
     assert.ok(removeCurrentPath, "current-path bookmark removal should be visible");
@@ -190,7 +192,7 @@ test("inline bookmark actions navigate and confirm current-path removal", async 
     assert.ok(dialog, "current-path removal should open an in-app dialog");
     assert.match(dialog.textContent ?? "", /Remove bookmark \/home\/app\?/);
     assert.equal(
-      Array.from(window.document.querySelectorAll("button")).some((button) =>
+      Array.from(doc.querySelectorAll("button")).some((button) =>
         button.textContent?.includes("Web root"),
       ),
       false,
@@ -225,7 +227,7 @@ test("inline bookmark actions navigate and confirm current-path removal", async 
 
     await act(async () => trigger.click());
     const removeCurrentPathAfterCancel = Array.from(
-      window.document.querySelectorAll("button"),
+      doc.querySelectorAll("button"),
     ).find((button) => button.textContent?.trim() === "Remove bookmark");
     assert.ok(removeCurrentPathAfterCancel);
     await act(async () => removeCurrentPathAfterCancel.click());
@@ -249,7 +251,7 @@ test("inline bookmark actions navigate and confirm current-path removal", async 
 
     await act(async () => trigger.click());
     const webRootRow = Array.from(
-      window.document.querySelectorAll<HTMLElement>("[data-bookmark-scope]"),
+      doc.querySelectorAll<HTMLElement>("[data-bookmark-scope]"),
     ).find((element) => element.textContent?.includes("Web root"));
     const removeWebRoot = webRootRow?.querySelector<HTMLButtonElement>(
       'button[aria-label="Remove bookmark"]',
@@ -281,7 +283,7 @@ test("inline bookmark actions navigate and confirm current-path removal", async 
     assert.ok(nestedBookmarkTrigger, "overflow should expose the nested bookmark trigger");
     await act(async () => nestedBookmarkTrigger.click());
     const overflowWebRootRow = Array.from(
-      window.document.querySelectorAll<HTMLElement>("[data-bookmark-scope]"),
+      doc.querySelectorAll<HTMLElement>("[data-bookmark-scope]"),
     ).find((element) => element.textContent?.includes("Web root"));
     const removeOverflowWebRoot = overflowWebRootRow?.querySelector<HTMLButtonElement>(
       'button[aria-label="Remove bookmark"]',

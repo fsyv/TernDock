@@ -265,7 +265,7 @@ test("sanitizeHost removes hidden built-in credentials and transport state from 
     x11Forwarding: true,
     proxyProfileId: "proxy-1",
     proxyConfig: { type: "http", host: "proxy.example", port: 8080 },
-    hostChain: { type: "hosts", hostIds: ["jump-1"] },
+    hostChain: { hostIds: ["jump-1"] },
     moshEnabled: true,
     moshServerPath: "/usr/bin/mosh-server",
     etEnabled: true,

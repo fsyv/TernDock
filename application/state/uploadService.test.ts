@@ -85,13 +85,14 @@ function createPickedFolderFile(): File {
 
 test("upload scanning task can be shown and cancelled before transfers start", () => {
   const events: string[] = [];
+  const scanningId = "00000000-0000-4000-8000-000000000001";
   const scanningTask = startUploadScanningTask(
     {
       onScanningStart: (taskId) => events.push(`start:${taskId}`),
       onScanningEnd: (taskId) => events.push(`end:${taskId}`),
       onTaskCancelled: (taskId) => events.push(`cancel:${taskId}`),
     },
-    "scan-folder-1",
+    scanningId,
   );
 
   assert.equal(scanningTask.isOpen(), true);
@@ -99,7 +100,7 @@ test("upload scanning task can be shown and cancelled before transfers start", (
   scanningTask.complete();
 
   assert.equal(scanningTask.isOpen(), false);
-  assert.deepEqual(events, ["start:scan-folder-1", "cancel:scan-folder-1"]);
+  assert.deepEqual(events, [`start:${scanningId}`, `cancel:${scanningId}`]);
 });
 
 test("clears the scanning placeholder when every dropped file is skipped by conflict resolution", async () => {
@@ -1113,6 +1114,7 @@ test("copies path-backed clipboard files into local panes through stream transfe
       isLocal: true,
       bridge: {
         mkdirLocal: async () => {},
+        mkdirSftp: async () => assert.fail("local upload must not create remote directories"),
         startStreamTransfer: async (payload) => {
           transfers.push({
             sourcePath: payload.sourcePath,

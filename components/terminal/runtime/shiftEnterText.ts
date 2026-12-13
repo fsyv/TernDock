@@ -111,10 +111,16 @@ export function nativeKittyKeyboardPreservesShiftEnter(flags: number): boolean {
   return (flags & NATIVE_KITTY_SHIFT_ENTER_CSI_U_FLAGS) !== 0;
 }
 
-export function readNativeKittyKeyboardFlags(term: {
-  _core?: { coreService?: { kittyKeyboard?: { flags?: unknown } } };
-}): number {
-  const flags = term._core?.coreService?.kittyKeyboard?.flags;
+export function readNativeKittyKeyboardFlags(term: object): number {
+  // _core is private to xterm. Another version may omit any of these fields.
+  if (!("_core" in term)) return 0;
+  const core = term._core;
+  if (!core || typeof core !== "object" || !("coreService" in core)) return 0;
+  const service = core.coreService;
+  if (!service || typeof service !== "object" || !("kittyKeyboard" in service)) return 0;
+  const keyboard = service.kittyKeyboard;
+  if (!keyboard || typeof keyboard !== "object" || !("flags" in keyboard)) return 0;
+  const flags = keyboard.flags;
   return typeof flags === "number" && Number.isFinite(flags) ? flags : 0;
 }
 

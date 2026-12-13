@@ -64,9 +64,12 @@ export function verifyMacBundle(app, plan, output = readCommand, checkAccess = a
   const executable = join(contents, "MacOS/terndock");
   const verify = (file, archs) => {
     checkAccess(file, constants.X_OK);
-    // The LLVM lipo shipped with newer CLTs accepts a single -verify_arch
-    // value per invocation. Verify each slice on its own.
-    for (const arch of archs) output("/usr/bin/lipo", [file, "-verify_arch", arch]);
+    // Match the entire slice set. A universal executable also passes
+    // -verify_arch for either CPU and could otherwise ship as a thin DMG.
+    const actual = output("/usr/bin/lipo", ["-archs", file]).trim().split(/\s+/);
+    if (actual.length !== archs.length || !archs.every(arch => actual.includes(arch))) {
+      throw new Error(`Unexpected architectures in ${file}: expected ${archs}, got ${actual}`);
+    }
     const libraries = output("/usr/bin/otool", ["-arch", "all", "-L", file]).split("\n");
     for (const line of libraries.filter(line => /^\s/.test(line))) {
       if (!/^\s+\/(System\/Library|usr\/lib)\//.test(line)) {

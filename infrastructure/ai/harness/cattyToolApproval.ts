@@ -1,4 +1,5 @@
 import type { ToolApprovalConfiguration } from 'ai';
+import type { CattyToolsBundle } from './capabilityTools';
 import { findHighRiskRemoteDesktopActionsFromInput } from '../../../domain/remoteDesktopActionCodec';
 import type { AIPermissionMode } from '../types';
 import type { PluginDynamicToolPolicy } from '../pluginAiSidebarTypes';
@@ -42,7 +43,7 @@ export function buildCattyToolApproval(input: {
   chatSessionId?: string;
   dynamicToolPolicies?: ReadonlyMap<string, PluginDynamicToolPolicy>;
   requestApproval?: typeof defaultRequestApproval;
-}): ToolApprovalConfiguration<Record<string, never>, import('./cattyRuntimeContext').CattyRuntimeContext> {
+}): ToolApprovalConfiguration<CattyToolsBundle['tools'], import('./cattyRuntimeContext').CattyRuntimeContext> {
   const {
     permissionMode,
     chatSessionId,

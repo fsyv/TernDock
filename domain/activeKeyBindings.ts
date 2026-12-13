@@ -18,7 +18,7 @@ export const listActiveSystemBindings = (
 ): ActiveSystemBinding[] => {
   if (hotkeyScheme === 'disabled') return [];
 
-  return keyBindings.flatMap((binding) => {
+  return keyBindings.flatMap<ActiveSystemBinding>((binding) => {
     if (hotkeyScheme === 'mac') {
       return binding.mac && binding.mac !== 'Disabled'
         ? [{ binding, key: binding.mac, isMac: true }]

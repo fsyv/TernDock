@@ -663,7 +663,7 @@ async fn run_sftp(
             {
                 return Err(failed("Source and destination are the same file"));
             }
-            Stage::local(transfer)?
+            Stage::local(transfer).await?
         }
         Endpoint::Sftp => {
             let target = target.ok_or_else(|| failed("Missing destination SFTP session"))?;
@@ -827,6 +827,26 @@ fn sibling_stage(path: &str, suffix: &str) -> String {
     }
 }
 
+fn check_remote_destination(
+    previous: Option<&FileAttributes>,
+    current: Option<&FileAttributes>,
+) -> Result<(), TransferError> {
+    // Reads may change atime. Compare only attributes relevant to replacement.
+    let identity = |attrs: &FileAttributes| {
+        (
+            attrs.size,
+            attrs.mtime,
+            attrs.permissions,
+            attrs.uid,
+            attrs.gid,
+        )
+    };
+    if previous.map(identity) != current.map(identity) {
+        return Err(failed("The remote destination changed during the transfer"));
+    }
+    Ok(())
+}
+
 async fn install_remote(
     target: &SftpConnection,
     destination: &str,
@@ -836,6 +856,14 @@ async fn install_remote(
     existing: Option<FileAttributes>,
 ) -> Result<(), TransferError> {
     let sftp = target.sftp().map_err(failed)?;
+    // OpenSSH's POSIX rename replaces files unconditionally. Guard the common
+    // path as well as the backup fallback, including a newly appeared file.
+    let current = match sftp.symlink_metadata(final_path.clone()).await {
+        Ok(attrs) => Some(attrs),
+        Err(error) if missing(&error) => None,
+        Err(error) => return Err(failed(error)),
+    };
+    check_remote_destination(existing.as_ref(), current.as_ref())?;
     if sftp
         .posix_rename(stage.clone(), final_path.clone())
         .await
@@ -854,12 +882,7 @@ async fn install_remote(
         .symlink_metadata(final_path.clone())
         .await
         .map_err(failed)?;
-    if current.size != existing.size
-        || current.mtime != existing.mtime
-        || current.permissions != existing.permissions
-    {
-        return Err(failed("The remote destination changed during the transfer"));
-    }
+    check_remote_destination(Some(&existing), Some(&current))?;
     let backup_name = sibling_stage(destination, "backup");
     let backup = path_bytes(&backup_name, gb18030);
     sftp.rename(final_path.clone(), backup.clone())

@@ -13,6 +13,7 @@ use tauri::ipc::Channel;
 use tauri::{Emitter, Manager, State, WebviewWindow};
 use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 
 use super::{SshOptions, SshSessions, TerminalEvent, Transport, authenticate, message};
 
@@ -44,7 +45,10 @@ impl FileProtocol {
 }
 
 #[derive(Default)]
-pub struct SftpSessions(Mutex<HashMap<String, SessionEntry>>);
+pub struct SftpSessions {
+    connections: Mutex<HashMap<String, SessionEntry>>,
+    openings: Mutex<HashMap<String, CancellationToken>>,
+}
 
 struct SessionEntry {
     connection: Arc<SftpConnection>,
@@ -53,6 +57,40 @@ struct SessionEntry {
 }
 
 impl SftpSessions {
+    // Start tracking the window before the first await. A detached window can
+    // be destroyed while authentication or the subsystem request is pending.
+    fn opening(&self, owner: &str) -> CancellationToken {
+        self.openings
+            .lock()
+            .unwrap()
+            .entry(owner.into())
+            .or_default()
+            .clone()
+    }
+
+    fn insert(
+        &self,
+        opening: &CancellationToken,
+        id: String,
+        connection: SftpConnection,
+    ) -> Result<(), String> {
+        let mut connections = self.connections.lock().map_err(message)?;
+        // An open that won select! just before removal must not reinsert a
+        // session after the window's cleanup pass.
+        if opening.is_cancelled() {
+            return Err("The SFTP window was closed".into());
+        }
+        connections.insert(
+            id,
+            SessionEntry {
+                connection: Arc::new(connection),
+                leases: HashSet::new(),
+                closing: false,
+            },
+        );
+        Ok(())
+    }
+
     #[cfg(windows)]
     pub(super) fn editor_transport(&self, owner: &str, id: &str) -> Option<Arc<Transport>> {
         self.get(owner, id).ok().map(|session| session.ssh.clone())
@@ -60,7 +98,7 @@ impl SftpSessions {
 
     #[cfg(windows)]
     pub(super) fn find_editor_transport(&self, owner: &str, matches: impl Fn(&Transport) -> bool) -> Option<Arc<Transport>> {
-        self.0.lock().ok()?.values()
+        self.connections.lock().ok()?.values()
             .filter(|entry| !entry.closing && entry.connection.owner == owner)
             .map(|entry| &entry.connection.ssh)
             .find(|transport| matches(transport))
@@ -68,7 +106,7 @@ impl SftpSessions {
     }
 
     fn get(&self, owner: &str, id: &str) -> Result<Arc<SftpConnection>, String> {
-        self.0
+        self.connections
             .lock()
             .map_err(message)?
             .get(id)
@@ -78,7 +116,11 @@ impl SftpSessions {
     }
 
     pub fn remove_window(&self, label: &str) {
-        self.0
+        let mut openings = self.openings.lock().unwrap();
+        if let Some(token) = openings.remove(label) {
+            token.cancel();
+        }
+        self.connections
             .lock()
             .unwrap()
             .retain(|_, entry| entry.connection.owner != label);
@@ -135,13 +177,22 @@ pub async fn open_sftp(
     check_sudo_protocol(sudo.is_some(), FileProtocol::parse(options.extra.get("fileProtocol").and_then(Value::as_str)))?;
     let session_id = options.session_id.clone();
     let hostname = options.hostname.clone();
-    let ssh = authenticate(window.clone(), options, output.clone(), "sftp").await?;
+    let opening = window.state::<SftpSessions>().opening(window.label());
+    let ssh = tokio::select! {
+        biased;
+        _ = opening.cancelled() => return Err("The SFTP window was closed".into()),
+        result = authenticate(window.clone(), options, output.clone(), "sftp") => result?,
+    };
     let protocol = ssh.file_protocol;
-    register(window, ssh, protocol, sudo.as_deref()).await.inspect_err(|error| {
-        let _ = output.send(TerminalEvent::SftpProgress { request: json!({
-            "sessionId": session_id, "label": hostname, "status": "error", "detail": error,
-        })});
-    })
+    register(window, &opening, ssh, protocol, sudo.as_deref())
+        .await
+        .inspect_err(|error| {
+            let _ = output.send(TerminalEvent::SftpProgress {
+                request: json!({
+                    "sessionId": session_id, "label": hostname, "status": "error", "detail": error,
+                }),
+            });
+        })
 }
 
 #[derive(Default, Deserialize)]
@@ -170,6 +221,7 @@ pub async fn open_sftp_for_session(
     window
         .state::<crate::app_lock::AppLock>()
         .require_unlocked()?;
+    let opening = window.state::<SftpSessions>().opening(window.label());
     let terminal = window
         .state::<SshSessions>()
         .get(window.label(), &session_id)
@@ -203,7 +255,7 @@ pub async fn open_sftp_for_session(
         .map(|name| FileProtocol::parse(Some(name)))
         .unwrap_or(transport.file_protocol);
     let elevated = (sudo == Some(true)).then(|| password.as_deref().or(terminal.sudo_password.as_deref()).unwrap_or_default());
-    register(window, transport, protocol, elevated).await
+    register(window, &opening, transport, protocol, elevated).await
 }
 
 fn check_sudo_protocol(elevated: bool, protocol: FileProtocol) -> Result<(), String> {
@@ -215,12 +267,17 @@ fn check_sudo_protocol(elevated: bool, protocol: FileProtocol) -> Result<(), Str
 
 async fn register(
     window: WebviewWindow,
+    opening: &CancellationToken,
     ssh: Arc<Transport>,
     protocol: FileProtocol,
     sudo_password: Option<&str>,
 ) -> Result<String, String> {
     let owner = window.label().to_owned();
-    let sftp = open_file_backend(&ssh, protocol, sudo_password).await?;
+    let sftp = tokio::select! {
+        biased;
+        _ = opening.cancelled() => return Err("The SFTP window was closed".into()),
+        result = open_file_backend(&ssh, protocol, sudo_password) => result?,
+    };
     let id = uuid::Uuid::new_v4().to_string();
     let connection = SftpConnection {
         owner,
@@ -231,17 +288,7 @@ async fn register(
     };
     window
         .state::<SftpSessions>()
-        .0
-        .lock()
-        .map_err(message)?
-        .insert(
-            id.clone(),
-            SessionEntry {
-                connection: Arc::new(connection),
-                leases: HashSet::new(),
-                closing: false,
-            },
-        );
+        .insert(opening, id.clone(), connection)?;
     Ok(id)
 }
 
@@ -309,7 +356,7 @@ pub async fn close_sftp(window: WebviewWindow, sftp_id: String) -> Result<Value,
     }
     let connection = {
         let sessions: State<'_, SftpSessions> = window.state();
-        let mut connections = sessions.0.lock().map_err(message)?;
+        let mut connections = sessions.connections.lock().map_err(message)?;
         if let Some(entry) = connections.get_mut(&sftp_id) {
             if entry.connection.owner != window.label() {
                 return Err("Wrong SFTP session owner".into());
@@ -342,7 +389,7 @@ pub fn retain_sftp_transfer_session(
         .state::<crate::app_lock::AppLock>()
         .require_unlocked()?;
     let list = window.state::<SftpSessions>();
-    let mut connections = list.0.lock().map_err(message)?;
+    let mut connections = list.connections.lock().map_err(message)?;
     let Some(entry) = connections
         .get_mut(&sftp_id)
         .filter(|entry| entry.connection.owner == window.label())
@@ -361,7 +408,7 @@ pub async fn release_sftp_transfer_session(
 ) -> Result<Value, String> {
     let connection = {
         let list = window.state::<SftpSessions>();
-        let mut connections = list.0.lock().map_err(message)?;
+        let mut connections = list.connections.lock().map_err(message)?;
         let Some(entry) = connections
             .get_mut(&sftp_id)
             .filter(|entry| entry.connection.owner == window.label())
@@ -623,7 +670,7 @@ pub(crate) fn scoped_transport(
                         .map(|transport| (transport.clone(), transport.file_protocol))
                 })
                 .or_else(|| {
-                    let sessions = sftp.0.lock().ok()?;
+                    let sessions = sftp.connections.lock().ok()?;
                     sessions
                         .get(id)
                         .filter(|entry| !entry.closing && entry.connection.owner == owner)
@@ -921,5 +968,28 @@ async fn operate_connection(
                 .map_err(message)?;
             Ok(json!(true))
         }
+    }
+}
+
+#[cfg(test)]
+mod opening_tests {
+    use super::*;
+
+    #[test]
+    fn window_close_cancels_only_its_pending_opens_and_allows_label_reuse() {
+        let sessions = SftpSessions::default();
+        let authenticating = sessions.opening("editor");
+        let requesting_subsystem = sessions.opening("editor");
+        let other = sessions.opening("main");
+        sessions.remove_window("editor");
+        assert!(authenticating.is_cancelled());
+        assert!(requesting_subsystem.is_cancelled());
+        assert!(!other.is_cancelled());
+        let reopened = sessions.opening("editor");
+        assert!(!reopened.is_cancelled());
+        sessions.remove_window("editor");
+        assert!(reopened.is_cancelled());
+        sessions.remove_window("main");
+        assert!(sessions.openings.lock().unwrap().is_empty());
     }
 }

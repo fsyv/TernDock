@@ -1153,6 +1153,8 @@ test("applyVaultHostImport skips duplicates by default", () => {
   const existing: Host = {
     id: "existing-1",
     label: "web",
+    tags: [],
+    os: "linux",
     hostname: "10.0.0.10",
     username: "deploy",
     port: 22,
@@ -1191,6 +1193,8 @@ test("applyVaultHostImport keeps same-endpoint hosts when the group differs", ()
   const existing: Host = {
     id: "existing-1",
     label: "direct",
+    tags: [],
+    os: "linux",
     hostname: "10.10.10.10",
     username: "root",
     port: 22,
@@ -1216,6 +1220,8 @@ test("applyVaultHostImport still skips same-endpoint hosts in the same group", (
   const existing: Host = {
     id: "existing-1",
     label: "direct",
+    tags: [],
+    os: "linux",
     hostname: "10.10.10.10",
     username: "root",
     port: 22,

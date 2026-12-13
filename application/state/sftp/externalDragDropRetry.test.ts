@@ -45,8 +45,8 @@ test("retry reuses the same transfer id and starts a stream upload", async () =>
   const result = await retryExternalDragDropFileUpload(baseTask(), {
     getBrowseSftpId: () => "sftp-live",
     startStreamTransfer: async (options) => {
-      streams.push(options as unknown as Record<string, unknown>);
-      return { transferId: options.transferId };
+      streams.push({ ...options });
+      return { cancelled: false };
     },
     onPatch: (taskId, updates) => patches.push({ id: taskId, updates }),
   });

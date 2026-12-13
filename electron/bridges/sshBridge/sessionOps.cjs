@@ -1,4 +1,3 @@
-/* eslint-disable no-undef */
 const { DISK_IO_ASSIGNMENT, PARTITION_IO_ASSIGNMENT, parseDiskIo, diskIoRates, withPartitionIo } = require("./monitorDiskIo.cjs");
 const { sampleSharedStats } = require("./sharedStats.cjs");
 const { GPU_ASSIGNMENT, parseGpuStats, withCachedMonitorGpu, cacheFullGpuStats, startMonitorGpuProbe } = require("./monitorGpuStats.cjs");
@@ -125,7 +124,13 @@ function withRemoteWatchdog(command, timeoutMs) {
 }
 
 function createSessionOpsApi(ctx) {
-  with (ctx) {
+  const {
+    setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout,
+    ensureEtStatsConnection, ensureMoshStatsConnection, execOnEtSession, log,
+    measureSshPingLatency, normalizeTerminalEncoding, quoteShellArg, resetSessionDecoders,
+    sessionEncodings,
+  } = ctx;
+  {
     const cwdRecoveryToken = Symbol('cwd-recovery');
     function withPosixRemoteWatchdog(command, timeoutMs) {
       // sshd invokes `$SHELL -c command`. fish/zsh cannot parse the POSIX watchdog.
@@ -135,7 +140,7 @@ function createSessionOpsApi(ctx) {
     }
     async function getSessionRemoteInfo(_event, payload) {
       const { sessionId } = payload || {};
-      const session = sessions.get(sessionId);
+      const session = ctx.sessions.get(sessionId);
       if (!session) {
         return { success: false, error: 'Session not found' };
       }
@@ -161,7 +166,7 @@ function createSessionOpsApi(ctx) {
      */
     async function getSessionDistroInfo(_event, payload) {
       const { sessionId } = payload || {};
-      const session = sessions.get(sessionId);
+      const session = ctx.sessions.get(sessionId);
       const bastionBlock = extraExecUnsupportedError(session);
       if (bastionBlock) return bastionBlock;
       if (session?.type === "et") {
@@ -203,7 +208,7 @@ function createSessionOpsApi(ctx) {
 
     async function readRemoteHistory(event, payload) {
       const { sessionId, limit } = payload || {};
-      const session = sessions.get(sessionId);
+      const session = ctx.sessions.get(sessionId);
       if (!session) {
         return { success: false, error: 'Session not found' };
       }
@@ -332,7 +337,7 @@ function createSessionOpsApi(ctx) {
       const timeoutMs = Number.isFinite(requestedTimeoutMs)
         ? Math.min(Math.max(requestedTimeoutMs, 100), 5000)
         : 5000;
-      const session = sessions.get(sessionId);
+      const session = ctx.sessions.get(sessionId);
 
       // Local shells have no SSH exec channel. Read the PTY process cwd so a
       // stock bash `cd` is recorded for session restore without OSC 7 (#1952).
@@ -386,14 +391,14 @@ function createSessionOpsApi(ctx) {
           shellCloseGeneration: transport?.shellCloseGeneration || 0,
         };
         const isCurrentOwner = () => (
-          sessions.get(sessionId) === session
+          ctx.sessions.get(sessionId) === session
           && session.conn === recoveryOwner.conn
           && session.connRef === recoveryOwner.connRef
           && session.stream === recoveryOwner.stream
         );
         const recoveryPromise = (async () => {
           const sharedTerminalCountBeforeRecovery = transport
-            ? [...sessions.values()].filter(
+            ? [...ctx.sessions.values()].filter(
               (candidate) => candidate?.connRef === transport && candidate?.stream,
             ).length
             : 1;
@@ -444,7 +449,7 @@ function createSessionOpsApi(ctx) {
             };
           }
           const assignedSiblingPids = new Set(
-            [...sessions.values()]
+            [...ctx.sessions.values()]
               .filter((candidate) => (
                 candidate?.connRef === session.connRef
                 && candidate !== session
@@ -459,7 +464,7 @@ function createSessionOpsApi(ctx) {
             ),
           );
           const sharedTerminalCountAfterRecovery = session.connRef
-            ? [...sessions.values()].filter(
+            ? [...ctx.sessions.values()].filter(
               (candidate) => candidate?.connRef === session.connRef && candidate?.stream,
             ).length
             : 1;
@@ -484,7 +489,7 @@ function createSessionOpsApi(ctx) {
             return { success: false, error: 'Session changed during cwd recovery' };
           }
           const sharedTerminalCountAfterPwd = transport
-            ? [...sessions.values()].filter(
+            ? [...ctx.sessions.values()].filter(
               (candidate) => candidate?.connRef === transport && candidate?.stream,
             ).length
             : 1;
@@ -523,7 +528,7 @@ function createSessionOpsApi(ctx) {
         ? String(requestedRecoveryPid || session.shellPid)
         : '';
       const sharedTerminalCount = session.connRef
-        ? [...sessions.values()].filter(
+        ? [...ctx.sessions.values()].filter(
           (candidate) => candidate?.connRef === session.connRef && candidate?.stream,
         ).length
         : 1;
@@ -544,7 +549,7 @@ function createSessionOpsApi(ctx) {
         stream: session.stream,
       };
       const isCurrentPwdOwner = () => (
-        sessions.get(sessionId) === session
+        ctx.sessions.get(sessionId) === session
         && session.conn === pwdOwner.conn
         && session.connRef === pwdOwner.connRef
         && session.stream === pwdOwner.stream
@@ -955,7 +960,7 @@ function createSessionOpsApi(ctx) {
         filterPrefix = "",
         limit = 100,
       } = payload || {};
-      const session = sessions.get(sessionId);
+      const session = ctx.sessions.get(sessionId);
     
       if (!session || !session.conn) {
         return { success: false, entries: [], error: 'Session not found' };
@@ -1080,7 +1085,7 @@ function createSessionOpsApi(ctx) {
      */
     async function getServerStats(event, payload) {
       const { sessionId } = payload;
-      const session = sessions.get(sessionId);
+      const session = ctx.sessions.get(sessionId);
       if (!session) return { success: false, error: 'Session not found or not connected' };
       return getStatsForContext(session, event, sessionId);
     }
@@ -1808,12 +1813,12 @@ function createSessionOpsApi(ctx) {
      * Set terminal encoding for an active SSH session
      */
     async function setSessionEncoding(_event, { sessionId, encoding }) {
-      const session = sessions?.get(sessionId);
+      const session = ctx.sessions?.get(sessionId);
       if (!session || !session.stream) {
         return { ok: false, encoding: encoding || "utf-8" };
       }
       const enc = normalizeTerminalEncoding(encoding);
-      if (!iconv.encodingExists(enc)) {
+      if (!ctx.iconv.encodingExists(enc)) {
         return { ok: false, encoding: enc };
       }
       sessionEncodings.set(sessionId, enc);

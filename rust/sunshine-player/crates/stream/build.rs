@@ -63,7 +63,9 @@ fn main() {
             target.starts_with("x86_64-"),
             "DeskFerry currently packages only Windows x64"
         );
-        configure.args(["-G", "Visual Studio 17 2022", "-A", "x64"]);
+        // Let CMake discover the installed Visual Studio version on a fresh
+        // runner and keep the existing generator in an incremental build.
+        configure.args(["-A", "x64"]);
         let openssl = openssl.as_ref().expect(
             "set DESKFERRY_OPENSSL_ROOT to x64 OpenSSL, or install openssl:x64-windows into VCPKG_ROOT",
         );

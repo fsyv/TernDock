@@ -1,4 +1,3 @@
-/* eslint-disable no-undef */
 const { resolveSshConnectionTimeouts } = require("../sshBridge/startSession.cjs");
 const { runWhenProxyConnectionReady } = require("../proxyUtils.cjs");
 const { normalizeFileProtocol } = require("./scpShell.cjs");
@@ -105,7 +104,18 @@ async function openRequiredSudoSftp({
 }
 
 function createOpenConnectionApi(ctx) {
-  with (ctx) {
+  const {
+    acquireConnectionRef, applyAuthToConnOpts, beginTransportDial, borrowTransport,
+    buildAuthHandler, buildChannelAdoptionKey, buildConnectionReuseEndpoint, buildEndpointKey,
+    buildSftpAlgorithms, completeTransportDial, createKeyboardInteractiveHandler,
+    createProxySocket, createSessionBackedSftpClient, createTransport, failTransportDial,
+    findAllDefaultPrivateKeysFromHelper, findTransportByEndpoint, getAvailableAgentSocket,
+    hostKeyVerifier, isKeyEncrypted, jumpConnectionsMap, loadFirstIdentityFileForAuth,
+    passphraseHandler, preparePrivateKeyForAuth, prepareSystemSshAgentForAuth, randomUUID,
+    requireSftpChannel, resolveConnectionKeepalivePolicy, sendSftpProgress,
+    shouldSkipKiPasswordAutoFill, waitForTransportDial,
+  } = ctx;
+  {
     /**
      * Mark a session client as SCP-mode and optionally probe shell access.
      */
@@ -210,7 +220,7 @@ function createOpenConnectionApi(ctx) {
           console.log(`[SFTP Chain] Hop ${i + 1}/${jumpHosts.length}: Connecting to ${hopLabel}...`);
           sendSftpProgress(sender, connId, hopLabel, 'connecting');
     
-          const conn = new SSHClient();
+          const conn = new ctx.SSHClient();
           activeConn = conn;
           // Increase max listeners to prevent Node.js warning
           // Set to 0 (unlimited) since complex operations add many temp listeners
@@ -331,7 +341,7 @@ function createOpenConnectionApi(ctx) {
             require("../attachFidoAgentRelease.cjs").attachFidoAgentRelease(conn, systemAuthAgent);
           }
           if (hasCertificate && !isFido) {
-            authAgent = new NetcattyAgent({
+            authAgent = new ctx.NetcattyAgent({
               mode: "certificate",
               webContents: event.sender,
               meta: {
@@ -586,7 +596,7 @@ function createOpenConnectionApi(ctx) {
      * @param {string} password - User password for sudo
      */
     async function connectSudoSftp(client, password) {
-      if (!SFTPWrapper) {
+      if (!ctx.SFTPWrapper) {
         throw new Error("SFTP sudo mode is not available on this platform. Please disable sudo mode in host settings.");
       }
     
@@ -693,7 +703,7 @@ function createOpenConnectionApi(ctx) {
                 incoming: stream.incoming,
                 outgoing: stream.outgoing
               };
-              sftp = new SFTPWrapper(client, chanInfo, {
+              sftp = new ctx.SFTPWrapper(client, chanInfo, {
                 // debug: (str) => console.log(`[SFTP DEBUG] ${str}`)
               });
     
@@ -892,8 +902,8 @@ function createOpenConnectionApi(ctx) {
     }
 
     function findAuthenticatedChannelOwner(endpoint, request) {
-      if (!endpoint || !sftpClients || typeof sftpClients.entries !== "function") return null;
-      for (const [sftpId, client] of sftpClients.entries()) {
+      if (!endpoint || !ctx.sftpClients || typeof ctx.sftpClients.entries !== "function") return null;
+      for (const [sftpId, client] of ctx.sftpClients.entries()) {
         if (!sftpId || !client || client.__netcattyDisposed || client.__netcattySharedChannelAlias) continue;
         if (client.__netcattyTransportManaged) continue;
         if (!authenticatedChannelMatches(client, endpoint, request)) continue;
@@ -946,7 +956,7 @@ function createOpenConnectionApi(ctx) {
           alias.__netcattyDisposed = true;
           alias.sftp = null;
         };
-        sftpClients.set(aliasId, alias);
+        ctx.sftpClients.set(aliasId, alias);
         return {
           sftpId: aliasId,
           fileProtocol: alias.__netcattyFileProtocol === "scp" ? "scp" : "sftp",
@@ -1025,7 +1035,7 @@ function createOpenConnectionApi(ctx) {
           if (fileProtocol === "scp") {
             await activateScpMode(reusedClient);
             reusedClient.__netcattySudoMode = false;
-            sftpClients.set(connId, reusedClient);
+            ctx.sftpClients.set(connId, reusedClient);
             sendSftpProgress(event.sender, connId, options.hostname, "connected", `${detail} (SCP mode)`);
             return { sftpId: connId, fileProtocol: "scp" };
           }
@@ -1033,14 +1043,14 @@ function createOpenConnectionApi(ctx) {
             await requireSftpChannel(reusedClient);
             reusedClient.__netcattyFileProtocol = "sftp";
             reusedClient.__netcattySudoMode = false;
-            sftpClients.set(connId, reusedClient);
+            ctx.sftpClients.set(connId, reusedClient);
             sendSftpProgress(event.sender, connId, options.hostname, "connected", detail);
             return { sftpId: connId, fileProtocol: "sftp" };
           } catch (sftpErr) {
             if (fileProtocol === "sftp") throw sftpErr;
             await activateScpMode(reusedClient);
             reusedClient.__netcattySudoMode = false;
-            sftpClients.set(connId, reusedClient);
+            ctx.sftpClients.set(connId, reusedClient);
             sendSftpProgress(event.sender, connId, options.hostname, "connected", `${detail} (SCP mode)`);
             return { sftpId: connId, fileProtocol: "scp" };
           }
@@ -1139,7 +1149,7 @@ function createOpenConnectionApi(ctx) {
       }
 
       async function openFreshSftp() {
-      const client = new SftpClient();
+      const client = new ctx.SftpClient();
       let peerSingleChannelSsh = options.singleChannelSsh === true;
       client.__netcattyEndpointKey = buildEndpointKey(reuseEndpoint);
       if (typeof buildChannelAdoptionKey === "function") {
@@ -1335,7 +1345,7 @@ function createOpenConnectionApi(ctx) {
         connectOpts.agent = systemAuthAgent;
       }
       if (hasCertificate && !isFido) {
-        authAgent = new NetcattyAgent({
+        authAgent = new ctx.NetcattyAgent({
           mode: "certificate",
           webContents: event.sender,
           meta: {
@@ -1688,7 +1698,7 @@ function createOpenConnectionApi(ctx) {
         if (Array.isArray(options._acceptedHostKeys) && options._acceptedHostKeys.length > 0) {
           client.__netcattyAcceptedHostKeys = options._acceptedHostKeys.slice();
         }
-        sftpClients.set(connId, client);
+        ctx.sftpClients.set(connId, client);
 
         // Publish the live channel before rejecting waiters. A single-channel
         // login cannot join the transport registry; leaving the dial pending

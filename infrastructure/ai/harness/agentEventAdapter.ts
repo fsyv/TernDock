@@ -1,5 +1,5 @@
 import type { AgentEvent } from './types';
-import { resolveStreamChunkToolCallId, SHELL_READINESS_UNKNOWN_CODE } from '../aiChatStreamingSupport';
+import { resolveStreamChunkToolCallId, SHELL_READINESS_UNKNOWN_CODE, type StreamChunkToolCallRef } from '../aiChatStreamingSupport';
 
 let eventCounter = 0;
 
@@ -27,6 +27,8 @@ export interface CattyStreamChunk {
   result?: unknown;
   error?: unknown;
   approved?: boolean;
+  toolCall?: StreamChunkToolCallRef;
+  reason?: string;
   stepNumber?: number;
 }
 

@@ -92,6 +92,26 @@ struct Request<'a> {
     target: DesktopTarget,
 }
 
+// A tab can reconnect while an approval dialog is still open. Drop the
+// outstanding work (and its approval guard) as soon as its target is stale.
+// Otherwise the old request can block a fresh read of the tab for 110 seconds.
+async fn while_current<T>(
+    work: impl Future<Output = Result<T, String>>,
+    check: impl Fn() -> Result<(), String>,
+) -> Result<T, String> {
+    check()?;
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            reply = &mut work => {
+                check()?;
+                return reply;
+            }
+            _ = sleep(Duration::from_millis(50)) => check()?,
+        }
+    }
+}
+
 impl Request<'_> {
     fn current(&self) -> Result<(), String> {
         self.app.state::<AppLock>().require_unlocked()?;
@@ -107,10 +127,13 @@ impl Request<'_> {
     }
 
     async fn approve(&self, tool: &str, args: &Value) -> Result<(), String> {
-        self.current()?;
-        self.scope.approvals.confirm(self.app, tool, args,
-            json!({"hostId":"","sessionId":self.session.id(),"label":self.session.label,"hostname":self.session.hostname})).await?;
-        self.current()
+        let approval = self.scope.approvals.confirm(
+            self.app,
+            tool,
+            args,
+            json!({"hostId":"","sessionId":self.session.id(),"label":self.session.label,"hostname":self.session.hostname}),
+        );
+        while_current(approval, || self.current()).await
     }
 
     async fn result(&self, metadata: Value, image: Option<Value>) -> Result<Value, String> {
@@ -123,9 +146,8 @@ impl Request<'_> {
     }
 
     async fn frame(&self, params: &Value) -> Result<(Value, Value), String> {
-        self.current()?;
-        let mut frame = capture(self.app, "main", &self.session, params).await?;
-        self.current()?;
+        let read = capture(self.app, "main", &self.session, params);
+        let mut frame = while_current(read, || self.current()).await?;
         if frame["ok"] != true {
             return Err(frame["error"]
                 .as_str()
@@ -152,14 +174,17 @@ impl Request<'_> {
     async fn act(&self, params: &Value) -> Result<Value, String> {
         let mode = self.scope.permission_mode();
         let mut args = action_args(self.session.id(), params, mode)?;
-        let plan = renderer_request(
+        let mut plan_args = json!({"sessionId":self.session.id(),"actions":args["actions"]});
+        if let Some(capture_id) = args.get("observedCaptureId") {
+            plan_args["observedCaptureId"] = capture_id.clone();
+        }
+        let prepare = renderer_request(
             self.app,
             &self.target.owner,
             "remoteDesktop.prepareActions",
-            json!({"sessionId":self.session.id(),"actions":args["actions"]}),
-        )
-        .await?;
-        self.current()?;
+            plan_args,
+        );
+        let plan = while_current(prepare, || self.current()).await?;
         if plan["ok"] != true {
             return self
                 .result(
@@ -185,22 +210,18 @@ impl Request<'_> {
             run_id,
             armed: true,
         };
-        let input = json!({"sessionId":self.session.id(),"actions":args["actions"].take(),
+        let mut input = json!({"sessionId":self.session.id(),"actions":args["actions"].take(),
             "highRiskApproved":high_risk,"runId":run_id,"expiresAt":timestamp()+75_000});
+        if let Some(capture_id) = args.get("observedCaptureId") {
+            input["observedCaptureId"] = capture_id.clone();
+        }
         let access = (self.session.protocol() == "sunshine")
             .then(|| stream::authorize(self.app, self.session.id(), &self.target, true))
             .transpose()?;
         let dispatch = renderer_request(self.app, &self.target.owner, "remoteDesktop.act", input);
-        tokio::pin!(dispatch);
-        let mut outcome = loop {
-            tokio::select! {
-                reply = &mut dispatch => break reply?,
-                _ = sleep(Duration::from_millis(50)) => self.current()?,
-            }
-        };
+        let mut outcome = while_current(dispatch, || self.current()).await?;
         cancel.armed = false;
         drop(access);
-        self.current()?;
         if outcome["sessionId"] != self.session.id() || !outcome["ok"].is_boolean() {
             return Err(
                 "Unknown remote desktop action outcome. Inspect the screen before retrying.".into(),
@@ -253,10 +274,17 @@ fn action_args(id: &str, params: &Value, mode: PermissionMode) -> Result<Value, 
             .filter(|q| matches!(*q, "high" | "standard"))
             .ok_or("Invalid quality")?,
     };
-    Ok(
-        json!({"sessionId":id,"actions":actions,"settleMs":settle,"quality":quality,
-        "grid":flag(params,"grid",false)?,"captureAfter":flag(params,"captureAfter",true)?}),
-    )
+    let mut args = json!({"sessionId":id,"actions":actions,"settleMs":settle,"quality":quality,
+        "grid":flag(params,"grid",false)?,"captureAfter":flag(params,"captureAfter",true)?});
+    if let Some(capture_id) = params.get("observedCaptureId") {
+        args["observedCaptureId"] = json!(
+            capture_id
+                .as_str()
+                .filter(|id| !id.trim().is_empty() && id.len() <= 256)
+                .ok_or("Invalid observedCaptureId")?
+        );
+    }
+    Ok(args)
 }
 
 // Also runs when the HTTP client disconnects, the listener stops or the
@@ -333,6 +361,48 @@ pub(super) async fn external(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn stale_desktop_requests_release_pending_approvals() {
+        let (approve, pending) = tokio::sync::oneshot::channel::<()>();
+        let stale = std::cell::Cell::new(false);
+        let wait = async {
+            stale.set(true);
+            pending.await.map_err(|_| "approval closed".to_owned())
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            while_current(wait, || {
+                if stale.get() {
+                    Err("reconnected".into())
+                } else {
+                    Ok(())
+                }
+            }),
+        )
+        .await
+        .expect("a disconnected tab must not wait for the approval timeout");
+        assert_eq!(result.unwrap_err(), "reconnected");
+        assert!(approve.send(()).is_err());
+    }
+
+    #[tokio::test]
+    async fn desktop_approval_rechecks_scope_even_when_immediately_ready() {
+        let stale = std::cell::Cell::new(false);
+        let approve = async {
+            stale.set(true);
+            Ok(())
+        };
+        let result = while_current(approve, || {
+            if stale.get() {
+                Err("changed".into())
+            } else {
+                Ok(())
+            }
+        })
+        .await;
+        assert_eq!(result.unwrap_err(), "changed");
+    }
+
     fn session(id: &str, protocol: &str, connected: bool) -> Session {
         serde_json::from_value(json!({"sessionId":id,"protocol":protocol,"connected":connected}))
             .unwrap()
@@ -379,6 +449,15 @@ mod tests {
         assert_eq!(filtered["settleMs"], 3000);
         assert_eq!(filtered["captureAfter"], true);
         assert_eq!(filtered["grid"], true);
+        assert!(filtered.get("observedCaptureId").is_none());
+        let mut with_capture = args.clone();
+        with_capture["observedCaptureId"] = json!("frame-a");
+        assert_eq!(
+            action_args("a", &with_capture, Auto).unwrap()["observedCaptureId"],
+            "frame-a"
+        );
+        with_capture["observedCaptureId"] = json!("");
+        assert!(action_args("a", &with_capture, Auto).is_err());
         for key in ["highRiskApproved", "runId", "expiresAt"] {
             assert!(filtered.get(key).is_none());
         }

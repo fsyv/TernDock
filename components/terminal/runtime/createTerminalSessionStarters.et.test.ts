@@ -32,10 +32,10 @@ const makeBackend = (
   startLocalSession: async () => "local-session",
   startSerialSession: async () => "serial-session",
   execCommand: async () => ({}),
-  onSessionData: () => noop,
+  onSessionData: (_id: string, _cb: (data: string) => void) => noop,
   onSessionExit: () => noop,
   onChainProgress: () => noop,
-  writeToSession: noop,
+  writeToSession: (_id: string, _data: string): void => {},
   resizeSession: noop,
 });
 

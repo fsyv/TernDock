@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { Host, PortForwardingRule } from '../../domain/models';
+import type { Host, PortForwardingRule, Snippet } from '../../domain/models';
 import { STORAGE_KEY_PORT_FORWARDING } from '../../infrastructure/config/storageKeys';
 import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
 import type { PortForwardingConnection } from '../../infrastructure/services/portForwardingService';
@@ -102,6 +102,55 @@ function makeContext(portForwardRuntime: PluginPortForwardRuntimeDeps): PluginVa
     portForwardRuntime,
   };
 }
+
+test('portForward.delete uses the real cleanup when no tunnel is running', async () => {
+  const restore = installMemoryLocalStorage();
+  try {
+    localStorageAdapter.write(STORAGE_KEY_PORT_FORWARDING, sampleRules);
+    const result = await handlePluginVaultDataRequest('portForward.delete', { ruleId: 'rule-active' }, makeContext({}));
+    assert.deepEqual(result, { ok: true });
+    const remaining = localStorageAdapter.read<PortForwardingRule[]>(STORAGE_KEY_PORT_FORWARDING);
+    assert.deepEqual(remaining?.map(rule => rule.id), ['rule-err']);
+  } finally {
+    restore();
+  }
+});
+
+test('failed tunnel cleanup cannot delete the rule or publish an inactive state', async () => {
+  const restore = installMemoryLocalStorage();
+  try {
+    localStorageAdapter.write(STORAGE_KEY_PORT_FORWARDING, sampleRules);
+    const ctx = makeContext({
+      stopAndCleanupRule: async () => ({ success: false, error: 'still running' }),
+      applyRuntimeStatus: () => assert.fail('failed stop cannot set inactive'),
+    });
+    for (const action of ['portForward.stop', 'portForward.delete']) {
+      const result = await handlePluginVaultDataRequest(action, { ruleId: 'rule-active' }, ctx);
+      assert.deepEqual(result, { ok: false, error: 'still running' });
+      assert.deepEqual(localStorageAdapter.read(STORAGE_KEY_PORT_FORWARDING), sampleRules);
+    }
+  } finally {
+    restore();
+  }
+});
+
+test('plugin snippet shortcuts round-trip through the terminal shortkey field', async () => {
+  const ctx = makeContext({});
+  const vault = ctx.getVault();
+  const snippets: Snippet[] = [];
+  vault.snippets = snippets;
+  vault.updateSnippets = async data => {
+    const next = typeof data === 'function' ? data(snippets) : data;
+    snippets.splice(0, snippets.length, ...next);
+    return 'written';
+  };
+  ctx.getVault = () => vault;
+  const payload = { id: 'demo', label: 'Demo', command: 'pwd', shortcut: 'F5' };
+  await handlePluginVaultDataRequest('snippets.save', payload, ctx);
+  assert.equal(snippets[0].shortkey, 'F5');
+  assert.deepEqual(await handlePluginVaultDataRequest('snippets.get', { id: 'demo' }, ctx),
+    { found: true, snippet: payload });
+});
 
 test('portForward.list overlays live runtime status and error over persisted inactive rules', async () => {
   const restore = installMemoryLocalStorage();
@@ -233,6 +282,7 @@ test('views.open resolves visible contribution, triggers open without polluting 
             id: 'com.example.db',
             version: '1.0.0',
             displayName: 'Database',
+            description: 'Database views',
             commands: [],
             keybindings: [],
             menus: [],

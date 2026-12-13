@@ -34,12 +34,13 @@ const host = (overrides: Partial<Host> = {}): Host => ({
 
 const rule = (overrides: Partial<PortForwardingRule> = {}): PortForwardingRule => ({
   id: "rule-1",
-  name: "Rule",
+  label: "Rule",
+  bindAddress: "127.0.0.1",
   type: "local",
   localPort: 18080,
   remoteHost: "127.0.0.1",
   remotePort: 8080,
-  enabled: true,
+  createdAt: 1,
   status: "inactive",
   ...overrides,
 });
@@ -1841,6 +1842,8 @@ test("startPortForward drops stale identity paths for password-only auth", async
   const jumpHosts = bridge.getOptions()?.jumpHosts as Array<Record<string, unknown>>;
   assert.equal(jumpHosts[0]?.identityFilePaths, undefined);
   assert.equal(jumpHosts[0]?.useSshAgent, false);
+  assert.equal(bridge.getOptions()?.verifyHostKeys, true);
+  assert.equal(jumpHosts[0]?.verifyHostKeys, true);
 });
 
 test("startPortForward uses the system agent when a synced key cannot be decrypted", async () => {

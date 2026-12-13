@@ -1,3 +1,4 @@
+import { generateFixtureIdentity } from "./fixture-ssh-identity.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { readdir } from "node:fs/promises";
@@ -7,7 +8,7 @@ import { connect } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
 const require = createRequire(import.meta.url);
-const { Server, utils } = require("ssh2");
+const { Server } = require("ssh2");
 
 async function listening(server) {
   server.listen(0, "127.0.0.1");
@@ -50,7 +51,7 @@ export async function checkHostBrowserSsh(evaluate, profile) {
   });
   const remotePort = await listening(remote);
   const decoyPort = await listening(decoy);
-  const ssh = new Server({ hostKeys: [utils.generateKeyPairSync("ed25519").private] }, (client) => {
+  const ssh = new Server({ hostKeys: [generateFixtureIdentity().private] }, (client) => {
     clients.add(client);
     client.on("error", () => {});
     client.on("close", () => clients.delete(client));
@@ -73,7 +74,7 @@ export async function checkHostBrowserSsh(evaluate, profile) {
     });
   });
   const sshPort = await listening(ssh);
-  const jump = new Server({ hostKeys: [utils.generateKeyPairSync("ed25519").private] }, (client) => {
+  const jump = new Server({ hostKeys: [generateFixtureIdentity().private] }, (client) => {
     jumpClients.add(client);
     client.on("error", () => {});
     client.on("close", () => jumpClients.delete(client));

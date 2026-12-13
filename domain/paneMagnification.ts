@@ -174,12 +174,13 @@ export function isPaneMagnificationSelectionValid(
   terminalPanes: Array<{ tabId: string; sessionId: string }>,
   sidePanelPanes: Array<{ tabId: string; paneId: string }>,
 ): boolean {
-  return selection.target.kind === 'terminal'
+  const { target } = selection;
+  return target.kind === 'terminal'
     ? terminalPanes.some((pane) => (
-      pane.tabId === selection.tabId && pane.sessionId === selection.target.sessionId
+      pane.tabId === selection.tabId && pane.sessionId === target.sessionId
     ))
     : sidePanelPanes.some((pane) => (
-      pane.tabId === selection.tabId && pane.paneId === selection.target.paneId
+      pane.tabId === selection.tabId && pane.paneId === target.paneId
     ));
 }
 

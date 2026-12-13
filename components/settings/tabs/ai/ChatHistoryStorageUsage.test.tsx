@@ -42,7 +42,7 @@ test('ChatHistoryStorageUsage surfaces quarantined records immediately and delet
     },
   });
 
-  const container = dom.window.document.getElementById('root')!;
+  const container: HTMLElement = dom.window.document.getElementById('root')!;
   const root = createRoot(container);
 
   try {

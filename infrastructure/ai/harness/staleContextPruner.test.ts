@@ -285,6 +285,10 @@ test('pruneStaleToolContext preserves repeated sftp reads without budget pressur
 });
 
 test('pruneStaleToolContext keeps last successful read when a later read fails', () => {
+  const failedRead = {
+    type: 'tool-result', toolCallId: 'c2', toolName: 'sftp_read_file',
+    output: { type: 'text', value: 'Permission denied error' }, isError: true,
+  } as const;
   const messages: ModelMessage[] = [
     {
       role: 'assistant',
@@ -315,13 +319,7 @@ test('pruneStaleToolContext keeps last successful read when a later read fails',
     },
     {
       role: 'tool',
-      content: [{
-        type: 'tool-result',
-        toolCallId: 'c2',
-        toolName: 'sftp_read_file',
-        output: { type: 'text', value: 'Permission denied error' },
-        isError: true,
-      }],
+      content: [failedRead],
     },
   ];
 
@@ -367,7 +365,7 @@ test('pruneStaleToolContext keeps last successful read when a later JSON read fa
         type: 'tool-result',
         toolCallId: 'c2',
         toolName: 'sftp_read_file',
-        output: { error: 'Permission denied' },
+        output: { type: 'json', value: { error: 'Permission denied' } },
       }],
     },
   ];

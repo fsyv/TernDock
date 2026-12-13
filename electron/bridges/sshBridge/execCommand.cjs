@@ -1,11 +1,16 @@
-/* eslint-disable no-undef */
 const { runWhenProxyConnectionReady } = require("../proxyUtils.cjs");
 const { executeBoundedSshCommand } = require("../boundedSshExec.cjs");
 
 const SSH_EXEC_COMMAND_MAX_OUTPUT_BYTES = 1024 * 1024;
 
 function createExecCommandApi(ctx) {
-  with (ctx) {
+  const {
+    applyAuthToConnOpts, buildAlgorithms, buildAuthHandler, createKeyboardInteractiveHandler,
+    findAllDefaultPrivateKeysFromHelper, getAvailableAgentSocket, isPassphraseCancelledError,
+    loadIdentityFileForAuth, preparePrivateKeyForAuth, prepareSystemSshAgentForAuth,
+    randomUUID, resolveSshConnectionTimeouts, shouldSkipKiPasswordAutoFill,
+  } = ctx;
+  {
     async function execCommand(event, payload) {
       const enableKeyboardInteractive = !!payload.enableKeyboardInteractive;
       const commandTimeoutMs = payload.timeout || 10000;
@@ -67,7 +72,7 @@ function createExecCommandApi(ctx) {
       }
     
       return new Promise((resolve, reject) => {
-        const conn = new SSHClient();
+        const conn = new ctx.SSHClient();
         let settled = false;
         let authReadyTimer = null;
         let commandController = null;
@@ -151,7 +156,7 @@ function createExecCommandApi(ctx) {
           connectOpts.agent = systemAuthAgent;
           require("../attachFidoAgentRelease.cjs").attachFidoAgentRelease(conn, systemAuthAgent);
         } else if (hasCertificate && !isFido) {
-          authAgent = new NetcattyAgent({
+          authAgent = new ctx.NetcattyAgent({
             mode: "certificate",
             webContents: event.sender,
             meta: {

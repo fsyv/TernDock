@@ -1,6 +1,12 @@
-/* eslint-disable no-undef */
 function createConfigAndCleanupApi(ctx) {
-  with (ctx) {
+  const {
+    DEBUG_MCP, __dirname: bridgeDir = __dirname, cancelBackgroundJobsForSession,
+    cancelSftpOpsForSession, cancelWorkerBackgroundJobsForSession, cancelledChatSessions,
+    clearOpenedSessionScope, clearPendingApprovals, existsSync, getScopedSessionIds, path,
+    preserveIdleSessionCleanup, scopedAttachments, scopedMetadata, sftpBridge,
+    toUnpackedAsarPath,
+  } = ctx;
+  {
     function resolveMcpServerRuntimeCommand() {
       const runtimeCommand = process.execPath;
       const runtimeEnv = [];
@@ -24,7 +30,7 @@ function createConfigAndCleanupApi(ctx) {
         : getScopedSessionIds(chatSessionId);
     
       const runtimePath = toUnpackedAsarPath(
-        path.join(__dirname, "..", "mcp", "netcatty-mcp-server.cjs"),
+        path.join(bridgeDir, "..", "mcp", "netcatty-mcp-server.cjs"),
       );
       const runtime = resolveMcpServerRuntimeCommand();
     
@@ -33,8 +39,8 @@ function createConfigAndCleanupApi(ctx) {
         { name: "NETCATTY_MCP_PORT", value: String(port) },
       ];
     
-      if (authToken) {
-        env.push({ name: "NETCATTY_MCP_TOKEN", value: authToken });
+      if (ctx.authToken) {
+        env.push({ name: "NETCATTY_MCP_TOKEN", value: ctx.authToken });
       }
       if (DEBUG_MCP) {
         env.push({ name: "NETCATTY_MCP_DEBUG", value: "1" });
@@ -52,7 +58,7 @@ function createConfigAndCleanupApi(ctx) {
       }
     
       // Pass permission mode so MCP server can enforce it locally (defense-in-depth)
-      env.push({ name: "NETCATTY_MCP_PERMISSION_MODE", value: permissionMode });
+      env.push({ name: "NETCATTY_MCP_PERMISSION_MODE", value: ctx.permissionMode });
     
       return {
         name: "netcatty-remote-hosts",
@@ -84,10 +90,10 @@ function createConfigAndCleanupApi(ctx) {
         sftpBridge.clearSftpEncodingStateByPrefix?.(encodingPrefix);
         try {
           if (
-            terminalWorkerManager
-            && (typeof terminalWorkerManager.isRunning !== "function" || terminalWorkerManager.isRunning())
+            ctx.terminalWorkerManager
+            && (typeof ctx.terminalWorkerManager.isRunning !== "function" || ctx.terminalWorkerManager.isRunning())
           ) {
-            terminalWorkerManager.send?.(
+            ctx.terminalWorkerManager.send?.(
               "netcatty:sftp:clearEncodingStateByPrefix",
               { prefix: encodingPrefix },
               {},

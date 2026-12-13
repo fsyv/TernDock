@@ -9,7 +9,7 @@ import {
   getRemoteDesktopControllerState,
   isRemoteDesktopAiControlling,
 } from '../remoteDesktop/remoteDesktopControlRegistry';
-import { isRemoteDesktopAiReadBlocked } from '../remoteDesktop/remoteDesktopSnapshotRegistry';
+import { getCapturedRemoteDesktopFrame, isRemoteDesktopAiReadBlocked } from '../remoteDesktop/remoteDesktopSnapshotRegistry';
 
 const EXTERNAL_MCP_CHAT = '__external_mcp__';
 const running = new Map<string, { runId: string; abort: AbortController }>();
@@ -44,6 +44,15 @@ export async function handleRemoteDesktopActionRequest(
   if (!state) return failure('UNAVAILABLE', 'Remote desktop controller unavailable.');
   if (!state.connected) return failure('SESSION_DISCONNECTED', 'The remote desktop is disconnected.');
   if (state.viewOnly) return failure('SESSION_VIEW_ONLY', 'The remote desktop is view-only.');
+  // The desktop stdio client binds each batch to the actual frame it read.
+  // Validate again after approval. A monitor switch need not change sessionId.
+  if (params.observedCaptureId != null) {
+    const frame = typeof params.observedCaptureId === 'string'
+      ? getCapturedRemoteDesktopFrame(params.observedCaptureId) : undefined;
+    if (!frame || frame.sessionId !== sessionId || frame.source !== 'ai-tool') {
+      return failure('SCREEN_CHANGED', 'The observed frame is no longer valid. Read the current screen before continuing.');
+    }
+  }
   if (state.localInputHeld) return failure('USER_PREEMPTED', 'The user is holding a mouse button or key.');
   if (isRemoteDesktopAiControlling(sessionId) || running.has(sessionId)) {
     return failure('SESSION_BUSY', 'An action sequence is already running on this desktop.');

@@ -98,6 +98,7 @@ function HistoryProbe(props: {
 }
 
 const historySlotCtx = {
+  sftpPaneClosedTabIdsRef: { current: new Set<string>() },
   HistorySidePanel: HistoryProbe,
   handleHistoryPaste() {},
   handleHistoryDelete() {},

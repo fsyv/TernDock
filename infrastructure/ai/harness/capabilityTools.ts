@@ -1,4 +1,4 @@
-import { jsonSchema, tool } from 'ai';
+import { jsonSchema, tool, type Tool } from 'ai';
 import { z } from 'zod';
 import { SHELL_READINESS_UNKNOWN_CODE } from '../aiChatStreamingSupport';
 import type { ExecutorContext, NetcattyBridge } from '../cattyAgent/executor';
@@ -113,8 +113,10 @@ interface RemoteDesktopToolDeliveryOptions {
   activeModelId?: string;
 }
 
+type CattyTool = Tool<Record<string, unknown>, unknown, CattyToolContext>;
+
 export type CattyToolsBundle = {
-  tools: Record<string, ReturnType<typeof tool>>;
+  tools: Record<string, CattyTool>;
   toolsContext: Record<string, CattyToolContext>;
   /**
    * Ephemeral per-turn queue populated by `remote_desktop_read_screen`
@@ -915,12 +917,12 @@ function createCatalogTool(
     spec.capabilityId === 'harness.remote_desktop.read_screen'
     || spec.capabilityId === 'harness.remote_desktop.act';
 
-  const catalogTool = tool({
+  const catalogTool = tool<Record<string, unknown>, unknown, CattyToolContext>({
     description: spec.description,
     inputSchema,
     contextSchema: cattyToolContextSchema,
     execute: async (args, { toolCallId: _toolCallId, abortSignal, context }) => {
-      const toolContext = context as CattyToolContext;
+      const toolContext = context;
       const deps = toolDepsFromContext(toolContext);
       const { toolOutputStore, toolResultDedup, toolOutputMaxChars } = toolContext;
       const effectiveToolOutputMaxChars = toolOutputMaxChars != null
@@ -1411,18 +1413,18 @@ function summarizePluginToolOutputForModel(
 function createPluginAiTool(
   spec: PluginAISidebarToolSpec,
   sharedContext: CattyToolContext,
-): ReturnType<typeof tool> {
+): CattyTool {
   const normalizedSchema = {
     type: 'object' as const,
     properties: {},
     ...(spec.inputSchema ?? {}),
   };
-  const pluginTool = tool({
+  const pluginTool = tool<Record<string, unknown>, unknown, CattyToolContext>({
     description: `[${spec.pluginName}] ${spec.description}`,
     inputSchema: jsonSchema<Record<string, unknown>>(normalizedSchema),
     contextSchema: cattyToolContextSchema,
     execute: async (args, options) => {
-      const toolContext = (options as { context?: CattyToolContext } | undefined)?.context ?? sharedContext;
+      const toolContext = options?.context ?? sharedContext;
       const deps = toolDepsFromContext(toolContext);
       const bridgeWithPlugins = deps.bridge as (NetcattyBridge & {
         invokePluginAiTool?: (payload: {
@@ -1460,7 +1462,7 @@ function createPluginAiTool(
     sharedContext.toolOutputStore,
     sharedContext.toolOutputMaxChars,
   );
-  return pluginTool as ReturnType<typeof tool>;
+  return pluginTool;
 }
 
 export function createCattyToolsFromCatalog(
@@ -1508,7 +1510,7 @@ export function createCattyToolsFromCatalog(
     initialScopeContext?.sessions?.some((session) => isRemoteDesktopProtocol(session.protocol)),
   );
 
-  const catalogTools: Record<string, ReturnType<typeof tool>> = {};
+  const catalogTools: Record<string, CattyTool> = {};
   const toolsContext: Record<string, CattyToolContext> = {};
 
   const selectedSpecs = selection?.agentKind === 'global' ? globalAgentToolSpecs : cattyToolSpecs;
@@ -1527,7 +1529,7 @@ export function createCattyToolsFromCatalog(
     ) {
       continue;
     }
-    catalogTools[rawSpec.toolName] = createCatalogTool(rawSpec, remoteDesktopDelivery) as ReturnType<typeof tool>;
+    catalogTools[rawSpec.toolName] = createCatalogTool(rawSpec, remoteDesktopDelivery);
     toolsContext[rawSpec.toolName] = sharedContext;
   }
 

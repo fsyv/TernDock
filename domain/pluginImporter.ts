@@ -293,7 +293,8 @@ const normalizeKey = (value: JsonValue): SSHKey | null => {
   const passphrase = optionalRawStringValue(object, 'passphrase', 65_536);
   const filePath = stringValue(object.filePath, 8192);
   if (!label || !['RSA', 'ECDSA', 'ED25519'].includes(type ?? '')
-    || [privateKey, publicKey, certificate, passphrase].some((item) => item === INVALID_FIELD)
+    || privateKey === INVALID_FIELD || publicKey === INVALID_FIELD
+    || certificate === INVALID_FIELD || passphrase === INVALID_FIELD
     || (!privateKey && !filePath)) return null;
   return {
     id: crypto.randomUUID(),
@@ -328,7 +329,19 @@ const normalizeSnippet = (value: JsonValue): Snippet | null => {
   };
 };
 
-export function normalizePluginImporterRecords(records: ReadonlyArray<ImporterRecord>): PluginImporterDrafts {
+// Keep the transport envelope typed, but validate draft contents as untrusted
+// JSON before converting them to host-owned models.
+type IncomingImporterRecord =
+  | Exclude<ImporterRecord, { type: 'draft' }>
+  | {
+      type: 'draft';
+      draft: {
+        kind: Extract<ImporterRecord, { type: 'draft' }>['draft']['kind'];
+        value: JsonValue;
+      };
+    };
+
+export function normalizePluginImporterRecords(records: ReadonlyArray<IncomingImporterRecord>): PluginImporterDrafts {
   const result: PluginImporterDrafts = {
     hosts: [], identities: [], keys: [], snippets: [], groups: [], warnings: [], errors: [],
   };

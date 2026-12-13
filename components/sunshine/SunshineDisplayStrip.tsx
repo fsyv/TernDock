@@ -24,17 +24,15 @@ export function SunshineDisplayStrip({
   displayState, configure, playing, detached, onOpenPanel, onMove, onOpenChange,
 }: Props) {
   const text = useSunshineText();
-  const { inventory, output, active, fixed, liveCapture, busy, peer, returnTarget, canRequestVirtual } = displayState;
+  const { inventory, output, selectable: active, fixed, liveCapture, busy, returnTarget, canRequestVirtual } = displayState;
   const manage = text('管理屏幕', 'Manage displays');
   const label = (n: number) => text('屏幕 ', 'Screen ') + n;
   const selected = output ? active.indexOf(output) : -1;
   // When the host list lags behind capture, only expose details and scaling.
   // Do not infer a display ID, number or permission to create another VDD.
-  const current = selected >= 0 ? label(selected + 1)
+  const current = selected >= 0 ? label(output?.number ?? selected + 1)
     : liveCapture && inventory?.currentVirtual ? text('虚拟屏', 'Virtual') : text('屏幕', 'Displays');
-  const newDisplay = peer
-    ? text('打开独立扩展屏', 'Open extension') + ' · ' + peer
-    : text('添加虚拟副屏', 'Add virtual display');
+  const newDisplay = text('添加虚拟副屏', 'Add virtual display');
   const back = text('切回主屏，虚拟屏由 Sunshine 管理', 'Return to primary. Sunshine manages the virtual display.');
   const iconButton = 'size-7 text-xs focus-visible:ring-2 focus-visible:ring-ring';
 
@@ -83,7 +81,7 @@ export function SunshineDisplayStrip({
           const here = display.id === output.id;
           // Leave space for one alternate and an overflow entry on wide setups.
           if (!here && (fixed || index !== (selected === 0 ? 1 : 0))) return null;
-          const name = label(index + 1);
+          const name = label(display.number ?? index + 1);
           const detail = [
             display.name, display.primary && text('主屏', 'Primary'), display.isVirtual && text('虚拟屏', 'Virtual'),
             display.width && display.height && display.width + ' × ' + display.height,
@@ -102,13 +100,10 @@ export function SunshineDisplayStrip({
         })}
         {!fixed && active.length > 2 && <Button type="button" variant="ghost" size="icon" className={iconButton}
           title={manage} aria-label={text('其他屏幕', 'Other displays')} onClick={onOpenPanel}>···</Button>}
-        {(peer || canRequestVirtual) && (
+        {canRequestVirtual && (
           <Button type="button" variant="ghost" size="icon" className={iconButton} disabled={busy}
             title={newDisplay} aria-label={newDisplay}
-            onClick={async () => {
-              if (!peer) configure({ displayId: VIRTUAL_SECONDARY_ID });
-              else if (await displayState.openPeer() === false) onOpenPanel();
-            }}>
+            onClick={() => configure({ displayId: VIRTUAL_SECONDARY_ID })}>
             <Plus size={15} />
           </Button>
         )}

@@ -1,4 +1,3 @@
-/* eslint-disable no-undef */
 
 /**
  * Companion SSH connection for Mosh sessions.
@@ -53,7 +52,11 @@ function createMoshStatsConnectionApi(ctx) {
   // signing stays on the hardware token via ssh-add / the FIDO agent. The
   // stats companion must not build a software certificate agent from them.
   const { looksLikeSkOpenSshMaterial } = require("../sshAuthHelper.cjs");
-  with (ctx) {
+  const {
+    buildAlgorithms, expandIdentityFilePath, getSshAgentSocket, hostKeyVerifier,
+    isAutoFillablePasswordChallenge, log, prepareSystemSshAgentForAuth, readFileNoFollow,
+  } = ctx;
+  {
     // Resolve a usable, non-interactive private key (+ passphrase) for the
     // companion connection. Returns null when the key is missing, encrypted
     // without a usable stored passphrase, or otherwise unparseable — the
@@ -63,7 +66,7 @@ function createMoshStatsConnectionApi(ctx) {
         return null;
       }
       try {
-        const parsed = sshUtils.parseKey(privateKey, passphrase);
+        const parsed = ctx.sshUtils.parseKey(privateKey, passphrase);
         if (parsed && !(parsed instanceof Error)) {
           return { privateKey, passphrase: passphrase || undefined };
         }
@@ -240,7 +243,7 @@ function createMoshStatsConnectionApi(ctx) {
       let agent = null;
       if (hasCertificate && key) {
         try {
-          agent = new NetcattyAgent({
+          agent = new ctx.NetcattyAgent({
             mode: "certificate",
             webContents: auth.webContents,
             meta: {
@@ -407,7 +410,7 @@ function createMoshStatsConnectionApi(ctx) {
     // dropped from the shared map (e.g. the mosh-client PTY exited while we
     // were still connecting the companion).
     function sessionGone(session, sessionId) {
-      return session.closed || sessions.get(sessionId) !== session;
+      return session.closed || ctx.sessions.get(sessionId) !== session;
     }
 
     async function establishStatsConnection(session, sessionId, webContents, opts) {
@@ -454,7 +457,7 @@ function createMoshStatsConnectionApi(ctx) {
       }
 
       return new Promise((resolve) => {
-        const conn = new SSHClient();
+        const conn = new ctx.SSHClient();
         let settled = false;
 
         const finish = (value) => {

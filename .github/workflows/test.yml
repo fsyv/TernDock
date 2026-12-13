@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - codex/windows
 
 concurrency:
   group: test-${{ github.workflow }}-${{ github.ref }}
@@ -51,8 +52,8 @@ jobs:
       - name: Lint
         run: npm run lint
 
-      - name: Check TypeScript names and imports
-        run: npm run check:references
+      - name: Check TypeScript including tests
+        run: npm run check:types
 
       - name: Verify generated Catty tool specs
         run: |

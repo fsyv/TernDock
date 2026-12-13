@@ -344,7 +344,7 @@ const TerminalFocusSidebarInner: React.FC<TerminalFocusSidebarProps> = ({
 
     let lastWidth = startWidth;
     let rafId: number | null = null;
-    const onMouseMove = (moveEvent: MouseEvent) => {
+    const onMouseMove = (moveEvent: globalThis.MouseEvent) => {
       const delta = moveEvent.clientX - startX;
       lastWidth = Math.max(160, Math.min(480, startWidth + delta));
       if (rafId !== null) return;

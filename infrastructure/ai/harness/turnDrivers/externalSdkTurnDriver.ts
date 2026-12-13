@@ -297,7 +297,7 @@ async function runExternalTurn(
         const effectiveToolName = toolName ?? toolNamesByCallId.get(toolCallId);
         const toolCallMessageId = existingToolCallMessageId
           ?? toolCallMessageIds.get(toolCallId);
-        const updateToolCallOwner = (msg: ChatMessage) => {
+        const updateToolCallOwner = (msg: ChatMessage): ChatMessage => {
           if (msg.role !== 'assistant' || msg.executionStatus !== 'running') return msg;
           const updatedToolCalls = effectiveToolName && !effectiveToolName.includes('sdk_agent_dynamic_tool') && msg.toolCalls
             ? msg.toolCalls.map(tc => tc.id === toolCallId && !tc.name ? { ...tc, name: effectiveToolName } : tc)

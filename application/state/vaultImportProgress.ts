@@ -89,7 +89,7 @@ export function rebaseVaultImportedHosts({
       ...Object.keys(baselineHost),
       ...Object.keys(appliedHost),
     ] as Array<keyof Host>);
-    const rebased = { ...currentHost } as Record<string, unknown>;
+    const rebased: Host & Record<string, unknown> = { ...currentHost };
     for (const field of fieldNames) {
       if (importFieldMatches(baselineHost[field], appliedHost[field])) continue;
       if (!importFieldMatches(currentHost[field], baselineHost[field])) continue;
@@ -99,7 +99,7 @@ export function rebaseVaultImportedHosts({
         delete rebased[field as string];
       }
     }
-    return rebased as Host;
+    return rebased;
   });
 
   for (const appliedHost of appliedHosts) {
@@ -191,7 +191,7 @@ export function rollbackVaultImportedHosts({
       !importFieldMatches(baselineHost[field], appliedHost[field])
     ));
     if (changedFields.length === 0) return [currentHost];
-    const restored = { ...currentHost } as Record<string, unknown>;
+    const restored: Host & Record<string, unknown> = { ...currentHost };
     for (const field of changedFields) {
       if (!importFieldMatches(currentHost[field], appliedHost[field])) continue;
       if (Object.prototype.hasOwnProperty.call(baselineHost, field)) {
@@ -200,7 +200,7 @@ export function rollbackVaultImportedHosts({
         delete restored[field as string];
       }
     }
-    return [restored as Host];
+    return [restored];
   });
 }
 

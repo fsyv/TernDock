@@ -441,7 +441,7 @@ export const ProcessManagerTab = memo(function ProcessManagerTab({
         />
       </SystemPanelToolbar>
 
-      <SystemPanelSegmented
+      <SystemPanelSegmented<ProcessFilter>
         value={filter}
         options={[
           { id: 'all', label: t('systemManager.processes.filter.all') },

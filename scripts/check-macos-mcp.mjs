@@ -20,9 +20,7 @@ function check(condition, message) {
 const [app, option, file, ...extra] = process.argv.slice(2);
 const frameCheck = option === "--live" && extra.length === 3 && extra[0] === "--frame"
   && ["rdp", "vnc", "sunshine"].includes(extra[1]) && !!extra[2].trim();
-check(app && (!extra.length || frameCheck) && (option === undefined || (option === "--smoke" && !file) || (option === "--live" && file)),
-  "Usage: node scripts/check-macos-mcp.mjs /path/to/TernDock.app [--smoke | --live /path/to/discovery.json [--frame rdp|vnc|sunshine hostname]]");
-const binary = resolve(app, "Contents/MacOS/terndock");
+const binary = app && resolve(app, "Contents/MacOS/terndock");
 const desktop = "--desktop-mcp-stdio";
 const initialize = { method: "initialize", params: { protocolVersion: "2025-11-25" } };
 const list = { method: "tools/list" };
@@ -37,15 +35,51 @@ function decode(text) {
   }
 }
 
-function run(mode, path, commands, timeout = 15_000) {
-  const input = commands.map((command, id) => JSON.stringify({ jsonrpc: "2.0", id, ...command })).join("\n") + "\n";
-  const result = spawnSync(binary, [mode, path], {
-    input, encoding: "utf8", timeout, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024,
+// The desktop launcher cancels in-flight HTTP requests when stdin closes.
+// Wait for each corresponding reply, including the last one, before EOF.
+export async function exchange(executable, args, commands, timeout = 15_000) {
+  const child = spawn(executable, args, {
+    stdio: ["pipe", "pipe", "ignore"], timeout, killSignal: "SIGKILL", windowsHide: true,
   });
-  check(!result.error && result.status === 0, "The native MCP launcher did not exit cleanly");
-  const replies = result.stdout.trim().split(/\r?\n/).map(decode);
-  check(replies.length === commands.length &&
-    replies.every((reply, i) => reply?.jsonrpc === "2.0" && reply.id === i), "Invalid stdio reply sequence");
+  const closed = new Promise(resolve => child.once("close", resolve));
+  let failed = false;
+  child.on("error", () => { failed = true; });
+  child.stdin.on("error", () => { failed = true; });
+  let bytes = 0;
+  child.stdout.on("data", chunk => {
+    bytes += chunk.length;
+    if (bytes > 8 * 1024 * 1024) {
+      failed = true;
+      child.kill("SIGKILL");
+    }
+  });
+  const replies = [];
+  const sendNext = () => {
+    const id = replies.length;
+    if (id === commands.length) child.stdin.end();
+    else child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, ...commands[id] }) + "\n");
+  };
+  try {
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    sendNext();
+    for await (const line of lines) {
+      const reply = decode(line);
+      check(replies.length < commands.length && reply?.jsonrpc === "2.0" && reply.id === replies.length,
+        "Invalid stdio reply sequence");
+      replies.push(reply);
+      sendNext();
+    }
+    check(await closed === 0 && !failed, "The native MCP launcher did not exit cleanly");
+    check(replies.length === commands.length, "Missing stdio reply");
+    return replies;
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await closed;
+  }
+}
+
+async function run(mode, path, commands, timeout) {
+  const replies = await exchange(binary, [mode, path], commands, timeout);
   check(replies[0].result?.serverInfo?.name === "terndock", "Unexpected MCP identity");
   check(Array.isArray(replies[1].result?.tools), "Missing MCP tools");
   const tools = replies[1].result.tools.map(tool => tool.name);
@@ -77,16 +111,6 @@ function environment(reply, expected) {
   return data.hosts;
 }
 
-const absent = join(resolve(app), "Contents", randomUUID(), "discovery.json");
-const { replies } = run(desktop, absent, [
-  initialize, list, call("get_environment"), call("terminal_read_context"),
-  call("remote_desktop_act", { sessionId: "unobserved" }),
-]);
-check(replies[2].error?.message?.includes("Enable External MCP"), "Missing service was not reported");
-check(replies[3].error?.message?.includes("only supports remote desktops"), "Desktop profile accepted a terminal tool");
-check(replies[4].error?.message?.includes("read_screen"), "Input was not gated on a fresh observation");
-console.log("Passed offline MCP initialization, desktop-only catalog, scope isolation and input guard.");
-
 async function checkLive(path, childPid) {
   const stat = lstatSync(path);
   check(stat.isFile() && stat.uid === process.getuid() && !(stat.mode & 0o077) && stat.size <= 65536,
@@ -101,12 +125,12 @@ async function checkLive(path, childPid) {
   check(await unauthenticatedStatus(port, { Origin: "https://example.invalid" }) === 403,
     "Browser-origin MCP request was not rejected");
   const commands = [initialize, list, call("get_environment")];
-  const full = run("--external-mcp-stdio", path, childPid ? [...commands, call("session_reconnect")] : commands);
+  const full = await run("--external-mcp-stdio", path, childPid ? [...commands, call("session_reconnect")] : commands);
   if (childPid) check(full.replies[3].error?.message?.includes("Observer"), "Observer mode was not enforced");
   check(["terminal_execute", "terminal_read_context", "sftp_list", "session_recover"].every(name => full.tools.includes(name)),
     "Expected full MCP tool catalog");
   const sessions = environment(full.replies[2], "netcatty-terminal");
-  const visible = environment(run(desktop, path, commands).replies[2], "terndock-desktop");
+  const visible = environment((await run(desktop, path, commands)).replies[2], "terndock-desktop");
   if (childPid) check(!sessions.length && !visible.length, "Isolated smoke profile must start without sessions");
   check(visible.every(view => view.connected && ["rdp", "vnc", "sunshine"].includes(view.protocol)),
     "Desktop profile listed a disconnected or non-graphical session");
@@ -114,7 +138,7 @@ async function checkLive(path, childPid) {
   if (frameCheck) {
     const target = frameTarget(visible, extra[1], extra[2]);
     const read = call("remote_desktop_read_screen", { sessionId: target.sessionId, quality: "high" });
-    const reply = run(desktop, path, [initialize, list, read], 130_000).replies[2];
+    const reply = (await run(desktop, path, [initialize, list, read], 130_000)).replies[2];
     check(!reply.error && !reply.result?.isError, "Screen read failed or was denied");
     const [metadata, image] = reply.result?.content ?? [];
     const result = measureFrame(target, decode(metadata?.text), image);
@@ -183,5 +207,18 @@ async function smoke() {
   console.log("Passed isolated activation changes, minimized observer service and shutdown cleanup.");
 }
 
-if (option === "--live") await checkLive(file);
-if (option === "--smoke") await smoke();
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
+  check(app && (!extra.length || frameCheck) && (option === undefined || (option === "--smoke" && !file) || (option === "--live" && file)),
+    "Usage: node scripts/check-macos-mcp.mjs /path/to/TernDock.app [--smoke | --live /path/to/discovery.json [--frame rdp|vnc|sunshine hostname]]");
+  const absent = join(resolve(app), "Contents", randomUUID(), "discovery.json");
+  const { replies } = await run(desktop, absent, [
+    initialize, list, call("get_environment"), call("terminal_read_context"),
+    call("remote_desktop_act", { sessionId: "unobserved" }),
+  ]);
+  check(replies[2].error?.message?.includes("Enable External MCP"), "Missing service was not reported");
+  check(replies[3].error?.message?.includes("only supports remote desktops"), "Desktop profile accepted a terminal tool");
+  check(replies[4].error?.message?.includes("read_screen"), "Input was not gated on a fresh observation");
+  console.log("Passed offline MCP initialization, desktop-only catalog, scope isolation and input guard.");
+  if (option === "--live") await checkLive(file);
+  if (option === "--smoke") await smoke();
+}

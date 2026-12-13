@@ -2,6 +2,7 @@ import React, { useRef, useState } from "react";
 import { ChevronDown, RotateCcw } from "lucide-react";
 import { normalizeSunshineConfig, type SunshineConfig, VIRTUAL_SECONDARY_ID } from "../../domain/sunshine";
 import { usesSunshineWebInput } from "../../infrastructure/sunshine/availability";
+import type { SunshineDisplay } from "../../infrastructure/sunshine/bridge";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogTitle } from "../ui/dialog";
@@ -15,7 +16,7 @@ export type SessionOptionsGroup = "input" | "video" | "audio" | "options";
 interface SettingsProps {
   config: SunshineConfig;
   onChange: (patch: SunshineConfig) => void;
-  displays?: { id: string; name: string }[];
+  displays?: SunshineDisplay[];
   vddState?: string | null;
   fixedOutput?: string | null;
   inSession?: boolean;
@@ -207,14 +208,24 @@ function AdvancedSettings({ config, onChange, displays = [], inSession, vddState
   }
   const auto = text("自动", "Auto");
   const displayOptions = new Map<string, string>([["", auto]]);
-  if (!fixedOutput && (vddState === "ready" || prefs.displayId === VIRTUAL_SECONDARY_ID)) {
+  const allowVirtual = vddState === "ready"
+    && !displays.some(d => d.active !== false && (d.isVirtual || d.selectable === false));
+  if (!fixedOutput && (allowVirtual || prefs.displayId === VIRTUAL_SECONDARY_ID)) {
     displayOptions.set(VIRTUAL_SECONDARY_ID, text("虚拟副屏（保留主屏）", "Virtual secondary display"));
   }
-  for (const { id, name } of displays) {
-    if (id && !displayOptions.has(id) && (!fixedOutput || id === fixedOutput)) displayOptions.set(id, name || id);
+  for (const { id, name, active, selectable } of displays) {
+    // Probing the host returns disabled monitors too, while the player can
+    // only start a named stream on an active output.
+    if (active !== false && selectable !== false && id && !displayOptions.has(id) && (!fixedOutput || id === fixedOutput)) {
+      displayOptions.set(id, name || id);
+    }
   }
   if (!displayOptions.has(prefs.displayId)) {
-    displayOptions.set(prefs.displayId, text("上次使用的屏幕", "Last used display"));
+    const inactive = displays.find(d => d.id === prefs.displayId && (d.active === false || d.selectable === false));
+    displayOptions.set(prefs.displayId, inactive
+      ? (inactive.name || inactive.id) + (inactive.active === false
+        ? text("（未启用）", " (inactive)") : text("（标识未确认）", " (unconfirmed)"))
+      : text("上次使用的屏幕", "Last used display"));
   }
   const hdrUnavailable = mac || !prefs.hardware || prefs.codec === "h264";
   const chromaUnavailable = mac || prefs.resolution === "fixed" && (Math.max(prefs.width, prefs.height) > 1920 || Math.min(prefs.width, prefs.height) > 1080)
@@ -232,7 +243,7 @@ function AdvancedSettings({ config, onChange, displays = [], inSession, vddState
           {text("画面缩放", "Scaling")}
           <ScalingSelect config={prefs} onChange={onChange} />
         </div>
-        {!inSession && (displays.length > 1 || prefs.displayId || vddState === "ready") &&
+        {!inSession && displayOptions.size > 1 &&
           choice("displayId", text("远端屏幕", "Remote display"), [...displayOptions])}
         {toggle("rememberWindow", text("记住窗口位置", "Remember window position"))}
       </section>}

@@ -96,6 +96,16 @@ function createManagerHarness(storage: Map<string, unknown>): ManagerHarness {
   return manager;
 }
 
+// Plugin configuration is opaque JSON. Load it through the same boundary as persisted
+// connections so the fixture covers scalar values as well as object payloads.
+function pluginConnection(provider: string, config: unknown = { endpoint: 'https://example.test' }): ProviderConnection {
+  const storage = memoryStorage();
+  storage.set('netcatty_provider_plugin_v1:' + provider, { provider, config });
+  const connection = createManagerHarness(storage).loadProviderConnection(provider);
+  assert.deepEqual(connection.config, config);
+  return { ...connection, status: 'connected' };
+}
+
 describe('plugin provider manager boundary', () => {
   it('loads registered plugin providers into initial state and keeps them across restart', () => {
     const storage = memoryStorage();
@@ -116,7 +126,7 @@ describe('plugin provider manager boundary', () => {
     // must not join sync cycles as "connected".
     assert.equal(state.providers['com.example.backup.sync'].status, 'disconnected');
     assert.deepEqual(
-      (state.providers['com.example.backup.sync'].config as { endpoint?: string })?.endpoint,
+      state.providers['com.example.backup.sync'].config?.endpoint,
       'https://example.test',
     );
     assert.deepEqual(listRegisteredPluginProviderIdsImpl.call(manager), [
@@ -129,11 +139,7 @@ describe('plugin provider manager boundary', () => {
     const manager = createManagerHarness(storage);
     manager.state = {
       providers: {
-        'com.example.backup.sync': {
-          provider: 'com.example.backup.sync',
-          status: 'connected',
-          config: { endpoint: 'https://example.test' },
-        },
+        'com.example.backup.sync': pluginConnection('com.example.backup.sync'),
       },
     };
     manager.adapters = new Map();
@@ -154,11 +160,7 @@ describe('plugin provider manager boundary', () => {
     let signedOut = 0;
     manager.state = {
       providers: {
-        [pluginId]: {
-          provider: pluginId,
-          status: 'connected',
-          config: { endpoint: 'https://example.test' },
-        },
+        [pluginId]: pluginConnection(pluginId),
       },
     };
     manager.adapters = new Map([
@@ -190,9 +192,8 @@ describe('plugin provider manager boundary', () => {
     manager.state = {
       providers: {
         [pluginId]: {
-          provider: pluginId,
+          ...pluginConnection(pluginId),
           status: 'disconnected',
-          config: { endpoint: 'https://example.test' },
           error: 'Plugin sync provider is no longer installed or enabled',
         },
       },
@@ -236,12 +237,7 @@ describe('plugin provider manager boundary', () => {
     const manager = createManagerHarness(storage);
     manager.state = { providers: {} };
 
-    const connection: ProviderConnection = {
-      provider: 'com.example.backup.sync',
-      status: 'connected',
-      // Non-secret plugin config: encryptProviderSecrets is a no-op without bridge.
-      config: { endpoint: 'https://example.test' } as never,
-    };
+    const connection = pluginConnection('com.example.backup.sync');
     await saveProviderConnectionImpl.call(manager, 'com.example.backup.sync', connection);
     assert.deepEqual(
       storage.get(SYNC_STORAGE_KEYS.PLUGIN_CLOUD_PROVIDERS),
@@ -262,11 +258,7 @@ describe('plugin provider manager boundary', () => {
 
     manager.state = {
       providers: {
-        [pluginId]: {
-          provider: pluginId,
-          status: 'connected',
-          config: { endpoint: 'https://example.test' },
-        },
+        [pluginId]: pluginConnection(pluginId),
       },
     };
     manager.providerDecrypted[pluginId] = true;
@@ -280,7 +272,7 @@ describe('plugin provider manager boundary', () => {
         },
         async disconnect() {},
         async getAccount() {
-          return { account: { id: 'plugin-acct' } };
+          return { id: 'plugin-acct' };
         },
         async getCapabilities() {
           return {
@@ -333,11 +325,7 @@ describe('plugin provider manager boundary', () => {
       let factoryCalls = 0;
       manager.state = {
         providers: {
-          [pluginId]: {
-            provider: pluginId,
-            status: 'connected',
-            config: scalar as never,
-          },
+          [pluginId]: pluginConnection(pluginId, scalar),
         },
       };
       manager.providerDecrypted[pluginId] = true;
@@ -351,7 +339,7 @@ describe('plugin provider manager boundary', () => {
           },
           async disconnect() {},
           async getAccount() {
-            return { account: { id: 'scalar-acct' } };
+            return { id: 'scalar-acct' };
           },
           async getCapabilities() {
             return {
@@ -425,11 +413,7 @@ describe('createAdapter WebDAV production path', () => {
   it('enforceLegacySingleProviderConnected keeps builtin and disconnects plugin', () => {
     const providers: Record<string, ProviderConnection> = {
       github: { provider: 'github', status: 'connected' },
-      'com.example.backup.sync': {
-        provider: 'com.example.backup.sync',
-        status: 'connected',
-        config: { endpoint: 'https://example.test' },
-      },
+      'com.example.backup.sync': pluginConnection('com.example.backup.sync'),
     };
     enforceLegacySingleProviderConnected(providers);
     assert.equal(providers.github?.status, 'connected');

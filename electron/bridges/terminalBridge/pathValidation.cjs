@@ -1,6 +1,8 @@
-/* eslint-disable no-undef */
 function createPathValidationApi(ctx) {
-  with (ctx) {
+  const {
+    expandHomePath, findExecutable, fs, getDefaultLocalShell, path,
+  } = ctx;
+  {
     function getDefaultShell() {
       return getDefaultLocalShell();
     }

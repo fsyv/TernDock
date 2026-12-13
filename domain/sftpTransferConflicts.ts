@@ -9,10 +9,10 @@ export const SFTP_PATH_CONFLICT_ACTIVE_STATUSES: ReadonlySet<TransferTask["statu
   "paused",
 ]);
 
-type DestinationRef = Pick<
+type DestinationRef = Pick<TransferTask, "targetPath"> & Partial<Pick<
   TransferTask,
-  "targetPath" | "targetConnectionId" | "targetHostId" | "targetConnectionKey" | "targetHostLabel"
->;
+  "targetConnectionId" | "targetHostId" | "targetConnectionKey" | "targetHostLabel"
+>>;
 
 /**
  * Local filesystem destinations share one identity: Save As / downloadToLocal
@@ -50,7 +50,7 @@ export function sameTransferDestinationEndpoint(
   if (a.targetHostId && b.targetHostId) {
     return a.targetHostId === b.targetHostId;
   }
-  return a.targetConnectionId === b.targetConnectionId;
+  return !!a.targetConnectionId && a.targetConnectionId === b.targetConnectionId;
 }
 
 /**

@@ -20,6 +20,7 @@ const shouldShowReconnectAction = (
 const shouldSuppressMouseTrackingContextMenu = (
   terminalContextMenu as {
     shouldSuppressMouseTrackingContextMenu?: (options: {
+      isHistoryPreviewTarget?: boolean;
       isAlternateScreen?: boolean;
       terminalMouseTrackingMode?: string;
       showReconnectAction?: boolean;
@@ -40,6 +41,7 @@ const shouldShowUploadClipboardImageContextMenuAction = (
 const shouldOpenTerminalContextMenu = (
   terminalContextMenu as {
     shouldOpenTerminalContextMenu?: (options: {
+      isHistoryPreviewTarget?: boolean;
       event: { shiftKey?: boolean; nativeEvent: MouseEvent };
       rightClickBehavior?: "context-menu" | "paste" | "select-word";
       isAlternateScreen?: boolean;

@@ -876,7 +876,7 @@ export const encodeKittyKeyEvent = (
     !modifierState(event, "Hyper") &&
     !modifierState(event, "KittyMeta")
   ) {
-    return encodeLegacyKeyboardEvent(event, event.applicationCursorMode, flags !== 0);
+    return encodeLegacyKeyboardEvent(event, event.applicationCursorMode, true);
   }
   if (
     baselineMode &&

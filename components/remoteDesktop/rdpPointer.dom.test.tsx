@@ -17,7 +17,7 @@ import type { RemoteDesktopCanvasHandle } from './remoteDesktopHelpers';
 // React bubbling, focus redirection, lock-key synchronizer and animation frames.
 const iron = 'data:text/javascript,' + encodeURIComponent(`
   export const events = [];
-  export const channel = { fail: false, applied: () => {} };
+  export const channel = { fail: false, applied: () => {}, connects: 0, freed: 0 };
   export default async function init() {}
   export function setup() {}
   export class Extension {}
@@ -49,6 +49,7 @@ const iron = 'data:text/javascript,' + encodeURIComponent(`
       channel.update = update;
     }
     constructor() {
+      if (channel.failBuilder) throw new Error('RDP setup failed');
       return new Proxy(this, {
         get(target, key, receiver) {
           return target[key] ?? (() => receiver);
@@ -56,6 +57,7 @@ const iron = 'data:text/javascript,' + encodeURIComponent(`
       });
     }
     async connect() {
+      channel.connects++;
       return {
         desktopSize: () => ({ width: 1280, height: 800, free() {} }),
         synchronizeLockKeys: () => events.push(['sync']),
@@ -66,7 +68,8 @@ const iron = 'data:text/javascript,' + encodeURIComponent(`
           channel.applied();
         },
         releaseAllInputs: () => events.push(['reset']),
-        run: () => new Promise(() => {}),
+        run: () => new Promise(resolve => { channel.disconnect = resolve; }),
+        free() { channel.freed++; },
         shutdown() {}
       };
     }
@@ -82,7 +85,10 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
   });
   const { events, channel } = await import(iron) as {
     events: (string | number)[][];
-    channel: { fail: boolean; applied: () => void; update: () => Promise<void>; receive: (text: string) => void };
+    channel: {
+      fail: boolean; applied: () => void; update: () => Promise<void>; receive: (text: string) => void;
+      failBuilder?: boolean; disconnect: () => void; connects: number; freed: number;
+    };
   };
   const ref = React.createRef<RemoteDesktopCanvasHandle>();
   const env = installDomEnvironment();
@@ -171,6 +177,60 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     assert.deepEqual(events.at(-1), ['reset']);
   });
 
+  await t.test('drag measures the translated viewport once per animation frame', async (subtest) => {
+    await press();
+    let left = 50;
+    const measure = subtest.mock.method(canvas, 'getBoundingClientRect',
+      () => new env.window.DOMRect(left, 10, 640, 400));
+    await mouse('mousemove', 1, 180);
+    await mouse('mousemove', 1, 205);
+    left = 115;
+    frame?.(0);
+    assert.equal(measure.mock.callCount(), 1);
+    assert.deepEqual(events.at(-1), ['move', 180, 40]);
+    await mouse('mouseup', 0, 205);
+    assert.deepEqual(events.slice(-2), [['move', 180, 40], ['up', 0]]);
+  });
+
+  await t.test('minimize during selection releases in place without a jump to (0, 0)', async (subtest) => {
+    await press();
+    subtest.mock.method(canvas, 'getBoundingClientRect', () => new env.window.DOMRect());
+    await mouse('mousemove', 1, 200);
+    frame?.(0);
+    await mouse('mouseup', 0, 205);
+    assert.deepEqual(events.slice(-2), [['down', 0], ['reset']]);
+    assert.equal(captured, null);
+    assert.equal(ref.current!.isLocalInputHeld!(), false);
+  });
+
+  await t.test('stale keyup after a blur and local IME keyup cannot release remote keys', async () => {
+    await render({ keyboardGrabActive: false });
+    const ime = env.document.querySelector('textarea')!;
+    const key = (type: string, isComposing = false) => dispatchDomEvent(ime,
+      new env.window.KeyboardEvent(type, { key: 'a', code: 'KeyA', bubbles: true, isComposing }));
+    await key('keydown');
+    assert.equal(ref.current!.isLocalInputHeld!(), true);
+    await dispatchDomEvent(env.window, new env.window.Event('blur'));
+    events.length = 0;
+    await key('keyup');
+    await key('keydown', true);
+    await key('keyup');
+    assert.deepEqual(events, []);
+    assert.equal(ref.current!.isLocalInputHeld!(), false);
+  });
+
+  await t.test('a modifier is released with the original mapping even if it changes while held', async () => {
+    await render({ mapCmdToCtrl: true });
+    const key = (type: string) => dispatchDomEvent(canvas,
+      new env.window.KeyboardEvent(type, { key: 'Meta', code: 'MetaLeft', bubbles: true, metaKey: type === 'keydown' }));
+    events.length = 0;
+    await key('keydown');
+    await render({ mapCmdToCtrl: false });
+    await key('keyup');
+    assert.deepEqual(events.filter(([kind]) => kind !== 'sync'), [['keyDown', 29], ['keyUp', 29]]);
+    assert.equal(ref.current!.isLocalInputHeld!(), false);
+  });
+
   await t.test('Shift + click and Ctrl + drag keep modifiers pressed through mouseup', async () => {
     for (const key of ['Shift', 'Control']) {
       events.length = 0;
@@ -253,6 +313,12 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     assert.equal(events.length, 4);
     assert.equal(ime.value, '你');
     ime.value = '';
+    events.length = 0;
+    const committed = '中文'.repeat(96);
+    await dispatchDomEvent(ime, new env.window.CompositionEvent('compositionend', {
+      data: committed, bubbles: true,
+    }));
+    assert.equal(events.filter(([kind]) => kind === 'textDown').map(([, ch]) => ch).join(''), committed);
   });
 
   await t.test('RDP AI drag, chord, long Unicode input and rejected transaction', async () => {
@@ -537,5 +603,50 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     await mouse('mouseup', 0, 270);
     await dispatchDomEvent(canvas, new env.window.WheelEvent('wheel', { deltaY: 90 }));
     assert.deepEqual(events, []);
+  });
+
+  await t.test('connection setup errors and late drive failures retire only their own attempt', async (subtest) => {
+    const releases: string[] = [];
+    let rejectRegistration!: (reason: Error) => void;
+    const registering = new Promise<never>((_, reject) => { rejectRegistration = reject; });
+    let started!: () => void;
+    const startedRegistration = new Promise<void>((resolve) => { started = resolve; });
+    Object.defineProperty(env.window, 'netcatty', { configurable: true, value: { remoteDesktop: {
+      rdpdrRegisterDrives: async (id: string) => {
+        if (id === 'old') {
+          started();
+          return registering;
+        }
+        return { ok: true, registered: [] };
+      },
+      rdpdrCleanup: async (id: string) => { releases.push(id); },
+    } } });
+    subtest.after(() => Reflect.deleteProperty(env.window, 'netcatty'));
+    const previous = channel.disconnect;
+    await render({ wsUrl: 'ws://localhost/old', sessionId: 'old' });
+    await runWithAct(() => startedRegistration);
+    channel.failBuilder = true;
+    let report!: (message: string) => void;
+    const failure = new Promise<string>((resolve) => { report = resolve; });
+    await render({ wsUrl: 'ws://localhost/error', sessionId: 'error', onError: ({ message }) => report(message) });
+    await runWithAct(async () => { assert.equal(await failure, 'RDP setup failed'); });
+    assert.deepEqual(releases, ['old', 'error']);
+    channel.failBuilder = false;
+    const retry = new Promise<void>((resolve) => { ready = resolve; });
+    await render({ wsUrl: 'ws://localhost/new', sessionId: 'new' });
+    await runWithAct(() => retry);
+    await runWithAct(async () => {
+      rejectRegistration(new Error('cancelled'));
+      previous();
+    });
+    assert.equal(channel.connects, 2);
+    assert.equal(channel.freed, 1);
+    await press();
+    assert.equal(ref.current!.isLocalInputHeld!(), true);
+    await runWithAct(async () => { channel.disconnect(); });
+    assert.equal(captured, null);
+    assert.equal(ref.current!.isLocalInputHeld!(), false);
+    assert.deepEqual(releases, ['old', 'error', 'new']);
+    assert.equal(channel.freed, 2);
   });
 });

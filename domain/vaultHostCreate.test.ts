@@ -23,10 +23,9 @@ test('buildVaultHostMergeKey treats group as part of session identity', () => {
     username: 'root',
     protocol: 'ssh' as const,
   };
-  assert.notEqual(
-    buildVaultHostMergeKey({ ...base, group: 'lan' }),
-    buildVaultHostMergeKey({ ...base, group: 'lan-proxy' }),
-  );
+  const direct = { ...base, group: 'lan' };
+  const viaProxy = { ...base, group: 'lan-proxy' };
+  assert.notEqual(buildVaultHostMergeKey(direct), buildVaultHostMergeKey(viaProxy));
   assert.equal(
     buildVaultHostMergeKey({ ...base, group: 'lan' }),
     buildVaultHostMergeKey({ ...base, group: 'lan' }),
@@ -35,10 +34,7 @@ test('buildVaultHostMergeKey treats group as part of session identity', () => {
     buildVaultHostMergeKey({ ...base, group: 'Prod' }),
     buildVaultHostMergeKey({ ...base, group: 'prod' }),
   );
-  assert.equal(
-    buildVaultHostEndpointKey({ ...base, group: 'lan' }),
-    buildVaultHostEndpointKey({ ...base, group: 'lan-proxy' }),
-  );
+  assert.equal(buildVaultHostEndpointKey(direct), buildVaultHostEndpointKey(viaProxy));
 });
 
 test('buildVaultHostMergeKey normalizes the local-shell default port', () => {

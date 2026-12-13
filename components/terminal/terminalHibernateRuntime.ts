@@ -69,7 +69,7 @@ export async function decompressHibernateSnapshot(data: Uint8Array): Promise<str
     return "";
   }
   try {
-    const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip"));
+    const stream = new Blob([data.slice()]).stream().pipeThrough(new DecompressionStream("gzip"));
     const buffer = await new Response(stream).arrayBuffer();
     return new TextDecoder().decode(buffer);
   } catch {

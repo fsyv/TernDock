@@ -177,7 +177,8 @@ export function usePluginConnectionSectionState({
       const configuration = JSON.parse(text) as unknown;
       if (configuration === undefined) throw new Error("empty");
       const nextConnection = form.pluginConnection ? { ...form.pluginConnection, configuration } : undefined;
-      if (!sanitizePluginConnection(nextConnection, form.protocol)) throw new Error("unsafe");
+      const sanitized = sanitizePluginConnection(nextConnection, form.protocol);
+      if (!sanitized) throw new Error("unsafe");
       if (selectedProvider?.provider.configurationSchema !== undefined
         && !pluginConfigurationMatchesSchema(selectedProvider.provider.configurationSchema, configuration)) {
         setConfigurationError(t("hostDetails.plugin.configuration.schemaInvalid"));
@@ -188,7 +189,7 @@ export function usePluginConnectionSectionState({
       onValidityChange(true);
       setForm((previous) => previous.pluginConnection ? ({
         ...previous,
-        pluginConnection: { ...previous.pluginConnection, configuration },
+        pluginConnection: { ...previous.pluginConnection, configuration: sanitized.configuration },
       }) : previous);
     } catch {
       setConfigurationError(t("hostDetails.plugin.configuration.invalid"));

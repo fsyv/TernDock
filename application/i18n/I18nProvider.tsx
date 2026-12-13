@@ -59,7 +59,7 @@ const snapshotLocaleDictionaries = (resolvedLocale: string, _loadedVersion: numb
 const resolveMessage = (dictionaries: LocaleDictionaries, key: string): string | undefined =>
   dictionaries.direct?.[key] || dictionaries.base?.[key] || dictionaries.fallback?.[key];
 
-export const I18nProvider: React.FC<{ locale: string; children: React.ReactNode }> = ({
+export const I18nProvider: React.FC<React.PropsWithChildren<{ locale: string }>> = ({
   locale,
   children,
 }) => {

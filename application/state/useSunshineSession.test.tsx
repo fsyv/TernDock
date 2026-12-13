@@ -191,13 +191,16 @@ test('the main window tracks a detached stream reconnecting without launching a 
   } as unknown as Parameters<typeof useSunshineLifecycle>[1];
   const vault = { isInitialized: true, hosts: [host] } as Parameters<typeof useSunshineLifecycle>[0];
   function Shell() {
-    useSunshineLifecycle(vault, runtime, () => assert.fail('unexpected connect'));
+    useSunshineLifecycle(vault, runtime);
     return null;
   }
   let renderer!: ReactTestRenderer;
   await act(async () => { renderer = create(<Shell />); });
   try {
     await act(async () => {
+      // An old player or an unrecognized event must not create another host.
+      emit({ type: 'openPeer', sessionId: 'desktop', hostId: host.id, peerPort: 48989 } as unknown as SunshineEvent);
+      assert.equal(vault.hosts.length, 1);
       for (const type of ['ready', 'reconnecting', 'status', 'ready', 'error'] as const) {
         emit({ type, sessionId: 'desktop', hostId: host.id });
       }

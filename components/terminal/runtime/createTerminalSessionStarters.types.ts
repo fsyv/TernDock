@@ -139,6 +139,7 @@ export type SessionLogConfig = {
 };
 
 export type TerminalSessionStartersContext = {
+  passwordPromptActiveRef?: MutableRefObject<boolean>;
   host: Host & Pick<Partial<TerminalSession>, "localStartDir">;
   /**
    * Live host snapshot updated every render. Session data handlers close over

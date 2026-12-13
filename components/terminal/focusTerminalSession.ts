@@ -48,7 +48,7 @@ export const focusTerminalSessionInput = (
 ): void => {
   if (!sessionId) return;
 
-  const doc = options.document ?? (typeof document !== "undefined" ? document : null);
+  const doc: QueryRoot | null = options.document ?? (typeof document !== "undefined" ? document : null);
   if (!doc) return;
 
   const raf = options.requestAnimationFrame

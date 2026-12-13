@@ -137,6 +137,11 @@ const createEventTargetStub = () => {
     ) {
       listeners.get(listenerKey(type, options))?.delete(listener);
     },
+    dispatchEvent(event: Event) {
+      this.dispatch(event.type, event, "capture");
+      this.dispatch(event.type, event, "bubble");
+      return !event.defaultPrevented;
+    },
     dispatch(type: string, event: Event, phase: "capture" | "bubble") {
       for (const listener of listeners.get(`${type}:${phase}`) ?? []) {
         listener(event);

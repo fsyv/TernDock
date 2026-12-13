@@ -362,7 +362,7 @@ function AppViewInner({ domains }: AppViewProps) {
   }, [setAddToWorkspaceDialog]);
 
   const validProxyProfileIds = useMemo(
-    () => new Set(proxyProfiles.map((profile) => profile.id)),
+    () => new Set<string>(proxyProfiles.map((profile) => profile.id)),
     [proxyProfiles],
   );
 

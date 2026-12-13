@@ -143,6 +143,7 @@ test("channel death fails the upload without a second session open (#3310)", asy
         acquires += 1;
         return {
           sftpId: "sftp-borrowed",
+          poolKey: "pool-borrowed",
           release: () => undefined,
           discard: () => undefined,
         };

@@ -1,4 +1,3 @@
-/* eslint-disable no-undef */
 const crypto = require("node:crypto");
 const { createSystemKnownHostsApi } = require("../sshBridge/systemKnownHosts.cjs");
 const {
@@ -27,7 +26,15 @@ const { fanoutSessionExit } = require("../terminalAttachRestore.cjs");
 // internal ssh via a private ~/.ssh home + SSH_ASKPASS helper, since et drives
 // ssh itself rather than exposing the prompts for us to type into.
 function createEtSessionApi(ctx) {
-  with (ctx) {
+  const {
+    process = globalThis.process,
+    StringDecoder, bundledEtClient, closeTerminalOutputSession, createPtyOutputBuffer,
+    createZmodemSentry, execFile, execFileSync, findExecutable, fs, getAvailableAgentSocket,
+    getAvailableForwardingAgentSocket, openTerminalOutputSession, os, path,
+    prepareSystemSshAgentForAuth, sessionLogStreamManager, tempDirBridge,
+    trackSessionIdlePrompt,
+  } = ctx;
+  {
     // Node script invoked by ssh as SSH_ASKPASS. It reads the prompt text from
     // argv, matches it against the entries in NETCATTY_ET_ASKPASS_MAP, and
     // prints the matching secret. Written to the session's private .ssh dir.
@@ -1305,7 +1312,7 @@ main();
       addBundledEtDllPath(env, etCmd);
 
       try {
-        const proc = pty.spawn(etCmd, args, {
+        const proc = ctx.pty.spawn(etCmd, args, {
           cols,
           rows,
           env,
@@ -1378,7 +1385,7 @@ main();
         };
         {
           const { claimSessionSlot } = require("../sessionBootEpoch.cjs");
-          const claim = claimSessionSlot(sessions, sessionId, session, options.bootEpoch);
+          const claim = claimSessionSlot(ctx.sessions, sessionId, session, options.bootEpoch);
           if (!claim.ok) {
             try { proc.kill(); } catch { /* ignore */ }
             cleanupSessionExternalAuthArtifacts(session);
@@ -1408,7 +1415,7 @@ main();
           flushPaced: flushEtPaced,
           discard: discardEt,
         } = createPtyOutputBuffer((data, meta) => {
-          const contents = electronModule.webContents.fromId(session.webContentsId);
+          const contents = ctx.electronModule.webContents.fromId(session.webContentsId);
           emitTerminalSessionData(contents, sessionId, data, {
             session,
             cols: session.cols,
@@ -1417,7 +1424,7 @@ main();
           });
         }, {
           onPendingBytesChange: (bytes) => setBufferedOutputBytes(session, bytes),
-          shouldAcceptOutput: () => sessions.get(sessionId) === session && shouldAcceptSessionOutput(session),
+          shouldAcceptOutput: () => ctx.sessions.get(sessionId) === session && shouldAcceptSessionOutput(session),
         });
         session.flushPendingData = flushEtPaced;
         session.discardPendingData = discardEt;
@@ -1437,26 +1444,26 @@ main();
               try { return proc.write(buf); } catch { return true; }
             },
             getWebContents() {
-              return electronModule.webContents.fromId(session.webContentsId);
+              return ctx.electronModule.webContents.fromId(session.webContentsId);
             },
-            selectUploadFiles: selectZmodemUploadFiles
-              ? () => selectZmodemUploadFiles(session.webContentsId, sessionId)
+            selectUploadFiles: ctx.selectZmodemUploadFiles
+              ? () => ctx.selectZmodemUploadFiles(session.webContentsId, sessionId)
               : undefined,
-            selectDownloadDirectory: selectZmodemDownloadDirectory
-              ? () => selectZmodemDownloadDirectory(session.webContentsId, sessionId)
+            selectDownloadDirectory: ctx.selectZmodemDownloadDirectory
+              ? () => ctx.selectZmodemDownloadDirectory(session.webContentsId, sessionId)
               : undefined,
             label: "ET",
           });
           session.zmodemSentry = etZmodemSentry;
 
           proc.onData((data) => {
-            if (sessions.get(sessionId) !== session) return;
+            if (ctx.sessions.get(sessionId) !== session) return;
             if (!shouldProcessSessionOutput(session, etZmodemSentry)) return;
             etZmodemSentry.consume(data);
           });
         } else {
           proc.onData((data) => {
-            if (sessions.get(sessionId) !== session) return;
+            if (ctx.sessions.get(sessionId) !== session) return;
             if (!shouldProcessSessionOutput(session)) return;
             trackSessionIdlePrompt(session, data);
             bufferEtData(data);
@@ -1466,7 +1473,7 @@ main();
 
         let etExitFinalized = false;
         proc.onExit((evt) => {
-          if ((sessions.get(sessionId) !== session || session.closed) && session.logStreamToken) {
+          if ((ctx.sessions.get(sessionId) !== session || session.closed) && session.logStreamToken) {
             sessionLogStreamManager.stopStream(sessionId, session.logStreamToken);
           }
           flushEtPaced(() => {
@@ -1478,13 +1485,13 @@ main();
             if (session.logStreamToken) {
               sessionLogStreamManager.stopStream(sessionId, session.logStreamToken);
             }
-            if (sessions.get(sessionId) !== session) return;
+            if (ctx.sessions.get(sessionId) !== session) return;
             try { session.etStatsConn?.end(); } catch { /* ignore */ }
             cleanupSessionExternalAuthArtifacts(session);
             closeTerminalOutputSession?.(sessionId);
-            sessions.delete(sessionId);
+            ctx.sessions.delete(sessionId);
             if (session.closed) return;
-            const contents = electronModule.webContents.fromId(session.webContentsId);
+            const contents = ctx.electronModule.webContents.fromId(session.webContentsId);
             fanoutSessionExit(sessionId, contents, {
               sessionId,
               ...evt,

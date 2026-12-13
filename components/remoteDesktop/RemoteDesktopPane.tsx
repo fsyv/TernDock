@@ -443,7 +443,8 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   });
   isRecordingOrStoppingRef.current = recorder.isRecording || recorder.isStopping;
 
-  // Clear debounced timers on unmount to prevent post-unmount leaks.
+  // A reconnect keeps the pane mounted. The previous socket must not publish
+  // a delayed resize or capture the replacement desktop's thumbnail.
   useEffect(() => () => {
     if (resizeEventTimerRef.current !== null) {
       window.clearTimeout(resizeEventTimerRef.current);
@@ -453,7 +454,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       window.clearTimeout(thumbnailTimerRef.current);
       thumbnailTimerRef.current = null;
     }
-  }, []);
+  }, [wsUrl]);
 
   // Stamp ConnectionLog endTime when this remote desktop session closes via any UI/hotkey/quit path.
   const handleCloseLogCapture = useCallback(
@@ -487,10 +488,19 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
 
   const updateStatus = useCallback(
     (next: 'connecting' | 'connected' | 'disconnected') => {
+      if (isRdp && next === 'disconnected') {
+        // A disconnected tab stays open. End the attempt so the proxy,
+        // credentials prompt and clipboard file offers cannot outlive it.
+        setConnectionIntent('idle');
+        setWsUrl(null);
+        setPendingCert(null);
+        setRemoteClipboardFiles([]);
+        setDisplayControlCaps(null);
+      }
       setStatus(next);
       onStatusChange?.(sessionId, next);
     },
-    [onStatusChange, sessionId],
+    [isRdp, onStatusChange, sessionId],
   );
 
   // Sync Keyboard Grab state with Electron main process (per-window)

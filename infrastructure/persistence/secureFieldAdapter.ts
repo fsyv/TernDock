@@ -469,8 +469,13 @@ function isPluginCredentialEnvelope(value: unknown): value is PluginCredentialEn
     && typeof record[PLUGIN_CREDENTIAL_ENVELOPE_KEY] === "string";
 }
 
-export async function encryptProviderSecrets(conn: ProviderConnection): Promise<ProviderConnection> {
-  const out = { ...conn };
+type StoredProviderConnection = Omit<ProviderConnection, "config" | "credential"> & {
+  config?: ProviderConnection["config"] | PluginConfigEnvelope;
+  credential?: ProviderConnection["credential"] | PluginCredentialEnvelope;
+};
+
+export async function encryptProviderSecrets(conn: ProviderConnection): Promise<StoredProviderConnection> {
+  const out: StoredProviderConnection = { ...conn };
 
   if (out.tokens) {
     const t = { ...out.tokens };
@@ -523,7 +528,7 @@ export async function encryptProviderSecrets(conn: ProviderConnection): Promise<
       if (sealed) {
         out.config = {
           [PLUGIN_CONFIG_ENVELOPE_KEY]: sealed,
-        } as ProviderConnection["config"];
+        };
       }
     }
   }
@@ -557,7 +562,7 @@ export async function encryptProviderSecrets(conn: ProviderConnection): Promise<
       if (sealed) {
         out.credential = {
           [PLUGIN_CREDENTIAL_ENVELOPE_KEY]: sealed,
-        } as unknown as ProviderConnection["credential"];
+        };
       }
     } else if (isPluginCredentialEnvelope(toSeal)) {
       // Marker-collision object that is not a durable ref — seal as opaque JSON.
@@ -565,7 +570,7 @@ export async function encryptProviderSecrets(conn: ProviderConnection): Promise<
       if (sealed) {
         out.credential = {
           [PLUGIN_CREDENTIAL_ENVELOPE_KEY]: sealed,
-        } as unknown as ProviderConnection["credential"];
+        };
       }
     } else {
       // Drop leases / malformed shapes — never persist them at rest.

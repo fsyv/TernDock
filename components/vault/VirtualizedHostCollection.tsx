@@ -221,7 +221,7 @@ export function VirtualizedHostCollection<T>({
       lastRequestedActiveKeyRef.current = null;
       return;
     }
-    if (request.status === "unchanged") return;
+    if (request.status !== "request") return;
     lastRequestedActiveKeyRef.current = request.key;
     pendingFocusKeyRef.current = request.key;
     virtualizer.scrollToIndex(Math.floor(request.index / columns), { align: "auto" });
@@ -517,7 +517,7 @@ export function VirtualizedGroupedHostCollection<T>({
       lastRequestedActiveKeyRef.current = null;
       return;
     }
-    if (request.status === "unchanged") return;
+    if (request.status !== "request") return;
     lastRequestedActiveKeyRef.current = request.key;
     const rowIndex = virtualRowIndexByItemIndex.get(request.index) ?? -1;
     pendingFocusKeyRef.current = request.key;

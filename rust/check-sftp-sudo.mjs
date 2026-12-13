@@ -48,7 +48,7 @@ async function withOpenSsh(evaluate, container, check) {
   }
 }
 
-export async function checkSshUbuntu(evaluate, container, ui) {
+export async function checkSshUbuntu(evaluate, container, ui, whileConnected) {
   return withOpenSsh(evaluate, container, async (call, options) => {
     const id = "ubuntu-terminal-" + randomUUID();
     const file = "/home/nc-sftp-fixture/TD 回环 " + randomUUID() + ".txt";
@@ -60,11 +60,12 @@ export async function checkSshUbuntu(evaluate, container, ui) {
       await evaluate(`(() => {
         const api = window.netcatty, id = ${JSON.stringify(id)};
         const state = window.tdSshUbuntu = { output: "", exit: null };
-        api.onSessionData(id, text => {
+        const offData = api.onSessionData(id, text => {
           state.output += text;
           api.ackSessionFlow(id, text.length);
         }, { replayBacklog: true });
-        api.onSessionExit(id, event => { state.exit = event.exitCode; });
+        const offExit = api.onSessionExit(id, event => { state.exit = event.exitCode; });
+        window.tdSshUbuntuCleanup = () => { offData(); offExit(); delete window.tdSshUbuntu; delete window.tdSshUbuntuCleanup; };
       })()`);
       const input = text => evaluate(`netcatty.writeToSession(${JSON.stringify(id)}, ${JSON.stringify(text)})`);
       const expect = async (needle) => {
@@ -79,7 +80,9 @@ export async function checkSshUbuntu(evaluate, container, ui) {
       await input("printf 'TD_%s_%s\\n' \"$(uname -s)\" '中文正常'\r");
       await expect("TD_Linux_中文正常\n");
       await evaluate(`netcatty.resizeSession(${JSON.stringify(id)}, 113, 37)`);
-      await input("printf 'TD_SIZE_%s\\n' \"$(stty size)\"\r");
+      // resizeSession sends an asynchronous notification. Give the remote PTY
+      // a bounded window to apply it, without resending the resize request.
+      await input("for i in $(seq 1 40); do size=$(stty size); [ \"$size\" = '37 113' ] && break; sleep 0.05; done; printf 'TD_SIZE_%s\\n' \"$size\"\r");
       await expect("TD_SIZE_37 113\n");
       await input("printf 'TD_%s\\n' STARTED; sleep 15\r");
       await expect("TD_STARTED\n");
@@ -91,6 +94,14 @@ export async function checkSshUbuntu(evaluate, container, ui) {
       await call("writeSftp", sftp, file, contents);
       await input("printf 'TD_FILE_%s\\n' \"$(wc -c < '" + file + "')\"\r");
       await expect("TD_FILE_" + Buffer.byteLength(contents) + "\n");
+      if (whileConnected) {
+        await whileConnected(async round => {
+          await evaluate("window.tdSshUbuntu.output = ''");
+          await input("printf 'TD_ALIVE_%s\\n' " + round + "\r");
+          await expect("TD_ALIVE_" + round + "\n");
+          assert.equal(await call("readSftp", sftp, file, "utf-8"), contents);
+        });
+      }
       await input("exit 0\r");
       await expect(0);
       assert.equal(await call("readSftp", sftp, file, "utf-8"), contents);
@@ -103,8 +114,10 @@ export async function checkSshUbuntu(evaluate, container, ui) {
         if (!removed) await call("deleteSftp", sftp, file, "utf-8", "file").catch(() => {});
         await call("closeSftp", sftp).catch(() => {});
       }
+      await evaluate("window.tdSshUbuntuCleanup?.()").catch(() => {});
       await call("closeSession", id).catch(() => {});
     }
+    if (!ui) return;
     const { checkUbuntuUi } = await import("./check-ssh-ubuntu-ui.mjs");
     await checkUbuntuUi({ ...ui, evaluate, container, options });
   });

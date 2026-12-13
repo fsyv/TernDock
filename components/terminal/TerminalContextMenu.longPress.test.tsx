@@ -8,6 +8,7 @@ test('long press opens the existing menu without running the short-click action'
     url: 'http://localhost',
   });
   const window = dom.window;
+  const doc: Document = window.document;
   const previousGlobals = new Map<string, PropertyDescriptor | undefined>();
   const installGlobal = (key: string, value: unknown) => {
     previousGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -87,7 +88,7 @@ test('long press opens the existing menu without running the short-click action'
     await fire('mouseup');
     await fire('contextmenu'); // Windows release-time native event must not paste.
     assert.equal(pastes, 1);
-    const pasteItem = Array.from(window.document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+    const pasteItem = Array.from(doc.querySelectorAll<HTMLElement>('[role="menuitem"]'))
       .find(item => item.textContent === 'Paste');
     assert.ok(pasteItem);
     await act(async () => pasteItem.click());
@@ -110,7 +111,7 @@ test('long press opens the existing menu without running the short-click action'
     await fire('mousedown');
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 550)); });
     await fire('mouseup');
-    const reconnectItem = Array.from(window.document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+    const reconnectItem = Array.from(doc.querySelectorAll<HTMLElement>('[role="menuitem"]'))
       .find(item => item.textContent === 'Reconnect');
     assert.ok(reconnectItem);
     assert.equal(pastes, 2);

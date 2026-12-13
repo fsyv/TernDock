@@ -122,7 +122,7 @@ export const VaultTreeGroupRow: React.FC<VaultTreeGroupRowProps> = ({
   );
 };
 
-type VaultTreeItemRowProps = Omit<React.HTMLAttributes<HTMLDivElement>, "children"> & {
+type VaultTreeItemRowProps = Omit<React.HTMLAttributes<HTMLDivElement>, "children" | "content"> & {
   label: string;
   depth: number;
   selected?: boolean;

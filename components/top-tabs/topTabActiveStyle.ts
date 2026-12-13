@@ -33,10 +33,10 @@ export function topTabActiveValue(isActive: boolean): 'true' | 'false' {
   return isActive ? 'true' : 'false';
 }
 
-export interface TopTabChromeStyle {
+export type TopTabChromeStyle = {
   backgroundColor: string;
   color: string;
-}
+};
 
 export function resolveTopTabChromeStyle(
   isActive: boolean,

@@ -70,20 +70,34 @@ test("native bundle checks reject a different version, missing architecture, or 
   const plan = macBuildPlan(["v1.2.3.5"]);
   const values = { CFBundleIdentifier: plan.identifier, CFBundleExecutable: "terndock", CFBundleName: "TernDock",
     CFBundleShortVersionString: plan.shortVersion, CFBundleVersion: plan.buildVersion };
-  const run = (program, args) => program.endsWith("/plutil") ? values[args[1]] : "";
+  const run = (program, args) => {
+    if (program.endsWith("/plutil")) return values[args[1]];
+    if (program.endsWith("/lipo")) return "x86_64 arm64";
+    return "";
+  };
   const checked = [];
   const slices = [];
   const exe = verifyMacBundle(app, plan, (program, args) => {
     if (program.endsWith("/lipo")) {
-      assert.equal(args[1], "-verify_arch");
-      assert.equal(args.length, 3);
-      slices.push(args[2]);
+      assert.equal(args[0], "-archs");
+      slices.push(args[1]);
     }
     return run(program, args);
   }, file => checked.push(file));
   assert.equal(exe, join(app, "Contents/MacOS/terndock"));
   assert.equal(checked.length, 3);
-  assert.deepEqual(slices, ["arm64", "x86_64", "arm64", "x86_64", "arm64", "x86_64"]);
+  assert.deepEqual(slices, checked);
+  for (const [arch, cpu, other] of [["arm64", "arm64", "x86_64"], ["x64", "x86_64", "arm64"]]) {
+    const thin = macBuildPlan(["v1.2.3.5", "--arch=" + arch]);
+    const verify = (appCpu, clientCpus = "x86_64 arm64") => verifyMacBundle(app, thin, (program, args) => {
+      if (program.endsWith("/lipo")) return args[1] === exe ? appCpu : clientCpus;
+      return run(program, args);
+    }, () => {});
+    assert.equal(verify(cpu), exe);
+    assert.throws(() => verify(other), /Unexpected architectures/);
+    assert.throws(() => verify("arm64 x86_64"), /Unexpected architectures/);
+    assert.throws(() => verify(cpu, cpu), /Unexpected architectures/);
+  }
   assert.throws(() => verifyMacBundle(app, { ...plan, shortVersion: "1.2.4" }, run), /CFBundleShortVersionString/);
   assert.throws(() => verifyMacBundle(app, { ...plan, buildVersion: "5" }, run), /CFBundleVersion/);
   assert.throws(() => verifyMacBundle(app, plan, (program, args) => {

@@ -370,11 +370,15 @@ export class PluginTerminalVisualProviderHost implements IDisposable {
     this.#matcherTimer = setTimeout(() => { void this.#refreshMatchers(); }, this.#matcherQuietMs);
   }
 
+  #isAlternateScreen(): boolean {
+    return this.#term.buffer.active.type === 'alternate';
+  }
+
   async #refreshMatchers(): Promise<void> {
     this.#matcherTimer = undefined;
     if (this.#disposed || !this.#active || !this.#visible
       || !this.#isProviderAvailable('terminal.matcher')) return;
-    if (this.#term.buffer.active.type === 'alternate') {
+    if (this.#isAlternateScreen()) {
       disposeAll(this.#matcherDecorations);
       return;
     }
@@ -391,7 +395,7 @@ export class PluginTerminalVisualProviderHost implements IDisposable {
       );
       if (this.#disposed || !this.#active || !this.#visible || response.stale
         || generation !== this.#matcherGeneration) return;
-      if (this.#term.buffer.active.type === 'alternate') {
+      if (this.#isAlternateScreen()) {
         disposeAll(this.#matcherDecorations);
         return;
       }

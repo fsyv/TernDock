@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { useRef } from 'react';
 import { normalizeSunshineConfig } from '../../domain/sunshine';
-import { netcattyBridge } from '../../infrastructure/services/netcattyBridge';
 import { sunshine } from '../../infrastructure/sunshine/bridge';
 import { createDomRenderer, dispatchDomEvent, installDomEnvironment } from '../test-support/renderReactDom';
 import { useSunshineWebInput } from './useSunshineWebInput';
@@ -13,7 +12,7 @@ test('manual Sunshine IPC is scoped to the clicked macOS pane and releases on bl
   t.after(async () => { await renderer.unmount(); env.cleanup(); });
   env.window.requestAnimationFrame = () => 1;
   env.window.cancelAnimationFrame = () => {};
-  t.mock.method(netcattyBridge, 'get', () => ({ sunshineWebInput: true }));
+  Object.defineProperty(env.window, 'netcatty', { value: { sunshineWebInput: true }, configurable: true });
   t.mock.method(sunshine, 'subscribe', () => () => {});
   const sent = t.mock.method(sunshine, 'manualInput', async () => {});
   function Probe({ viewOnly = false }: { viewOnly?: boolean }) {

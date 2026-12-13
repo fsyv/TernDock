@@ -36,7 +36,7 @@ export function getRemoteDesktopRecordingsBridge(): RemoteDesktopRecordingsBridg
 export function registerSessionLogFinalizer(
   finalize: () => void | Promise<void>,
 ): (() => void) | undefined {
-  const unsub = netcattyBridge.get()?.onFinalizeSessionLogs?.(finalize);
+  const unsub = netcattyBridge.get()?.onFinalizeSessionLogs?.(async () => finalize());
   return typeof unsub === 'function' ? unsub : undefined;
 }
 

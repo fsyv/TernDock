@@ -1,3 +1,4 @@
+import { generateFixtureIdentity } from "./fixture-ssh-identity.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createConnection, createServer } from "node:net";
@@ -52,7 +53,7 @@ export async function checkMonitor(evaluate, { testSystem, connectHandoff, testC
   });
   const rdpPort = await listen(rdp);
 
-  const hostKey = ssh2.utils.generateKeyPairSync("ed25519").private;
+  const hostKey = generateFixtureIdentity().private;
   const server = new ssh2.Server({ hostKeys: [hostKey], ident: "NetcattyMonitorFixture" }, (client) => {
     counts.ssh++;
     clients.add(client);

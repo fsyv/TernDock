@@ -41,7 +41,7 @@ test("user paste reports prepared terminal input for broadcast targets", () => {
 
   const options = {
     scrollOnPaste: false,
-    onPasteData: (data: string) => broadcastData.push(data),
+    onPasteData: (data: string) => { broadcastData.push(data); },
   };
 
   pasteTextIntoTerminal(term, text, options);
@@ -61,7 +61,7 @@ test("user paste reports bracketed terminal input for broadcast targets when bra
 
   pasteTextIntoTerminal(term, "line one\nline two", {
     scrollOnPaste: false,
-    onPasteData: (data: string) => broadcastData.push(data),
+    onPasteData: (data: string) => { broadcastData.push(data); },
   });
 
   assert.deepEqual(broadcastData, ["\x1b[200~line one\rline two\x1b[201~"]);
@@ -78,7 +78,7 @@ test("user paste reports plain terminal input for broadcast targets when bracket
 
   pasteTextIntoTerminal(term, "line one\nline two", {
     scrollOnPaste: false,
-    onPasteData: (data: string) => broadcastData.push(data),
+    onPasteData: (data: string) => { broadcastData.push(data); },
   });
 
   assert.deepEqual(broadcastData, ["line one\rline two"]);

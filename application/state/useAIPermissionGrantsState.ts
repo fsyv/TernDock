@@ -88,8 +88,7 @@ export function useAIPermissionGrantsState() {
   }, []);
 
   useEffect(() => {
-    const bridge = getAIBridge();
-    bridge?.aiMcpSyncPermissionGrants?.(rules);
+    syncPermissionGrantsToMainProcess(rules);
   }, [rules]);
 
   return useMemo(() => ({

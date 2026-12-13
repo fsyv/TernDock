@@ -122,7 +122,23 @@ function createPreloadApi(ctx) {
       alternateScreenActive: value.alternateScreenActive === true,
     };
   };
-  with (ctx) {
+  const {
+    authFailedListeners, chainProgressListeners, connectionReuseFallbackListeners,
+    dataListeners, exitListeners, fidoPromptCancelledListeners, fidoPromptListeners,
+    fidoPromptTimeoutListeners, fileWatchErrorListeners, fileWatchStoppedListeners,
+    fileWatchSyncedListeners, fullscreenChangeListeners, hostKeyVerificationListeners,
+    ipcRenderer, keyboardInteractiveCancelledListeners, keyboardInteractiveListeners,
+    languageChangeListeners, moshSessionReadyListeners, os, passphraseAuthFailedListeners,
+    passphraseCancelledListeners, passphraseListeners, passphraseTimeoutListeners,
+    portForwardRuntimeListeners, portForwardStatusListeners, sftpConnectionProgressListeners,
+    telnetAutoLoginCancelledListeners, telnetAutoLoginCompleteListeners,
+    telnetEchoModeListeners, terminalPopupConfigState, updateAvailableListeners,
+    updateDownloadProgressListeners, updateDownloadedListeners, updateErrorListeners,
+    updateNeedsSaveListeners, updateNotAvailableListeners, webUtils,
+    windowFocusRequestedListeners, windowShownListeners, windowWillHideListeners,
+    zmodemListeners, zmodemOverwriteListeners,
+  } = ctx;
+  {
     return {
   getPluginRuntimeStatus: () => ipcRenderer.invoke("netcatty:plugins:status"),
   getPluginSourceBinding: (pluginId) => ipcRenderer.invoke("netcatty:plugins:source-binding", { pluginId }),
@@ -2004,11 +2020,11 @@ function createPreloadApi(ctx) {
   onTrayPanelMenuData: (callback) => {
     // Replay buffered data so late subscribers (e.g. after React lazy-mount) don't miss
     // the initial payload that was sent before the useEffect listener was registered.
-    if (_lastTrayMenuData) {
-      queueMicrotask(() => callback(_lastTrayMenuData));
+    if (ctx._lastTrayMenuData) {
+      queueMicrotask(() => callback(ctx._lastTrayMenuData));
     }
     const handler = (_event, data) => {
-      _lastTrayMenuData = data;
+      ctx._lastTrayMenuData = data;
       callback(data);
     };
     ipcRenderer.on("netcatty:trayPanel:setMenuData", handler);

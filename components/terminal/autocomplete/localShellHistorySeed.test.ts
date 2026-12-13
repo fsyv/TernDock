@@ -63,7 +63,7 @@ test.beforeEach(() => {
   clearHistory();
   files.clear();
   bridgeEnabled = true;
-  (window as Window & { netcatty?: unknown }).netcatty = bridge;
+  Object.defineProperty(window, "netcatty", { value: bridge, configurable: true, writable: true });
 });
 
 test("seedLocalShellHistoryFromHistfiles imports zsh history for autocomplete prefix match", async () => {
@@ -120,7 +120,7 @@ test("seedLocalShellHistoryFromHistfiles no-ops without a bridge and stays retry
   const first = await seedLocalShellHistoryFromHistfiles(hostId, "macos");
   assert.equal(first, 0);
 
-  (window as Window & { netcatty?: unknown }).netcatty = bridge;
+  Object.defineProperty(window, "netcatty", { value: bridge, configurable: true, writable: true });
   files.set("/Users/demo/.zsh_history", ": 1700000000:0;pwd\n");
   const second = await seedLocalShellHistoryFromHistfiles(hostId, "macos");
   assert.equal(second, 1);

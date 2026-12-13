@@ -56,7 +56,7 @@ export function useSunshineDesktop(sessionId: string, playing: boolean, label: s
       capture();
       dispose();
     };
-  }, [sessionId, playing, label, hostname]);
+  }, [sessionId, playing, label, hostname, width, height]);
 
   return { blocked, controlling, viewing, stop, toggle: () => setSunshinePrivacy(sessionId, !blocked) };
 }

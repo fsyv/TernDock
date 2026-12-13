@@ -1417,7 +1417,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
             autoCorrect="off"
             autoCapitalize="off"
             autoComplete="off"
-            onChange={(e) => handleInputChange(e.target.value, e.nativeEvent.isComposing)}
+            onChange={(e) => handleInputChange(e.target.value, 'isComposing' in e.nativeEvent && e.nativeEvent.isComposing === true)}
             onFocus={() => markAiComposerActivity()}
             onCompositionStart={() => setAiComposerComposing(true)}
             onCompositionUpdate={() => markAiComposerActivity()}

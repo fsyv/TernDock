@@ -3,9 +3,8 @@ import test from 'node:test';
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { I18nProvider } from '../../application/i18n/I18nProvider';
-import { VIRTUAL_SECONDARY_ID, normalizeSunshineConfig, sunshinePeer } from '../../domain/sunshine';
+import { VIRTUAL_SECONDARY_ID, normalizeSunshineConfig } from '../../domain/sunshine';
 import { sunshine, type SunshineDisplays } from '../../infrastructure/sunshine/bridge';
-import type { Host } from '../../types';
 import { installDomEnvironment } from '../test-support/renderReactDom';
 import { SunshineDisplaysPanel as Panel } from './SunshineDisplaysPanel';
 import { SunshineSelect } from './SunshineSelect';
@@ -74,7 +73,7 @@ for (const scenario of ['updates', 'missing', 'inactive', 'unavailable', 'reconn
         assert.equal(tree!.root.findAllByType(SunshineSelect).length, 1);
       } else if (scenario === 'live-only') {
         assert.match(content(), /Zako HDR/);
-        assert.match(content(), /switching is temporarily unavailable/);
+        assert.match(content(), /No other active display was reported/);
         assert.equal(tree!.root.findAllByType(SunshineSelect).length, 1);
       } else {
         assert.match(content(), /could not confirm the current display/);
@@ -90,21 +89,6 @@ for (const scenario of ['updates', 'missing', 'inactive', 'unavailable', 'reconn
   });
 }
 
-test('same PC extension uses a distinct pairing, never copying passwords or device grants', () => {
-  const host: Host = { id: 'rdp', label: 'Office', hostname: 'pc.test', port: 3389,
-    protocol: 'rdp', sunshineConfig: {enabled: true, port: 47989}, username: 'fixture',
-    tags: ['tag'], password: 'sensitive', os: 'windows' };
-  const next = sunshinePeer(host, [host], 48989)!;
-  assert.notEqual(next.id, host.id);
-  assert.equal(next.port, 48989);
-  assert.equal(next.sunshineConfig?.openMode, 'window');
-  assert.equal(next.sunshineConfig?.audio, false);
-  assert.equal(next.password, undefined);
-  assert.equal(next.username, '');
-  assert.equal(sunshinePeer(host, [host, next], 48989)?.id, next.id);
-  for (const port of [47989, -1, 0, 65536, 4.6]) assert.equal(sunshinePeer(host, [], port), undefined);
-});
-
 for (const mode of ['virtual', 'fixed', 'default', 'unsupported'] as const) {
   test('Sunshine display management: ' + mode, async t => {
     const dom = installDomEnvironment();
@@ -112,11 +96,9 @@ for (const mode of ['virtual', 'fixed', 'default', 'unsupported'] as const) {
       displays: [{ id: 'screen', name: 'Panel', active: true, primary: true }],
       vddState: mode === 'unsupported' ? null : 'ready',
       captureOutputId: mode === 'fixed' ? 'screen' : null,
-      peerPort: mode === 'fixed' ? 48989 : null,
       currentId: 'screen', scale: 100, scales: [100, 125],
     };
     t.mock.method(sunshine, 'displays', async () => inventory);
-    const peer = t.mock.method(sunshine, 'openPeer', async () => {});
     const scale = t.mock.method(sunshine, 'displayScale', async () => ({effective: true, restartRequired: false}));
     const change = t.mock.fn();
     const close = t.mock.fn();
@@ -130,16 +112,16 @@ for (const mode of ['virtual', 'fixed', 'default', 'unsupported'] as const) {
       const buttons = (label: string) => tree!.root.findAllByType('button')
         .filter(b => b.children.some(child => typeof child === 'string' && child.includes(label)));
       assert.equal(buttons('Create or use').length, mode === 'virtual' ? 1 : 0);
-      assert.equal(buttons('Open extension').length, mode === 'fixed' ? 1 : 0);
-      if (mode === 'unsupported') {
+      assert.equal(buttons('Open extension').length, 0);
+      assert.equal('openPeer' in sunshine, false);
+      if (mode === 'unsupported' || mode === 'fixed') {
         await act(async () => tree!.root.findByType(SunshineSelect).props.onChange('125'));
         assert.deepEqual(scale.mock.calls[0].arguments, ['abc', 'screen', 125]);
         assert.equal(close.mock.callCount(), 0);
       } else {
-        const label = mode === 'fixed' ? 'Open extension' : mode === 'virtual' ? 'Create or use' : 'Return to default';
+        const label = mode === 'virtual' ? 'Create or use' : 'Return to default';
         await act(async () => { buttons(label)[0].props.onClick(); });
-        if (mode === 'fixed') assert.deepEqual(peer.mock.calls[0].arguments, ['abc', 48989]);
-        else assert.deepEqual(change.mock.calls[0].arguments, [{displayId:mode === 'virtual' ? VIRTUAL_SECONDARY_ID : ''}]);
+        assert.deepEqual(change.mock.calls[0].arguments, [{displayId:mode === 'virtual' ? VIRTUAL_SECONDARY_ID : ''}]);
         assert.equal(close.mock.callCount(), 1);
       }
     } finally {

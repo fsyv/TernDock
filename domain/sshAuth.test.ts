@@ -134,7 +134,7 @@ test("resolveBridgeSshAgentAuth keeps certificate authentication independent", (
     resolveBridgeSshAgentAuth({
       ...autofillBaseHost,
       useSshAgent: true,
-    }, { certificate: "ssh-ed25519-cert-v01@openssh.com AAAATEST" }),
+    }, { type: "ED25519", privateKey: "", source: "imported", certificate: "ssh-ed25519-cert-v01@openssh.com AAAATEST" }),
     { useSshAgent: false },
   );
 });
@@ -199,6 +199,7 @@ test("resolveBridgeSshAgentAuth forces agent for path-only SK vault type", () =>
   const skRef: SSHKey = {
     id: "sk-ref-1",
     label: "YubiKey file",
+    privateKey: "",
     type: "ED25519-SK",
     source: "reference",
     filePath: "/home/user/.ssh/id_ed25519_sk",
@@ -224,7 +225,7 @@ test("resolveBridgeSshAgentAuth forwards a selected vault public key", () => {
       ...autofillBaseHost,
       useSshAgent: true,
       identitiesOnly: true,
-    }, { publicKey: "ssh-ed25519 AAAATEST" }),
+    }, { type: "ED25519", privateKey: "", source: "imported", publicKey: "ssh-ed25519 AAAATEST" }),
     {
       useSshAgent: true,
       identityAgent: undefined,
@@ -350,7 +351,7 @@ test("resolveBridgeSshAgentAuth restricts explicit agent-backed key auth to the 
   assert.deepEqual(
     resolveBridgeSshAgentAuth(
       { ...autofillBaseHost, useSshAgent: true, identitiesOnly: false },
-      { publicKey: "ssh-ed25519 AAAASELECTED" },
+      { type: "ED25519", privateKey: "", source: "imported", publicKey: "ssh-ed25519 AAAASELECTED" },
       "key",
     ),
     {
@@ -403,6 +404,8 @@ test("resolveHostAuth respects password auth over stale key selections", () => {
     label: "Host",
     hostname: "example.com",
     username: "root",
+    tags: [],
+    os: "linux",
     authMethod: "password",
     identityFileId: "key-1",
   };
