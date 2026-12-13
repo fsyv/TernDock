@@ -72,6 +72,7 @@ export type SftpNavigateOptions = {
 };
 
 interface UseSftpPaneActionsResult {
+  removeListedNames: (side: "left" | "right", parentPath: string, names: string[]) => void;
   navigateTo: (side: "left" | "right", path: string, options?: SftpNavigateOptions) => Promise<SftpNavigateResult>;
   navigateBack: (side: "left" | "right") => Promise<SftpNavigateResult>;
   navigateForward: (side: "left" | "right") => Promise<SftpNavigateResult>;

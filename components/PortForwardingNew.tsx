@@ -25,6 +25,7 @@ import {
   ProxyProfile,
   SSHKey,
 } from "../domain/models";
+import type { BuildSshConnectionCredentialsParams } from "../domain/sshConnectionCredentials";
 import { resolveGroupDefaults, applyGroupDefaults } from "../domain/groupConfig";
 import {
   isPortForwardingRuleStartable,
@@ -86,7 +87,7 @@ interface PortForwardingProps {
   onNewHost?: () => void;
   onSaveHost?: (host: Host) => void;
   onCreateGroup?: (groupPath: string) => void;
-  terminalSettings?: { keepaliveInterval: number; keepaliveCountMax: number };
+  terminalSettings?: BuildSshConnectionCredentialsParams['terminalSettings'];
 }
 
 const PortForwarding: React.FC<PortForwardingProps> = ({

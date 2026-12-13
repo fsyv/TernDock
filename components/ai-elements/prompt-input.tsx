@@ -27,7 +27,7 @@ import { Spinner } from '../ui/spinner';
 // PromptInput (form wrapper)
 // ---------------------------------------------------------------------------
 
-export interface PromptInputProps extends HTMLAttributes<HTMLFormElement> {
+export interface PromptInputProps extends Omit<HTMLAttributes<HTMLFormElement>, 'onSubmit'> {
   onSubmit: (text: string, event: FormEvent<HTMLFormElement>) => void | Promise<void>;
   /** Allow attachments that carry their own prompt context to submit without textarea text. */
   allowEmptySubmit?: boolean;

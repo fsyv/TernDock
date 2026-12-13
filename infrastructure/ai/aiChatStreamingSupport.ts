@@ -158,6 +158,7 @@ export type StreamChunk =
 
 /** Shape of the netcatty bridge exposed on `window` (panel-specific subset). */
 export interface PanelBridge extends NetcattyBridge {
+  aiCodexGetIntegration?: NonNullable<Window['netcatty']>['aiCodexGetIntegration'];
   credentialsDecrypt?: (value: string) => Promise<string>;
   aiSyncProviders?: (providers: Array<{ id: string; providerId: string; apiKey?: string; baseURL?: string; enabled: boolean }>) => Promise<{ ok: boolean }>;
   aiSyncWebSearch?: (apiHost: string | null, apiKey: string | null) => Promise<{ ok: boolean }>;
@@ -179,7 +180,7 @@ export interface PanelBridge extends NetcattyBridge {
   ) => Promise<{ ok: boolean; models?: Array<{ id: string; name: string; description?: string; thinkingLevels?: string[]; defaultThinkingLevel?: string }>; currentModelId?: string | null; warning?: string; source?: 'live' | 'last-known-good'; fetchedAt?: string; error?: string }>;
   aiCattyCancelExec?(chatSessionId: string, delegationTag?: string): Promise<unknown>;
   aiSetChatSessionCancelled?(chatSessionId: string, cancelled?: boolean, delegationTag?: string): Promise<{ ok: boolean; error?: string }>;
-  aiMcpSyncPermissionGrants?(grants: Array<Record<string, unknown>>): Promise<{ ok: boolean; count?: number; error?: string }>;
+  aiMcpSyncPermissionGrants?: NonNullable<Window['netcatty']>['aiMcpSyncPermissionGrants'];
   aiSdkAgentCancel?: (requestId: string, chatSessionId?: string) => Promise<{ ok: boolean; error?: string }>;
   aiSdkAgentSteer?: (
     requestId: string,
@@ -278,7 +279,7 @@ function buildExplicitUserSkillsFallback(selectedUserSkillSlugs?: string[]): str
 }
 
 export async function resolveUserSkillsContext(
-  bridge: PanelBridge | undefined,
+  bridge: Pick<PanelBridge, 'aiUserSkillsBuildContext'> | undefined,
   prompt: string,
   selectedUserSkillSlugs?: string[],
 ): Promise<string> {

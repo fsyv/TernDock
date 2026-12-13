@@ -26,6 +26,10 @@ test("upload task callbacks write through the transfer store without page callba
     fileName: "file.bin",
     displayName: "file.bin",
     sourcePath: "/local/file.bin",
+    transferredBytes: 0,
+    speed: 0,
+    fileCount: 1,
+    completedCount: 0,
     totalBytes: 100,
     isDirectory: false,
   });

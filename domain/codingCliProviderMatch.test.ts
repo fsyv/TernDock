@@ -56,7 +56,7 @@ test('matchCodingCliProviderFromTitle detects Claude Code and Codex titles', () 
 test('resolveSessionCodingCliProvider detects providers from dynamic titles', () => {
   assert.equal(
     resolveSessionCodingCliProvider(
-      { dynamicTitle: 'Claude Code' },
+      { hostLabel: 'Server', dynamicTitle: 'Claude Code' },
     )?.id,
     'claude',
   );
@@ -65,6 +65,7 @@ test('resolveSessionCodingCliProvider detects providers from dynamic titles', ()
 test('resolveSessionCodingCliProvider ignores dynamic title for renamed sessions', () => {
   assert.equal(
     resolveSessionCodingCliProvider({
+      hostLabel: 'Server',
       customName: 'Prod deploy',
       dynamicTitle: 'Claude Code',
     }),
@@ -74,7 +75,7 @@ test('resolveSessionCodingCliProvider ignores dynamic title for renamed sessions
 
 test('resolveSessionCodingCliProvider falls back to host startup command', () => {
   assert.equal(
-    resolveSessionCodingCliProvider({}, { startupCommand: 'codex' })?.id,
+    resolveSessionCodingCliProvider({ hostLabel: 'Server' }, { startupCommand: 'codex' })?.id,
     'codex',
   );
 });
@@ -82,6 +83,7 @@ test('resolveSessionCodingCliProvider falls back to host startup command', () =>
 test('resolveSessionCodingCliProvider prefers sticky provider over launch command', () => {
   assert.equal(
     resolveSessionCodingCliProvider({
+      hostLabel: 'Server',
       codingCliProviderId: 'codex',
       startupCommand: 'droid',
     })?.id,
@@ -92,6 +94,7 @@ test('resolveSessionCodingCliProvider prefers sticky provider over launch comman
 test('resolveSessionCodingCliProvider keeps sticky provider when title is only a project name', () => {
   assert.equal(
     resolveSessionCodingCliProvider({
+      hostLabel: 'Server',
       codingCliProviderId: 'codex',
       dynamicTitle: 'netcatty',
     })?.id,

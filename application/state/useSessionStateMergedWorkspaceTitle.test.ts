@@ -7,7 +7,9 @@ import { useSessionState } from "./useSessionState.ts";
 import { installTestLocalStorage } from "./testSupport/localStorage.ts";
 import { collectSessionIds } from "../../domain/workspace.ts";
 
-test.beforeEach((t) => { t.after(installTestLocalStorage()); });
+let restoreLocalStorage: () => void;
+test.beforeEach(() => { restoreLocalStorage = installTestLocalStorage(); });
+test.afterEach(() => restoreLocalStorage());
 
 type SessionState = ReturnType<typeof useSessionState>;
 

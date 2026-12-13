@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import React, { memo } from 'react';
 
 import { TerminalLayerFocusSidebarSection } from './TerminalLayerFocusSidebarSection';
@@ -12,8 +11,9 @@ import {
 import { TERMINAL_HOST_TREE_LEFT_TRANSITION } from '../../application/state/terminalHostTreeAnimation';
 import { resolveTerminalLayerSurfaceStyle } from '../terminalPaneVisibility';
 import type { PluginSidebarHostActions } from '../../application/state/usePluginTerminalSidebar';
+import type { SidePanelStableContext } from './terminalLayerSidePanelSlots';
 
-type TerminalLayerViewContext = Record<string, any> & PluginSidebarHostActions;
+type TerminalLayerViewContext = SidePanelStableContext & PluginSidebarHostActions;
 
 export function getTerminalLayerViewStyle({
   isTerminalLayerVisible,

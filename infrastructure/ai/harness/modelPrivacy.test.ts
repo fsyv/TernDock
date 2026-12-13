@@ -344,6 +344,7 @@ test('policy changes while restored tool arguments await approval prevent execut
       return decision;
     },
   });
+  assert.ok(typeof approve === 'function');
   const model = new MockLanguageModelV4({
     doStream: stream([{
       type: 'tool-call', toolCallId: 'write', toolName: 'sftp_write_file',
@@ -565,7 +566,7 @@ test('legacy continuation secrets are discovered with each model prompt before p
       },
     },
   };
-  const source = { providerConfigId: 'synthetic', providerType: 'custom', modelId: 'synthetic' };
+  const source = { providerConfigId: 'synthetic', providerType: 'custom' as const, modelId: 'synthetic' };
   let fields: Array<Record<string, unknown> | undefined> = [];
   const getOpenAIChatAssistantFields = () => fields;
   const model = protectModel(createModelFromConfig({

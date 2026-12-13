@@ -425,7 +425,6 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
     SerialConnectModal,
     SerialHostDetailsPanel,
     sessionCount,
-    Set,
     setBulkDeleteGroupPaths,
     setDeleteGroupWithHosts,
     setDeleteTargetPath,

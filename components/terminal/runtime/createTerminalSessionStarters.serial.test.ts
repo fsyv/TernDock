@@ -362,7 +362,7 @@ test("restored serial attach ignores a startup command hydrated while the port o
     username: "admin",
     password: "secret",
   };
-  const hostRef = { current: bootHost };
+  const hostRef: { current: typeof bootHost & { startupCommand?: string } } = { current: bootHost };
 
   const backend = buildBackend({
     startSerialSession: async () => {

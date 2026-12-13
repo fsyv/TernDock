@@ -427,7 +427,7 @@ export const DockerContainersPanel = memo(function DockerContainersPanel({
         />
       </SystemPanelToolbar>
 
-      <SystemPanelSegmented
+      <SystemPanelSegmented<ContainerFilter>
         value={filter}
         options={[
           { id: 'all', label: t('systemManager.docker.filter.all') },

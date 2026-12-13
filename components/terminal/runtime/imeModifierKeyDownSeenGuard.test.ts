@@ -111,20 +111,7 @@ test("runtime installs the guard when the terminal is created", () => {
   assert.ok(lateAt < openAt, "late IME insert guard is installed before open() binds xterm input");
 });
 
-type XTermModule = {
-  Terminal: new (options?: {
-    allowProposedApi?: boolean;
-    cols?: number;
-    rows?: number;
-    cursorBlink?: boolean;
-  }) => {
-    open(parent: HTMLElement): void;
-    onData(listener: (data: string) => void): { dispose(): void };
-    dispose(): void;
-    textarea: HTMLTextAreaElement | undefined;
-    _core: { _keyDownSeen?: boolean };
-  };
-};
+type XTermModule = Pick<typeof import("@xterm/xterm"), "Terminal">;
 
 let xtermModule: XTermModule | undefined;
 let domWindow: JSDOM["window"] | undefined;
@@ -187,10 +174,14 @@ async function loadXterm(): Promise<XTermModule> {
   if (xtermModule) return xtermModule;
   installXtermDom();
   const imported = await import("@xterm/xterm");
-  const terminal = (imported as { default?: XTermModule }).default?.Terminal
-    ?? (imported as unknown as XTermModule).Terminal;
+  const terminal = imported.default?.Terminal ?? imported.Terminal;
   xtermModule = { Terminal: terminal };
   return xtermModule;
+}
+
+function keyDownSeen(term: InstanceType<XTermModule["Terminal"]>) {
+  assert.ok("_core" in term && term._core && typeof term._core === "object" && "_keyDownSeen" in term._core);
+  return term._core._keyDownSeen;
 }
 
 function flushMacrotask(): Promise<void> {
@@ -366,7 +357,7 @@ test("insertText already committed by the IME deferral is not sent again", async
 
     dispatchInsert(win, textarea, "qzmark");
     assert.deepEqual(sent, ["qzmark"]);
-    assert.equal(term._core._keyDownSeen, true);
+    assert.equal(keyDownSeen(term), true);
   } finally {
     closeTerminal(term);
   }
@@ -378,7 +369,7 @@ test("a non-229 keydown still dedupes its insertText", async () => {
     dispatchKey(win, textarea, "keydown", "a", 65);
     dispatchInsert(win, textarea, "a");
     assert.equal(sent.join(""), "a");
-    assert.equal(term._core._keyDownSeen, true);
+    assert.equal(keyDownSeen(term), true);
   } finally {
     closeTerminal(term);
   }

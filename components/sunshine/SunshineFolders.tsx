@@ -1,5 +1,5 @@
 import { ArrowUp, ChevronRight, Download, File, Folder, FolderOpen, HardDrive, LoaderCircle, RefreshCw } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { sunshine, sunshineRequest } from '../../infrastructure/sunshine/bridge';
 import { formatBytes } from '../sftp/utils';
 import { Button } from '../ui/button';
@@ -31,15 +31,61 @@ interface DownloadResult {
   cancelled?: boolean;
 }
 
-interface Transfer {
-  id: string;
-  name: string;
-  finished: Promise<string>;
-}
-
 // Downloads belong to streams. Closing the panel to return to the desktop
 // must not cancel a native save or lose access to its cancel button.
+type Transfer = ReturnType<typeof trackDownload>;
 const downloads = new Map<string, Transfer>();
+
+function trackDownload(sessionId: string, id: string, name: string, finished: Promise<string>) {
+  let progress = { bytes: 0, files: 0, cancelling: false };
+  const listeners = new Set<() => void>();
+  function update(patch: Partial<typeof progress>) {
+    progress = { ...progress, ...patch };
+    for (const notify of listeners) notify();
+  }
+  const unsubscribe = sunshine.subscribe(sessionId, event => {
+    if (event.type === 'folderProgress' && event.transferId === id) {
+      update({ bytes: event.bytes ?? 0, files: event.files ?? 0 });
+    }
+  });
+  return {
+    name,
+    subscribe(notify: () => void) {
+      listeners.add(notify);
+      return () => { listeners.delete(notify); };
+    },
+    getProgress: () => progress,
+    cancel() {
+      if (progress.cancelling) return;
+      update({ cancelling: true });
+      void sunshineRequest('folderCancel', { sessionId, transferId: id }).catch(error => {
+        update({ cancelling: false });
+        toast.error(String(error));
+      });
+    },
+    finished: finished.finally(() => {
+      unsubscribe();
+      downloads.delete(sessionId);
+    }),
+  };
+}
+
+function TransferProgress({ transfer }: { transfer: Transfer }) {
+  const text = useSunshineText();
+  const { bytes, files, cancelling } = useSyncExternalStore(transfer.subscribe, transfer.getProgress);
+  return (
+    <div className="flex items-center gap-2 rounded-md bg-muted/60 p-2">
+      <div className="min-w-0 flex-1">
+        <p className="truncate" title={transfer.name}><bdi>{transfer.name}</bdi></p>
+        <p className="text-muted-foreground">{files} {text('个文件', 'files')} · {formatBytes(bytes)}</p>
+      </div>
+      <Button type="button" variant="outline" size="sm" className="h-7 px-2 text-xs" disabled={cancelling} onClick={transfer.cancel}>
+        {cancelling ? text('正在取消…', 'Cancelling…') : text('取消下载', 'Cancel download')}
+      </Button>
+    </div>
+  );
+}
+
 const order = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const iconClass = 'h-7 w-7 shrink-0';
 
@@ -54,8 +100,6 @@ function Browser({ sessionId }: { sessionId: string }) {
   const [failure, setFailure] = useState('');
   const [notice, setNotice] = useState('');
   const [transfer, setTransfer] = useState(() => downloads.get(sessionId));
-  const [progress, setProgress] = useState({ bytes: 0, files: 0 });
-  const [cancelling, setCancelling] = useState(false);
   const { mapping, path, label } = location;
   const title = [label, path].filter(Boolean).join(' / ') || text('主机共享', 'Host shares');
   const up = text('上一级', 'Up one level');
@@ -78,23 +122,13 @@ function Browser({ sessionId }: { sessionId: string }) {
   useEffect(() => {
     if (!transfer) return;
     let current = true;
-    const unsubscribe = sunshine.subscribe(sessionId, event => {
-      if (event.type === 'folderProgress' && event.transferId === transfer.id) {
-        setProgress({ bytes: event.bytes ?? 0, files: event.files ?? 0 });
-      }
-    });
     void transfer.finished.then(message => {
       if (!current) return;
       setTransfer(undefined);
       setNotice(message);
-      setCancelling(false);
-      setProgress({ bytes: 0, files: 0 });
     });
-    return () => {
-      current = false;
-      unsubscribe();
-    };
-  }, [sessionId, transfer]);
+    return () => { current = false; };
+  }, [transfer]);
 
   function download(name: string, relativePath: string) {
     if (!mapping || downloads.has(sessionId)) return;
@@ -110,19 +144,10 @@ function Browser({ sessionId }: { sessionId: string }) {
     }).catch(error => {
       toast.error(String(error), name);
       return String(error);
-    }).finally(() => downloads.delete(sessionId));
-    const task = { id, name, finished };
+    });
+    const task = trackDownload(sessionId, id, name, finished);
     downloads.set(sessionId, task);
     setTransfer(task);
-  }
-
-  function cancel() {
-    if (!transfer) return;
-    setCancelling(true);
-    void sunshineRequest('folderCancel', { sessionId, transferId: transfer.id }).catch(error => {
-      setCancelling(false);
-      toast.error(String(error));
-    });
   }
 
   return (
@@ -145,7 +170,9 @@ function Browser({ sessionId }: { sessionId: string }) {
       </div>
 
       <div className="flex items-center justify-between gap-2 text-muted-foreground">
-        <span>{text('只读 · 下载到本机', 'Read only · Save locally')}</span>
+        <span>{mapping && listing && !listing.downloadable
+          ? text('仅可浏览 · 主机未授权下载', 'Browse only · Downloads not authorized')
+          : text('只读 · 下载到本机', 'Read only · Save locally')}</span>
         {mapping && listing?.downloadable && (
           <Button type="button" variant="outline" size="sm" className="h-7 gap-1 px-2 text-xs"
             disabled={!!transfer || listing.truncated} onClick={() => download(path.split('/').pop() || label || title, path)}>
@@ -200,17 +227,8 @@ function Browser({ sessionId }: { sessionId: string }) {
       )}
       {listing?.truncated && <p className="text-amber-600">{text('主机只返回了部分内容，请单独下载所需项目。',
         'The host returned a partial list. Download individual items.')}</p>}
-      {transfer ? (
-        <div className="flex items-center gap-2 rounded-md bg-muted/60 p-2">
-          <div className="min-w-0 flex-1">
-            <p className="truncate" title={transfer.name}><bdi>{transfer.name}</bdi></p>
-            <p className="text-muted-foreground">{progress.files} {text('个文件', 'files')} · {formatBytes(progress.bytes)}</p>
-          </div>
-          <Button type="button" variant="outline" size="sm" className="h-7 px-2 text-xs" disabled={cancelling} onClick={cancel}>
-            {cancelling ? text('正在取消…', 'Cancelling…') : text('取消下载', 'Cancel download')}
-          </Button>
-        </div>
-      ) : notice && <p role="status" className="break-words text-muted-foreground">{notice}</p>}
+      {transfer ? <TransferProgress transfer={transfer} />
+        : notice && <p role="status" className="break-words text-muted-foreground">{notice}</p>}
     </div>
   );
 }

@@ -535,12 +535,14 @@ test("classifyDedicatedResumeEndpoints detects download, upload, and remote-to-r
   assert.deepEqual(classifyDedicatedResumeEndpoints({
     direction: "download",
     sourceHostId: "h1",
+    sourceConnectionId: "remote-1",
     targetConnectionId: "local",
   }), { isDownload: true, isUpload: false, isRemoteToRemote: false });
 
   assert.deepEqual(classifyDedicatedResumeEndpoints({
     direction: "upload",
     targetHostId: "h1",
+    targetConnectionId: "remote-1",
     sourceConnectionId: "local",
   }), { isDownload: false, isUpload: true, isRemoteToRemote: false });
 
@@ -548,6 +550,8 @@ test("classifyDedicatedResumeEndpoints detects download, upload, and remote-to-r
     direction: "remote-to-remote",
     sourceHostId: "a",
     targetHostId: "b",
+    sourceConnectionId: "remote-1",
+    targetConnectionId: "remote-2",
   }), { isDownload: false, isUpload: false, isRemoteToRemote: true });
 
   assert.deepEqual(classifyDedicatedResumeEndpoints({
@@ -652,9 +656,10 @@ test("directory parent classification stays distinct from single-file downloads"
   const parent = {
     direction: "download" as const,
     sourceHostId: "h1",
+    sourceConnectionId: "remote-1",
     targetConnectionId: "local",
     isDirectory: true,
-  } satisfies Pick<TransferTask, "direction" | "sourceHostId" | "targetConnectionId" | "isDirectory">;
+  } satisfies Pick<TransferTask, "direction" | "sourceHostId" | "sourceConnectionId" | "targetConnectionId" | "isDirectory">;
   assert.equal(parent.isDirectory, true);
   assert.equal(classifyDedicatedResumeEndpoints(parent).isDownload, true);
 });

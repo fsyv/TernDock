@@ -25,16 +25,17 @@ test('delegated bridge fetch rejects absent or substituted turn identity before 
 });
 
 test('buffers stream events emitted before the Response stream starts', async (t) => {
-  const originalWindow = (globalThis as typeof globalThis & { window?: unknown }).window;
+  const browserGlobal: { window?: unknown } = globalThis;
+  const originalWindow = browserGlobal.window;
   t.after(() => {
-    (globalThis as typeof globalThis & { window?: unknown }).window = originalWindow;
+    browserGlobal.window = originalWindow;
   });
 
   const dataHandlers = new Map<string, (data: string) => void>();
   const endHandlers = new Map<string, () => void>();
   let receivedIdleTimeoutMs: number | undefined;
 
-  (globalThis as typeof globalThis & { window?: unknown }).window = {
+  browserGlobal.window = {
     netcatty: {
       aiFetch: async () => ({ ok: true, status: 200, data: '{}' }),
       aiChatCancel: async () => true,
@@ -86,9 +87,10 @@ test('buffers stream events emitted before the Response stream starts', async (t
 });
 
 test('captures OpenAI-compatible reasoning_content before the tool follow-up request', async (t) => {
-  const originalWindow = (globalThis as typeof globalThis & { window?: unknown }).window;
+  const browserGlobal: { window?: unknown } = globalThis;
+  const originalWindow = browserGlobal.window;
   t.after(() => {
-    (globalThis as typeof globalThis & { window?: unknown }).window = originalWindow;
+    browserGlobal.window = originalWindow;
   });
 
   const dataHandlers = new Map<string, (data: string) => void>();
@@ -102,7 +104,7 @@ test('captures OpenAI-compatible reasoning_content before the tool follow-up req
     function: { name: 'terminal_exec', arguments: '{}' },
   };
 
-  (globalThis as typeof globalThis & { window?: unknown }).window = {
+  browserGlobal.window = {
     netcatty: {
       aiFetch: async () => ({ ok: true, status: 200, data: '{}' }),
       aiChatCancel: async () => true,
@@ -165,9 +167,10 @@ test('captures OpenAI-compatible reasoning_content before the tool follow-up req
 });
 
 test('does not duplicate reasoning_content when tool calls stream across chunks', async (t) => {
-  const originalWindow = (globalThis as typeof globalThis & { window?: unknown }).window;
+  const browserGlobal: { window?: unknown } = globalThis;
+  const originalWindow = browserGlobal.window;
   t.after(() => {
-    (globalThis as typeof globalThis & { window?: unknown }).window = originalWindow;
+    browserGlobal.window = originalWindow;
   });
 
   const dataHandlers = new Map<string, (data: string) => void>();
@@ -175,7 +178,7 @@ test('does not duplicate reasoning_content when tool calls stream across chunks'
   const sentBodies: Array<Record<string, unknown>> = [];
   const assistantFields: Array<OpenAIChatAssistantFields | undefined> = [];
 
-  (globalThis as typeof globalThis & { window?: unknown }).window = {
+  browserGlobal.window = {
     netcatty: {
       aiFetch: async () => ({ ok: true, status: 200, data: '{}' }),
       aiChatCancel: async () => true,
@@ -268,9 +271,10 @@ test('does not duplicate reasoning_content when tool calls stream across chunks'
 });
 
 test('keeps captured reasoning_content aligned across consecutive tool calls', async (t) => {
-  const originalWindow = (globalThis as typeof globalThis & { window?: unknown }).window;
+  const browserGlobal: { window?: unknown } = globalThis;
+  const originalWindow = browserGlobal.window;
   t.after(() => {
-    (globalThis as typeof globalThis & { window?: unknown }).window = originalWindow;
+    browserGlobal.window = originalWindow;
   });
 
   const dataHandlers = new Map<string, (data: string) => void>();
@@ -283,7 +287,7 @@ test('keeps captured reasoning_content aligned across consecutive tool calls', a
     function: { name: 'terminal_exec', arguments: '{}' },
   });
 
-  (globalThis as typeof globalThis & { window?: unknown }).window = {
+  browserGlobal.window = {
     netcatty: {
       aiFetch: async () => ({ ok: true, status: 200, data: '{}' }),
       aiChatCancel: async () => true,
@@ -364,9 +368,10 @@ test('keeps captured reasoning_content aligned across consecutive tool calls', a
 });
 
 test('replays reasoning_content through the SDK tool loop', async (t) => {
-  const originalWindow = (globalThis as typeof globalThis & { window?: unknown }).window;
+  const browserGlobal: { window?: unknown } = globalThis;
+  const originalWindow = browserGlobal.window;
   t.after(() => {
-    (globalThis as typeof globalThis & { window?: unknown }).window = originalWindow;
+    browserGlobal.window = originalWindow;
   });
 
   const dataHandlers = new Map<string, (data: string) => void>();
@@ -390,7 +395,7 @@ test('replays reasoning_content through the SDK tool loop', async (t) => {
     }));
   };
 
-  (globalThis as typeof globalThis & { window?: unknown }).window = {
+  browserGlobal.window = {
     netcatty: {
       aiFetch: async () => ({ ok: true, status: 200, data: '{}' }),
       aiChatCancel: async () => true,
@@ -467,9 +472,10 @@ test('replays reasoning_content through the SDK tool loop', async (t) => {
 });
 
 test('continues OpenAI-compatible tool streams when the introductory tool chunk omits id', async (t) => {
-  const originalWindow = (globalThis as typeof globalThis & { window?: unknown }).window;
+  const browserGlobal: { window?: unknown } = globalThis;
+  const originalWindow = browserGlobal.window;
   t.after(() => {
-    (globalThis as typeof globalThis & { window?: unknown }).window = originalWindow;
+    browserGlobal.window = originalWindow;
   });
 
   const dataHandlers = new Map<string, (data: string) => void>();
@@ -485,7 +491,7 @@ test('continues OpenAI-compatible tool streams when the introductory tool chunk 
     }));
   };
 
-  (globalThis as typeof globalThis & { window?: unknown }).window = {
+  browserGlobal.window = {
     netcatty: {
       aiFetch: async () => ({ ok: true, status: 200, data: '{}' }),
       aiChatCancel: async () => true,
@@ -573,9 +579,10 @@ test('continues OpenAI-compatible tool streams when the introductory tool chunk 
 });
 
 test('continues OpenAI-compatible streams when provider chunks omit the top-level id', async (t) => {
-  const originalWindow = (globalThis as typeof globalThis & { window?: unknown }).window;
+  const browserGlobal: { window?: unknown } = globalThis;
+  const originalWindow = browserGlobal.window;
   t.after(() => {
-    (globalThis as typeof globalThis & { window?: unknown }).window = originalWindow;
+    browserGlobal.window = originalWindow;
   });
 
   const dataHandlers = new Map<string, (data: string) => void>();
@@ -590,7 +597,7 @@ test('continues OpenAI-compatible streams when provider chunks omit the top-leve
     }));
   };
 
-  (globalThis as typeof globalThis & { window?: unknown }).window = {
+  browserGlobal.window = {
     netcatty: {
       aiFetch: async () => ({ ok: true, status: 200, data: '{}' }),
       aiChatCancel: async () => true,
@@ -678,9 +685,10 @@ test('continues OpenAI-compatible streams when provider chunks omit the top-leve
 });
 
 test('continues DeepSeek-compatible tool streams when empty id, type, and name precede the real tool name', async (t) => {
-  const originalWindow = (globalThis as typeof globalThis & { window?: unknown }).window;
+  const browserGlobal: { window?: unknown } = globalThis;
+  const originalWindow = browserGlobal.window;
   t.after(() => {
-    (globalThis as typeof globalThis & { window?: unknown }).window = originalWindow;
+    browserGlobal.window = originalWindow;
   });
 
   const dataHandlers = new Map<string, (data: string) => void>();
@@ -696,7 +704,7 @@ test('continues DeepSeek-compatible tool streams when empty id, type, and name p
     }));
   };
 
-  (globalThis as typeof globalThis & { window?: unknown }).window = {
+  browserGlobal.window = {
     netcatty: {
       aiFetch: async () => ({ ok: true, status: 200, data: '{}' }),
       aiChatCancel: async () => true,
@@ -794,9 +802,10 @@ test('continues DeepSeek-compatible tool streams when empty id, type, and name p
 });
 
 test('continues DeepSeek-compatible tool streams when later argument chunks keep empty id and type', async (t) => {
-  const originalWindow = (globalThis as typeof globalThis & { window?: unknown }).window;
+  const browserGlobal: { window?: unknown } = globalThis;
+  const originalWindow = browserGlobal.window;
   t.after(() => {
-    (globalThis as typeof globalThis & { window?: unknown }).window = originalWindow;
+    browserGlobal.window = originalWindow;
   });
 
   const dataHandlers = new Map<string, (data: string) => void>();
@@ -812,7 +821,7 @@ test('continues DeepSeek-compatible tool streams when later argument chunks keep
     }));
   };
 
-  (globalThis as typeof globalThis & { window?: unknown }).window = {
+  browserGlobal.window = {
     netcatty: {
       aiFetch: async () => ({ ok: true, status: 200, data: '{}' }),
       aiChatCancel: async () => true,
@@ -903,9 +912,10 @@ test('continues DeepSeek-compatible tool streams when later argument chunks keep
 });
 
 test('continues OpenAI-compatible tool streams when arguments arrive before the tool id and name', async (t) => {
-  const originalWindow = (globalThis as typeof globalThis & { window?: unknown }).window;
+  const browserGlobal: { window?: unknown } = globalThis;
+  const originalWindow = browserGlobal.window;
   t.after(() => {
-    (globalThis as typeof globalThis & { window?: unknown }).window = originalWindow;
+    browserGlobal.window = originalWindow;
   });
 
   const dataHandlers = new Map<string, (data: string) => void>();
@@ -921,7 +931,7 @@ test('continues OpenAI-compatible tool streams when arguments arrive before the 
     }));
   };
 
-  (globalThis as typeof globalThis & { window?: unknown }).window = {
+  browserGlobal.window = {
     netcatty: {
       aiFetch: async () => ({ ok: true, status: 200, data: '{}' }),
       aiChatCancel: async () => true,
@@ -1014,9 +1024,10 @@ test('continues OpenAI-compatible tool streams when arguments arrive before the 
 });
 
 test('recovers tool streams when the first named chunk carries a non-standard tool call type', async (t) => {
-  const originalWindow = (globalThis as typeof globalThis & { window?: unknown }).window;
+  const browserGlobal: { window?: unknown } = globalThis;
+  const originalWindow = browserGlobal.window;
   t.after(() => {
-    (globalThis as typeof globalThis & { window?: unknown }).window = originalWindow;
+    browserGlobal.window = originalWindow;
   });
 
   const dataHandlers = new Map<string, (data: string) => void>();
@@ -1032,7 +1043,7 @@ test('recovers tool streams when the first named chunk carries a non-standard to
     }));
   };
 
-  (globalThis as typeof globalThis & { window?: unknown }).window = {
+  browserGlobal.window = {
     netcatty: {
       aiFetch: async () => ({ ok: true, status: 200, data: '{}' }),
       aiChatCancel: async () => true,
@@ -1131,9 +1142,10 @@ test('recovers tool streams when the first named chunk carries a non-standard to
 });
 
 test('re-injects the remembered tool name when the SDK missed the naming chunk', async (t) => {
-  const originalWindow = (globalThis as typeof globalThis & { window?: unknown }).window;
+  const browserGlobal: { window?: unknown } = globalThis;
+  const originalWindow = browserGlobal.window;
   t.after(() => {
-    (globalThis as typeof globalThis & { window?: unknown }).window = originalWindow;
+    browserGlobal.window = originalWindow;
   });
 
   const dataHandlers = new Map<string, (data: string) => void>();
@@ -1149,7 +1161,7 @@ test('re-injects the remembered tool name when the SDK missed the naming chunk',
     }));
   };
 
-  (globalThis as typeof globalThis & { window?: unknown }).window = {
+  browserGlobal.window = {
     netcatty: {
       aiFetch: async () => ({ ok: true, status: 200, data: '{}' }),
       aiChatCancel: async () => true,
@@ -1348,16 +1360,17 @@ test('non-streaming DeepSeek usage reaches the SDK as cached input', async t => 
 });
 
 test('replaces lone surrogates before the provider request body is serialized', async (t) => {
-  const originalWindow = (globalThis as typeof globalThis & { window?: unknown }).window;
+  const browserGlobal: { window?: unknown } = globalThis;
+  const originalWindow = browserGlobal.window;
   t.after(() => {
-    (globalThis as typeof globalThis & { window?: unknown }).window = originalWindow;
+    browserGlobal.window = originalWindow;
   });
 
   const dataHandlers = new Map<string, (data: string) => void>();
   const endHandlers = new Map<string, () => void>();
   const rawBodies: string[] = [];
 
-  (globalThis as typeof globalThis & { window?: unknown }).window = {
+  browserGlobal.window = {
     netcatty: {
       aiFetch: async () => ({ ok: true, status: 200, data: '{}' }),
       aiChatCancel: async () => true,

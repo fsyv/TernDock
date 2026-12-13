@@ -40,20 +40,18 @@ describe('agentEventAdapter', () => {
   });
 
   it('maps denied tool-approval-response with nested toolCall to tool_result', () => {
-    const events = mapCattyStreamChunkToAgentEvents(
-      {
-        type: 'tool-approval-response',
-        approvalId: 'approval-1',
-        approved: false,
-        reason: 'Observer mode blocks write operations.',
-        toolCall: {
-          toolCallId: 'call-3',
-          toolName: 'sftp_write_file',
-          input: { path: '/tmp/x' },
-        },
+    const response = {
+      type: 'tool-approval-response',
+      approvalId: 'approval-1',
+      approved: false,
+      reason: 'Observer mode blocks write operations.',
+      toolCall: {
+        toolCallId: 'call-3',
+        toolName: 'sftp_write_file',
+        input: { path: '/tmp/x' },
       },
-      { sessionId: 'chat-1', turnId: 'turn-1' },
-    );
+    };
+    const events = mapCattyStreamChunkToAgentEvents(response, { sessionId: 'chat-1', turnId: 'turn-1' });
     assert.equal(events.length, 2);
     assert.equal(events[0]?.type, 'approval_resolved');
     assert.equal((events[0] as { outcome?: string }).outcome, 'denied');

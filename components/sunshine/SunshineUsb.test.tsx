@@ -76,3 +76,79 @@ test('changing sessions clears confirmation and preserves disconnect when a prob
     await ui.close();
   }
 });
+
+test('a failed refresh cannot map a stale USB device, and existing devices can still be disconnected', async () => {
+  let fail = false;
+  const ui = await setup(call => {
+    if (call.action === 'usbDisconnect') return { links: [] };
+    if (fail) throw 'exporterError';
+    return { ...status, links: [{ ...mapped, busId: '1-2' }] };
+  });
+  try {
+    await ui.render('A');
+    await ui.click('Map');
+    fail = true;
+    await ui.click('Refresh');
+    assert.match(ui.root.container.textContent!, /Check the local usbipd-win service/);
+    assert.doesNotMatch(ui.root.container.textContent!, /USB\/IP connected/);
+    assert.equal(ui.buttons('Map').length, 0);
+    assert.equal(ui.buttons('Confirm mapping').length, 0);
+    await ui.click('Disconnect');
+    assert.deepEqual(ui.calls[2], { action: 'usbDisconnect', input: { sessionId: 'A', busId: '1-2' } });
+    fail = false;
+    await ui.click('Refresh');
+    assert.equal(ui.buttons('Map').length, 1);
+    assert.equal(ui.calls.some(call => call.action === 'usbConnect'), false);
+  } finally {
+    await ui.close();
+  }
+});
+
+test('a device replacement requires a fresh USB selection and confirmation', async () => {
+  let selected = controller;
+  const ui = await setup(call => {
+    if (call.action === 'usbConnect' && call.input.deviceId !== selected.deviceId) throw 'deviceChanged';
+    return { ...status, devices: [selected] };
+  });
+  try {
+    await ui.render('A');
+    await ui.click('Map');
+    selected = { ...controller, deviceId: 'new-fingerprint', name: 'Replacement' };
+    await ui.click('Confirm mapping');
+    assert.match(ui.root.container.textContent!, /Device or sharing changed/);
+    assert.equal(ui.buttons('Map').length, 0);
+    await ui.click('Refresh');
+    assert.match(ui.root.container.textContent!, /Replacement/);
+    assert.equal(ui.buttons('Confirm mapping').length, 0);
+    await ui.click('Map');
+    await ui.click('Confirm mapping');
+    assert.equal(ui.calls.at(-1)?.input.deviceId, 'new-fingerprint');
+  } finally {
+    await ui.close();
+  }
+});
+
+test('USB link polling invalidates confirmations on failure and recovers without remapping', async t => {
+  let offline = true;
+  const ui = await setup(({ input }) => {
+    if (input.linksOnly && offline) throw 'unreachable';
+    return { ...status, links: [{ ...mapped, busId: '1-2' }] };
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    await ui.render('A');
+    await ui.click('Map');
+    await act(async () => { t.mock.timers.tick(750); });
+    assert.match(ui.root.container.textContent!, /Connection status unknown/);
+    assert.equal(ui.buttons('Confirm mapping').length, 0);
+    assert.equal(ui.buttons('Map')[0].disabled, true);
+    offline = false;
+    await act(async () => { t.mock.timers.tick(1000); });
+    assert.match(ui.root.container.textContent!, /USB\/IP connected/);
+    assert.equal(ui.buttons('Map')[0].disabled, false);
+    assert.ok(ui.calls.every(call => call.action === 'usbStatus'));
+  } finally {
+    await ui.close();
+    t.mock.timers.reset();
+  }
+});

@@ -143,7 +143,7 @@ declare global {
         /** When true, skip main-process admission (renderer already scheduled). */
         skipAdmission?: boolean;
       }
-    ): Promise<{ transferId: string; totalBytes?: number; error?: string; cancelled?: boolean; warning?: string }>;
+    ): Promise<{ transferId: string; totalBytes?: number; error?: string; cancelled?: boolean; superseded?: boolean; warning?: string }>;
     pauseTransfer?(transferId: string): Promise<{
       success: boolean;
       superseded?: boolean;

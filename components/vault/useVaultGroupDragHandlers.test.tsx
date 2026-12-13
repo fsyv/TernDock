@@ -8,7 +8,7 @@ import { useVaultGroupDragHandlers } from './useVaultGroupDragHandlers';
 
 const host = (id: string, extra: Partial<Host> = {}): Host => ({
   id, label: `Host ${id}`, hostname: `${id}.example`, username: 'user', port: 22,
-  tags: ['keep'], group: 'Old', ...extra,
+  tags: ['keep'], group: 'Old', os: 'linux', ...extra,
 });
 
 test('bulk group move publishes all selected hosts together and preserves unselected hosts', async () => {

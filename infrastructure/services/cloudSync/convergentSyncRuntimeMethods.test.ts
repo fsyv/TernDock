@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 
 import type {
   CloudProvider,
+  ProviderConnection,
   ConvergentProviderBaselineV2,
   ConvergentSyncStateV2,
   SyncPayload,
   SyncedFile,
 } from '../../../domain/sync.ts';
+import { BUILTIN_CLOUD_PROVIDERS } from '../../../domain/cloudProviderIds.ts';
 import { ONEDRIVE_REAUTH_REQUIRED_MARKER } from '../../../domain/sync.ts';
 import {
   applyLegacySyncPayload,
@@ -135,14 +137,10 @@ function manager(
     remoteFile: SyncedFile;
     payload: SyncPayload;
   }> = [];
-  const providerConnections = Object.fromEntries(
-    (['github', 'google', 'onedrive', 'webdav', 's3'] as CloudProvider[]).map((provider) => [
-      provider,
-      adapters[provider]
-        ? { provider, status: 'connected' as const }
-        : { provider, status: 'disconnected' as const },
-    ]),
-  ) as Record<CloudProvider, { provider: CloudProvider; status: 'connected' | 'disconnected'; resourceId?: string }>;
+  const providerConnections: Record<string, ProviderConnection> = {};
+  for (const provider of BUILTIN_CLOUD_PROVIDERS) {
+    providerConnections[provider] = { provider, status: adapters[provider] ? 'connected' : 'disconnected' };
+  }
   return {
     masterPassword: 'pw',
     state: {
@@ -704,11 +702,9 @@ test('convergent provider failures delegate expired OneDrive credentials to reau
         refreshToken: 'expired-refresh',
         tokenType: 'Bearer',
       },
-    } as typeof subject.state.providers.onedrive;
+    };
     let reauthCalls = 0;
-    (subject as typeof subject & {
-      handleProviderReauthRequired: (provider: CloudProvider, error: unknown) => boolean;
-    }).handleProviderReauthRequired = (provider, error) => {
+    const handleProviderReauthRequired = (provider: CloudProvider, error: unknown) => {
       if (
         provider !== 'onedrive'
         || !String(error).includes(ONEDRIVE_REAUTH_REQUIRED_MARKER)
@@ -721,6 +717,7 @@ test('convergent provider failures delegate expired OneDrive credentials to reau
       };
       return true;
     };
+    Object.assign(subject, { handleProviderReauthRequired });
 
     const results = await syncConvergentProvidersUnlockedImpl.call(
       subject,

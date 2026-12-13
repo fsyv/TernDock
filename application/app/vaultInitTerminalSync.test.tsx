@@ -62,6 +62,7 @@ test('VaultHost keeps isVaultInitialized synchronized with hydrated hosts, keys,
     authMethod: 'key',
     identityFileId: 'key-1',
     tags: [],
+    os: 'linux',
     createdAt: 0,
   };
   const key: SSHKey = {
@@ -81,7 +82,7 @@ test('VaultHost keeps isVaultInitialized synchronized with hydrated hosts, keys,
     username: 'user1',
     authMethod: 'key',
     keyId: 'key-1',
-    createdAt: 0,
+    created: 0,
   };
 
   publishVaultSnapshot(EMPTY_VAULT_SNAPSHOT);

@@ -12,6 +12,12 @@ export type SyncPreferencePersistFields = {
 
 export type SyncPreferenceKey = keyof SyncPreferencePersistFields;
 
+// Stored strategies may come from older versions. Only the normalized result
+// of resolveSyncPreferencesForPersist has a known CloudSyncStrategy.
+export type StoredSyncPreferences = Partial<Pick<SyncPreferencePersistFields, 'autoSync' | 'interval'>> & {
+  syncStrategy?: unknown;
+};
+
 export type SyncVersionPersistFields = {
   localVersion: number;
   localUpdatedAt: number;
@@ -26,16 +32,16 @@ export type SyncConfigPersistFields = SyncPreferencePersistFields & SyncVersionP
  * embedded in SYNC_CONFIG from older builds.
  */
 export function coalesceStoredSyncPreferences(
-  preferences: Partial<SyncPreferencePersistFields> | null | undefined,
-  legacyConfig: Partial<SyncPreferencePersistFields> | null | undefined,
-): Partial<SyncPreferencePersistFields> | null {
+  preferences: StoredSyncPreferences | null | undefined,
+  legacyConfig: StoredSyncPreferences | null | undefined,
+): StoredSyncPreferences | null {
   if (preferences && typeof preferences === 'object') return preferences;
   if (legacyConfig && typeof legacyConfig === 'object') return legacyConfig;
   return null;
 }
 
 export function hasSyncPreferenceFields(
-  value: Partial<SyncPreferencePersistFields> | null | undefined,
+  value: StoredSyncPreferences | null | undefined,
 ): boolean {
   if (!value || typeof value !== 'object') return false;
   return value.autoSync !== undefined
@@ -45,7 +51,7 @@ export function hasSyncPreferenceFields(
 
 export function resolveSyncPreferencesForPersist(input: {
   memory: SyncPreferencePersistFields;
-  stored: Partial<SyncPreferencePersistFields> | null | undefined;
+  stored: StoredSyncPreferences | null | undefined;
   /**
    * When true, preference fields come from this window's memory — used by
    * setAutoSync / setSyncStrategy. When false (default), preference fields

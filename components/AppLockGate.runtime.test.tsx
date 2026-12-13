@@ -56,8 +56,9 @@ test("startup-locked gate reveals children after successful unlock", async () =>
     useAppLockBridge,
   });
 
-  const previousWindowNetcatty = dom.window.netcatty;
-  dom.window.netcatty = bridgeHarness.bridge;
+  const appLockWindow: { netcatty?: Partial<NetcattyBridge> } = dom.window;
+  const previousWindowNetcatty = appLockWindow.netcatty;
+  appLockWindow.netcatty = bridgeHarness.bridge;
 
   try {
     await renderer.render(
@@ -90,7 +91,7 @@ test("startup-locked gate reveals children after successful unlock", async () =>
     assert.equal(bridgeHarness.getRuntimeState().locked, false);
     assert.equal(dom.document.getElementById("unlocked-content")?.textContent, "Unlocked");
   } finally {
-    dom.window.netcatty = previousWindowNetcatty;
+    appLockWindow.netcatty = previousWindowNetcatty;
     await renderer.unmount();
     dom.cleanup();
   }
@@ -139,8 +140,9 @@ test("startup-locked gate reveals children after successful system unlock", asyn
     useAppLockBridge,
   });
 
-  const previousWindowNetcatty = dom.window.netcatty;
-  dom.window.netcatty = bridgeHarness.bridge;
+  const appLockWindow: { netcatty?: Partial<NetcattyBridge> } = dom.window;
+  const previousWindowNetcatty = appLockWindow.netcatty;
+  appLockWindow.netcatty = bridgeHarness.bridge;
 
   try {
     await renderer.render(
@@ -157,7 +159,7 @@ test("startup-locked gate reveals children after successful system unlock", asyn
     assert.equal(bridgeHarness.getRuntimeState().locked, false);
     assert.equal(dom.document.getElementById("unlocked-content")?.textContent, "Unlocked");
   } finally {
-    dom.window.netcatty = previousWindowNetcatty;
+    appLockWindow.netcatty = previousWindowNetcatty;
     await renderer.unmount();
     dom.cleanup();
   }
@@ -206,8 +208,9 @@ test("startup-locked gate does not automatically system unlock when auto prompt 
     useAppLockBridge,
   });
 
-  const previousWindowNetcatty = dom.window.netcatty;
-  dom.window.netcatty = bridgeHarness.bridge;
+  const appLockWindow: { netcatty?: Partial<NetcattyBridge> } = dom.window;
+  const previousWindowNetcatty = appLockWindow.netcatty;
+  appLockWindow.netcatty = bridgeHarness.bridge;
 
   try {
     await renderer.render(
@@ -227,7 +230,7 @@ test("startup-locked gate does not automatically system unlock when auto prompt 
       .find((candidate) => /Unlock with Touch ID/i.test(candidate.textContent ?? ""));
     assert.ok(button);
   } finally {
-    dom.window.netcatty = previousWindowNetcatty;
+    appLockWindow.netcatty = previousWindowNetcatty;
     await renderer.unmount();
     dom.cleanup();
   }
@@ -276,8 +279,9 @@ test("background-locked gate waits for reopen before automatic system unlock", a
     useAppLockBridge,
   });
 
-  const previousWindowNetcatty = dom.window.netcatty;
-  dom.window.netcatty = bridgeHarness.bridge;
+  const appLockWindow: { netcatty?: Partial<NetcattyBridge> } = dom.window;
+  const previousWindowNetcatty = appLockWindow.netcatty;
+  appLockWindow.netcatty = bridgeHarness.bridge;
 
   try {
     await renderer.render(
@@ -303,7 +307,7 @@ test("background-locked gate waits for reopen before automatic system unlock", a
     assert.equal(bridgeHarness.getRuntimeState().locked, false);
     assert.equal(dom.document.getElementById("unlocked-content")?.textContent, "Unlocked");
   } finally {
-    dom.window.netcatty = previousWindowNetcatty;
+    appLockWindow.netcatty = previousWindowNetcatty;
     await renderer.unmount();
     dom.cleanup();
   }
@@ -353,8 +357,9 @@ test("background-locked gate retries automatic system unlock on each reopen whil
     useAppLockBridge,
   });
 
-  const previousWindowNetcatty = dom.window.netcatty;
-  dom.window.netcatty = bridgeHarness.bridge;
+  const appLockWindow: { netcatty?: Partial<NetcattyBridge> } = dom.window;
+  const previousWindowNetcatty = appLockWindow.netcatty;
+  appLockWindow.netcatty = bridgeHarness.bridge;
 
   try {
     await renderer.render(
@@ -388,7 +393,7 @@ test("background-locked gate retries automatic system unlock on each reopen whil
     assert.equal(bridgeHarness.getSystemUnlockCount(), 2);
     assert.equal(bridgeHarness.getRuntimeState().locked, true);
   } finally {
-    dom.window.netcatty = previousWindowNetcatty;
+    appLockWindow.netcatty = previousWindowNetcatty;
     await renderer.unmount();
     dom.cleanup();
   }
@@ -427,8 +432,9 @@ test("startup-locked gate reveals children after hidden app lock reset", async (
     useAppLockBridge,
   });
 
-  const previousWindowNetcatty = dom.window.netcatty;
-  dom.window.netcatty = bridgeHarness.bridge;
+  const appLockWindow: { netcatty?: Partial<NetcattyBridge> } = dom.window;
+  const previousWindowNetcatty = appLockWindow.netcatty;
+  appLockWindow.netcatty = bridgeHarness.bridge;
 
   try {
     await renderer.render(
@@ -470,7 +476,7 @@ test("startup-locked gate reveals children after hidden app lock reset", async (
     assert.equal(bridgeHarness.getRuntimeState().locked, false);
     assert.equal(dom.document.getElementById("reset-unlocked-content")?.textContent, "Unlocked");
   } finally {
-    dom.window.netcatty = previousWindowNetcatty;
+    appLockWindow.netcatty = previousWindowNetcatty;
     await renderer.unmount();
     dom.cleanup();
   }
@@ -509,10 +515,11 @@ test("hidden app lock reset stays locked when reset bridge is unavailable", asyn
     useAppLockBridge,
   });
 
-  const previousWindowNetcatty = dom.window.netcatty;
+  const appLockWindow: { netcatty?: Partial<NetcattyBridge> } = dom.window;
+  const previousWindowNetcatty = appLockWindow.netcatty;
   const bridgeWithoutReset = { ...bridgeHarness.bridge };
   delete bridgeWithoutReset.requestAppLockReset;
-  dom.window.netcatty = bridgeWithoutReset;
+  appLockWindow.netcatty = bridgeWithoutReset;
 
   try {
     await renderer.render(
@@ -541,7 +548,7 @@ test("hidden app lock reset stays locked when reset bridge is unavailable", asyn
     assert.equal(bridgeHarness.getRuntimeState().locked, true);
     assert.equal(dom.document.getElementById("reset-missing-content"), null);
   } finally {
-    dom.window.netcatty = previousWindowNetcatty;
+    appLockWindow.netcatty = previousWindowNetcatty;
     await renderer.unmount();
     dom.cleanup();
   }
@@ -583,8 +590,9 @@ test("mounted locked gate uses the latest unlock password without remounting", a
     useAppLockBridge,
   });
 
-  const previousWindowNetcatty = dom.window.netcatty;
-  dom.window.netcatty = bridgeHarness.bridge;
+  const appLockWindow: { netcatty?: Partial<NetcattyBridge> } = dom.window;
+  const previousWindowNetcatty = appLockWindow.netcatty;
+  appLockWindow.netcatty = bridgeHarness.bridge;
 
   try {
     await renderer.render(
@@ -637,7 +645,7 @@ test("mounted locked gate uses the latest unlock password without remounting", a
     assert.equal(dom.document.querySelector('[role="dialog"]'), null);
     assert.equal(dom.document.getElementById("latest-password-content")?.textContent, "Unlocked");
   } finally {
-    dom.window.netcatty = previousWindowNetcatty;
+    appLockWindow.netcatty = previousWindowNetcatty;
     await renderer.unmount();
     dom.cleanup();
   }
@@ -676,8 +684,9 @@ test("relocked gate marks mounted background content inert", async () => {
     useAppLockBridge,
   });
 
-  const previousWindowNetcatty = dom.window.netcatty;
-  dom.window.netcatty = bridgeHarness.bridge;
+  const appLockWindow: { netcatty?: Partial<NetcattyBridge> } = dom.window;
+  const previousWindowNetcatty = appLockWindow.netcatty;
+  appLockWindow.netcatty = bridgeHarness.bridge;
 
   try {
     await renderer.render(
@@ -717,7 +726,7 @@ test("relocked gate marks mounted background content inert", async () => {
     assert.equal(dom.document.getElementById("background-app")?.textContent?.includes("Do work"), true);
     assert.equal(dom.document.querySelectorAll('[role="dialog"]').length, 1);
   } finally {
-    dom.window.netcatty = previousWindowNetcatty;
+    appLockWindow.netcatty = previousWindowNetcatty;
     await renderer.unmount();
     dom.cleanup();
   }
@@ -757,8 +766,9 @@ test("runtime unlock and relock broadcasts update multiple mounted gates togethe
     useAppLockBridge,
   });
 
-  const previousWindowNetcatty = dom.window.netcatty;
-  dom.window.netcatty = bridgeHarness.bridge;
+  const appLockWindow: { netcatty?: Partial<NetcattyBridge> } = dom.window;
+  const previousWindowNetcatty = appLockWindow.netcatty;
+  appLockWindow.netcatty = bridgeHarness.bridge;
 
   try {
     await renderer.render(
@@ -817,7 +827,7 @@ test("runtime unlock and relock broadcasts update multiple mounted gates togethe
     assert.equal(dom.document.getElementById("gate-b")?.textContent, "Gate B");
     assert.equal(dom.document.querySelectorAll('[role="dialog"]').length, 2);
   } finally {
-    dom.window.netcatty = previousWindowNetcatty;
+    appLockWindow.netcatty = previousWindowNetcatty;
     await renderer.unmount();
     dom.cleanup();
   }
@@ -856,8 +866,9 @@ test("focus recovery resync clears stale overlay state after a missed broadcast"
     useAppLockBridge,
   });
 
-  const previousWindowNetcatty = dom.window.netcatty;
-  dom.window.netcatty = bridgeHarness.bridge;
+  const appLockWindow: { netcatty?: Partial<NetcattyBridge> } = dom.window;
+  const previousWindowNetcatty = appLockWindow.netcatty;
+  appLockWindow.netcatty = bridgeHarness.bridge;
 
   try {
     await renderer.render(
@@ -886,7 +897,7 @@ test("focus recovery resync clears stale overlay state after a missed broadcast"
     assert.equal(dom.document.querySelector('[role="dialog"]'), null);
     assert.equal(dom.document.getElementById("stale-gate")?.textContent, "Unlocked After Resync");
   } finally {
-    dom.window.netcatty = previousWindowNetcatty;
+    appLockWindow.netcatty = previousWindowNetcatty;
     await renderer.unmount();
     dom.cleanup();
   }
@@ -925,8 +936,9 @@ test("reopen recovery resync clears stale overlay state after a missed broadcast
     useAppLockBridge,
   });
 
-  const previousWindowNetcatty = dom.window.netcatty;
-  dom.window.netcatty = bridgeHarness.bridge;
+  const appLockWindow: { netcatty?: Partial<NetcattyBridge> } = dom.window;
+  const previousWindowNetcatty = appLockWindow.netcatty;
+  appLockWindow.netcatty = bridgeHarness.bridge;
 
   try {
     await renderer.render(
@@ -954,7 +966,7 @@ test("reopen recovery resync clears stale overlay state after a missed broadcast
     assert.equal(dom.document.querySelector('[role="dialog"]'), null);
     assert.equal(dom.document.getElementById("reopen-gate")?.textContent, "Unlocked After Reopen");
   } finally {
-    dom.window.netcatty = previousWindowNetcatty;
+    appLockWindow.netcatty = previousWindowNetcatty;
     await renderer.unmount();
     dom.cleanup();
   }
@@ -993,8 +1005,9 @@ test("reopen resync does not unlock a gate when runtime is still locked", async 
     useAppLockBridge,
   });
 
-  const previousWindowNetcatty = dom.window.netcatty;
-  dom.window.netcatty = bridgeHarness.bridge;
+  const appLockWindow: { netcatty?: Partial<NetcattyBridge> } = dom.window;
+  const previousWindowNetcatty = appLockWindow.netcatty;
+  appLockWindow.netcatty = bridgeHarness.bridge;
 
   try {
     await renderer.render(
@@ -1019,7 +1032,7 @@ test("reopen resync does not unlock a gate when runtime is still locked", async 
     assert.equal(dom.document.getElementById("startup-locked-child"), null);
     assert.equal(dom.document.querySelectorAll('[role="dialog"]').length, 1);
   } finally {
-    dom.window.netcatty = previousWindowNetcatty;
+    appLockWindow.netcatty = previousWindowNetcatty;
     await renderer.unmount();
     dom.cleanup();
   }
@@ -1041,7 +1054,7 @@ test("rendererReady waits for lazy route mount and runs after child effects", as
     },
   });
   const baseBridge = bridgeHarness.bridge;
-  const wrappedBridge: NetcattyBridge = {
+  const wrappedBridge: Partial<NetcattyBridge> = {
     ...baseBridge,
     rendererReady: () => {
       events.push("rendererReady");
@@ -1085,8 +1098,9 @@ test("rendererReady waits for lazy route mount and runs after child effects", as
     return React.createElement("div", { id: "lazy-route-content" }, "Mounted");
   };
 
-  const previousWindowNetcatty = dom.window.netcatty;
-  dom.window.netcatty = wrappedBridge;
+  const appLockWindow: { netcatty?: Partial<NetcattyBridge> } = dom.window;
+  const previousWindowNetcatty = appLockWindow.netcatty;
+  appLockWindow.netcatty = wrappedBridge;
 
   try {
     await renderer.render(
@@ -1126,7 +1140,7 @@ test("rendererReady waits for lazy route mount and runs after child effects", as
     assert.equal(bridgeHarness.getRendererReadyCallCount(), 1);
     assert.deepEqual(events, ["childSubscribed", "rendererReady"]);
   } finally {
-    dom.window.netcatty = previousWindowNetcatty;
+    appLockWindow.netcatty = previousWindowNetcatty;
     await renderer.unmount();
     dom.cleanup();
   }
@@ -1182,8 +1196,9 @@ test("startup-locked gate withholds rendererReady until unlock and lazy route mo
       }),
   );
 
-  const previousWindowNetcatty = dom.window.netcatty;
-  dom.window.netcatty = bridgeHarness.bridge;
+  const appLockWindow: { netcatty?: Partial<NetcattyBridge> } = dom.window;
+  const previousWindowNetcatty = appLockWindow.netcatty;
+  appLockWindow.netcatty = bridgeHarness.bridge;
 
   try {
     await renderer.render(
@@ -1237,7 +1252,7 @@ test("startup-locked gate withholds rendererReady until unlock and lazy route mo
     assert.equal(dom.document.getElementById("locked-lazy-mounted")?.textContent, "Ready");
     assert.equal(bridgeHarness.getRendererReadyCallCount(), 1);
   } finally {
-    dom.window.netcatty = previousWindowNetcatty;
+    appLockWindow.netcatty = previousWindowNetcatty;
     await renderer.unmount();
     dom.cleanup();
   }
@@ -1279,8 +1294,9 @@ test("notifyRendererReady=false suppresses ReportRendererReady signals", async (
     useAppLockBridge: useIsolatedAppLockBridge,
   });
 
-  const previousWindowNetcatty = dom.window.netcatty;
-  dom.window.netcatty = bridgeHarness.bridge;
+  const appLockWindow: { netcatty?: Partial<NetcattyBridge> } = dom.window;
+  const previousWindowNetcatty = appLockWindow.netcatty;
+  appLockWindow.netcatty = bridgeHarness.bridge;
 
   try {
     await renderer.render(
@@ -1301,7 +1317,7 @@ test("notifyRendererReady=false suppresses ReportRendererReady signals", async (
     assert.equal(dom.document.getElementById("opt-out-content")?.textContent, "OptOut");
     assert.equal(bridgeHarness.getRendererReadyCallCount(), 0);
   } finally {
-    dom.window.netcatty = previousWindowNetcatty;
+    appLockWindow.netcatty = previousWindowNetcatty;
     await renderer.unmount();
     dom.cleanup();
   }

@@ -504,7 +504,13 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
     );
   }
 
-  const lastAssistantMessage = displayedMessages.findLast(m => m.role === 'assistant');
+  let lastAssistantMessage: ChatMessage | undefined;
+  for (let i = displayedMessages.length - 1; i >= 0; i--) {
+    if (displayedMessages[i].role === 'assistant') {
+      lastAssistantMessage = displayedMessages[i];
+      break;
+    }
+  }
   const showCompactionStatus = Boolean(
     activeCompaction
     && activeSessionId
@@ -919,13 +925,13 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
         {/* Pending tool calls from the last assistant message — rendered here
             (after all tool-result messages) so they appear at the bottom. */}
-{(() => {
-          if (hideToolCalls) return null;
-          const pendingTcs = lastAssistantMessage?.toolCalls?.filter((tc) =>
-            !resolvedToolCallIds.has(tc.id) && lastAssistantMessage.executionStatus !== "cancelled",
+        {(() => {
+          if (hideToolCalls || !lastAssistantMessage || lastAssistantMessage.executionStatus === "cancelled") return null;
+          const pendingTcs = lastAssistantMessage.toolCalls?.filter((tc) =>
+            !resolvedToolCallIds.has(tc.id),
           ) ?? [];
           if (pendingTcs.length === 0) return null;
-          const isActive = lastAssistantMessage.executionStatus !== "error";
+          const isActive = lastAssistantMessage.executionStatus !== "failed";
           const isToolRunning = !!(isStreaming && lastAssistantMessage.executionStatus === "running");
           const approvalCardCount = pendingTcs.reduce(
             (count, toolCall) => count + Math.max(1, codexApprovalsByItemId.get(toolCall.id)?.length ?? 0),

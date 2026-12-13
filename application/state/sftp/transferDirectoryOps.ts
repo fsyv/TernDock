@@ -1138,7 +1138,7 @@ export function useSftpDirectoryTransferOps({
     const batches = rootProgress.pendingFileBatches!;
     for (let index = 0; index < batches.length; index += 1) {
       const outcome = await batches[index];
-      if (outcome.ok) {
+      if (outcome.ok === true) {
         fileErrors += outcome.errors;
       } else {
         batchError = batchError ?? outcome.error;

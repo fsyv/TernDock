@@ -1,4 +1,3 @@
-/* eslint-disable no-undef */
 const { emitTerminalSessionData } = require("../emitTerminalSessionData.cjs");
 const {
   setBufferedOutputBytes,
@@ -10,12 +9,18 @@ const { fanoutSessionExit } = require("../terminalAttachRestore.cjs");
 const TELNET_SESSION_REPLACED_ERROR = "Telnet session start was replaced";
 
 function createTelnetSessionApi(ctx) {
-  with (ctx) {
+  const {
+    clearPendingAutomatedWrites, closeTerminalOutputSession, createPtyOutputBuffer,
+    createTelnetAutoLogin, createZmodemSentry, enableTcpNoDelay, encodeTerminalInput, net,
+    normalizeTerminalEncoding, openTerminalOutputSession, ptyProcessTree, randomUUID,
+    sessionLogStreamManager, telnetProtocol, trackSessionIdlePrompt,
+  } = ctx;
+  {
     const telnetStartCounters = new Map();
     const telnetActiveGenerations = new Map();
 
     const closeReplacedTelnetSession = (sessionId) => {
-      const existing = sessions.get(sessionId);
+      const existing = ctx.sessions.get(sessionId);
       if (!existing || existing.type !== 'telnet-native') return;
       existing.closed = true;
       try { existing.zmodemSentry?.cancel(); } catch {}
@@ -25,7 +30,7 @@ function createTelnetSessionApi(ctx) {
       try { sessionLogStreamManager.stopStream(sessionId); } catch {}
       try { existing.socket?.destroy(); } catch {}
       try { closeTerminalOutputSession?.(sessionId); } catch {}
-      sessions.delete(sessionId);
+      ctx.sessions.delete(sessionId);
       try { ptyProcessTree.unregisterPid(sessionId); } catch {}
     };
 
@@ -55,7 +60,7 @@ function createTelnetSessionApi(ctx) {
         let logStreamToken = null;
         let telnetExitFinalized = false;
         const initialTelnetEncoding = normalizeTerminalEncoding(options.charset);
-        const telnetDecoderRef = { current: iconv.getDecoder(initialTelnetEncoding) };
+        const telnetDecoderRef = { current: ctx.iconv.getDecoder(initialTelnetEncoding) };
 
         // Telnet protocol state. Negotiation only activates once we see an IAC
         // byte from the peer — if the remote never speaks the protocol (some
@@ -66,7 +71,7 @@ function createTelnetSessionApi(ctx) {
         let remoteEchoEnabled = true;
         let localEchoEnabled = false;
         const publishEchoMode = () => {
-          const session = sessions.get(sessionId);
+          const session = ctx.sessions.get(sessionId);
           if (session?.socket === socket) {
             session.telnetEchoMode = {
               sessionId,
@@ -74,7 +79,7 @@ function createTelnetSessionApi(ctx) {
               localEcho: localEchoEnabled,
             };
           }
-          const contents = electronModule.webContents.fromId(session?.webContentsId ?? event.sender.id);
+          const contents = ctx.electronModule.webContents.fromId(session?.webContentsId ?? event.sender.id);
           contents?.send("netcatty:telnet:echo-mode", {
             sessionId,
             remoteEcho: remoteEchoEnabled,
@@ -90,7 +95,7 @@ function createTelnetSessionApi(ctx) {
           publishEchoMode();
         };
         const isCurrentStart = () => telnetActiveGenerations.get(sessionId) === generation;
-        const isCurrentSocket = () => isCurrentStart() && sessions.get(sessionId)?.socket === socket;
+        const isCurrentSocket = () => isCurrentStart() && ctx.sessions.get(sessionId)?.socket === socket;
         const releaseTelnetGeneration = () => {
           if (telnetActiveGenerations.get(sessionId) === generation) {
             telnetActiveGenerations.delete(sessionId);
@@ -98,7 +103,7 @@ function createTelnetSessionApi(ctx) {
         };
         const encodeTelnetInputForWire = (data) => {
           const normalized = telnetProtocol.normalizeNvtNewlines(data);
-          const session = sessions.get(sessionId);
+          const session = ctx.sessions.get(sessionId);
           let outgoing = encodeTerminalInput(normalized, session?.encoding ?? initialTelnetEncoding);
           if (telnetProtocolActive) {
             if (typeof outgoing === "string") outgoing = Buffer.from(outgoing, "utf8");
@@ -113,16 +118,16 @@ function createTelnetSessionApi(ctx) {
             if (!socket.destroyed) socket.write(encodeTelnetInputForWire(data));
           },
           onComplete() {
-            const contents = electronModule.webContents.fromId(event.sender.id);
-            const liveSession = sessions.get(sessionId);
+            const contents = ctx.electronModule.webContents.fromId(event.sender.id);
+            const liveSession = ctx.sessions.get(sessionId);
             contents?.send("netcatty:telnet:auto-login-complete", {
               sessionId,
               bootEpoch: liveSession?.bootEpoch ?? options.bootEpoch,
             });
           },
           onUserInput() {
-            const contents = electronModule.webContents.fromId(event.sender.id);
-            const liveSession = sessions.get(sessionId);
+            const contents = ctx.electronModule.webContents.fromId(event.sender.id);
+            const liveSession = ctx.sessions.get(sessionId);
             contents?.send("netcatty:telnet:auto-login-cancelled", {
               sessionId,
               bootEpoch: liveSession?.bootEpoch ?? options.bootEpoch,
@@ -148,7 +153,7 @@ function createTelnetSessionApi(ctx) {
           writeCommand: writeRawTelnetCommand,
           writeSubnegotiation: writeRawSubnegotiation,
           getWindowSize: () => {
-            const session = sessions.get(sessionId);
+            const session = ctx.sessions.get(sessionId);
             return { cols: session?.cols ?? cols, rows: session?.rows ?? rows };
           },
           onRemoteEchoChange: sendEchoMode,
@@ -235,7 +240,7 @@ function createTelnetSessionApi(ctx) {
           activeSession = session;
           session.flushPendingData = flushTelnetPaced;
           const { claimSessionSlot } = require("../sessionBootEpoch.cjs");
-          const claim = claimSessionSlot(sessions, sessionId, session, options.bootEpoch);
+          const claim = claimSessionSlot(ctx.sessions, sessionId, session, options.bootEpoch);
           if (!claim.ok) {
             try { socket?.destroy?.(); } catch { /* ignore */ }
             const supersededError = new Error("Connection superseded by a newer reconnect");
@@ -264,9 +269,9 @@ function createTelnetSessionApi(ctx) {
         });
     
         const getCurrentTelnetWebContentsId = () =>
-          sessions.get(sessionId)?.webContentsId ?? event.sender.id;
+          ctx.sessions.get(sessionId)?.webContentsId ?? event.sender.id;
         const getCurrentTelnetWebContents = () =>
-          electronModule.webContents.fromId(getCurrentTelnetWebContentsId());
+          ctx.electronModule.webContents.fromId(getCurrentTelnetWebContentsId());
         const {
           bufferData: bufferTelnetData,
           flushPaced: flushTelnetPaced,
@@ -281,11 +286,11 @@ function createTelnetSessionApi(ctx) {
           });
         }, {
           onPendingBytesChange: (bytes) => {
-            const activeSession = sessions.get(sessionId);
+            const activeSession = ctx.sessions.get(sessionId);
             if (activeSession?.socket === socket) setBufferedOutputBytes(activeSession, bytes);
           },
           shouldAcceptOutput: () => activeSession != null
-            && sessions.get(sessionId) === activeSession
+            && ctx.sessions.get(sessionId) === activeSession
             && shouldAcceptSessionOutput(activeSession),
         });
     
@@ -294,7 +299,7 @@ function createTelnetSessionApi(ctx) {
           onData(buf) {
             const decoded = telnetDecoderRef.current.write(buf);
             if (!decoded) return;
-            const session = sessions.get(sessionId);
+            const session = ctx.sessions.get(sessionId);
             if (session) trackSessionIdlePrompt(session, decoded);
             telnetAutoLogin.handleText(decoded);
             bufferTelnetData(decoded);
@@ -323,17 +328,17 @@ function createTelnetSessionApi(ctx) {
           getWebContents() {
             return getCurrentTelnetWebContents();
           },
-          selectUploadFiles: selectZmodemUploadFiles
-            ? () => selectZmodemUploadFiles(getCurrentTelnetWebContentsId(), sessionId)
+          selectUploadFiles: ctx.selectZmodemUploadFiles
+            ? () => ctx.selectZmodemUploadFiles(getCurrentTelnetWebContentsId(), sessionId)
             : undefined,
-          selectDownloadDirectory: selectZmodemDownloadDirectory
-            ? () => selectZmodemDownloadDirectory(getCurrentTelnetWebContentsId(), sessionId)
+          selectDownloadDirectory: ctx.selectZmodemDownloadDirectory
+            ? () => ctx.selectZmodemDownloadDirectory(getCurrentTelnetWebContentsId(), sessionId)
             : undefined,
           label: "Telnet",
         });
         // Attach sentry to session once created (connect callback runs after this)
         const attachTelnetSentry = () => {
-          const session = sessions.get(sessionId);
+          const session = ctx.sessions.get(sessionId);
           if (session?.socket === socket) {
             session.zmodemSentry = telnetZmodemSentry;
             session.discardPendingData = discardTelnet;
@@ -347,7 +352,7 @@ function createTelnetSessionApi(ctx) {
           // Always run Telnet negotiation — even during ZMODEM, the Telnet
           // layer still escapes 0xFF as IAC IAC and sends control sequences.
           const cleanData = processIncomingTelnet(data);
-          if (cleanData.length > 0 && shouldProcessSessionOutput(sessions.get(sessionId), telnetZmodemSentry)) {
+          if (cleanData.length > 0 && shouldProcessSessionOutput(ctx.sessions.get(sessionId), telnetZmodemSentry)) {
             telnetZmodemSentry.consume(cleanData);
           }
         });
@@ -369,13 +374,13 @@ function createTelnetSessionApi(ctx) {
             }
             flushTelnetPaced(() => {
               if (telnetExitFinalized) return;
-              if (!activeSession || sessions.get(sessionId) !== activeSession) return;
+              if (!activeSession || ctx.sessions.get(sessionId) !== activeSession) return;
               telnetExitFinalized = true;
               sessionLogStreamManager.stopStream(sessionId, logStreamToken);
               const session = activeSession;
               if (session) {
                 session.zmodemSentry?.cancel();
-                const contents = electronModule.webContents.fromId(session.webContentsId);
+                const contents = ctx.electronModule.webContents.fromId(session.webContentsId);
                 fanoutSessionExit(sessionId, contents, {
                   sessionId,
                   exitCode: 1,
@@ -386,7 +391,7 @@ function createTelnetSessionApi(ctx) {
               }
               ptyProcessTree.unregisterPid(sessionId);
               closeTerminalOutputSession?.(sessionId);
-              sessions.delete(sessionId);
+              ctx.sessions.delete(sessionId);
               releaseTelnetGeneration();
             });
           }
@@ -402,13 +407,13 @@ function createTelnetSessionApi(ctx) {
           }
           flushTelnetPaced(() => {
             if (telnetExitFinalized) return;
-            if (!activeSession || sessions.get(sessionId) !== activeSession) return;
+            if (!activeSession || ctx.sessions.get(sessionId) !== activeSession) return;
             telnetExitFinalized = true;
             sessionLogStreamManager.stopStream(sessionId, logStreamToken);
             const session = activeSession;
             if (session) {
               session.zmodemSentry?.cancel();
-              const contents = electronModule.webContents.fromId(session.webContentsId);
+              const contents = ctx.electronModule.webContents.fromId(session.webContentsId);
               fanoutSessionExit(sessionId, contents, {
                 sessionId,
                 exitCode: hadError ? 1 : 0,
@@ -418,7 +423,7 @@ function createTelnetSessionApi(ctx) {
             }
             ptyProcessTree.unregisterPid(sessionId);
             closeTerminalOutputSession?.(sessionId);
-            sessions.delete(sessionId);
+            ctx.sessions.delete(sessionId);
             releaseTelnetGeneration();
           });
         });

@@ -17,6 +17,7 @@ function installDom() {
     navigator: globalThis.navigator,
     HTMLElement: globalThis.HTMLElement,
     SVGElement: globalThis.SVGElement,
+    XMLSerializer: globalThis.XMLSerializer,
     IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
   };
   Object.defineProperty(globalThis, 'window', { value: dom.window, configurable: true });
@@ -24,6 +25,7 @@ function installDom() {
   Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true });
   Object.defineProperty(globalThis, 'HTMLElement', { value: dom.window.HTMLElement, configurable: true });
   Object.defineProperty(globalThis, 'SVGElement', { value: dom.window.SVGElement, configurable: true });
+  Object.defineProperty(globalThis, 'XMLSerializer', { value: dom.window.XMLSerializer, configurable: true });
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   return () => {
     Object.defineProperty(globalThis, 'window', { value: prev.window, configurable: true });
@@ -31,6 +33,7 @@ function installDom() {
     Object.defineProperty(globalThis, 'navigator', { value: prev.navigator, configurable: true });
     Object.defineProperty(globalThis, 'HTMLElement', { value: prev.HTMLElement, configurable: true });
     Object.defineProperty(globalThis, 'SVGElement', { value: prev.SVGElement, configurable: true });
+    Object.defineProperty(globalThis, 'XMLSerializer', { value: prev.XMLSerializer, configurable: true });
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = prev.IS_REACT_ACT_ENVIRONMENT;
     dom.window.close();
   };
@@ -87,6 +90,38 @@ test('parsePluginToolArtifact parses bi-chart and sql-result payloads and reject
   // Error results and unknown chart types are rejected
   assert.equal(parsePluginToolArtifact('plugin_abc123_db_create_bi_chart', { _netcattyArtifact: { kind: 'bi-chart', _netcattyPluginId: 'com.a.b', _netcattyToolName: 'db_create_bi_chart', chartSpec: { type: 'bar', series: [{ id: 'a', name: 'A', values: [1] }] } } }, true), null);
   assert.equal(parsePluginToolArtifact('plugin_abc123_db_create_bi_chart', { _netcattyArtifact: { kind: 'bi-chart', _netcattyPluginId: 'com.a.b', _netcattyToolName: 'db_create_bi_chart', chartSpec: { type: 'invalid', series: [{ id: 'a', name: 'A', values: [1] }] } } }), null);
+});
+
+test('chat preview exports an SVG directly without a live plugin widget', async () => {
+  const cleanup = installDom();
+  const container = document.getElementById('root')!;
+  const root = createRoot(container);
+  const downloads: string[] = [];
+  document.addEventListener('click', (event) => {
+    if (event.target instanceof window.HTMLAnchorElement) {
+      event.preventDefault();
+      downloads.push(event.target.download);
+    }
+  });
+  try {
+    await act(async () => {
+      root.render(<PluginArtifactToolResult artifact={{
+        kind: 'bi-chart',
+        chartSpec: {
+          type: 'bar',
+          categories: ['Pro', 'Air'],
+          series: [{ id: 'rev', name: 'Revenue', data: [4200, 3100] }],
+        },
+      }} />);
+    });
+    const button = container.querySelector<HTMLButtonElement>('[data-bi-export-svg]');
+    assert.ok(button);
+    await act(async () => button.click());
+    assert.deepEqual(downloads, ['bi-bar.svg']);
+  } finally {
+    await act(async () => root.unmount());
+    cleanup();
+  }
 });
 
 test('PluginArtifactToolResult renders inline PluginBiChart and invokes pinAction via netcatty bridge', async () => {

@@ -100,6 +100,7 @@ pub(super) enum Stage {
     Local {
         at: PathBuf,
         target: PathBuf,
+        existing: Option<std::fs::Metadata>,
     },
     Relay(RelayFile),
     Remote {
@@ -251,8 +252,17 @@ async fn resume_local_stage(
     Ok((Writer::Local(file), size, offset))
 }
 
+async fn local_destination(path: &Path) -> Result<Option<std::fs::Metadata>, TransferError> {
+    match fs::symlink_metadata(path).await {
+        Ok(info) if info.is_file() || info.is_symlink() => Ok(Some(info)),
+        Ok(_) => Err(failed("The transfer destination must be a file")),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(failed(error)),
+    }
+}
+
 impl Stage {
-    pub(super) fn local(transfer: &Transfer) -> Result<Self, TransferError> {
+    pub(super) async fn local(transfer: &Transfer) -> Result<Self, TransferError> {
         let target = PathBuf::from(&transfer.target_path);
         if target.file_name().is_none() {
             return Err(failed("The transfer destination must be a file"));
@@ -263,7 +273,12 @@ impl Stage {
             &transfer.target_path,
             transfer.resumable,
         ));
-        Ok(Self::Local { at, target })
+        let existing = local_destination(&target).await?;
+        Ok(Self::Local {
+            at,
+            target,
+            existing,
+        })
     }
 
     pub(super) async fn remote(
@@ -392,8 +407,25 @@ impl Stage {
     ) -> Result<(), TransferError> {
         match self {
             Self::Relay(_) => Ok(()),
-            Self::Local { at, target } => {
-                if let Ok(previous) = fs::symlink_metadata(target).await
+            Self::Local {
+                at,
+                target,
+                existing,
+            } => {
+                let current = local_destination(target).await?;
+                let identity = |info: &std::fs::Metadata| {
+                    (
+                        info.file_type(),
+                        info.len(),
+                        info.created().ok(),
+                        info.modified().ok(),
+                        info.permissions(),
+                    )
+                };
+                if existing.as_ref().map(identity) != current.as_ref().map(identity) {
+                    return Err(failed("The local destination changed during the transfer"));
+                }
+                if let Some(previous) = current
                     && previous.is_file()
                 {
                     fs::set_permissions(at, previous.permissions())
@@ -563,6 +595,59 @@ pub async fn cleanup_transfer_artifacts(
 mod tests {
     use super::*;
 
+    #[test]
+    fn remote_commit_rejects_creation_removal_or_edits_but_allows_reads() {
+        use super::super::check_remote_destination;
+        let before = FileAttributes {
+            size: Some(13),
+            mtime: Some(45),
+            atime: Some(46),
+            permissions: Some(0o100644),
+            ..Default::default()
+        };
+        let mut current = before.clone();
+        current.atime = Some(90);
+        assert!(check_remote_destination(None, None).is_ok());
+        assert!(check_remote_destination(Some(&before), Some(&current)).is_ok());
+        assert!(check_remote_destination(Some(&before), None).is_err());
+        assert!(check_remote_destination(None, Some(&current)).is_err());
+        current.mtime = Some(91);
+        assert!(check_remote_destination(Some(&before), Some(&current)).is_err());
+        current.mtime = before.mtime;
+        current.permissions = Some(0o120777);
+        assert!(check_remote_destination(Some(&before), Some(&current)).is_err());
+    }
+
+    #[tokio::test]
+    async fn local_commit_preserves_intervening_edits_and_new_files() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("target.bin");
+        let transfer: Transfer = serde_json::from_value(json!({
+            "transferId": "changed-target",
+            "sourceType": "sftp", "targetType": "local",
+            "sourcePath": "/source.bin", "targetPath": path,
+        }))
+        .unwrap();
+        for original in [None, Some(b"old")] {
+            if let Some(contents) = original {
+                fs::write(&path, contents).await.unwrap();
+            }
+            let stage = Stage::local(&transfer).await.unwrap();
+            let Stage::Local { at, .. } = &stage else {
+                unreachable!()
+            };
+            fs::write(at, b"downloaded").await.unwrap();
+            fs::write(&path, b"somebody else's updates").await.unwrap();
+            assert!(matches!(
+                stage.install(10, None).await,
+                Err(TransferError::Failed(_))
+            ));
+            assert_eq!(fs::read(&path).await.unwrap(), b"somebody else's updates");
+            assert_eq!(fs::read(at).await.unwrap(), b"downloaded");
+            stage.unlink().await;
+        }
+    }
+
     #[tokio::test]
     async fn reopens_local_stage_at_the_last_verified_offset() {
         let root = tempfile::tempdir().unwrap();
@@ -580,7 +665,7 @@ mod tests {
             "checkpointBytes": 14, "resumable": true,
         }))
         .unwrap();
-        let stage = Stage::local(&transfer).unwrap();
+        let stage = Stage::local(&transfer).await.unwrap();
         let Stage::Local { at, .. } = &stage else {
             unreachable!()
         };

@@ -114,7 +114,7 @@ export function useHostTreeInlineGroupActions({
     }
 
     const committed = await onCommitGroupPathChange(edit.groupPath, result.nextPath);
-    if (!committed.ok) {
+    if (committed.ok === false) {
       toast.error(committed.error || t('common.error'));
       return false;
     }

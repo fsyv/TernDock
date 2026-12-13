@@ -73,8 +73,8 @@ test("detectFidoSshKeyType reads sk algorithm from base64-only private PEM", () 
 
 test("decodeOpenSshPrivateKeyBody works without Node Buffer (renderer)", () => {
   const pem = makeSkPrivatePem(SK_SSH_ED25519);
-  const originalBuffer = globalThis.Buffer;
-  // @ts-expect-error intentional renderer simulation
+  const originalBuffer = Object.getOwnPropertyDescriptor(globalThis, "Buffer");
+  assert.ok(originalBuffer?.configurable);
   delete globalThis.Buffer;
   try {
     assert.equal(typeof globalThis.Buffer, "undefined");
@@ -83,6 +83,6 @@ test("decodeOpenSshPrivateKeyBody works without Node Buffer (renderer)", () => {
     assert.equal(decoded.includes(SK_SSH_ED25519), true);
     assert.equal(detectFidoSshKeyType({ privateKey: pem }), "ED25519-SK");
   } finally {
-    globalThis.Buffer = originalBuffer;
+    Object.defineProperty(globalThis, "Buffer", originalBuffer);
   }
 });

@@ -41,8 +41,10 @@ test('deleteSelectedSnippetsFromVault removes host bindings for every selected s
   const hosts: Host[] = [
     {
       id: 'host-a',
-      name: 'Host A',
-      host: 'host-a.example.com',
+      os: 'linux',
+      tags: [],
+      label: 'Host A',
+      hostname: 'host-a.example.com',
       port: 22,
       username: 'root',
       loginScriptId: 'login',
@@ -50,8 +52,10 @@ test('deleteSelectedSnippetsFromVault removes host bindings for every selected s
     },
     {
       id: 'host-b',
-      name: 'Host B',
-      host: 'host-b.example.com',
+      os: 'linux',
+      tags: [],
+      label: 'Host B',
+      hostname: 'host-b.example.com',
       port: 22,
       username: 'root',
       connectScriptIds: ['connect'],
@@ -86,8 +90,10 @@ test('pruneHostsStaleSnippetBindings drops bindings to missing snippets', () => 
   const hosts: Host[] = [
     {
       id: 'host-a',
-      name: 'Host A',
-      host: 'host-a.example.com',
+      os: 'linux',
+      tags: [],
+      label: 'Host A',
+      hostname: 'host-a.example.com',
       port: 22,
       username: 'root',
       loginScriptId: 'gone',

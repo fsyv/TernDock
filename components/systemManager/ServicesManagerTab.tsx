@@ -196,7 +196,7 @@ export const ServicesManagerTab = memo(function ServicesManagerTab({
         />
       </SystemPanelToolbar>
 
-      <SystemPanelSegmented
+      <SystemPanelSegmented<ServiceFilter>
         value={filter}
         onChange={setFilter}
         options={[

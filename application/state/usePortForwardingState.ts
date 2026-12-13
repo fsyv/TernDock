@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Host, Identity, KnownHost, PortForwardingRule, SSHKey } from "../../domain/models";
+import type { BuildSshConnectionCredentialsParams } from "../../domain/sshConnectionCredentials";
 import {
   migratePortForwardingRulesFromStorage,
   toPersistedPortForwardingRules,
@@ -65,7 +66,7 @@ export type SortMode = "manual" | "az" | "za" | "newest" | "oldest";
 export interface UsePortForwardingStateResult {
   rules: PortForwardingRule[];
   selectedRuleId: string | null;
-  viewMode: ViewMode;
+  viewMode: Exclude<ViewMode, "tree">;
   sortMode: SortMode;
   search: string;
   preferFormMode: boolean;
@@ -99,7 +100,7 @@ export interface UsePortForwardingStateResult {
     identities: Identity[],
     onStatusChange?: (status: PortForwardingRule["status"], error?: string) => void,
     enableReconnect?: boolean,
-    terminalSettings?: { keepaliveInterval: number; keepaliveCountMax: number },
+    terminalSettings?: BuildSshConnectionCredentialsParams['terminalSettings'],
     knownHosts?: KnownHost[],
   ) => Promise<{ success: boolean; error?: string }>;
   stopTunnel: (
@@ -112,7 +113,7 @@ export interface UsePortForwardingStateResult {
     hosts: Host[],
     keys: SSHKey[],
     identities: Identity[],
-    terminalSettings?: { keepaliveInterval: number; keepaliveCountMax: number },
+    terminalSettings?: BuildSshConnectionCredentialsParams['terminalSettings'],
     knownHosts?: KnownHost[],
     hostNotFoundMessage?: string,
   ) => Promise<StartAllPortForwardsResult>;
@@ -331,8 +332,8 @@ export const havePortForwardingRuntimeStatesChanged = (
 };
 
 export const hasPortForwardingRuntimePresenceChanged = (reconciliation: {
-  gone: string[];
-  appeared: string[];
+  gone: readonly string[];
+  appeared: readonly string[];
 }): boolean => reconciliation.gone.length > 0 || reconciliation.appeared.length > 0;
 
 const mergeRulesWithKnownConnections = (rules: PortForwardingRule[]): PortForwardingRule[] => {
@@ -811,7 +812,7 @@ export const usePortForwardingState = (): UsePortForwardingStateResult => {
         error?: string,
       ) => void,
       enableReconnect = false,
-      terminalSettings?: { keepaliveInterval: number; keepaliveCountMax: number },
+      terminalSettings?: BuildSshConnectionCredentialsParams['terminalSettings'],
       knownHosts?: KnownHost[],
     ) => {
       return startPortForward(rule, host, hosts, keys, identities, (status, error) => {
@@ -851,7 +852,7 @@ export const usePortForwardingState = (): UsePortForwardingStateResult => {
       hosts: Host[],
       keys: SSHKey[],
       identities: Identity[],
-      terminalSettings?: { keepaliveInterval: number; keepaliveCountMax: number },
+      terminalSettings?: BuildSshConnectionCredentialsParams['terminalSettings'],
       knownHosts?: KnownHost[],
       hostNotFoundMessage?: string,
     ) => {
@@ -934,7 +935,7 @@ export const usePortForwardingState = (): UsePortForwardingStateResult => {
   return {
     rules,
     selectedRuleId,
-    viewMode,
+    viewMode: viewMode === 'tree' ? 'list' : viewMode,
     sortMode,
     search,
     preferFormMode,

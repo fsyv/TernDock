@@ -75,60 +75,51 @@ fn discover(path: &Path) -> Result<Discovery, String> {
     Ok(discovery)
 }
 async fn run(path: &Path, desktop_only: bool) -> Result<(), String> {
-    let mut desktop = desktop_only.then(desktop::Desktop::default);
-    let fixed = (!desktop_only).then(|| discover(path)).transpose()?;
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(230))
         .build()
         .map_err(|_| "Could not start MCP transport.")?;
+    if desktop_only {
+        return desktop::serve(path, &client).await;
+    }
+    let endpoint = discover(path)?;
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = io::stdout().lock();
-    let mut line = Vec::new();
+    while let Some(line) = read_line(&mut input)? {
+        if let Some(message) = forward(&client, &endpoint, line).await? {
+            write_reply(&mut output, &message)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_line(input: &mut impl BufRead) -> Result<Option<Vec<u8>>, String> {
     loop {
-        line.clear();
-        let size = (&mut input)
+        let mut line = Vec::new();
+        let size = (&mut *input)
             .take((MAX_MESSAGE + 1) as u64)
             .read_until(b'\n', &mut line)
             .map_err(|_| "Could not read MCP input.")?;
         if size == 0 {
-            break;
+            return Ok(None);
         }
         if size > MAX_MESSAGE {
             return Err("MCP input exceeds the message size limit.".into());
         }
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
+        if !line.iter().all(u8::is_ascii_whitespace) {
+            return Ok(Some(line));
         }
-        let message = if let Some(desktop) = &mut desktop {
-            let request = match serde_json::from_slice::<Value>(&line) {
-                Ok(message) => message,
-                Err(_) => Value::Null,
-            };
-            if request.is_object() && request.get("id").is_none() {
-                continue;
-            }
-            let id = request["id"].clone();
-            match desktop.dispatch(path, &client, request).await {
-                Ok(message) => message,
-                Err(error) => rpc_error(id, -32000, &error),
-            }
-        } else if let Some(endpoint) = &fixed {
-            let Some(message) = forward(&client, endpoint, line.clone()).await? else {
-                continue;
-            };
-            message
-        } else {
-            return Err("Invalid MCP launch mode.".into());
-        };
-        serde_json::to_writer(&mut output, &message).map_err(|_| "Could not write MCP output.")?;
-        output
-            .write_all(b"\n")
-            .and_then(|()| output.flush())
-            .map_err(|_| "Could not write MCP output.")?;
     }
-    Ok(())
+}
+
+fn write_reply(output: &mut impl Write, message: &Value) -> Result<(), String> {
+    serde_json::to_writer(&mut *output, message).map_err(|_| "Could not write MCP output.")?;
+    output
+        .write_all(b"\n")
+        .and_then(|()| output.flush())
+        .map_err(|_| "Could not write MCP output.".to_owned())
 }
 
 async fn forward(

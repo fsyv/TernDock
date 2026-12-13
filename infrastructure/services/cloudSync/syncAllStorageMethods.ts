@@ -25,6 +25,8 @@ import {
   hasSyncPreferenceFields,
   resolveSyncPreferencesForPersist,
   resolveSyncVersionsForPersist,
+  type StoredSyncPreferences,
+  type SyncVersionPersistFields,
 } from './syncConfigPersist';
 import type { CloudAdapter } from '../adapters';
 import type {
@@ -1113,17 +1115,8 @@ export function saveSyncConfigImpl(
   ): void {
     const preferencesFromMemory = opts?.preferencesFromMemory === true;
     const memoryKeys = opts?.memoryKeys;
-    type StoredPrefs = {
-      autoSync?: boolean;
-      interval?: number;
-      syncStrategy?: unknown;
-    };
-    type StoredConfig = StoredPrefs & {
-      localVersion?: number;
-      localUpdatedAt?: number;
-      remoteVersion?: number;
-      remoteUpdatedAt?: number;
-    };
+    type StoredPrefs = StoredSyncPreferences;
+    type StoredConfig = StoredSyncPreferences & Partial<SyncVersionPersistFields>;
 
     const adoptPreferences = (nextPrefs: {
       autoSync: boolean;

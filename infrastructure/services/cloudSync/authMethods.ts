@@ -27,6 +27,7 @@ import type {
 import {
   registerPluginProviderIdImpl,
   unregisterPluginProviderIdImpl,
+  type SyncStorageReader,
 } from './stateAndSecurityMethods';
 import { deleteSyncBlobsFromIdb } from './syncBlobIdbStorage';
 
@@ -605,7 +606,10 @@ export function createSyncedFileSignatureImpl(this: any,syncedFile: SyncedFile |
     return createSyncedFileSignatureCore(syncedFile);
   }
 
-export function loadSyncAnchorImpl(this: any,provider: CloudProvider): ProviderSyncAnchor | null {
+export function loadSyncAnchorImpl(
+  this: SyncStorageReader & { syncAnchorKey(provider: CloudProvider): string },
+  provider: CloudProvider,
+): ProviderSyncAnchor | null {
     return this.loadFromStorage<ProviderSyncAnchor>(this.syncAnchorKey(provider));
   }
 

@@ -72,7 +72,8 @@ test('quit persists replay before acknowledgment; restored reconnect keeps the o
     await tick();
     let acknowledged = false;
     await act(async () => {
-      const quit = finalizeSessionLogs(webContents, { ipcMain }).then((success: boolean) => {
+      const options = { ipcMain, timeoutMs: 5000 };
+      const quit = finalizeSessionLogs(webContents, options).then((success: boolean) => {
         acknowledged = true;
         assert.equal(success, true);
       });

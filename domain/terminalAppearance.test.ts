@@ -164,6 +164,7 @@ test("applySessionFontSizeToHost overlays workspace pane font size", () => {
     port: 22,
     group: "",
     tags: [],
+    os: "linux",
   };
   const session = {
     id: "session-1",

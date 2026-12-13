@@ -151,13 +151,14 @@ export function createTrustedPluginAgentRuntime(options: {
           getLatestSession: () => turn.session as unknown as AISession,
           persistContextCompaction: (_id: string, value: AISession['contextCompaction']) => { if (turn.live) turn.session.contextCompaction = value as never; },
         };
+        const terminalSessions = payload.terminalSessions.map((item) => ({ ...item, hostId: item.hostId ?? '' }));
         const tagged = {
           ...bridge,
           aiExec: (id: string, command: string, chatId?: string) => bridge.aiExec(id, command, chatId, payload.delegationTag),
           aiCapability: (method: string, params: Record<string, unknown>, chatId?: string) => bridge.aiCapability!(method, params, chatId, payload.delegationTag),
           aiCattyCancelExec: (chatId: string) => bridge.aiCattyCancelExec?.(chatId, payload.delegationTag),
           aiSetChatSessionCancelled: (chatId: string, cancelled?: boolean) => bridge.aiSetChatSessionCancelled!(chatId, cancelled, payload.delegationTag),
-          aiMcpUpdateSessions: (sessions: typeof payload.terminalSessions, chatId?: string) => bridge.aiMcpUpdateSessions?.(sessions.map((item) => ({ ...item, hostId: item.hostId ?? '' })), chatId, payload.delegationTag),
+          aiMcpUpdateSessions: (sessions: typeof terminalSessions, chatId?: string) => bridge.aiMcpUpdateSessions?.(sessions, chatId, payload.delegationTag),
         };
         const common = { chatSessionId: session.id, userText: payload.text, assistantMsgId, signal: controller.signal, ui, bridge: tagged };
         const run = backend.provider
@@ -167,8 +168,8 @@ export function createTrustedPluginAgentRuntime(options: {
               scopeType: 'global', agentKind: 'global', delegated: true, globalPermissionMode: 'confirm',
               delegationTag: payload.delegationTag, selectedUserSkillSlugs: [],
               allowedCapabilityIds: payload.capabilities,
-              terminalSessions: payload.terminalSessions,
-              getExecutorContext: () => ({ sessions: payload.terminalSessions.map((item) => ({ ...item, hostId: item.hostId ?? '' })),
+              terminalSessions,
+              getExecutorContext: () => ({ sessions: terminalSessions,
                 readTerminalContext: async (params) => tagged.aiCapability('netcatty/readContext', params as unknown as Record<string, unknown>, session.id) as never }),
               autoTitleSession: () => {}, responseIdleTimeout: 30,
             } })
@@ -179,7 +180,7 @@ export function createTrustedPluginAgentRuntime(options: {
               updateExternalSessionId: () => {},
               historyMessages: prior.messages.filter((message) => message.role === 'user' || message.role === 'assistant')
                 .map((message) => ({ role: message.role as 'user' | 'assistant', content: message.content })),
-              terminalSessions: payload.terminalSessions, providers: [], toolIntegrationMode: 'mcp', permissionMode: 'confirm',
+              terminalSessions, providers: [], toolIntegrationMode: 'mcp', permissionMode: 'confirm',
               delegationTag: payload.delegationTag, selectedUserSkillSlugs: [], selectedAgentModel: backend.selectedModel,
             } });
         void run.then((result) => {

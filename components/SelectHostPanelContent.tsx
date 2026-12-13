@@ -12,6 +12,7 @@ import {
 import React, { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { cn } from '../lib/utils';
 import { matchesHostSearchQuery, matchesSearchQuery } from '../domain/searchMatcher';
+import { getTerminalSettingsSnapshot } from '../application/state/terminalSettingsStore';
 import { useI18n } from '../application/i18n/I18nProvider';
 import { usePinyinMatcherVersion } from '../application/state/usePinyinMatcherVersion';
 import {
@@ -98,6 +99,7 @@ export const SelectHostPanelContent: React.FC<SelectHostPanelContentProps> = ({
   const [currentPath, setCurrentPath] = useState<string | null>(null);
   const [sortMode, setSortMode] = useState<SortMode>('az');
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const { terminalThemeId, terminalFontSize } = getTerminalSettingsSnapshot();
   const [showNewHostPanel, setShowNewHostPanel] = useState(false);
   const [activeNavIndex, setActiveNavIndex] = useState(0);
   const listRef = useRef<VariableSizeVirtualListHandle>(null);
@@ -661,6 +663,8 @@ export const SelectHostPanelContent: React.FC<SelectHostPanelContentProps> = ({
           <Suspense fallback={null}>
             <HostDetailsPanel
               initialData={null}
+              terminalThemeId={terminalThemeId}
+              terminalFontSize={terminalFontSize}
               availableKeys={availableKeys}
               identities={identities}
               proxyProfiles={proxyProfiles}

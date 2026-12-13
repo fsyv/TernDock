@@ -3,6 +3,7 @@ import test from 'node:test';
 import { AgentRuntime } from './agentRuntime';
 import { TraceStore } from './traceStore';
 import { SessionStateStore } from './sessionState';
+import type { ToolCallEvent } from './types';
 import type { TurnDriver, TurnDriverContext, TurnInput } from './turnDrivers/types';
 
 class MockTurnDriver implements TurnDriver {
@@ -30,8 +31,9 @@ test('AgentRuntime clearChatSession releases its trace history', () => {
     type: 'turn_start',
     sessionId: 'chat-clear',
     turnId: 'turn-clear',
-    startedAt: Date.now(),
-  } as import('./types').AgentEvent);
+    backend: 'catty',
+    timestamp: Date.now(),
+  });
 
   runtime.clearChatSession('chat-clear');
   assert.equal(traceStore.getEvents('chat-clear').length, 0);
@@ -82,20 +84,28 @@ test('AgentRuntime records session state from tool call and result events', asyn
   class ToolTurnDriver implements TurnDriver {
     readonly backend = 'catty' as const;
     async run(_input: TurnInput, ctx: TurnDriverContext): Promise<void> {
-      ctx.emit({
+      const secretCall: ToolCallEvent = {
+        backend: ctx.backend,
+        sessionId: ctx.sessionId,
+        timestamp: Date.now(),
         id: 'secret-call',
         type: 'tool_call',
         toolCallId: 'call-secret',
         toolName: 'terminal_execute',
         args: { sessionId: 'sess-1', command: 'curl -H "Authorization: Bearer secret_token_123456" https://example.test --password swordfish' },
-      } as import('./types').AgentEvent);
-      ctx.emit({
+      };
+      ctx.emit(secretCall);
+      const toolCall: ToolCallEvent = {
+        backend: ctx.backend,
+        sessionId: ctx.sessionId,
+        timestamp: Date.now(),
         id: 'tool-call-1',
         type: 'tool_call',
         toolCallId: 'call-1',
         toolName: 'terminal_execute',
         args: { sessionId: 'sess-1', command: 'uptime' },
-      } as import('./types').AgentEvent);
+      };
+      ctx.emit(toolCall);
       ctx.emit({
         id: 'tool-result-1',
         type: 'tool_result',
@@ -147,13 +157,17 @@ test('AgentRuntime keeps terminal output when session close reports failure', as
   class FailedCloseDriver implements TurnDriver {
     readonly backend = 'external-sdk' as const;
     async run(_input: TurnInput, ctx: TurnDriverContext): Promise<void> {
-      ctx.emit({
+      const closeCall: ToolCallEvent = {
+        backend: ctx.backend,
+        sessionId: ctx.sessionId,
+        timestamp: Date.now(),
         id: 'close-call',
         type: 'tool_call',
         toolCallId: 'close-1',
         toolName: 'session_close',
         args: { sessionId: 'terminal-still-open' },
-      } as import('./types').AgentEvent);
+      };
+      ctx.emit(closeCall);
       ctx.emit({
         id: 'close-result',
         type: 'tool_result',
@@ -176,20 +190,18 @@ test('AgentRuntime keeps terminal output when session close reports failure', as
   await runtime.runTurn({
     backend: 'external-sdk',
     chatSessionId: 'chat-close-failed',
-    sendScopeKey: 'chat-close-failed',
     userText: 'close it',
     signal: new AbortController().signal,
-    currentSession: undefined,
     assistantMsgId: 'assistant-close-failed',
+    agentConfig: { id: 'codex', name: 'Codex', command: 'codex', enabled: true, sdkBackend: 'codex' },
+    attachedImages: [],
     context: {
-      activeProvider: undefined,
-      activeModelId: '',
       scopeType: 'terminal',
-      globalPermissionMode: 'confirm',
       terminalSessions: [],
-      autoTitleSession: () => {},
+      providers: [],
+      toolIntegrationMode: 'mcp',
+      permissionMode: 'confirm',
     },
-    maxIterations: 5,
     ui: {
       addMessageToSession: () => {},
       updateLastMessage: () => {},
@@ -225,6 +237,7 @@ test('AgentRuntime redacts secrets before trace and listener fan-out', async () 
     backend: 'catty',
     chatSessionId: 'chat-secret',
     sendScopeKey: 'chat-secret',
+    currentSession: undefined,
     userText: 'check',
     signal: new AbortController().signal,
     assistantMsgId: 'assistant-1',

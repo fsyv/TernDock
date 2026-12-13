@@ -40,7 +40,7 @@ import {
 import { sidePanelHiddenNotesPanelClassName, sidePanelHiddenPanelClassName } from './terminalLayerSidePanelHiddenWrapper';
 import { shouldKeepSftpBrowseSessionInteractive } from './sftpPanelLifecycle';
 
-type SidePanelStableContext = Record<string, any> & {
+export type SidePanelStableContext = Record<string, any> & {
   sftpPaneClosedTabIdsRef: React.MutableRefObject<Set<string>>;
 };
 const navigatorPlatform = typeof navigator !== 'undefined' ? navigator.platform : '';

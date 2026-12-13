@@ -5,7 +5,8 @@ import type {
   PluginAISidebarPrompt,
   PluginAISidebarTurnContext,
 } from '../infrastructure/ai/pluginAiSidebarTypes';
-import type { Host, VaultNote } from '../types';
+import type { VaultArtifactNavSection } from './ai/toolArtifacts/VaultArtifactNavigationContext';
+import type { Host, Snippet, VaultNote } from '../types';
 import type { UserSkillOption } from './ai/userSkillsState';
 import type { AIQuickMessage } from '../infrastructure/ai/quickMessages';
 import { Button } from './ui/button';
@@ -132,11 +133,13 @@ interface AIChatPanelContentProps {
   setGlobalPermissionMode?: (mode: AIPermissionMode) => void;
   notes?: VaultNote[];
   hosts?: Host[];
+  snippets?: Snippet[];
   /** Mention Note: attach a Vault → Notes entry as inline context. */
   onMentionNote?: (note: VaultNote) => void;
   onOpenVaultNote?: (noteId: string) => void;
   onOpenVaultHost?: (hostId: string) => void;
-  onOpenVaultSection?: (section: 'notes' | 'hosts') => void;
+  onOpenVaultSnippet?: (snippetId: string) => void;
+  onOpenVaultSection?: (section: VaultArtifactNavSection) => void;
   /** Hidden retained panels keep the composer warm without the message tree. */
   parked?: boolean;
   /** Disable header transitions while send preflight is in flight. */
@@ -231,9 +234,11 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   setGlobalPermissionMode,
   notes = [],
   hosts = [],
+  snippets = [],
   onMentionNote,
   onOpenVaultNote,
   onOpenVaultHost,
+  onOpenVaultSnippet,
   onOpenVaultSection,
   parked = false,
   sending = false,
@@ -457,8 +462,10 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                 onForkFromMessage={onForkFromMessage}
                 notes={notes}
                 hosts={hosts}
+                snippets={snippets}
                 onOpenVaultNote={onOpenVaultNote}
                 onOpenVaultHost={onOpenVaultHost}
+                onOpenVaultSnippet={onOpenVaultSnippet}
                 onOpenVaultSection={onOpenVaultSection}
               />
             </React.Profiler>

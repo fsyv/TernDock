@@ -5,6 +5,7 @@ import {
   useTerminalAutocomplete,
   AutocompletePopup,
   type AutocompleteSettings,
+  type HostCompletionProviderOptions,
 } from "./autocomplete";
 import type { Snippet } from "../../domain/models";
 import { useI18n } from "../../application/i18n/I18nProvider";
@@ -100,10 +101,7 @@ export function TerminalAutocomplete({
   const visible = usePaneVisible(sessionId, isVisible);
   const provideCompletions = useCallback(async (
     input: string,
-    options: Parameters<typeof import("./autocomplete/completionEngine").getCompletions>[1] & {
-      promptText: string;
-      signal?: AbortSignal;
-    },
+    options: HostCompletionProviderOptions,
   ) => {
     const normalizedProtocol: NetcattyTerminalSessionSnapshot['protocol'] = protocol ?? "ssh";
     const pluginRegistry = isPluginCompletionProviderAvailable?.() === false

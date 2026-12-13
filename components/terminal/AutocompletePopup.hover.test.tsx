@@ -76,7 +76,7 @@ test("autocomplete popup keeps a fixed geometry while hovering rows (#3426)", as
     ];
 
     const containerRef = { current: null } as React.RefObject<HTMLDivElement | null>;
-    const rootNode = window.document.getElementById("root");
+    const rootNode: HTMLElement | null = window.document.getElementById("root");
     assert.ok(rootNode);
     const root = createRoot(rootNode);
 

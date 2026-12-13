@@ -136,7 +136,8 @@ fn inventory(list: &deskferry_sunshine::DisplayList) -> Value {
         .iter()
         .map(|d| {
             json!({
-                "id":d.id, "name":d.label(), "primary":d.primary,
+                "id":d.id, "name":d.label(), "number":d.index.saturating_add(1), "primary":d.primary,
+                "selectable":list.active_stable_display(&d.id).is_some(),
                 "active":d.activity == deskferry_sunshine::DisplayActivity::Active,
                 "isVirtual":d.kind == deskferry_sunshine::DisplayKind::FoundationVirtual,
                 "width":d.width, "height":d.height
@@ -167,18 +168,6 @@ pub(super) fn display_request(
     let saved = check()?;
     let client = paired(&session.app, &saved)?;
     let info = client.info().map_err(error)?;
-    if action == "openPeer" {
-        let port = info
-            .peer_port
-            .filter(|p| u64::from(*p) != saved["port"].as_u64().unwrap_or(0))
-            .ok_or("主机未提供独立扩展屏端口")?;
-        if input["port"] != port {
-            return Err("主机的扩展屏端口已改变，请刷新后重试".into());
-        }
-        check()?;
-        session.emit(json!({"type":"openPeer","peerPort":port}));
-        return Ok(Value::Null);
-    }
     if action == "displayScale" {
         let target = client.current_display().map_err(error)?;
         let scale = input["scale"]
@@ -201,7 +190,6 @@ pub(super) fn display_request(
     }
     let mut result = inventory(&client.displays().map_err(error)?);
     result["captureOutputId"] = json!(info.capture_output_id);
-    result["peerPort"] = json!(info.peer_port);
     if let Ok(current) = client.current_display() {
         result["currentId"] = json!(current.id);
         // Live capture can refer to a VDD that the cached /displays omits.
@@ -238,7 +226,6 @@ pub(super) fn probe(app: &AppHandle, input: &Value) -> Result<Value, String> {
         paired = info.paired && info.id == pair.server_id;
         if paired && let Ok(list) = client.displays() {
             result["captureOutputId"] = json!(info.capture_output_id);
-            result["peerPort"] = json!(info.peer_port);
             let mut screens = inventory(&list);
             result["displays"] = screens["displays"].take();
             result["vddState"] = screens["vddState"].take();

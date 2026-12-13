@@ -1001,7 +1001,7 @@ export const startPortForward = async (
 
     // Subscribe to status updates first
     let expectedTunnelId = tunnelId;
-    const handleTunnelStatus = (status: PortForwardingRule['status'], error?: string | null) => {
+    const handleTunnelStatus = (status: PortForwardingConnection['status'], error?: string | null) => {
       const conn = activeConnections.get(rule.id);
       if (conn && conn.tunnelId !== expectedTunnelId) return;
       if (status === 'inactive') {

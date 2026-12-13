@@ -135,12 +135,15 @@ test('plugin palette items honor declared menu ordering', () => {
 });
 
 test('plugin palette items keep repeated placements independently addressable', () => {
-  const plugins = pluginSnapshot(true);
-  plugins[0].menus.push({
-    ...plugins[0].menus[0],
-    id: 'com.example.palette:menu:1',
-    title: 'Run another way',
-  });
+  const [plugin] = pluginSnapshot(true);
+  const plugins = [{
+    ...plugin,
+    menus: [...plugin.menus, {
+      ...plugin.menus[0],
+      id: 'com.example.palette:menu:1',
+      title: 'Run another way',
+    }],
+  }];
 
   const items = buildPluginPaletteItems(plugins, '');
   assert.deepEqual(items.map(({ id, commandId }) => ({ id, commandId })), [{

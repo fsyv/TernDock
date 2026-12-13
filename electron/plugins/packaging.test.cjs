@@ -35,10 +35,10 @@ test("clean-checkout test entrypoints build plugin runtime workspaces first", ()
       + " && npm run build --workspace @netcatty/plugin-sdk"
       + " && npm run build --workspace @netcatty/plugin-cli",
   );
-  // main may append check:codebuddy-sdk-contract after build:plugin-runtime-deps.
-  assert.match(
+  assert.equal(packageJson.scripts["precheck:references"], "npm run build:plugin-runtime-deps");
+  assert.equal(
     packageJson.scripts.pretest,
-    /^npm run build:plugin-runtime-deps(?: && npm run check:codebuddy-sdk-contract)?$/,
+    "npm run build:plugin-runtime-deps && npm run build:plugin-view-examples && npm run check:codebuddy-sdk-contract",
   );
   assert.equal(packageJson.scripts["pretest:plugin-runtime"], "npm run build:plugin-runtime-deps && npm run build:plugin-view-examples");
   assert.equal(packageJson.scripts["pretest:plugin-runtime:electron"], "npm run build:plugin-runtime-deps");

@@ -62,7 +62,8 @@ test("Ctrl+F opens and refocuses the active SFTP pane filter without handling in
     connection: {
       id: "conn-1",
       hostId: "host-1",
-      name: "Example",
+      hostLabel: "Example",
+      status: "connected" as const,
       currentPath: "/home/app",
       homeDir: "/home/app",
       isLocal: false,

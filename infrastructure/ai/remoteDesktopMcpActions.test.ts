@@ -199,6 +199,41 @@ describe('external MCP remote desktop renderer', () => {
     assert.equal(performed.length, 1);
   });
 
+  it('binds the approved batch to the exact captured session and visible display', async () => {
+    const other = 'desktop-B';
+    registerRemoteDesktopSnapshotProvider(sessionId, () => frame);
+    registerRemoteDesktopSnapshotProvider(other, () => frame);
+    const a = await handleRemoteDesktopScreenRead({ sessionId });
+    const b = await handleRemoteDesktopScreenRead({ sessionId: other });
+    assert.ok(a.captureId && b.captureId);
+    const args = { ...request(click), observedCaptureId: a.captureId };
+    assert.equal((await handle(prepare, args)).ok, true);
+    assert.equal((await handle(act, { ...args, observedCaptureId: b.captureId })).code, 'SCREEN_CHANGED');
+    registerRemoteDesktopSnapshotProvider(sessionId, () => frame);
+    assert.equal((await handle(act, args)).code, 'SCREEN_CHANGED');
+    const next = await handleRemoteDesktopScreenRead({ sessionId });
+    setRemoteDesktopAiReadBlocked(sessionId, true);
+    setRemoteDesktopAiReadBlocked(sessionId, false);
+    assert.equal((await handle(act, { ...args, observedCaptureId: next.captureId })).code, 'SCREEN_CHANGED');
+    assert.equal(performed.length, 0);
+    const fresh = await handleRemoteDesktopScreenRead({ sessionId });
+    assert.equal((await handle(act, { ...args, observedCaptureId: fresh.captureId })).ok, true);
+    assert.equal(performed.length, 1);
+  });
+
+  it('stops a pending sequence when the viewport changes, even with the same dimensions', async () => {
+    const remove = registerRemoteDesktopSnapshotProvider(sessionId, () => frame);
+    const observed = await handleRemoteDesktopScreenRead({ sessionId });
+    const pending = handle(act, { ...request(wait, click), observedCaptureId: observed.captureId });
+    registerRemoteDesktopSnapshotProvider(sessionId, () => frame);
+    remove();
+    const result = await pending;
+    assert.equal(result.code, 'SCREEN_CHANGED');
+    assert.equal(result.completedActions, 0);
+    assert.equal(performed.length, 0);
+    assert.equal(released, 1);
+  });
+
   it('forwards grid and discards a frame when privacy changes or the provider disappears', async () => {
     let received: boolean;
     const remove = registerRemoteDesktopSnapshotProvider(sessionId, options => {

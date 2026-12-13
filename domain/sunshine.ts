@@ -98,23 +98,6 @@ export function hasSunshine(host: Pick<Host, 'protocol' | 'sunshineConfig'>): bo
 
 export const VIRTUAL_SECONDARY_ID = '@vdd:secondary';
 
-/** Only an authenticated fixed-output host may suggest another port. Each
- * endpoint has its own pairing and window. Do not clone SSH/RDP credentials. */
-export function sunshinePeer(source: Host, hosts: readonly Host[], port: number): Host | undefined {
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || port === getSunshinePort(source)) return;
-  const address = source.hostname.trim().toLowerCase();
-  if (!address) return;
-  const existing = hosts.find(host => hasSunshine(host) && host.id !== source.id
-    && host.hostname.trim().toLowerCase() === address && getSunshinePort(host) === port);
-  if (existing) return sunshineConnection(existing);
-  return {
-    id: crypto.randomUUID(), protocol: 'sunshine', hostname: source.hostname,
-    label: (source.label || source.hostname) + ' · ' + port, port, os: 'windows',
-    username: '', tags: [], group: source.group, connectProtocolBehavior: 'default',
-    sunshineConfig: { enabled: true, port, openMode: 'window', audio: false, microphone: false, gamepad: false },
-  };
-}
-
 export function getSunshinePort(host: Pick<Host, 'protocol' | 'sunshineConfig' | 'port'>): number {
   const primaryPort = host.protocol === 'sunshine' ? host.port : undefined;
   return numberInRange(host.sunshineConfig?.port ?? primaryPort, 1, 65535, DEFAULT_SUNSHINE_PORT);

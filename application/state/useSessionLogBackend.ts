@@ -32,13 +32,13 @@ type ManualStatusPayload = {
 };
 
 export const useSessionLogBackend = () => {
-  const chooseManualSessionLogPath = useCallback(async (payload: ManualChoosePathPayload) => {
+  const chooseManualSessionLogPath = useCallback(async (payload: ManualChoosePathPayload): ReturnType<NetcattyBridge['chooseManualSessionLogPath']> => {
     const bridge = netcattyBridge.get();
     return bridge?.chooseManualSessionLogPath?.(payload)
       ?? { success: false, canceled: false, error: "Session log bridge unavailable" };
   }, []);
 
-  const startManualSessionLog = useCallback(async (payload: ManualStartPayload) => {
+  const startManualSessionLog = useCallback(async (payload: ManualStartPayload): ReturnType<NetcattyBridge['startManualSessionLog']> => {
     const bridge = netcattyBridge.get();
     return bridge?.startManualSessionLog?.(payload) ?? { success: false, started: false, error: "Session log bridge unavailable" };
   }, []);

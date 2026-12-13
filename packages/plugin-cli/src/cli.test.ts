@@ -507,12 +507,14 @@ test("packaging treats contributed package icons as required safe files", async 
 });
 
 test("compatibility checks engine ranges and negotiates declared features", () => {
-  const pluginManifest = manifest({
+  const validated = validateManifestValue(manifest({
     features: {
       required: ["netcatty.rpc.progress"],
       optional: ["netcatty.stream.binary", "netcatty.view.theme"],
     },
-  });
+  }));
+  assert.ok(validated.valid && validated.manifest, validated.errors.join("\n"));
+  const pluginManifest = validated.manifest;
   const compatible = checkPluginCompatibility(pluginManifest, {
     netcattyVersion: "1.4.0",
     features: ["netcatty.rpc.progress", "netcatty.stream.binary"],

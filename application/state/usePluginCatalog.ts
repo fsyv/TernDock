@@ -66,7 +66,7 @@ export function usePluginCatalog(selectedId: string | null, sourceId = 'official
     entries, listStatus, listError, source, sourceBinding,
     readmeImages: imageState?.id === selectedId && imageState.token === selectionToken && imageState.sourceId === sourceId ? imageState.images : {},
     readme: currentReadme?.status === 'ready' ? currentReadme.text : null,
-    readmeStatus: currentReadme?.status ?? (selectedId ? 'loading' : 'idle'),
+    readmeStatus: currentReadme?.status ?? (selectedId ? 'loading' as const : 'idle' as const),
     readmeError: currentReadme?.error ?? null,
     error: installError?.id === selectedId ? installError.message : null,
     busy,

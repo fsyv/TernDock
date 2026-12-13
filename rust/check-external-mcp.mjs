@@ -31,21 +31,26 @@ public static class RdpFixture {
 '@
     $handle = [RdpFixture]::FindWindow([IntPtr]::Zero, $env:TD_MCP_FIXTURE_TITLE)
     if ($handle -eq [IntPtr]::Zero) { throw 'Missing RDP test window' }
-    if (-not [RdpFixture]::IsIconic($handle)) { throw 'RDP test window did not remain minimized' }
+    if (-not [RdpFixture]::IsIconic($handle)) {
+      [Console]::Out.WriteLine('not-minimized')
+      exit 0
+    }
     if ($env:TD_MCP_RESTORE -eq '1') {
       [void][RdpFixture]::ShowWindowAsync($handle, 4)
       for ($i=0; $i -lt 50 -and [RdpFixture]::IsIconic($handle); $i++) { Start-Sleep -Milliseconds 50 }
       if ([RdpFixture]::IsIconic($handle)) { throw 'RDP test window did not restore' }
-    }`;
-  await promisify(execFile)("powershell.exe", [
+    }
+    [Console]::Out.WriteLine('verified')`;
+  const { stdout } = await promisify(execFile)("powershell.exe", [
     "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"),
   ], {
     windowsHide: true, timeout: 10000,
     env: { ...process.env, TD_MCP_FIXTURE_TITLE: title, TD_MCP_RESTORE: restore ? "1" : "0" },
   });
+  assert.equal(stdout.trim(), "verified", "RDP test window did not remain minimized");
 }
 
-async function checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act }) {
+async function checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act, endurance }) {
   // Only the dedicated debug fixture runs this. Its shell is an isolated navy
   // xterm. Change its background with the actual MCP type action and decode the
   // returned image, not the local window, the live canvas or a success receipt.
@@ -92,6 +97,7 @@ async function checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act })
   assert.ok(before.blue > 10, "expected the navy xterm");
   const previousTitle = await evaluate("document.title");
   let minimized = false;
+  let failed = false;
   try {
     await evaluate(`document.querySelector('[data-tab-id="vault"]').click()`);
     for (let i = 0; i < 40 && !await evaluate(inactive); ++i) await delay(75);
@@ -100,18 +106,46 @@ async function checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act })
     await invoke("windowMinimize");
     minimized = true;
     await checkMinimizedFixture(title);
-    try {
+    const repaint = async () => {
       const changed = await type("tput setab 1\nclear\n");
       assert.ok(changed.red > before.red + 10, "stale post-action frame: " + JSON.stringify({ before, changed }));
       const reread = await read();
       assert.ok(reread.red > before.red + 10, "independent background MCP screenshot missed xterm repaint");
-    } finally {
-      const restored = await type("tput sgr0\nclear\n");
-      assert.ok(restored.blue > 10 && restored.red < before.red + 10, "failed to restore navy xterm");
+    };
+    const start = Date.now();
+    let last = start;
+    let rounds = 0;
+    for (;;) {
+      const now = Date.now();
+      assert.ok(now >= last && now - last < 60000, "MCP sampling interrupted for a minute or clock changed");
+      last = now;
+      if (endurance) {
+        await endurance.checkSsh(rounds);
+        // Check the native window on each sample, not just the parked tab.
+        if (rounds) await checkMinimizedFixture(title);
+      }
+      try {
+        await repaint();
+      } finally {
+        const restored = await type("tput sgr0\nclear\n");
+        assert.ok(restored.blue > 10 && restored.red < before.red + 10, "failed to restore navy xterm");
+      }
+      if (!endurance) break;
+      await checkMinimizedFixture(title);
+      const elapsedMs = Date.now() - start;
+      console.log(JSON.stringify({ fixture: "ssh-sftp-rdp-mcp", rounds: ++rounds, elapsedMs }));
+      const remaining = endurance.seconds * 1000 - elapsedMs;
+      if (remaining <= 0) break;
+      await delay(Math.min(30000, remaining));
     }
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
     try {
-      if (minimized) await checkMinimizedFixture(title, true);
+      // The fixture process is torn down on failure. A second restore check
+      // would mask the first failing assertion (e.g. the desktop detached).
+      if (minimized && !failed) await checkMinimizedFixture(title, true);
     } finally {
       await invoke("setWindowTitle", previousTitle);
       await evaluate(`${tab}.click()`);
@@ -120,7 +154,7 @@ async function checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act })
   console.log("MCP typed in an inactive xrdp tab and returned both red and navy xterm frames while the Windows client stayed minimized.");
 }
 
-export async function checkExternalMcpDesktop(evaluate, sessionId) {
+export async function checkExternalMcpDesktop(evaluate, sessionId, endurance) {
   const invoke = (name, ...args) => evaluate(`window.netcatty.${name}(...${JSON.stringify(args)})`);
   const probe = createServer();
   probe.listen(0, "127.0.0.1");
@@ -193,7 +227,7 @@ export async function checkExternalMcpDesktop(evaluate, sessionId) {
     assert.equal(JSON.parse(noImage.result.content[0].text).ok, true);
     console.log("Scoped RDP input rejected observer/out-of-scope calls and returned a post-action frame.");
     if (process.argv.includes("--external-mcp-rdp-only")) {
-      await checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act });
+      await checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act, endurance });
     }
   } finally {
     await invoke("externalMcpSetEnabled", false);

@@ -60,7 +60,7 @@ export const mergeTerminalHostUpdate = (
   return nextHost;
 };
 
-export const resolveHostTerminalThemeId = (host: Host | null | undefined, defaultThemeId: string): string =>
+export const resolveHostTerminalThemeId = (host: Pick<Host, 'themeOverride' | 'theme'> | null | undefined, defaultThemeId: string): string =>
   hasHostThemeOverride(host) && host?.theme ? host.theme : defaultThemeId;
 
 /**

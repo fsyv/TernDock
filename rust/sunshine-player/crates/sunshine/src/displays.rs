@@ -248,12 +248,18 @@ impl PairedHost {
     /// paths. Call this on a worker. A stale inventory or unavailable CCD query
     /// cannot confirm a topology transition.
     pub fn observe_topology(&self) -> Result<DisplayTopology> {
-        self.observe_displays(true)
+        Ok(self.observe_displays(self.displays()?, true))
     }
 
     /// Read Windows display paths while this instance may have no active video session.
     pub fn observe_display_layout(&self) -> Result<DisplayTopology> {
-        self.observe_displays(false)
+        Ok(self.observe_displays(self.displays()?, false))
+    }
+
+    /// Shorten only the initial read of /displays during a service handoff.
+    /// Follow-up checks of individual live display paths keep their own limits.
+    pub fn probe_display_layout(&self, inventory_timeout: Duration) -> Result<DisplayTopology> {
+        Ok(self.observe_displays(self.displays_with_timeout(inventory_timeout)?, false))
     }
 
     /// Immediately after a headless launch, /displays can still contain the
@@ -263,8 +269,7 @@ impl PairedHost {
         after.live_virtual_matches(|id| self.probe_display(id))
     }
 
-    fn observe_displays(&self, include_current: bool) -> Result<DisplayTopology> {
-        let inventory = self.displays()?;
+    fn observe_displays(&self, inventory: DisplayList, include_current: bool) -> DisplayTopology {
         let probes_allowed =
             !inventory.displays.is_empty() && inventory.displays.len() <= MAX_INVENTORY_DISPLAYS;
         let (current, probes) = std::thread::scope(|scope| {
@@ -287,7 +292,7 @@ impl PairedHost {
                 .collect();
             (current.and_then(|task| task.join().ok().flatten()), probes)
         });
-        Ok(DisplayTopology::reconcile(inventory, current, probes))
+        DisplayTopology::reconcile(inventory, current, probes)
     }
 
     fn probe_display(&self, id: &str) -> ActiveProbe {

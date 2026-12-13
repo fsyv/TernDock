@@ -1,3 +1,4 @@
+import { generateFixtureIdentity } from "./fixture-ssh-identity.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -115,7 +116,7 @@ export async function checkZmodem(evaluate, protocol = "SSH") {
   const server = telnet || serial ? net.createServer(connection => {
     track(connection);
     startShell(connection);
-  }) : new ssh2.Server({ hostKeys: [ssh2.utils.generateKeyPairSync("ed25519").private] }, client => {
+  }) : new ssh2.Server({ hostKeys: [generateFixtureIdentity().private] }, client => {
     track(client);
     client.on("authentication", auth => {
       if (auth.method === "password" && auth.username === "fixture" && auth.password === "fixture-only") auth.accept();

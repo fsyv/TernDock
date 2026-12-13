@@ -2,6 +2,7 @@ mod configuration;
 pub(crate) mod desktop;
 mod folders;
 mod hosts;
+mod player;
 mod usb;
 mod windows;
 
@@ -11,12 +12,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader},
     os::windows::process::CommandExt,
     process::{Command, Stdio},
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow};
 use uuid::Uuid;
@@ -32,7 +32,7 @@ struct Session {
     root: String,
     host_id: String,
     app: AppHandle,
-    sender: mpsc::Sender<Value>,
+    player: player::Control,
     view: Mutex<View>,
     placement: Mutex<()>,
     configure_gate: tokio::sync::Mutex<()>,
@@ -74,6 +74,7 @@ impl View {
             Some("displays") => self.displays = Some(event.clone()),
             Some(kind @ ("error" | "reconnecting")) => {
                 self.ready = false;
+                self.displays = None;
                 self.generation = self.generation.wrapping_add(1);
                 // A retry may reach start() before the old child has exited.
                 self.stopped = kind == "error";
@@ -151,9 +152,7 @@ impl Session {
     }
 
     fn send(&self, command: Value) -> Result<(), String> {
-        self.sender
-            .send(command)
-            .map_err(|_| "串流进程已结束，请重新连接".into())
+        self.player.send(command)
     }
 
     fn place(&self) -> Result<(), String> {
@@ -188,7 +187,7 @@ impl Session {
         drop(view);
         self.desktop.cancel();
         self.usb.stop_all();
-        let _ = self.sender.send(json!({"type":"stop"}));
+        self.player.stop();
     }
 
     fn attach_surface(&self, event: &Value, pid: u32) -> Result<(), String> {
@@ -277,36 +276,7 @@ impl Session {
                 }
             }
         });
-        let mut stdin = child.stdin.take().unwrap();
-        let mut deadline = None;
-        let mut command = Some(request);
-        loop {
-            if let Some(message) = command.take() {
-                if writeln!(stdin, "{message}")
-                    .and_then(|_| stdin.flush())
-                    .is_err()
-                {
-                    break;
-                }
-                if message["type"] == "stop" {
-                    deadline = Some(Instant::now() + Duration::from_secs(3));
-                }
-            }
-            if !matches!(child.try_wait(), Ok(None)) {
-                break;
-            }
-            if deadline.is_some_and(|limit| Instant::now() >= limit) {
-                break;
-            }
-            match rx.recv_timeout(Duration::from_millis(150)) {
-                Ok(next) => command = Some(next),
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-        }
-        drop(stdin);
-        let _ = child.kill();
-        let _ = child.wait();
+        self.player.supervise(child, request, rx);
         let _ = reader.join();
         if !self.view.lock().unwrap().stopped {
             return Err("串流已结束，请重新连接。".into());
@@ -392,13 +362,13 @@ impl Session {
                 peers.push(view.input.clone());
             }
         }
-        let (sender, receiver) = mpsc::channel();
+        let (player, receiver) = player::Control::new();
         let session = Arc::new(Session {
             app: window.app_handle().clone(),
             id: id.clone(),
             root: root.clone(),
             host_id,
-            sender,
+            player,
             usb: Default::default(),
             desktop: Default::default(),
             placement: Mutex::new(()),
@@ -559,7 +529,6 @@ pub async fn sunshine(
             | "folderList"
             | "folderDownload"
             | "folderCancel"
-            | "openPeer"
             | "displays"
             | "displayScale"
     ) {
@@ -576,7 +545,7 @@ pub async fn sunshine(
         "usbStatus" | "usbConnect" | "usbDisconnect" => {
             return usb::request(&session, &action, &input).await;
         }
-        "openPeer" | "displays" | "displayScale" => {
+        "displays" | "displayScale" => {
             let owner = window.label().to_owned();
             return tauri::async_runtime::spawn_blocking(move || {
                 hosts::display_request(&session, &owner, &action, &input)
@@ -585,7 +554,17 @@ pub async fn sunshine(
             .map_err(error)?;
         }
         "stop" => {
-            state.sessions.lock().unwrap().remove(id);
+            // A failed player can be replaced under the same tab ID between
+            // the owner check above and this command acquiring the lock.
+            let mut sessions = state.sessions.lock().unwrap();
+            if !sessions
+                .get(id)
+                .is_some_and(|current| Arc::ptr_eq(current, &session))
+            {
+                return Ok(Value::Null);
+            }
+            sessions.remove(id);
+            drop(sessions);
             session.stop();
             session.emit(json!({"type":"closed"}));
             let popup = session.view.lock().unwrap().detached.clone();
@@ -654,6 +633,9 @@ mod tests {
     fn transient_reconnect_reuses_player_and_accepts_next_ready() {
         let mut view = View::default();
         assert!(view.accept_player_event(&json!({"type":"ready"})));
+        assert!(
+            view.accept_player_event(&json!({"type":"displays","displays":[{"id":"previous"}]}))
+        );
         assert!(view.accept_player_event(&json!({"type":"reconnecting"})));
         assert_eq!(view.replay_if_running(), Some((false, None)));
         assert_eq!(view.generation, 1);

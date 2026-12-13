@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { normalizeTerminalSettings } from "../../../domain/models/terminal";
 
 import {
   applyUserCursorBlinkPreference,
@@ -216,10 +217,7 @@ test("installUserCursorPreferenceGuard restores blink without consuming cursor-s
     },
   };
   const settingsRef = {
-    current: {
-      cursorShape: "bar",
-      cursorBlink: true,
-    },
+    current: normalizeTerminalSettings({ cursorShape: "bar", cursorBlink: true }),
   };
 
   installUserCursorPreferenceGuard(term, settingsRef);
@@ -260,10 +258,7 @@ test("installUserCursorPreferenceGuard restores cursor blink after private mode 
     },
   };
   const settingsRef = {
-    current: {
-      cursorShape: "underline",
-      cursorBlink: true,
-    },
+    current: normalizeTerminalSettings({ cursorShape: "underline", cursorBlink: true }),
   };
 
   installUserCursorPreferenceGuard(term, settingsRef);

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
+import type { BuildSshConnectionCredentialsParams } from "../../domain/sshConnectionCredentials";
 import { applyGroupDefaults, resolveGroupDefaults } from '../../domain/groupConfig';
-import type { GroupConfig, Host, Identity, KnownHost, ManagedSource, PortForwardingRule, ProxyProfile, Snippet, SSHKey, TerminalSession, TerminalSettings, VaultNote } from '../../domain/models';
+import type { GroupConfig, Host, Identity, KnownHost, ManagedSource, PortForwardingRule, ProxyProfile, Snippet, SSHKey, TerminalSession, VaultNote } from '../../domain/models';
 import { materializeHostProxyProfile } from '../../domain/proxyProfiles';
 import type { VaultAgentApiDeps } from '../../infrastructure/ai/vaultAgentBridgeClient';
 import { netcattyBridge } from '../../infrastructure/services/netcattyBridge';
@@ -26,7 +27,7 @@ export interface UseVaultAgentBridgeInput {
   knownHosts: KnownHost[];
   proxyProfiles: ProxyProfile[];
   managedSources: ManagedSource[];
-  terminalSettings?: Pick<TerminalSettings, 'keepaliveInterval' | 'keepaliveCountMax'>;
+  terminalSettings?: BuildSshConnectionCredentialsParams['terminalSettings'];
   updateHosts: (hosts: Host[]) => void;
   updateKeys: (keys: SSHKey[]) => Promise<unknown> | unknown;
   updateSnippets: (

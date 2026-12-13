@@ -15,6 +15,11 @@ import {
   truncateTextWithHeadAndTail,
 } from "./requestPayloadCompression.ts";
 
+function isWellFormed(value: string): boolean {
+  // In Unicode mode paired surrogates match a single code point outside this range.
+  return !/[\uD800-\uDFFF]/u.test(value);
+}
+
 const TROPHY = "\u{1F3C6}";
 
 test("sliceHead never ends inside a surrogate pair", () => {
@@ -36,7 +41,7 @@ test("sliceTail never starts inside a surrogate pair", () => {
 test("safeSliceBounds moves both edges off a split pair", () => {
   const value = `a${TROPHY}b${TROPHY}c`;
   const [start, end] = safeSliceBounds(value, 2, 5);
-  assert.ok(value.slice(start, end).isWellFormed());
+  assert.ok(isWellFormed(value.slice(start, end)));
 });
 
 test("toWellFormedText replaces only lone surrogates", () => {
@@ -77,7 +82,7 @@ test("compressing an emoji-heavy JSON tool result keeps the request well-formed"
   // Sweep one full line period so the tail cut lands on every offset, the emoji included.
   for (let pad = 0; pad <= line.length; pad += 1) {
     const value = { stdout, stderr: "x".repeat(pad), exitCode: 0 };
-    assert.ok(compressVerboseText(JSON.stringify(value)).isWellFormed(), `pad=${pad}`);
+    assert.ok(isWellFormed(compressVerboseText(JSON.stringify(value))), `pad=${pad}`);
     const messages = [{
       role: "tool",
       content: [{ type: "tool-result", toolCallId: "c", toolName: "t", output: { type: "json", value } }],
@@ -91,9 +96,9 @@ test("compressing an emoji-heavy JSON tool result keeps the request well-formed"
 test("truncateTextWithHeadAndTail keeps surrogate pairs whole at every cut", () => {
   const value = TROPHY.repeat(3_000);
   for (const maxChars of [10, 101, 1_001, 4_001]) {
-    assert.ok(truncateTextWithHeadAndTail(value, maxChars).isWellFormed(), `maxChars=${maxChars}`);
+    assert.ok(isWellFormed(truncateTextWithHeadAndTail(value, maxChars)), `maxChars=${maxChars}`);
     assert.ok(
-      truncateTextWithHeadAndTail(value, maxChars, { headChars: 7, tailChars: 9 }).isWellFormed(),
+      isWellFormed(truncateTextWithHeadAndTail(value, maxChars, { headChars: 7, tailChars: 9 })),
       `maxChars=${maxChars} odd edges`,
     );
   }

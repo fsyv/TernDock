@@ -88,17 +88,18 @@ function assertRestrictedSchema(root: unknown): asserts root is Schema {
     }
 
     if (schema.type === 'object') {
-      if (!isPlainRecord(schema.properties) || schema.additionalProperties !== false) {
+      const properties = schema.properties;
+      if (!isPlainRecord(properties) || schema.additionalProperties !== false) {
         throw new TypeError('Object schema must declare closed properties');
       }
-      for (const [name, child] of Object.entries(schema.properties)) {
+      for (const [name, child] of Object.entries(properties)) {
         if (name.length < 1 || name.length > MAX_PROPERTY_NAME_LENGTH || name.includes('\0')
           || FORBIDDEN_PROPERTY_NAMES.has(name)) throw new TypeError('Schema property name is invalid');
         stack.push({ schema: child, depth: current.depth + 1 });
       }
       if (schema.required !== undefined && (!Array.isArray(schema.required)
         || new Set(schema.required).size !== schema.required.length
-        || schema.required.some((name) => typeof name !== 'string' || !Object.hasOwn(schema.properties, name)))) {
+        || schema.required.some((name) => typeof name !== 'string' || !Object.hasOwn(properties, name)))) {
         throw new TypeError('Schema required fields are invalid');
       }
     } else if (schema.properties !== undefined || schema.required !== undefined || schema.additionalProperties !== undefined) {

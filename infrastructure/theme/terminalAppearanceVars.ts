@@ -83,9 +83,9 @@ export function injectTerminalAppearanceVars(
   options?: InjectTerminalAppearanceVarsOptions | HTMLElement | null,
 ): void {
   if (typeof document === 'undefined') return;
-  const normalizedOptions: InjectTerminalAppearanceVarsOptions = options && typeof options === 'object' && 'includeChromeSurfaces' in options
-    ? options
-    : { root: options instanceof HTMLElement || options === null ? options : undefined };
+  const normalizedOptions: InjectTerminalAppearanceVarsOptions = options instanceof HTMLElement
+    ? { root: options }
+    : options ?? {};
   const includeChromeSurfaces = normalizedOptions.includeChromeSurfaces ?? true;
   const targets: HTMLElement[] = [];
   const appearanceRoot = normalizedOptions.root ?? findTerminalAppearanceRoot();

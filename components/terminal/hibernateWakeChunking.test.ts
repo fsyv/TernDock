@@ -249,8 +249,7 @@ test("applyHibernateWakeToTerminal replays snapshot then pending without idle ap
     if (originalRic) {
       globalThis.requestIdleCallback = originalRic;
     } else {
-      // @ts-expect-error cleanup
-      delete globalThis.requestIdleCallback;
+      Reflect.deleteProperty(globalThis, "requestIdleCallback");
     }
   }
 });

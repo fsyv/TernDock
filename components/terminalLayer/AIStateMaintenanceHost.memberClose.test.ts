@@ -89,7 +89,11 @@ test('mounted workspace chat survives last-member close without defeating detach
       let liveIds = new Set(['workspace', 'terminal']);
       let context: AIPanelContext = {
         scopeType: 'workspace', scopeTargetId: 'workspace', scopeLabel: 'Workspace', scopeHostIds: ['host'],
-        focusedSessionId: 'terminal', terminalSessions: [{ sessionId: 'terminal', hostId: 'host', status: 'connected' } as AIPanelContext['terminalSessions'][number]],
+        focusedSessionId: 'terminal',
+        terminalSessions: [{
+          sessionId: 'terminal', hostId: 'host', hostname: 'host.example',
+          label: 'Host', connected: true,
+        }],
       };
       const container = dom.window.document.createElement('div');
       dom.window.document.body.append(container);

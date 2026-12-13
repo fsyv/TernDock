@@ -16,27 +16,9 @@ import type { ToolResultDedup } from '../toolResultDedup';
 import type { SessionStateStore } from '../sessionState';
 import type { DefaultTargetSessionHint } from '../../sdkAgentAdapter';
 import type { AgentStopBridge } from '../agentStop';
+import type { TerminalSessionInfo } from '../../aiChatStreamingSupport';
 
-export interface TerminalSessionInfo {
-  sessionId: string;
-  hostId?: string;
-  hostname: string;
-  label: string;
-  os?: string;
-  username?: string;
-  protocol?: string;
-  shellType?: string;
-  deviceType?: string;
-  connected: boolean;
-  hostChain?: Array<{ hostId: string; label?: string; hostname?: string }>;
-  activePortForwards?: Array<{
-    ruleId: string;
-    label?: string;
-    type?: string;
-    localPort?: number;
-    status?: string;
-  }>;
-}
+export type { TerminalSessionInfo };
 
 export interface TurnUiCallbacks {
   addMessageToSession: (sessionId: string, message: ChatMessage) => void;

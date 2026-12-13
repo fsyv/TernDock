@@ -3,7 +3,8 @@ import { BarChart3, Check, Code2, ExternalLink, Loader2, Pin, Table2 } from 'luc
 import { cn } from '../../../lib/utils';
 import { netcattyBridge } from '../../../infrastructure/services/netcattyBridge';
 import { toast } from '../../ui/toast';
-import { PluginBiChart } from '../../plugins/primitives/PluginBiChart';
+import { PluginBiChart, triggerBrowserDownload } from '../../plugins/primitives/PluginBiChart';
+import type { PluginWidgetEventCallback } from '../../plugins/primitives/types';
 import type {
   PluginArtifactActionSpec,
   PluginBiChartRenderedArtifact,
@@ -69,6 +70,17 @@ function usePluginArtifactAction(
 
   return { busyKey, doneKeys, runAction };
 }
+
+// Chat previews have no live widget to receive exports. Small SVGs are
+// returned inline by the chart, while PNGs and large SVGs download there.
+const handleChartExport: PluginWidgetEventCallback = (event, detail) => {
+  if ((event !== 'exportSvg' && event !== 'exportPng') || detail?.downloadedByHost) return;
+  if (event === 'exportSvg' && typeof detail?.svg === 'string' && detail.svg) {
+    const file = new Blob([detail.svg], { type: 'image/svg+xml;charset=utf-8' });
+    if (triggerBrowserDownload(file, typeof detail.suggestedName === 'string' ? detail.suggestedName : 'chart.svg')) return;
+  }
+  toast.error('Chart export failed.');
+};
 
 const BiChartArtifactView: React.FC<{ artifact: PluginBiChartRenderedArtifact }> = ({ artifact }) => {
   const [showSql, setShowSql] = useState(false);
@@ -190,7 +202,7 @@ const BiChartArtifactView: React.FC<{ artifact: PluginBiChartRenderedArtifact }>
 
       {/* Host-rendered interactive PluginBiChart */}
       <div className="min-w-0 rounded-lg bg-background/70 dark:bg-black/20 p-1.5">
-        <PluginBiChart {...chartProps} />
+        <PluginBiChart {...chartProps} onWidgetEvent={handleChartExport} />
       </div>
 
       {/* Optional collapsible SQL inspector */}

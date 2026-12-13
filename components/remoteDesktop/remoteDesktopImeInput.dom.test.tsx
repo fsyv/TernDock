@@ -366,6 +366,7 @@ test('RdpCanvasView DOM integration: focus routing, letterbox click, IME bypass 
           password="secret"
           domain=""
           rdpConfig={{
+            port: 3389,
             resolutionMode: 'fit',
             width: 1280,
             height: 800,

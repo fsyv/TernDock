@@ -30,6 +30,8 @@ import {
   coalesceStoredSyncPreferences,
   hasSyncPreferenceFields,
   resolveSyncPreferencesForPersist,
+  type StoredSyncPreferences,
+  type SyncVersionPersistFields,
 } from './syncConfigPersist';
 import { EncryptionService } from '../EncryptionService';
 import { createAdapter } from '../adapters';
@@ -39,11 +41,42 @@ import {
   encryptProviderSecrets,
 } from '../../persistence/secureFieldAdapter';
 import type { CloudAdapter } from '../adapters';
-import type { SyncManagerState } from '../CloudSyncManager';
+import type { ProviderAuthRestoreState, SyncManagerState } from '../CloudSyncManager';
 import { getConvergentSyncLocalConfig } from '../convergentSyncConfig';
 import { deleteSyncBlobsFromIdb } from './syncBlobIdbStorage';
 
 const SYNC_HISTORY_STORAGE_KEY = 'netcatty_sync_history_v1';
+
+export interface SyncStorageReader {
+  loadFromStorage<T>(key: string): T | null;
+}
+
+interface ProviderStorageContext extends SyncStorageReader {
+  loadProviderConnection(provider: CloudProvider): ProviderConnection;
+  providerWriteSeq: Record<CloudProvider, number>;
+  providerDecryptSeq: Record<CloudProvider, number>;
+  providerAuthAttemptSeq: Record<CloudProvider, number>;
+  providerDecrypted: Record<CloudProvider, boolean>;
+}
+
+interface InitialStateContext extends ProviderStorageContext {
+  providerAuthRestoreState: Record<CloudProvider, ProviderAuthRestoreState | null>;
+  saveToStorage(key: string, value: unknown): boolean;
+}
+
+interface StorageEventContext extends ProviderStorageContext {
+  state: SyncManagerState;
+  adapters: Map<CloudProvider, CloudAdapter>;
+  masterPassword: string | null;
+  safeJsonParse<T>(value: string | null): T | null;
+  bumpSyncSecurityGeneration(): void;
+  stopAutoSync(): void;
+  notifyStateChange(): void;
+  syncBaseKey(provider: CloudProvider): string;
+  convergentProviderBaselineKey(provider: CloudProvider): string;
+  removeFromStorage(key: string): void;
+  clearSyncAnchor(provider: CloudProvider): void;
+}
 
 /** Ensure per-provider sequence counters exist (dynamic plugins arrive late). */
 function ensureProviderSeqCounters(manager: any, provider: CloudProvider): void {
@@ -85,7 +118,7 @@ function isProviderSyncMetadataOnlyStorageEvent(event: StorageEvent): boolean {
   }
 }
 
-export function loadInitialStateImpl(this: any): SyncManagerState {
+export function loadInitialStateImpl(this: InitialStateContext): SyncManagerState {
     // Load persisted configuration
     const masterKeyConfig = this.loadFromStorage<MasterKeyConfig>(
       SYNC_STORAGE_KEYS.MASTER_KEY_CONFIG
@@ -97,15 +130,9 @@ export function loadInitialStateImpl(this: any): SyncManagerState {
     const deviceName = this.loadFromStorage<string>(SYNC_STORAGE_KEYS.DEVICE_NAME)
       || getDefaultDeviceName();
 
-    const syncConfig = this.loadFromStorage<{
-      autoSync?: boolean;
-      interval?: number;
-      localVersion?: number;
-      localUpdatedAt?: number;
-      remoteVersion?: number;
-      remoteUpdatedAt?: number;
-      syncStrategy?: unknown;
-    }>(SYNC_STORAGE_KEYS.SYNC_CONFIG);
+    const syncConfig = this.loadFromStorage<StoredSyncPreferences & Partial<SyncVersionPersistFields>>(
+      SYNC_STORAGE_KEYS.SYNC_CONFIG,
+    );
     const defaultPreferences = {
       autoSync: false,
       interval: SYNC_CONSTANTS.DEFAULT_AUTO_SYNC_INTERVAL,
@@ -119,11 +146,7 @@ export function loadInitialStateImpl(this: any): SyncManagerState {
     const syncPreferences = resolveSyncPreferencesForPersist({
       memory: defaultPreferences,
       stored: coalesceStoredSyncPreferences(
-        this.loadFromStorage<{
-          autoSync?: boolean;
-          interval?: number;
-          syncStrategy?: unknown;
-        }>(SYNC_STORAGE_KEYS.SYNC_PREFERENCES),
+        this.loadFromStorage<StoredSyncPreferences>(SYNC_STORAGE_KEYS.SYNC_PREFERENCES),
         syncConfig,
       ),
       preferencesFromMemory: false,
@@ -185,7 +208,7 @@ export function loadInitialStateImpl(this: any): SyncManagerState {
     };
   }
 
-export function loadProviderConnectionImpl(this: any,provider: CloudProvider): ProviderConnection {
+export function loadProviderConnectionImpl(this: SyncStorageReader, provider: CloudProvider): ProviderConnection {
     const key = providerConnectionStorageKey(provider);
     const stored = this.loadFromStorage<Partial<ProviderConnection>>(key);
 
@@ -247,7 +270,7 @@ export function enforceLegacySingleProviderConnected(
   }
 }
 
-export function listRegisteredPluginProviderIdsImpl(this: any): string[] {
+export function listRegisteredPluginProviderIdsImpl(this: SyncStorageReader): string[] {
   const raw = this.loadFromStorage<unknown>(SYNC_STORAGE_KEYS.PLUGIN_CLOUD_PROVIDERS);
   if (!Array.isArray(raw)) return [];
   return raw
@@ -505,11 +528,7 @@ export function safeJsonParseImpl<T>(this: any,value: string | null): T | null {
 
 function applySyncPreferencesFromStorage(
   this: any,
-  next: {
-    autoSync?: boolean;
-    interval?: number;
-    syncStrategy?: unknown;
-  },
+  next: StoredSyncPreferences,
 ): void {
   this.state.autoSyncEnabled = Boolean(next.autoSync);
   this.state.autoSyncInterval = Math.max(
@@ -530,7 +549,7 @@ function applySyncPreferencesFromStorage(
   }
 }
 
-export function handleStorageEventImpl(this: any, event: StorageEvent): void {
+export function handleStorageEventImpl(this: StorageEventContext, event: StorageEvent): void {
     if (event.storageArea !== window.localStorage) return;
     const key = event.key;
     if (!key) return;
@@ -572,15 +591,7 @@ export function handleStorageEventImpl(this: any, event: StorageEvent): void {
 
     // Sync version stamps (preferences live in SYNC_PREFERENCES).
     if (key === SYNC_STORAGE_KEYS.SYNC_CONFIG) {
-      const next = this.safeJsonParse<{
-        autoSync?: boolean;
-        interval?: number;
-        localVersion?: number;
-        localUpdatedAt?: number;
-        remoteVersion?: number;
-        remoteUpdatedAt?: number;
-        syncStrategy?: unknown;
-      }>(event.newValue) || {
+      const next = this.safeJsonParse<StoredSyncPreferences & Partial<SyncVersionPersistFields>>(event.newValue) || {
         localVersion: 0,
         localUpdatedAt: 0,
         remoteVersion: 0,
@@ -605,11 +616,7 @@ export function handleStorageEventImpl(this: any, event: StorageEvent): void {
     }
 
     if (key === SYNC_STORAGE_KEYS.SYNC_PREFERENCES) {
-      const next = this.safeJsonParse<{
-        autoSync?: boolean;
-        interval?: number;
-        syncStrategy?: unknown;
-      }>(event.newValue) || {
+      const next = this.safeJsonParse<StoredSyncPreferences>(event.newValue) || {
         autoSync: false,
         interval: SYNC_CONSTANTS.DEFAULT_AUTO_SYNC_INTERVAL,
         syncStrategy: DEFAULT_CLOUD_SYNC_STRATEGY,

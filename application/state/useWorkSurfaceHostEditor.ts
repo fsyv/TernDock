@@ -11,7 +11,7 @@ export type WorkSurfaceHostEditorTarget =
 
 interface UseWorkSurfaceHostEditorOptions {
   hosts: Host[];
-  onUpdateHosts: (hosts: Host[]) => void;
+  onUpdateHosts: (hosts: Host[] | ((previous: Host[]) => Host[])) => void;
   onSaved?: (mode: WorkSurfaceHostEditorMode) => void;
 }
 

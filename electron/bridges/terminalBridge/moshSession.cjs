@@ -1,4 +1,3 @@
-/* eslint-disable no-undef */
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const { emitTerminalSessionData } = require("../emitTerminalSessionData.cjs");
@@ -49,7 +48,15 @@ function withShellProbeTimeout(promise, timeoutMs) {
 }
 
 function createMoshSessionApi(ctx) {
-  with (ctx) {
+  const {
+    StringDecoder, bundledMoshClient, closeTerminalOutputSession, createPtyOutputBuffer,
+    createZmodemSentry, ensureMoshStatsConnection, findExecutable, fs,
+    getAvailableAgentSocket, getAvailableForwardingAgentSocket, isExecutableFile,
+    openTerminalOutputSession, os, path, prepareSystemSshAgentForAuth, randomUUID,
+    resolvePosixExecutable, sessionLogStreamManager, stripAnsi, tempDirBridge,
+    trackSessionIdlePrompt, process = globalThis.process,
+  } = ctx;
+  {
     function resolveBareMoshClient(_options, opts = {}) {
       return bundledMoshClient(opts);
     }
@@ -537,13 +544,13 @@ function createMoshSessionApi(ctx) {
       try {
         moshAuth = await buildMoshSshAuthArgs(options, sessionId);
 
-        const { args: sshArgs } = moshHandshake.buildSshHandshakeCommand({
+        const { args: sshArgs } = ctx.moshHandshake.buildSshHandshakeCommand({
           host: options.hostname,
           port: options.port,
           username: options.username,
           lang,
           locales: optionsEnv,
-          moshServer: moshHandshake.buildMoshServerCommand(options.moshServerPath),
+          moshServer: ctx.moshHandshake.buildMoshServerCommand(options.moshServerPath),
           sshArgs: moshAuth.sshArgs,
         });
 
@@ -561,7 +568,7 @@ function createMoshSessionApi(ctx) {
         }
         applyMoshSshAgentEnvironment(sshEnv, options);
 
-        sshPty = pty.spawn(sshExe, sshArgs, {
+        sshPty = ctx.pty.spawn(sshExe, sshArgs, {
           cols,
           rows,
           env: sshEnv,
@@ -589,7 +596,7 @@ function createMoshSessionApi(ctx) {
         shellKind: undefined,
         _shellKindExecProbe: async (command, timeoutMs) => {
           if (typeof ensureMoshStatsConnection !== "function") return null;
-          const contents = electronModule?.webContents?.fromId?.(session.webContentsId);
+          const contents = ctx.electronModule?.webContents?.fromId?.(session.webContentsId);
           const conn = await withShellProbeTimeout(
             ensureMoshStatsConnection(session, sessionId, contents),
             timeoutMs,
@@ -610,7 +617,7 @@ function createMoshSessionApi(ctx) {
       };
       {
         const { claimSessionSlot } = require("../sessionBootEpoch.cjs");
-        const claim = claimSessionSlot(sessions, sessionId, session, options.bootEpoch);
+        const claim = claimSessionSlot(ctx.sessions, sessionId, session, options.bootEpoch);
         if (!claim.ok) {
           try { sshPty.kill(); } catch { /* ignore */ }
           cleanupMoshAuthTempFiles(moshAuth.tempFiles);
@@ -644,7 +651,7 @@ function createMoshSessionApi(ctx) {
         flushPaced,
         discard,
       } = createPtyOutputBuffer((data, meta) => {
-        const contents = electronModule.webContents.fromId(session.webContentsId);
+        const contents = ctx.electronModule.webContents.fromId(session.webContentsId);
         // Tag SSH-handshake output so the renderer does not treat the session
         // as shell-ready yet. Startup commands / pending scripts must wait for
         // mosh-client (issue #2199).
@@ -659,12 +666,12 @@ function createMoshSessionApi(ctx) {
         });
       }, {
         onPendingBytesChange: (bytes) => setBufferedOutputBytes(session, bytes),
-        shouldAcceptOutput: () => sessions.get(sessionId) === session && shouldAcceptSessionOutput(session),
+        shouldAcceptOutput: () => ctx.sessions.get(sessionId) === session && shouldAcceptSessionOutput(session),
       });
       session.flushPendingData = flushPaced;
       session.discardPendingData = discard;
     
-      const sniffer = moshHandshake.createMoshConnectSniffer();
+      const sniffer = ctx.moshHandshake.createMoshConnectSniffer();
       const respondToPasswordPrompt = createMoshSshPasswordResponder(sshPty, options.password, options.passphrase);
     
       // Forward bytes from the ssh PTY to the renderer, redacting the
@@ -672,7 +679,7 @@ function createMoshSessionApi(ctx) {
       // during handshake — it can't appear during ssh login output and
       // would only complicate the swap.
       sshPty.onData((chunk) => {
-        if (sessions.get(sessionId) !== session) return;
+        if (ctx.sessions.get(sessionId) !== session) return;
         const { visible, parsed } = sniffer.feed(chunk);
         if (visible && (visible.length || (typeof visible === "string" && visible))) {
           const str = Buffer.isBuffer(visible) ? visible.toString("utf8") : visible;
@@ -693,7 +700,7 @@ function createMoshSessionApi(ctx) {
     
       sshPty.onExit(({ exitCode, signal }) => {
         releaseFidoAgent();
-        if (sessions.get(sessionId) !== session || session.closed) {
+        if (ctx.sessions.get(sessionId) !== session || session.closed) {
           if (logStreamToken) {
             sessionLogStreamManager.stopStream(sessionId, logStreamToken);
           }
@@ -738,8 +745,8 @@ function createMoshSessionApi(ctx) {
               if (logStreamToken) {
                 sessionLogStreamManager.stopStream(sessionId, logStreamToken);
               }
-              if (sessions.get(sessionId) !== session) return;
-              const contents = electronModule.webContents.fromId(session.webContentsId);
+              if (ctx.sessions.get(sessionId) !== session) return;
+              const contents = ctx.electronModule.webContents.fromId(session.webContentsId);
               fanoutSessionExit(sessionId, contents, {
                 sessionId,
                 reason: "error",
@@ -747,7 +754,7 @@ function createMoshSessionApi(ctx) {
                 _terminalSessionGeneration: session._terminalSessionGeneration,
               });
               closeTerminalOutputSession?.(sessionId);
-              sessions.delete(sessionId);
+              ctx.sessions.delete(sessionId);
             });
           }
           return;
@@ -773,8 +780,8 @@ function createMoshSessionApi(ctx) {
           if (logStreamToken) {
             sessionLogStreamManager.stopStream(sessionId, logStreamToken);
           }
-          if (sessions.get(sessionId) !== session) return;
-          const contents = electronModule.webContents.fromId(session.webContentsId);
+          if (ctx.sessions.get(sessionId) !== session) return;
+          const contents = ctx.electronModule.webContents.fromId(session.webContentsId);
           fanoutSessionExit(sessionId, contents, {
             sessionId,
             exitCode,
@@ -784,7 +791,7 @@ function createMoshSessionApi(ctx) {
             _terminalSessionGeneration: session._terminalSessionGeneration,
           });
           closeTerminalOutputSession?.(sessionId);
-          sessions.delete(sessionId);
+          ctx.sessions.delete(sessionId);
         });
       });
     
@@ -797,7 +804,7 @@ function createMoshSessionApi(ctx) {
      * the data / exit listeners and (on POSIX) recreating the ZMODEM
      * sentry whose writeToRemote closure captured the previous handle.
      */
-    function swapToMoshClient(session, options, ctx) {
+    function swapToMoshClient(session, options, handoff) {
       const {
         bareClient,
         optionsEnv,
@@ -808,10 +815,10 @@ function createMoshSessionApi(ctx) {
         flush,
         flushPaced,
         sessionId,
-      } = ctx;
+      } = handoff;
     
       const { buildTerminalProcessEnv } = require("../httpNetworkProxyBridge.cjs");
-      const env = moshHandshake.buildMoshClientEnv({
+      const env = ctx.moshHandshake.buildMoshClientEnv({
         baseEnv: { ...buildTerminalProcessEnv(process.env), ...optionsEnv, TERM: "xterm-256color" },
         key: parsed.key,
         lang,
@@ -826,13 +833,13 @@ function createMoshSessionApi(ctx) {
       addBundledMoshRuntimeEnv(env, bareClient);
       applyMoshSshAgentEnvironment(env, options);
     
-      const { command, args: clientArgs } = moshHandshake.buildMoshClientCommand({
+      const { command, args: clientArgs } = ctx.moshHandshake.buildMoshClientCommand({
         moshClientPath: bareClient,
         host: parsed.host || options.hostname,
         port: parsed.port,
       });
     
-      const mcPty = pty.spawn(command, clientArgs, {
+      const mcPty = ctx.pty.spawn(command, clientArgs, {
         cols: session.cols,
         rows: session.rows,
         env,
@@ -858,7 +865,7 @@ function createMoshSessionApi(ctx) {
       // session "connected" too early and fire startup/scripts into the
       // ephemeral handshake PTY — issue #2199).
       try {
-        const readyContents = electronModule.webContents.fromId(session.webContentsId);
+        const readyContents = ctx.electronModule.webContents.fromId(session.webContentsId);
         readyContents?.send("netcatty:mosh:ready", {
           sessionId,
           bootEpoch: session.bootEpoch,
@@ -924,25 +931,25 @@ function createMoshSessionApi(ctx) {
           writeToRemote(buf) {
             try { return mcPty.write(buf); } catch { return true; }
           },
-          getWebContents() { return electronModule.webContents.fromId(session.webContentsId); },
-          selectUploadFiles: selectZmodemUploadFiles
-            ? () => selectZmodemUploadFiles(session.webContentsId, sessionId)
+          getWebContents() { return ctx.electronModule.webContents.fromId(session.webContentsId); },
+          selectUploadFiles: ctx.selectZmodemUploadFiles
+            ? () => ctx.selectZmodemUploadFiles(session.webContentsId, sessionId)
             : undefined,
-          selectDownloadDirectory: selectZmodemDownloadDirectory
-            ? () => selectZmodemDownloadDirectory(session.webContentsId, sessionId)
+          selectDownloadDirectory: ctx.selectZmodemDownloadDirectory
+            ? () => ctx.selectZmodemDownloadDirectory(session.webContentsId, sessionId)
             : undefined,
           protocolLabel: "Mosh",
         });
         session.zmodemSentry = sentry;
         mcPty.onData((data) => {
-          if (sessions.get(sessionId) !== session) return;
+          if (ctx.sessions.get(sessionId) !== session) return;
           if (!shouldProcessSessionOutput(session, sentry)) return;
           sentry.consume(data);
         });
       } else {
         const decodeMoshOutput = createMoshUtf8Decoder();
         mcPty.onData((data) => {
-          if (sessions.get(sessionId) !== session) return;
+          if (ctx.sessions.get(sessionId) !== session) return;
           if (!shouldProcessSessionOutput(session)) return;
           const str = decodeMoshOutput(data);
           if (!str) return;
@@ -953,7 +960,7 @@ function createMoshSessionApi(ctx) {
       }
     
       mcPty.onExit(({ exitCode, signal }) => {
-        if (sessions.get(sessionId) !== session || session.closed) {
+        if (ctx.sessions.get(sessionId) !== session || session.closed) {
           if (session.logStreamToken) {
             sessionLogStreamManager.stopStream(sessionId, session.logStreamToken);
           }
@@ -968,8 +975,8 @@ function createMoshSessionApi(ctx) {
           if (session.logStreamToken) {
             sessionLogStreamManager.stopStream(sessionId, session.logStreamToken);
           }
-          if (sessions.get(sessionId) !== session) return;
-          const contents = electronModule.webContents.fromId(session.webContentsId);
+          if (ctx.sessions.get(sessionId) !== session) return;
+          const contents = ctx.electronModule.webContents.fromId(session.webContentsId);
           fanoutSessionExit(sessionId, contents, {
             sessionId,
             exitCode,
@@ -978,7 +985,7 @@ function createMoshSessionApi(ctx) {
             _terminalSessionGeneration: session._terminalSessionGeneration,
           });
           closeTerminalOutputSession?.(sessionId);
-          sessions.delete(sessionId);
+          ctx.sessions.delete(sessionId);
         });
       });
     }
@@ -1013,7 +1020,7 @@ function createMoshSessionApi(ctx) {
         );
       }
     
-      const sshExe = moshHandshake.resolveSshExecutable({
+      const sshExe = ctx.moshHandshake.resolveSshExecutable({
         findExecutable: (name) => (
           process.platform === "win32"
             ? (opts.findExecutable || findExecutable)(name, { pathOverride: mergedPathForResolution })

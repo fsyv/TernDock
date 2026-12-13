@@ -383,7 +383,7 @@ type PersistedResumeChild = Pick<
   "id" | "status" | "sourcePath" | "targetPath" | "checkpointBytes" | "transferredBytes"
     | "resumeStage" | "downloadCheckpointBytes" | "uploadCheckpointBytes" | "sourceFingerprint"
     | "totalBytes" | "sourceLastModified"
->;
+> & Partial<Pick<TransferTask, "startTime">>;
 
 /** Build once per directory resume; every planned-file match is then O(1). */
 export function createPersistedResumeChildLookup(
@@ -638,13 +638,13 @@ async function resumeSingleFileWithDedicatedSession(
   }
 
   const resolved = resolveResumeHosts(task, deps);
-  if (!resolved.ok) return { success: false, error: resolved.error };
+  if (resolved.ok === false) return { success: false, error: resolved.error };
   const { endpoints } = resolved;
 
   let sourceSftpId: string | undefined;
   let targetSftpId: string | undefined;
   try {
-    const result = await globalSftpTransferScheduler.run(
+    await globalSftpTransferScheduler.run(
       "dedicated-resume",
       task.id,
       endpoints.resourceKeys,
@@ -737,13 +737,9 @@ async function resumeSingleFileWithDedicatedSession(
             throw new Error(streamResult.error || "Transfer cancelled");
           }
         }, { retries: 1, delayMs: 600 });
-        return { transferId: task.id };
       },
     );
 
-    if (result?.error) {
-      throw new Error(result.error);
-    }
     return { success: true };
   } catch (error) {
     const err = error as Error & { dedicatedAttention?: boolean; resetCheckpoint?: boolean };
@@ -1025,7 +1021,7 @@ async function resumeDirectoryWithDedicatedSession(
   }
 
   const resolved = resolveResumeHosts(parent, deps);
-  if (!resolved.ok) return { success: false, error: resolved.error };
+  if (resolved.ok === false) return { success: false, error: resolved.error };
   const { endpoints } = resolved;
 
   const existingChildren = options?.children ?? [];
@@ -1046,7 +1042,7 @@ async function resumeDirectoryWithDedicatedSession(
   };
 
   try {
-    const result = await globalSftpTransferScheduler.run(
+    await globalSftpTransferScheduler.run(
       "dedicated-resume",
       parent.id,
       endpoints.resourceKeys,
@@ -1377,12 +1373,8 @@ async function resumeDirectoryWithDedicatedSession(
             }
           },
         );
-
-        return { transferId: parent.id };
       },
     );
-
-    if (result?.error) throw new Error(result.error);
 
     // Commit deferred child outcomes before deciding success or promoting a stage.
     // Async connection cleanup must not outlive provisional completion evidence.

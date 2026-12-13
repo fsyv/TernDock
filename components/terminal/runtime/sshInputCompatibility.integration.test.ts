@@ -128,15 +128,19 @@ test("SSH host mode gates every interactive text entry and stays fixed until rec
           const refs={xtermRuntimeRef:ref(null),termRef:ref(null),fitAddonRef:ref(null),
             serializeAddonRef:ref(null),searchAddonRef:ref(null),hasRuntimeRef:ref(false)};
           const context={...old.context,host:savedHost};
+          let resized;
           const success=await wakeTerminalFromHibernate({
             refs,runtimeContext:context,container:old.el,
             getPayload:()=>({snapshot:'',alternateScreen:false,pendingBuffer:''}),
             prepareWakeFlow:async()=>true,takePendingBuffer:()=>'',
             stopHibernateDataListener(){},stopHibernateListeners(){},
-            reattachSession(){reattached++;},safeFit(){},resizeSession(){},forceSyncRenderAfterResize(){},
-            lastFittedSizeRef:ref(null),isBootActiveRef:ref(false),sessionId:connectedHost.id,updateStatus(){},
+            reattachSession(){reattached++;},safeFit(){},resizeSession(id,cols,rows){resized={id,cols,rows};},forceSyncRenderAfterResize(){},
+            lastFittedSizeRef:ref(null),isBootActiveRef:ref(false),sessionId:'different-tab-id',updateStatus(){},
           });
           equal(success,true,'hibernate wake succeeds');
+          equal(resized.id,connectedHost.id,'wake resizes the active backend, not the tab');
+          equal(resized.cols,refs.termRef.current.cols,'wake sends the fitted columns');
+          equal(resized.rows,refs.termRef.current.rows,'wake sends the fitted rows');
           equal(context.sessionRef.current,connectedHost.id,'hibernate retains backend session');
           const next={...refs.xtermRuntimeRef.current,context,el:old.el,
             writes:old.writes,logical:old.logical,broadcasts:old.broadcasts};

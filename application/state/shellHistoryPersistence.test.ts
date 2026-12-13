@@ -19,10 +19,10 @@ test('loadSanitizedShellHistory removes persisted managed startup commands and w
     entry('managed', buildContainerLogsCommand('docker', '587abcdef123')),
     entry('user', 'docker ps -a'),
   ];
-  let written: ShellHistoryEntry[] | null = null;
+  let written: unknown = null;
 
   const loaded = loadSanitizedShellHistory({
-    read: () => stored,
+    read: () => JSON.parse(JSON.stringify(stored)),
     write: (_key, value) => {
       written = value;
       return true;
@@ -41,7 +41,7 @@ test('loadSanitizedShellHistory does not write when persisted history is already
   let writeCount = 0;
 
   const loaded = loadSanitizedShellHistory({
-    read: () => stored,
+    read: () => JSON.parse(JSON.stringify(stored)),
     write: () => {
       writeCount += 1;
       return true;

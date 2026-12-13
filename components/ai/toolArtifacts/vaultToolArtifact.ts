@@ -190,7 +190,7 @@ function parsePreviewHosts(value: unknown): Array<{ hostId?: string; label?: str
         hostname,
       };
     })
-    .filter((entry): entry is { hostId?: string; label?: string; hostname: string } => entry !== null);
+    .filter((entry) => entry !== null);
 }
 
 export function isVaultArtifactToolName(toolName: string): boolean {

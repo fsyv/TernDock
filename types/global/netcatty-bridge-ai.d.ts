@@ -1,3 +1,4 @@
+import type { PermissionGrantRule } from '../../infrastructure/ai/harness/permissionGrants';
 import type { CodebuddyAdvancedOptions } from '../../infrastructure/ai/types';
 import type { AIPrivacySettings } from '../../application/state/useExternalMcpToggleState';
 
@@ -211,7 +212,7 @@ declare global {
     cancelCodexAppServerInteractionTimeout?(interactionId: string): Promise<{ ok: boolean; cancelled?: boolean; error?: string }>;
     aiCattyCancelExec?(chatSessionId: string): Promise<unknown>;
     aiSetChatSessionCancelled?(chatSessionId: string, cancelled?: boolean): Promise<{ ok: boolean; error?: string }>;
-    aiMcpSyncPermissionGrants?(grants: Array<Record<string, unknown>>): Promise<{ ok: boolean; count?: number; error?: string }>;
+    aiMcpSyncPermissionGrants?(grants: PermissionGrantRule[]): Promise<{ ok: boolean; count?: number; error?: string }>;
     externalMcpGetStatus?(): Promise<{
       ok: boolean;
       enabled?: boolean;

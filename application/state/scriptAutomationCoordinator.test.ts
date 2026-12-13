@@ -299,7 +299,7 @@ test('runAutomationScript blocks automatic write scripts in observer mode', asyn
   installPermissionMode('observer');
   let called = false;
   netcattyBridge.get = () => ({
-    scriptRun: async () => {
+    scriptRun: async (_params) => {
       called = true;
       return { runId: 'automatic-run', runIds: ['automatic-run'] };
     },
@@ -322,7 +322,7 @@ test('runAutomationScript blocks an AI write script in observer mode', async () 
   installPermissionMode('observer');
   let called = false;
   netcattyBridge.get = () => ({
-    scriptRun: async () => {
+    scriptRun: async (_params) => {
       called = true;
       return { runId: 'ai-run', runIds: ['ai-run'] };
     },

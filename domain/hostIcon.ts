@@ -139,7 +139,7 @@ export const normalizeHostIconSelection = <T extends Partial<Pick<Host, "iconMod
     : undefined;
   const iconColor = iconColorMode === "manual" && isHostIconColorId(host.iconColor) ? host.iconColor : undefined;
   const iconColorCustom = iconColorMode === "manual" && isHostIconCustomColor(host.iconColorCustom) ? host.iconColorCustom : undefined;
-  const colorFields = {
+  const colorFields: Pick<Host, "iconColorMode" | "iconColor" | "iconColorCustom"> = {
     ...(iconColorMode ? { iconColorMode } : {}),
     ...(iconColor ? { iconColor } : {}),
     ...(iconColorCustom ? { iconColorCustom } : {}),
@@ -160,7 +160,7 @@ export const sanitizeHostIconFields = <T extends Partial<Pick<Host, "iconMode" |
     : undefined;
   const iconColor = iconColorMode === "manual" && isHostIconColorId(host.iconColor) ? host.iconColor : undefined;
   const iconColorCustom = iconColorMode === "manual" && isHostIconCustomColor(host.iconColorCustom) ? host.iconColorCustom : undefined;
-  const colorFields = {
+  const colorFields: Pick<Host, "iconColorMode" | "iconColor" | "iconColorCustom"> = {
     ...(iconColorMode ? { iconColorMode } : {}),
     ...(iconColor ? { iconColor } : {}),
     ...(iconColorCustom ? { iconColorCustom } : {}),

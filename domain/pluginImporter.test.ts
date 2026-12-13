@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { ImporterHostDraft } from '@netcatty/plugin-contract';
+import type { Host } from './models';
 import {
   applyPluginImporterDestination,
   buildPluginImporterSafePreview,
@@ -139,21 +141,19 @@ test('plugin importer validates supported host fields before sanitizing drafts',
 });
 
 test('plugin importer preserves validated host fields without retaining arbitrary draft properties', () => {
-  const result = normalizePluginImporterRecords([{ type: 'draft', draft: {
-    kind: 'host',
-    value: {
-      label: 'Imported host',
-      hostname: 'host.test',
-      username: 'alice',
-      group: 'Imported',
-      notes: '  visible notes  ',
-      port: 2222,
-      deviceType: 'network',
-      sftpFileProtocol: 'scp',
-      pinned: true,
-      unsafeExtra: 'discarded',
-    },
-  } }]);
+  const draft = {
+    label: 'Imported host',
+    hostname: 'host.test',
+    username: 'alice',
+    group: 'Imported',
+    notes: '  visible notes  ',
+    port: 2222,
+    deviceType: 'network',
+    sftpFileProtocol: 'scp',
+    pinned: true,
+    unsafeExtra: 'discarded',
+  } satisfies ImporterHostDraft & { unsafeExtra: string };
+  const result = normalizePluginImporterRecords([{ type: 'draft', draft: { kind: 'host', value: draft } }]);
   assert.equal(result.hosts.length, 1);
   assert.equal(result.hosts[0].group, 'Imported');
   assert.equal(result.hosts[0].notes, 'visible notes');
@@ -161,33 +161,29 @@ test('plugin importer preserves validated host fields without retaining arbitrar
   assert.equal(result.hosts[0].deviceType, 'network');
   assert.equal(result.hosts[0].sftpFileProtocol, 'scp');
   assert.equal(result.hosts[0].pinned, true);
-  assert.equal(Object.hasOwn(result.hosts[0] as unknown as Record<string, unknown>, 'unsafeExtra'), false);
+  assert.equal(Object.hasOwn(result.hosts[0], 'unsafeExtra'), false);
 });
 
 test('plugin importer drops startup commands from host drafts', () => {
-  const result = normalizePluginImporterRecords([{ type: 'draft', draft: {
-    kind: 'host',
-    value: {
-      label: 'Imported host',
-      hostname: 'host.test',
-      startupCommand: 'rm -rf /tmp/example',
-    },
-  } }]);
+  const draft = {
+    label: 'Imported host',
+    hostname: 'host.test',
+    startupCommand: 'rm -rf /tmp/example',
+  } satisfies ImporterHostDraft & Required<Pick<Host, 'startupCommand'>>;
+  const result = normalizePluginImporterRecords([{ type: 'draft', draft: { kind: 'host', value: draft } }]);
   assert.equal(result.hosts.length, 1);
   assert.equal(result.hosts[0].startupCommand, undefined);
 });
 
 test('plugin importer drops hidden plaintext built-in credential fields from host drafts', () => {
-  const result = normalizePluginImporterRecords([{ type: 'draft', draft: {
-    kind: 'host',
-    value: {
-      label: 'Imported host',
-      hostname: 'host.test',
-      telnetUsername: 'admin',
-      telnetPassword: 'plaintext',
-      savePassword: true,
-    },
-  } }]);
+  const draft = {
+    label: 'Imported host',
+    hostname: 'host.test',
+    telnetUsername: 'admin',
+    telnetPassword: 'plaintext',
+    savePassword: true,
+  } satisfies ImporterHostDraft & Required<Pick<Host, 'telnetUsername' | 'telnetPassword' | 'savePassword'>>;
+  const result = normalizePluginImporterRecords([{ type: 'draft', draft: { kind: 'host', value: draft } }]);
   assert.equal(result.hosts.length, 1);
   assert.equal(result.hosts[0].telnetUsername, undefined);
   assert.equal(result.hosts[0].telnetPassword, undefined);
@@ -839,8 +835,13 @@ test('new imported SSH drafts default to standard input and preserve explicit bo
 
 test('imported host drafts reject non-boolean input compatibility choices', () => {
   for (const choice of ['false', 'true', 0, null]) {
+    const draft = {
+      hostname: 'new.test',
+      protocol: 'ssh',
+      sshInputCompatibility: choice,
+    } satisfies ImporterHostDraft & { sshInputCompatibility: string | number | null };
     const result = normalizePluginImporterRecords([{ type: 'draft', draft: {
-      kind: 'host', value: { hostname: 'new.test', protocol: 'ssh', sshInputCompatibility: choice },
+      kind: 'host', value: draft,
     } }]);
     assert.deepEqual(result.hosts, []);
     assert.deepEqual(result.errors, ['Importer returned an invalid host draft.']);

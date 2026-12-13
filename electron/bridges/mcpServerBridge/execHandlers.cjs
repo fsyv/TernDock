@@ -1,4 +1,3 @@
-/* eslint-disable no-undef */
 // Module-level require: code inside createExecHandlerApi runs under `with (ctx)`
 // where bare `require` resolves to ctx.require (based in electron/bridges/).
 const { clearSessionFlowState } = require("../terminalFlowAck.cjs");
@@ -12,7 +11,16 @@ const {
 const { CHAT_LOCK_HELD } = require("./execBulk.cjs");
 
 function createExecHandlerApi(ctx) {
-  with (ctx) {
+  const {
+    DEFAULT_BACKGROUND_JOB_POLL_INTERVAL_MS, DEFAULT_BACKGROUND_JOB_TIMEOUT_MS,
+    MAX_BACKGROUND_JOB_OUTPUT_CHARS, activePtyExecs, backgroundJobs, beginChatExecution,
+    checkCommandSafetyCommonOnly, checkCommandSafetyForShell, createBackgroundJobId, debugLog,
+    echoCommandToSession, execViaChannel, execViaPty, execViaRawPty, getFreshIdlePrompt,
+    getSessionMeta, releaseSessionExecution, reserveSessionExecution,
+    resolveSessionBlocklistShellKind, serializeBackgroundJob, startPtyJob,
+    storeCompletedJobOutput, validateSessionScope,
+  } = ctx;
+  {
     function resolveExecContext(params) {
       const { sessionId, command } = params;
       debugLog("handleExec:start", { sessionId, command, chatSessionId: params?.chatSessionId });
@@ -21,7 +29,7 @@ function createExecHandlerApi(ctx) {
         return { ok: false, error: 'Invalid command', exitCode: 1 };
       }
     
-      const session = sessions?.get(sessionId);
+      const session = ctx.sessions?.get(sessionId);
       debugLog("handleExec:sessionLookup", {
         sessionId,
         found: Boolean(session),
@@ -133,7 +141,7 @@ function createExecHandlerApi(ctx) {
       // as-is with idle-timeout completion detection — same as serial sessions.
       if (isNetworkDevice && ptyStream && typeof ptyStream.write === "function") {
         return runExecution(() => execViaRawPty(ptyStream, command, {
-          timeoutMs: commandTimeoutMs,
+          timeoutMs: ctx.commandTimeoutMs,
           trackForCancellation: activePtyExecs,
           chatSessionId: params?.chatSessionId,
           encoding: "utf8", // SSH PTY streams use UTF-8, not latin1
@@ -161,7 +169,7 @@ function createExecHandlerApi(ctx) {
             beforeInput: executionContext.beforeExecute,
             onInterrupt: () => clearSessionFlowState(session),
             trackForCancellation: activePtyExecs,
-            timeoutMs: commandTimeoutMs,
+            timeoutMs: ctx.commandTimeoutMs,
             shellKind: session.shellKind,
             loginShellHint: session._loginShellKind,
             probeLiveShell: true,
@@ -207,7 +215,7 @@ function createExecHandlerApi(ctx) {
             return { ok: false, error: `Command blocked by safety policy. Pattern: ${safety.matchedPattern}` };
           }
           return execViaChannel(sshClient, command, {
-            timeoutMs: commandTimeoutMs,
+            timeoutMs: ctx.commandTimeoutMs,
             trackForCancellation: activePtyExecs,
             // Pass chatSessionId so cancelPtyExecsForSession can interrupt this
             // exec channel when the originating SDK agent run is stopped.
@@ -224,7 +232,7 @@ function createExecHandlerApi(ctx) {
           return { ok: false, error: "Serial file transfer is already in progress" };
         }
         return runExecution(() => execViaRawPty(session.serialPort, command, {
-          timeoutMs: commandTimeoutMs,
+          timeoutMs: ctx.commandTimeoutMs,
           trackForCancellation: activePtyExecs,
           chatSessionId: params?.chatSessionId,
           encoding: session.serialEncoding || "utf8",
@@ -345,7 +353,7 @@ function createExecHandlerApi(ctx) {
       const sessionToken = reservation.token;
     
       const jobId = createBackgroundJobId();
-      const timeoutMs = Math.max(commandTimeoutMs, DEFAULT_BACKGROUND_JOB_TIMEOUT_MS);
+      const timeoutMs = Math.max(ctx.commandTimeoutMs, DEFAULT_BACKGROUND_JOB_TIMEOUT_MS);
       const startedAt = Date.now();
 
       // Register the job *before* the shell-kind probe so chat-delete /

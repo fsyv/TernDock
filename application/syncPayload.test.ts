@@ -517,6 +517,7 @@ test("applySyncPayload writes a newer terminal font size that old versions can r
     "16|7|main-window",
   );
   const payload: SyncPayload = {
+    syncedAt: 1,
     hosts: [],
     keys: [],
     identities: [],
@@ -577,6 +578,7 @@ test("applying identical versioned settings preserves their records, then propag
     };
     const applySetting = (value: typeof scenario.initialValue) => applySyncPayload({
       hosts: [], keys: [], identities: [], snippets: [], customGroups: [],
+      syncedAt: 1,
       settings: { [scenario.field]: value },
     } as SyncPayload, { importVaultData: () => {} });
 
@@ -624,6 +626,7 @@ test("sync replaces malformed setting records and does not repeat normalized wri
   };
   const applySettings = (nextSettings: NonNullable<SyncPayload["settings"]>) => applySyncPayload({
     hosts: [], keys: [], identities: [], snippets: [], customGroups: [],
+    syncedAt: 1,
     settings: nextSettings,
   }, { importVaultData: () => {} });
 
@@ -2143,6 +2146,7 @@ test("applyLocalVaultPayload does not commit convergent writes when local import
 
 test("withPluginSyncSidecars attaches non-empty plugin sidecar bundles", () => {
   const base = buildSyncPayload({
+    knownHosts: [],
     hosts: [],
     keys: [],
     identities: [],
@@ -2213,7 +2217,7 @@ test("applySyncPayload applies pluginSidecars through the production applier hoo
     },
   });
 
-  assert.equal((applied as SyncPayload["pluginSidecars"])?.entries[0].value.clock, 3);
+  assert.deepEqual(applied, payload.pluginSidecars);
 });
 
 test("local shell side panel settings round-trip independently and trigger auto-sync", async () => {

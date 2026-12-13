@@ -216,6 +216,12 @@ export interface ProviderConnection {
   error?: string;
 }
 
+// Readiness checks presence only. Built-in providers validate their own
+// config shape, while plugins can supply any JSON value.
+type ProviderConnectionData = Pick<ProviderConnection, 'tokens' | 'credential'> & {
+  config?: unknown;
+};
+
 /**
  * Whether a connection still has usable credentials/config to retry.
  * Plugin configs may be valid falsy JSON scalars (`false`, `0`, `""`) or even
@@ -223,14 +229,14 @@ export interface ProviderConnection {
  * existence for `config`; do not use truthiness (`||` / `Boolean`).
  */
 export const hasProviderConnectionData = (
-  connection: Pick<ProviderConnection, 'tokens' | 'config' | 'credential'>,
+  connection: ProviderConnectionData,
 ): boolean =>
   connection.tokens != null
   || Object.prototype.hasOwnProperty.call(connection, 'config')
   || connection.credential != null;
 
 export const isProviderReadyForSync = (
-  connection: Pick<ProviderConnection, 'status' | 'tokens' | 'config'>,
+  connection: ProviderConnectionData & Pick<ProviderConnection, 'status'>,
 ): boolean =>
   connection.status === 'connected'
   || connection.status === 'syncing'

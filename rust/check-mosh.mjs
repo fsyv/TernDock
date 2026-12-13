@@ -1,3 +1,4 @@
+import { generateFixtureIdentity } from "./fixture-ssh-identity.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -23,7 +24,7 @@ export async function checkMosh(evaluate) {
   let passwordAttempts = 0;
   let handshakes = 0;
   let expectedKey;
-  const server = new ssh2.Server({ hostKeys: [ssh2.utils.generateKeyPairSync("ed25519").private] }, client => {
+  const server = new ssh2.Server({ hostKeys: [generateFixtureIdentity().private] }, client => {
     sockets.add(client);
     client.on("error", () => {});
     client.on("close", () => sockets.delete(client));

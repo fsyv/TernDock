@@ -293,7 +293,7 @@ test("resolveProviderEndpoint adds /v1 to a bare ollama.com Cloud host", () => {
 // Exercise the real SDK request builders through the Electron fetch boundary.
 // A rejected request is sufficient here: headers are inspected before parsing.
 test("SDK requests forward custom headers and scope OpenCode sessions", async (t) => {
-  const browserGlobal = globalThis as typeof globalThis & { window?: unknown };
+  const browserGlobal: { window?: unknown } = globalThis;
   const originalWindow = browserGlobal.window;
   t.after(() => { browserGlobal.window = originalWindow; });
   const requests: Array<{ url: string; headers: Headers }> = [];
@@ -316,7 +316,7 @@ test("SDK requests forward custom headers and scope OpenCode sessions", async (t
           baseURL: "https://opencode.ai/zen/go/v1",
           customHeaders: { "X-Test-Header": "configured" },
         }), { chatSessionId: sessionId });
-        await assert.rejects(model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }] }));
+        await assert.rejects(async () => model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }] }));
         const request = requests.at(-1)!;
         assert.equal(request.headers.get("x-opencode-session"), sessionId);
         assert.ok((request.headers.get("user-agent") ?? "").startsWith(OPENCODE_CLIENT_USER_AGENT));
@@ -327,7 +327,7 @@ test("SDK requests forward custom headers and scope OpenCode sessions", async (t
   for (const baseURL of ["https://opencode.ai/zen/go/v1", "https://example.test/v1"]) {
     for (const customHeaders of [undefined, { "X-OpenCode-Session": "override" }]) {
       const model = createModelFromConfig(makeConfig({ baseURL, apiKey: "test-key", customHeaders }), { chatSessionId: "automatic" });
-      await assert.rejects(model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }] }));
+      await assert.rejects(async () => model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }] }));
       assert.equal(requests.at(-1)!.headers.get("x-opencode-session"),
         customHeaders ? "override" : baseURL.includes("opencode.ai") ? "automatic" : null);
     }
@@ -336,7 +336,7 @@ test("SDK requests forward custom headers and scope OpenCode sessions", async (t
 });
 
 test("OpenAI Chat sends inline image attachments as data URLs through the bridge", async (t) => {
-  const browserGlobal = globalThis as typeof globalThis & { window?: unknown };
+  const browserGlobal: { window?: unknown } = globalThis;
   const originalWindow = browserGlobal.window;
   t.after(() => { browserGlobal.window = originalWindow; });
   const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
@@ -376,7 +376,7 @@ test("OpenAI Chat sends inline image attachments as data URLs through the bridge
 });
 
 test("Anthropic SDK sends x-api-key only on official host and adds Bearer on custom bases", async (t) => {
-  const browserGlobal = globalThis as typeof globalThis & { window?: unknown };
+  const browserGlobal: { window?: unknown } = globalThis;
   const originalWindow = browserGlobal.window;
   t.after(() => { browserGlobal.window = originalWindow; });
   const requests: Array<{ url: string; headers: Headers }> = [];
@@ -486,7 +486,7 @@ test("isStreamingRequest recognizes Google SSE endpoints without body stream fla
 });
 
 test("Google SSE requests route through aiChatStream while generateContent stays on aiFetch", async (t) => {
-  const browserGlobal = globalThis as typeof globalThis & { window?: unknown };
+  const browserGlobal: { window?: unknown } = globalThis;
   const originalWindow = browserGlobal.window;
   t.after(() => { browserGlobal.window = originalWindow; });
 
@@ -579,7 +579,7 @@ test("Google SSE requests route through aiChatStream while generateContent stays
     abortSignal: abortController.signal,
     onError: () => {},
   });
-  const textPromise = cancelledStream.text;
+  const textPromise = Promise.resolve(cancelledStream.text);
   await new Promise((resolve) => setTimeout(resolve, 10));
   abortController.abort();
   await assert.rejects(textPromise);

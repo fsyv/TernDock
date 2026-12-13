@@ -10,6 +10,7 @@ test('SFTP menu opens the clicked pane without a selection and is absent without
     url: 'http://localhost',
   });
   const window = dom.window;
+  const doc: Document = window.document;
   const previousGlobals = new Map<string, PropertyDescriptor | undefined>();
   const installGlobal = (key: string, value: unknown) => {
     previousGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -71,7 +72,7 @@ test('SFTP menu opens the clicked pane without a selection and is absent without
   };
 
   const findMenuItem = (label: string): HTMLElement => {
-    const item = Array.from(window.document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+    const item = Array.from(doc.querySelectorAll<HTMLElement>('[role="menuitem"]'))
       .find((candidate) => candidate.textContent?.includes(label));
     assert.ok(item, `${label} menu item should be visible`);
     return item;

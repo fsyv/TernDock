@@ -36,9 +36,14 @@ function protectFixture(client, host) {
 
 async function scenario({ player, identity, host, clientCert }, {
   name, current = app, code = deferred, next = current, driver = true, auto = true, expected, stall = false,
-  explicitVirtual = false, headless = false,
+  explicitVirtual = false, headless = false, lostReply = false, malformed = false, recoverable = true,
+  handoff = false,
 }) {
   const requests = [];
+  // During handoff the retired listener accepts serverinfo, then the new
+  // listener responds to serverinfo but its display inventory still hangs.
+  const hungReads = ['/serverinfo', '/displays'];
+  let prepared = false;
   const vdd = { index: 0, device_id: 'current-vdd', display_name: 'DISPLAY3', is_primary: true, friendly_name: 'Zako HDR' };
   const info = paired => {
     const id = requests.length ? next : current;
@@ -52,8 +57,13 @@ async function scenario({ player, identity, host, clientCert }, {
       return;
     }
     const { pathname, searchParams: query } = new URL(req.url, 'https://127.0.0.1');
+    if (handoff && prepared && pathname === hungReads[0]) {
+      hungReads.shift();
+      return;
+    }
     if (pathname === '/serverinfo') return res.end(info(true));
     if (pathname === '/displays') {
+      prepared = true;
       // First inventory was gathered while the physical desktop was still up.
       const displays = explicitVirtual ? (requests.length ? [vdd] : []) : requests.length || headless ? [] : [
         { index: 0, device_id: 'monitor', display_name: 'DISPLAY1', is_primary: true },
@@ -69,15 +79,29 @@ async function scenario({ player, identity, host, clientCert }, {
     requests.push(request);
     // The host accepted TLS, then its display service stopped responding.
     if (stall) return;
+    if (lostReply) return res.destroy();
+    if (malformed) return res.end(root('<sessionUrl0>not-a-session</sessionUrl0>'));
     const reason = requests.length > 1 ? deferred : code;
-    return res.end('<root status_code="503" status_message="fixture">' +
-      '<sunshine_error_code>' + reason + '</sunshine_error_code><sunshine_recoverable>1</sunshine_recoverable></root>');
+    const message = reason === 'NO_WORKING_ENCODER'
+      ? 'could not find a working display capture path and video encoder' : 'fixture';
+    return res.end('<root status_code="503" status_message="' + message + '">' +
+      '<sunshine_error_code>' + reason + '</sunshine_error_code><sunshine_recoverable>' +
+      Number(recoverable) + '</sunshine_recoverable></root>');
   });
   const plain = httpServer((_req, res) => res.end(info(false)));
   try {
     for (const peer of [secure, plain]) {
       peer.listen(0, '127.0.0.1');
       await once(peer, 'listening');
+    }
+    if (handoff) {
+      process.stdout.write(JSON.stringify([plain.address().port, app, identity]) + '\n');
+      const done = once(process.stdin, 'end');
+      process.stdin.resume();
+      await done;
+      assert.deepEqual(hungReads, []);
+      assert.deepEqual(requests, []);
+      return;
     }
     const child = spawn(player, [], { windowsHide: true, timeout: stall ? 48_000 : 25_000,
       env: { ...process.env, LOCALAPPDATA: dirname(player), PATH: dirname(binary) + ';' + process.env.PATH } });
@@ -99,6 +123,12 @@ async function scenario({ player, identity, host, clientCert }, {
       assert.equal(events.filter(event => event.type === 'error').length, 1, name);
       assert.match(events.at(-1).message, /连接 Sunshine 超时/, name);
       assert.equal(events.filter(event => event.type === 'status' && event.message.includes('仍在等待')).length, 1, name);
+    } else if (lostReply || malformed) {
+      assert.equal(events.at(-1).startCode, 'START_UNCONFIRMED', name);
+      assert.match(events.at(-1).message, /已停止自动重试/, name);
+    } else if (!recoverable || code === 'NO_WORKING_ENCODER') {
+      assert.equal(events.at(-1).startCode, 'START_FAILED', name);
+      if (code === 'NO_WORKING_ENCODER') assert.match(events.at(-1).message, /无法采集或编码/, name);
     } else if (explicitVirtual && auto && next !== 99) {
       assert.match(events.at(-1).message, /已尝试重连 3 次/, name);
     } else if (next !== 99) assert.equal(events.at(-1).startCode, deferred, name);
@@ -122,6 +152,8 @@ try {
   if (process.argv[2] === '--unlock-fixture') {
     const { unlockPeer } = await import('./check-sunshine-unlock-peer.mjs');
     await unlockPeer(fixture, app);
+  } else if (process.argv[2] === '--handoff-fixture') {
+    await scenario(fixture, { handoff: true });
   } else {
     await copyFile(binary, player);
     await checkPlayer(fixture);
@@ -150,6 +182,13 @@ async function checkPlayer(fixture) {
     { name: 'expired desktop rechecks idle state', next: 0, code: 'NO_APP_TO_RESUME', expected: [resume, launch] },
     { name: 'other application takes over', next: 99, expected: [resume] },
     { name: 'automatic retry disabled', auto: false, expected: [resume] },
+    { name: 'lost launch response does not issue a second launch', current: 0, lostReply: true, expected: [launch] },
+    { name: 'lost virtual resume response does not request a second screen', explicitVirtual: true,
+      lostReply: true, expected: [create] },
+    { name: 'unusable session response stops after one request', malformed: true, expected: [resume] },
+    { name: 'unrecognized encoder 503 does not replay resume', code: 'NO_WORKING_ENCODER', expected: [resume] },
+    { name: 'nonrecoverable missing display stops before repair', code: 'NO_ACTIVE_DISPLAY',
+      recoverable: false, expected: [resume] },
     { name: 'stalled resume stops without a second launch', stall: true, expected: [resume] },
   ]) await scenario(fixture, test);
 }

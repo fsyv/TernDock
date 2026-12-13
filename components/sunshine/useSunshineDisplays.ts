@@ -9,7 +9,10 @@ const INVENTORY_RECHECK_MS = 3100;
 function capturedDisplay(inventory: SunshineDisplays) {
   const { currentId, captureOutputId, displays } = inventory;
   if (!currentId || (captureOutputId && captureOutputId !== currentId)) return;
-  return displays.find(d => d.id === currentId && d.active !== false);
+  // A driver can reuse the same output ID while the cached list still
+  // describes the old monitor. Do not offer another VDD on a conflicting ID.
+  return displays.find(d => d.id === currentId && d.active !== false && d.selectable !== false
+    && (inventory.currentVirtual == null || d.isVirtual == null || inventory.currentVirtual === d.isVirtual));
 }
 
 /** One inventory and one set of in-flight operations for the strip and panel. */
@@ -17,7 +20,7 @@ export function useSunshineDisplays(sessionId: string, playing: boolean, display
   const text = useSunshineText();
   const [revision, setRevision] = useState(0);
   const [snapshot, setSnapshot] = useState<{ sessionId: string; displayId: string; data: SunshineDisplays }>();
-  const inventory = snapshot?.sessionId === sessionId && snapshot.displayId === displayId ? snapshot.data : undefined;
+  const inventory = playing && snapshot?.sessionId === sessionId && snapshot.displayId === displayId ? snapshot.data : undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -27,6 +30,8 @@ export function useSunshineDisplays(sessionId: string, playing: boolean, display
 
   useEffect(() => {
     if (!playing) {
+      setSnapshot(undefined);
+      setError('');
       setMessage('');
       setBusy(true);
       return;
@@ -66,8 +71,10 @@ export function useSunshineDisplays(sessionId: string, playing: boolean, display
     setRevision(n => n + 1);
   }
   useEffect(() => {
-    if (panelOpen && !wasOpen.current && playing && inventory && !busy && !error
-        && Date.now() - lastRead.current >= INVENTORY_RECHECK_MS) refresh();
+    if (panelOpen && !wasOpen.current && playing && !busy
+        && ((!inventory && error) || (inventory && !error && Date.now() - lastRead.current >= INVENTORY_RECHECK_MS))) {
+      refresh();
+    }
     wasOpen.current = panelOpen;
   }, [panelOpen, playing, inventory, busy, error]);
 
@@ -99,16 +106,15 @@ export function useSunshineDisplays(sessionId: string, playing: boolean, display
   const liveCapture = inventory?.currentId && (!fixed || fixed === inventory.currentId)
     ? inventory.currentName : undefined;
   const active = inventory?.displays.filter(d => d.active !== false) ?? [];
-  const peer = output && fixed ? inventory?.peerPort : undefined;
-  const primary = active.find(d => d.primary && !d.isVirtual);
+  const selectable = active.filter(d => d.selectable !== false);
+  const primary = selectable.find(d => d.primary && !d.isVirtual);
   const returnTarget = !fixed && output?.isVirtual && primary ? primary.id : undefined;
   const canRequestVirtual = !!output && !fixed && !output.isVirtual && inventory?.vddState === 'ready'
-    && !active.some(d => d.isVirtual) && displayId !== VIRTUAL_SECONDARY_ID;
+    && active.length === selectable.length && !active.some(d => d.isVirtual) && displayId !== VIRTUAL_SECONDARY_ID;
 
   return {
-    inventory, output, active, fixed, liveCapture, peer, returnTarget, canRequestVirtual,
+    inventory, output, active, selectable, fixed, liveCapture, returnTarget, canRequestVirtual,
     busy: !playing || busy, error, message, refresh,
-    openPeer: () => peer ? act(() => sunshine.openPeer(sessionId, peer)) : undefined,
     setScale: (scale: number) => act(async () => {
       if ((!output && !liveCapture) || !inventory?.currentId || !inventory.scales?.includes(scale)) return;
       const result = await sunshine.displayScale(sessionId, inventory.currentId, scale);

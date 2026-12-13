@@ -794,8 +794,6 @@ const TerminalHostTreeSidebarInner: React.FC<TerminalHostTreeSidebarProps> = ({
   const [isResizing, setIsResizing] = useState(false);
   const [resizePreviewWidth, setResizePreviewWidth] = useState<number | null>(null);
   const [dragOverTarget, setDragOverTarget] = useState<HostTreeDropTarget | null>(null);
-  const [rootContextMenuOpen, setRootContextMenuOpen] = useState(false);
-  const rootContextMenuAllowedRef = useRef(false);
   const shellRef = useRef<HTMLDivElement>(null);
   const [sidebarWidth, setSidebarWidth, persistSidebarWidth] = useStoredNumber(
     STORAGE_KEY_TERMINAL_HOST_TREE_WIDTH,
@@ -1001,15 +999,11 @@ const TerminalHostTreeSidebarInner: React.FC<TerminalHostTreeSidebarProps> = ({
     if (editingHostId) menuActions.cancelInlineHostEdit();
   }, [inlineEdit?.groupPath, inlineHostEdit?.hostId, menuActions]);
 
-  const handleRootContextMenuCapture = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
-    const target = event.target;
-    rootContextMenuAllowedRef.current = target instanceof Element
-      && !target.closest('[data-row-type]');
-  }, []);
-
-  const handleRootContextMenuOpenChange = useCallback((open: boolean) => {
-    setRootContextMenuOpen(open && rootContextMenuAllowedRef.current);
-    if (!open) rootContextMenuAllowedRef.current = false;
+  const handleRootContextMenu = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    // Only open the root menu from unused space. Let row triggers handle their own menu first.
+    if (event.target instanceof Element && event.target.closest('[data-row-type]')) {
+      event.preventDefault();
+    }
   }, []);
 
   useEffect(() => {
@@ -1270,13 +1264,13 @@ const TerminalHostTreeSidebarInner: React.FC<TerminalHostTreeSidebarProps> = ({
           onCollapse={handleCollapse}
         />
 
-        <ContextMenu open={rootContextMenuOpen} onOpenChange={handleRootContextMenuOpenChange}>
+        <ContextMenu>
           <ContextMenuTrigger asChild>
             <div
               className="flex-1 min-h-0 py-1"
               data-section="terminal-host-tree-sidebar-content"
               style={dragOverTarget?.kind === 'root' ? { backgroundColor: theme.rowDropBg } : undefined}
-              onContextMenuCapture={handleRootContextMenuCapture}
+              onContextMenu={handleRootContextMenu}
               onPointerDownCapture={handleListPointerDownCapture}
               onDragOver={handleRootDragOver}
               onDragLeave={handleRootDragLeave}
