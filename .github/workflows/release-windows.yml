@@ -1,4 +1,4 @@
-name: TernDock Windows
+name: TernDock Desktop Release
 
 on:
   push:
@@ -10,12 +10,16 @@ on:
         description: "TernDock release tag, e.g. v1.2.3.1 for upstream v1.2.3"
         required: true
         type: string
+      publish:
+        description: "Publish all three installers after main and native checks pass"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: terndock-windows-release
+  group: terndock-desktop-release
   cancel-in-progress: false
 
 jobs:
@@ -61,24 +65,33 @@ jobs:
           $version = $release.version
           $released = gh release list -R $env:GITHUB_REPOSITORY --exclude-drafts --exclude-pre-releases --limit 100 --json tagName | ConvertFrom-Json
           if ($LASTEXITCODE) { throw 'Could not check existing TernDock releases.' }
-          if ($env:GITHUB_EVENT_NAME -eq 'push' -and @($released | Where-Object {
+          if (@($released | Where-Object {
             $_.tagName -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$' -and [version]$_.tagName.Substring(1) -ge [version]$version
           }).Count) { throw 'TernDock already published this version or a newer version.' }
           "version=$version" >> $env:GITHUB_OUTPUT
           "tauri_version=$($release.tauriVersion)" >> $env:GITHUB_OUTPUT
           $notes = @(
-            "TernDock $env:RELEASE_TAG for Windows x64."
+            "TernDock $env:RELEASE_TAG · Windows 与 macOS"
             ""
-            "Includes the upstream Netcatty $upstreamTag release. Upstream release notes: $($upstream.html_url)"
+            "在同一窗口管理 SSH、SFTP、RDP、VNC 和 Sunshine 基地版会话。外部 MCP 可在后台操作已连接的远程桌面，默认关闭。"
             ""
-            "Download the NSIS setup for a first installation. Once using a TernDock release with the signed update channel, check for updates from Settings."
+            "### 选择安装包"
+            ""
+            "- Windows AMD64 / x64 请下载 TernDock_${version}_x64-setup.exe。"
+            "- Intel Mac 请下载 TernDock_${version}_x64.dmg。"
+            "- Apple 芯片 Mac 请下载 TernDock_${version}_arm64.dmg。"
+            ""
+            "macOS 13 或更高版本。打开 DMG 后将 TernDock 拖入应用程序。Mac 版使用本地签名，未经过 Apple 公证，首次启动可能被系统拦截。更新请从本页下载对应架构的新版。"
+            ""
+            "Windows 版可在设置中检查更新。应用会验证 Tauri 更新签名。安装包未使用 Authenticode 发布者证书。三个安装包的 SHA-256 摘要见 SHA256SUMS.txt。"
+            ""
+            "Sunshine 支持单路桌面串流。Mac 版使用 H.264。独立多路扩展屏暂未开放。"
+            ""
+            "上游版本 [Netcatty $upstreamTag]($($upstream.html_url))。"
           )
-          if ($released.Count -eq 0) {
-            $notes[2] = "First TernDock release, with the Rust and WebView2 Windows desktop, the TernDock logo, and signed in-app updates."
-            $notes += "", "Upstream release notes: $($upstream.html_url)"
-          } else {
+          if ($released.Count -gt 0) {
             $previous = $released[0].tagName
-            $notes += "", "TernDock changes: https://github.com/$env:GITHUB_REPOSITORY/compare/$previous...$env:RELEASE_TAG"
+            $notes += "", "[查看本次变更](https://github.com/$env:GITHUB_REPOSITORY/compare/$previous...$env:RELEASE_TAG)"
           }
           Set-Content -LiteralPath release-notes.md -Value $notes -Encoding utf8
 
@@ -133,10 +146,11 @@ jobs:
             rust/app/target
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
-      - name: Install and verify the Windows application
+      - name: Verify fresh installation, desktop MCP, repair and uninstall
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: ./scripts/check-windows-install.ps1 -Version $env:VERSION -InstallerOnly
+        timeout-minutes: 8
+        run: ./scripts/check-windows-install-ci.ps1 -Version $env:VERSION
 
       - name: Save the accepted installer for the matching release tag
         if: steps.installer-cache.outputs.cache-hit != 'true'
@@ -176,32 +190,116 @@ jobs:
             release/windows-x64/latest.json
             release/windows-x64/SHA256SUMS.txt
 
-  publish:
-    if: github.event_name == 'push' && github.repository == 'fsyv/TernDock'
-    needs: windows
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
+  macos:
+    if: github.repository == 'fsyv/TernDock' && (github.event_name == 'push' || github.ref == 'refs/heads/main')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+      ARCH: ${{ matrix.arch }}
+      CARGO_TERM_COLOR: never
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: terndock-windows-x64
-
-      - name: Publish the Windows release and its update manifest together
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check release version and native toolchain
+        run: |
+          node --input-type=module -e 'import { forkRelease } from "./scripts/release-version.mjs"; forkRelease(process.env.RELEASE_TAG)'
+          test "$(node -p 'process.arch')" = "$ARCH"
+          xcrun --sdk macosx --show-sdk-path
+          rustup default stable
+          npm ci --ignore-scripts --no-audit
+      - name: Build, mount and verify the disk image
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm run pack:rust:macos -- "$RELEASE_TAG" "--arch=$ARCH"
+      - name: Run the packaged MCP executable and checksum the verified image
+        run: |
+          target="$(rustc -vV | awk '/^host:/ {print $2}')"
+          node scripts/check-macos-mcp.mjs "rust/app/target/$target/release/bundle/macos/TernDock.app"
+          cd release/macos
+          image="TernDock_${RELEASE_TAG#v}_${ARCH}.dmg"
+          test -s "$image"
+          shasum -a 256 "$image" > "$image.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: terndock-macos-${{ matrix.arch }}
+          path: release/macos/*.dmg*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.repository == 'fsyv/TernDock' && (github.event_name == 'push' || (inputs.publish && github.ref == 'refs/heads/main'))
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.release_tag || github.ref_name }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Require successful main checks on this commit
         shell: bash
         run: |
           set -euo pipefail
-          base="TernDock_${TAG#v}_x64-setup.exe"
+          for attempt in {1..50}; do
+            state=$(gh api "repos/$REPO/actions/workflows/test.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA" \
+              --jq '.workflow_runs[0] | .conclusion // .status // "missing"')
+            case "$state" in
+              success) exit 0 ;;
+              queued|in_progress|pending|waiting|requested) sleep 20 ;;
+              *) echo "Main checks: $state"; exit 1 ;;
+            esac
+          done
+          echo "Main checks did not complete in time"; exit 1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: terndock-windows-x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: terndock-macos-*
+          path: release/windows-x64
+          merge-multiple: true
+
+      - name: Verify all downloads and publish a single stable release
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          base="TernDock_${version}_x64-setup.exe"
+          intel="TernDock_${version}_x64.dmg"
+          apple="TernDock_${version}_arm64.dmg"
           cd release/windows-x64
-          sha256sum --check SHA256SUMS.txt
-          assets=("$base" "$base.sig" latest.json SHA256SUMS.txt)
+          cat "$intel.sha256" "$apple.sha256" >> SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
+          assets=("$base" "$base.sig" "$intel" "$apple" latest.json SHA256SUMS.txt)
           for asset in "${assets[@]}"; do
             test -s "$asset"
           done
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$(gh api "repos/$REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
+            if ! gh api "repos/$REPO/git/refs/tags/$TAG" --silent 2>/dev/null; then
+              gh api "repos/$REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" --silent
+            fi
+          fi
+          test "$(gh api "repos/$REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
           if draft=$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft); then
             test "$draft" = true
             gh release upload "$TAG" "${assets[@]}" --repo "$REPO" --clobber
@@ -209,4 +307,4 @@ jobs:
             gh release create "$TAG" "${assets[@]}" --repo "$REPO" --verify-tag --draft \
               --title "TernDock $TAG" --notes-file ../../release-notes.md
           fi
-          gh release edit "$TAG" --repo "$REPO" --draft=false --latest
+          gh release edit "$TAG" --repo "$REPO" --notes-file ../../release-notes.md --draft=false --latest

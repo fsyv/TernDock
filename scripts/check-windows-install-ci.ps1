@@ -4,16 +4,20 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
-    $env:GITHUB_REPOSITORY -cne 'fsyv/TernDock' -or $env:GITHUB_EVENT_NAME -cne 'push' -or
-    $env:GITHUB_REF -cne 'refs/heads/codex/windows' -or $env:TERNDOCK_CANDIDATE_DIR -or
-    $env:GITHUB_WORKFLOW_REF -cne 'fsyv/TernDock/.github/workflows/check-windows-install.yml@refs/heads/codex/windows' -or
+    $env:GITHUB_REPOSITORY -cne 'fsyv/TernDock' -or $env:TERNDOCK_CANDIDATE_DIR -or
     (Get-Location).Path -ne $env:GITHUB_WORKSPACE) {
-    throw 'This check is restricted to the Windows installer acceptance workflow.'
+    throw 'This check requires a fresh GitHub-hosted Windows runner.'
 }
 $event = Get-Content -Raw -LiteralPath $env:GITHUB_EVENT_PATH | ConvertFrom-Json
-if (!$event.head_commit.message.Contains("[windows-install v$Version]")) {
-    throw 'The push did not explicitly request this version.'
-}
+$testPush = $env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_REF -ceq 'refs/heads/codex/windows' -and
+    $env:GITHUB_WORKFLOW_REF -ceq 'fsyv/TernDock/.github/workflows/check-windows-install.yml@refs/heads/codex/windows' -and
+    $event.head_commit.message.Contains("[windows-install v$Version]")
+$release = $env:GITHUB_WORKFLOW_REF -ceq "fsyv/TernDock/.github/workflows/release-windows.yml@$env:GITHUB_REF" -and (
+    ($env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_REF -ceq "refs/tags/v$Version") -or
+    ($env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch' -and $env:GITHUB_REF -ceq 'refs/heads/main' -and
+        $event.inputs.release_tag -ceq "v$Version")
+)
+if (!$testPush -and !$release) { throw 'Unexpected workflow, source ref or installer version.' }
 
 $directory = Join-Path $env:LOCALAPPDATA 'Programs\TernDock'
 $executable = Join-Path $directory 'terndock.exe'

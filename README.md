@@ -4,12 +4,22 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja-JP.md)
 
-TernDock is a Windows remote connection workspace built with Rust, Tauri and WebView2. Manage SSH sessions, transfer files with SFTP and connect to remote desktops with RDP or VNC.
+TernDock is a Rust and Tauri workspace for Windows and macOS. Manage SSH sessions, transfer files with SFTP, connect to remote desktops over RDP or VNC, and stream a desktop from Sunshine 基地版.
 
-[Download for Windows x64](https://github.com/fsyv/TernDock/releases/latest) · [Report a problem](https://github.com/fsyv/TernDock/issues) · [Discuss](https://github.com/fsyv/TernDock/discussions)
+[Download the latest release](https://github.com/fsyv/TernDock/releases/latest) · [Report a problem](https://github.com/fsyv/TernDock/issues) · [Discuss](https://github.com/fsyv/TernDock/discussions)
 
-**Settings → Application → Check for updates** checks TernDock releases. You choose when to install an available update. Windows versions use four numbers. In `1.2.3.1`, `1.2.3` is the upstream stable release and the final `1` is the TernDock revision.
+| Platform | Filename ending |
+| --- | --- |
+| Windows x64 (AMD64) | `_x64-setup.exe` |
+| macOS 13 or later (Intel) | `_x64.dmg` |
+| macOS 13 or later (Apple Silicon) | `_arm64.dmg` |
 
-[Build and release guide](docs/windows-release.md) · [Artwork](docs/assets/brand/README.md) · [Privacy](PRIVACY.md) · [GPL-3.0](LICENSE)
+**Windows** verifies the signature of in-app updates. Choose **Settings → Application → Check for updates** to check for a new version and install it when ready.
+
+**macOS** uses manual updates. Download the new DMG for your chip and replace TernDock in Applications. The app has an ad hoc signature only and has not been notarized by Apple.
+
+In `1.2.3.1`, `1.2.3` is the upstream stable release and the final `1` is the TernDock revision.
+
+[Build and release guide](docs/windows-release.md) · [macOS guide](docs/macos-development.md) · [Artwork](docs/assets/brand/README.md) · [Privacy](PRIVACY.md) · [GPL-3.0](LICENSE)
 
 TernDock is based on [Netcatty](https://github.com/binaricat/Netcatty) by [binaricat and the upstream contributors](https://github.com/binaricat/Netcatty/graphs/contributors). The original interface and plugin format are retained. Visit the upstream project for its documentation and acknowledgements.
