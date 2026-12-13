@@ -1,9 +1,18 @@
 # TernDock artwork
 
-TernDock's arctic tern has a warm white body, a tangerine folded wing and a golden beak on an ultramarine tile. [README logo](terndock.png) · [Vector artwork](../../../public/icon.svg) · [Windows application icon](../../../build/icon.ico)
+TernDock’s arctic tern wears a blue headset with a terminal prompt and a tangerine scarf. The menu bar uses a single-color silhouette that macOS can tint.
 
-The small window and tray icons use a vector tracing of the bird. Run `python scripts/generate-app-icon-variants.py` with ImageMagick 7 to regenerate the Windows ICOs, runtime palette variants and PNG sizes. The macOS bundle can be regenerated on macOS using `scripts/generate-mac-icon.sh`.
+[README logo](terndock.png) · [Vector artwork](../../../public/icon.svg) · [Menu bar mask](../../../public/tray-iconTemplate.svg) · [Windows ICO](../../../build/icon.ico) · [macOS ICNS](../../../build/icon.icns)
 
-## Color brief for the built-in ImageGen tool
+## Regenerate icons
 
-> Edit the supplied TernDock desktop icon. Preserve the exact swept-wing tern silhouette, forked tail, face cutout, fold boundary, beak, scale, rounded-square tile and transparent outer corners of the reference. Change the color direction to a punchy two-color identity: an intense electric ultramarine tile, cobalt blue around #284AF4 at the upper left and a slightly deeper ultramarine #3320CB at the lower right, a crisp warm-white bird (#FFFAF0), a decisively saturated tangerine-orange folded wing (#FF712D), and a tiny sunny golden yellow beak (#FFD239). Make the color fields graphic, clean and immediately distinct at 16 and 32 pixels. Keep the blue transition restrained and continuous, with strong solid color over most of the tile. Premium flat vector-style product mark, no new shapes or plumage, no outlines, lettering, glints, drop shadows, glows, texture or surrounding scenery. One straight-on square application icon.
+From the repository root, run `python scripts/generate-app-icon-variants.py` with ImageMagick 7 and SVG support. It builds the Windows icons, PNG sizes, tray assets, README logo and runtime palettes. The generator uses the SVG IDs `tile`, `ribbons`, `scarf`, `earcup` and `beak`. Keep the palette names stable because the settings store them per user.
+
+For the macOS bundle, run `scripts/generate-mac-icon.sh` on macOS. With the project's Node dependencies installed, the Tauri CLI can also build the ICNS on Windows.
+
+```powershell
+node node_modules/@tauri-apps/cli/tauri.js icon public/icon.png -o rust/app/target/tern-icons
+Copy-Item -LiteralPath rust/app/target/tern-icons/icon.icns -Destination build/icon.icns
+```
+
+Run `node --test scripts/mac-dock-icon.test.cjs electron/bridges/appIconManager.test.cjs` and inspect the 16 px and 32 px icons on light and dark backgrounds.

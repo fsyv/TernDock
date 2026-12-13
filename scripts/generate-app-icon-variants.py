@@ -9,11 +9,11 @@ PUBLIC = ROOT / "public"
 VARIANTS = PUBLIC / "icons" / "variants"
 SOURCE = (PUBLIC / "icon.svg").read_text(encoding="utf-8")
 
-# Tile, bird, folded wing and beak. The variant IDs are saved in user settings.
+# Tile, scarf, ear cup and beak. The variant IDs are saved in user settings.
 COLORS = {
-    "bright":        ("#0879be", "#ffffff", "#83e1ff", "#ffd164"),
-    "dark":          ("#111827", "#e6eef4", "#629cb3", "#eda74f"),
-    "colorful":      ("#bd4931", "#fff1df", "#55e0ce", "#ffd555"),
+    "bright":        ("#0bb5ff", "#ff6040", "#83e1ff", "#ffd164"),
+    "dark":          ("#111827", "#ee6141", "#629cb3", "#eda74f"),
+    "colorful":      ("#ff4b68", "#ffb920", "#55e0ce", "#ffd555"),
     "high-contrast": ("#000000", "#ffff37", "#ffffff", "#ffd000"),
     "white-navy":    ("#f5f7fa", "#193a61", "#5884ab", "#b86e16"),
     "white-sky":     ("#f6faff", "#0b6895", "#4fb1d1", "#bd6b14"),
@@ -47,8 +47,10 @@ def main() -> None:
         svg = SOURCE
         if name in COLORS:
             root = ET.fromstring(SOURCE)
-            for part, color in zip(("tile", "tern", "fold", "beak"), COLORS[name]):
-                root.find(f"*[@id='{part}']").set("fill", color)
+            tile, scarf, earcup, beak = COLORS[name]
+            for part, color in (("tile", tile), ("ribbons", scarf), ("scarf", scarf),
+                                ("earcup", earcup), ("beak", beak)):
+                root.find(f".//*[@id='{part}']").set("fill", color)
             if name == "rainbow":
                 root.insert(0, ET.fromstring(SPECTRUM))
             svg = ET.tostring(root, encoding="unicode")

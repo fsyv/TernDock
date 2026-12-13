@@ -1,13 +1,66 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="44 52 1166 1166">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1254 1254">
   <title>TernDock</title>
   <defs>
-    <linearGradient id="ultramarine" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop stop-color="#284af4"/>
-      <stop offset="1" stop-color="#3320cb"/>
+    <linearGradient id="sea" x1="10%" y1="0%" x2="75%" y2="100%">
+      <stop stop-color="#168aff"/>
+      <stop offset=".5" stop-color="#304aff"/>
+      <stop offset="1" stop-color="#4223dc"/>
     </linearGradient>
+    <linearGradient id="ice" x1="0%" y1="25%" x2="65%" y2="93%">
+      <stop stop-color="#87baff"/>
+      <stop offset="1" stop-color="#d4ecff"/>
+    </linearGradient>
+    <linearGradient id="silk" x1="0%" y1="0%" x2="50%" y2="100%">
+      <stop stop-color="#ff9a1b"/>
+      <stop offset=".5" stop-color="#ff5513"/>
+      <stop offset="1" stop-color="#ff381a"/>
+    </linearGradient>
+    <clipPath id="squircle"><rect width="1254" height="1254" rx="275"/></clipPath>
   </defs>
-  <rect id="tile" x="44" y="52" width="1166" height="1166" rx="205" fill="url(#ultramarine)"/>
-  <path id="tern" fill="#fffaf0" d="M195 211C388 341 641 443 803 599Q867 539 931 520Q872 483 815 532Q859 453 940 471Q966 474 994 486L1094 472L974 532Q920 576 865 673Q837 724 775 749Q694 783 604 810L263 1058L494 837Q348 885 182 950Q381 829 566 753L582 723Q459 586 356 446Q267 346 195 211Z"/>
-  <path id="fold" fill="#ff712d" d="M356 446Q528 550 737 649Q659 703 566 753L582 723Q459 586 356 446Z"/>
-  <path id="beak" fill="#ffd239" d="M994 486Q1042 473 1094 472L974 532Z"/>
+  <rect id="tile" width="1254" height="1254" rx="275" fill="url(#sea)"/>
+  <g clip-path="url(#squircle)">
+    <g transform="translate(37 31) scale(.94)" fill="#091342" stroke="#091342" stroke-width="24" stroke-linejoin="round">
+      <!-- Wind-swept feathers -->
+      <path fill="#fff" d="M413 192Q248 263 115 218Q146 300 216 321Q134 368 28 381Q99 471 210 494L441 426Z"/>
+      <path fill="url(#ice)" stroke="none" d="M147 260Q205 291 267 291L216 308Q179 304 147 260M62 402Q182 427 285 361L206 480Q130 457 62 402"/>
+      <!-- Neck and trailing ends of the scarf -->
+      <path fill="#fff" d="M98 1360Q236 1119 508 1000L967 973Q1124 1121 928 1360Z"/>
+      <path fill="url(#ice)" stroke="none" d="M137 1330Q244 1134 486 1038L546 1047Q373 1075 273 1202Q364 1187 449 1157Q336 1283 209 1318L460 1320Q609 1280 635 1143L903 1318L137 1320Z"/>
+      <path id="ribbons" fill="url(#silk)" d="M428 960Q199 779 36 846Q98 905 146 981Q258 950 406 1040Q212 932 63 1076C166 1115 216 1187 435 1022Z"/>
+      <path fill="#a41324" fill-opacity=".46" stroke="none" d="M162 965Q263 927 369 958L387 1009Q244 950 162 965M229 1117Q308 1043 383 1013L396 1044Q312 1107 229 1117"/>
+      <!-- White face and ice-blue reflected light -->
+      <path fill="#fffefd" d="M232 524C242 52 915 -66 1075 461L1080 548C1220 735 1070 974 865 997L488 979C300 949 160 737 232 524Z"/>
+      <path fill="url(#ice)" stroke="none" d="M247 681L467 772L445 830L503 800L455 867L565 850L494 925Q616 984 760 950C939 911 1074 828 1124 696C1120 836 999 975 856 986L490 970Q267 906 247 681"/>
+      <!-- Cap and headband -->
+      <path fill="#111f60" stroke="none" d="M287 493C321 80 864 24 1016 346Q1036 410 959 548C795 440 764 335 578 345Q439 354 287 493Z"/>
+      <path fill="#283f90" stroke="none" d="M459 249C691 105 912 185 1008 337Q962 272 882 255Q914 287 919 323Q720 179 459 249Z"/>
+      <path fill="#159dff" d="M216 506C246 184 609 37 814 177C598 132 372 244 329 459Z"/>
+      <path fill="#74e7ff" stroke="none" d="M238 432C284 240 496 119 686 150C503 141 309 269 238 432Z"/>
+      <!-- Eye -->
+      <g stroke="none">
+        <path d="M542 392C606 380 752 412 814 490L772 477C857 669 680 683 637 568Q607 488 652 425C606 440 548 525 584 603Q532 539 614 426Z"/>
+        <path fill="#315bd3" d="M658 554Q729 614 779 565Q804 609 769 626C724 653 669 621 658 554Z"/>
+        <path fill="#35cfff" d="M695 614Q751 631 788 594Q784 620 753 630Q725 639 695 614Z"/>
+        <ellipse fill="#fff" transform="translate(725 473) rotate(43)" rx="42" ry="26"/>
+        <circle fill="#fff" cx="762" cy="532" r="11"/>
+        <ellipse fill="#ffb1a5" transform="translate(605 686) rotate(-20)" rx="83" ry="49"/>
+      </g>
+      <path fill="none" stroke="#ff6855" stroke-linecap="round" stroke-width="11" d="M576 696L598 667M614 694L636 665"/>
+      <!-- Smiling beak -->
+      <path fill="#ff8b12" d="M876 595C929 540 925 466 1034 453Q1162 429 1211 451C1108 532 1042 563 1029 687Q964 662 895 599Z"/>
+      <path fill="#941930" stroke="none" d="M885 593Q1011 551 1182 467Q1044 542 1021 610L1012 665Q947 636 885 593Z"/>
+      <path fill="#ff6551" stroke="none" d="M925 606Q1028 541 1017 664Q981 650 925 606Z"/>
+      <path id="beak" fill="#ffcd16" stroke="none" d="M872 593C938 522 922 476 1038 460Q1170 437 1206 454C1113 500 1023 523 932 577Q893 599 872 593Z"/>
+      <path fill="#fff29d" stroke="none" d="M952 506Q991 451 1172 449Q1037 475 952 506Z"/>
+      <!-- Scarf -->
+      <path id="scarf" fill="url(#silk)" d="M386 948Q401 919 432 948C552 853 835 1079 1035 911Q1104 949 1084 984C1022 1109 896 1258 846 1252C768 1244 529 1047 455 1038Q422 1030 363 1073Q335 1046 386 948Z"/>
+      <path fill="#96152b" fill-opacity=".48" stroke="none" d="M605 1028Q763 1095 874 1095Q971 1075 1055 1007C1002 1118 867 1195 829 1176Q722 1133 605 1028M373 1050Q455 939 548 1015Q467 996 454 1026Q423 1012 373 1050"/>
+      <path fill="#ffcb77" fill-opacity=".6" stroke="none" d="M406 999Q431 883 648 954Q465 916 406 999"/>
+      <!-- Ear cup with terminal prompt -->
+      <ellipse id="earcup" fill="#3057c9" cx="312" cy="642" rx="193" ry="204"/>
+      <path fill="#13b4ff" stroke="none" d="M342 452Q457 480 487 598L461 606Q450 494 342 452Z"/>
+      <ellipse fill="#0f205e" stroke="none" cx="289" cy="649" rx="157" ry="174"/>
+      <path fill="none" stroke="#fff" stroke-linecap="round" stroke-width="38" d="M202 588L267 639L202 692M313 693H378"/>
+    </g>
+  </g>
 </svg>
