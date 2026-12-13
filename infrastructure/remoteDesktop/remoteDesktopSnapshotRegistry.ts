@@ -814,10 +814,6 @@ export function clearRemoteDesktopSessionState(sessionId: string): void {
   aiReadBlockedSessions.delete(sessionId);
 }
 
-export function clearAllCapturedRemoteDesktopFrames(): void {
-  captureCache.clear();
-}
-
 export function resetRemoteDesktopSnapshotRegistryForTests(): void {
   viewportListeners.clear();
   providers.clear();

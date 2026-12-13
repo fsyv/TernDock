@@ -191,28 +191,6 @@ impl PairedHost {
         self.request_enrolled_display_helper(desktop_app_id, action)
     }
 
-    /// Prefer the operation which can renew an existing lease without entering a display mode.
-    pub fn renew_display_helper(
-        &self,
-        desktop_app_id: u32,
-        legacy_action: DisplayHelperAction,
-    ) -> Result<DisplayHelperAcknowledged> {
-        let inventory = self.get(APP_LIST, &[], REQUEST_TIMEOUT)?;
-        let action = if has_display_helper(&inventory, desktop_app_id, DisplayHelperAction::Renew)?
-        {
-            DisplayHelperAction::Renew
-        } else if matches!(
-            legacy_action,
-            DisplayHelperAction::Enable | DisplayHelperAction::SuperScreen
-        ) && has_display_helper(&inventory, desktop_app_id, legacy_action)?
-        {
-            legacy_action
-        } else {
-            return Err(Error::DisplayHelper("该桌面应用未公布显示助手续期操作。"));
-        };
-        self.request_enrolled_display_helper(desktop_app_id, action)
-    }
-
     fn request_enrolled_display_helper(
         &self,
         desktop_app_id: u32,

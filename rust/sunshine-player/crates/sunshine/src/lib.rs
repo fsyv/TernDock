@@ -174,8 +174,6 @@ pub struct ServerInfo {
     pub max_luma_pixels_hevc: u32,
     /// Fixed stable output reported by a paired Foundation instance over pinned TLS.
     pub capture_output_id: Option<String>,
-    /// Peer's GameStream HTTP port advertised by a paired fixed-capture instance.
-    pub peer_port: Option<u16>,
     /// The authenticated capture instance supports explicit display lease ownership.
     pub fixed_display_lease: bool,
     pub fixed_display_transition: bool,
@@ -217,25 +215,6 @@ impl ServerInfo {
         } else {
             None
         };
-        let peer_port = capture_output_id.as_ref().and_then(|_| {
-            let mut ports = root
-                .children()
-                .filter(|node| node.has_tag_name("DeskFerryPeerPort"));
-            let node = ports.next()?;
-            if ports.next().is_some()
-                || node.tag_name().namespace().is_some()
-                || node.children().count() != 1
-            {
-                return None;
-            }
-            node.text()
-                .filter(|value| {
-                    value.len() <= 5 && value.bytes().all(|byte| byte.is_ascii_digit())
-                })?
-                .parse::<u16>()
-                .ok()
-                .filter(|port| *port != 0)
-        });
         let mut lease_version = root
             .children()
             .filter(|node| node.has_tag_name("DeskFerryDisplayLeaseVersion"));
@@ -264,22 +243,8 @@ impl ServerInfo {
             codec_modes: field(root, "ServerCodecModeSupport").parse().unwrap_or(0),
             max_luma_pixels_hevc: field(root, "MaxLumaPixelsHEVC").parse().unwrap_or(0),
             capture_output_id,
-            peer_port,
             fixed_display_lease: matches!(lease_version, Some("1" | "2")),
             fixed_display_transition: lease_version == Some("2"),
-        })
-    }
-
-    pub fn suggested_peer_address(&self, primary_address: &str) -> Option<String> {
-        let peer_port = self.peer_port?;
-        let (host, primary_port) = parse_address(primary_address).ok()?;
-        if peer_port == primary_port {
-            return None;
-        }
-        Some(if host.contains(':') {
-            format!("[{host}]:{peer_port}")
-        } else {
-            format!("{host}:{peer_port}")
         })
     }
 }
@@ -1070,66 +1035,20 @@ mod tests {
     }
 
     #[test]
-    fn peer_port_is_only_available_from_a_paired_fixed_capture_instance() {
-        let pin = "<DeskFerryCaptureOutputId>output-a</DeskFerryCaptureOutputId>";
-        let port = "<DeskFerryPeerPort>48989</DeskFerryPeerPort>";
-        let response = |paired: u8, metadata: &str| {
-            format!(
-                "<root status_code=\"200\"><uniqueid>abc</uniqueid><appversion>7.1.0</appversion><PairStatus>{paired}</PairStatus>{metadata}</root>"
-            )
-        };
-        let metadata = format!("{pin}{port}");
-        let info = ServerInfo::parse(&response(1, &metadata), true).unwrap();
-        assert_eq!(info.peer_port, Some(48989));
-        assert_eq!(
-            info.suggested_peer_address("sunshine.local:48889")
-                .as_deref(),
-            Some("sunshine.local:48989")
-        );
-        assert_eq!(
-            info.suggested_peer_address("192.0.2.1").as_deref(),
-            Some("192.0.2.1:48989")
-        );
-        assert_eq!(
-            info.suggested_peer_address("[2001:db8::1]:48889")
-                .as_deref(),
-            Some("[2001:db8::1]:48989")
-        );
-        assert_eq!(info.suggested_peer_address("sunshine.local:48989"), None);
-        assert_eq!(info.suggested_peer_address("https://sunshine.local"), None);
-
-        for (body, authenticated) in [
-            (response(1, &metadata), false),
-            (response(0, &metadata), true),
-            (response(1, port), true),
-        ] {
-            let untrusted = ServerInfo::parse(&body, authenticated).unwrap();
-            assert_eq!(untrusted.peer_port, None);
-            assert_eq!(untrusted.suggested_peer_address("sunshine.local"), None);
-        }
-    }
-
-    #[test]
-    fn peer_port_ignores_malformed_or_ambiguous_suggestions() {
+    fn legacy_peer_metadata_does_not_change_the_authenticated_capture() {
         let port = "<DeskFerryPeerPort>48989</DeskFerryPeerPort>";
         for metadata in [
+            port.to_owned(),
             format!("{port}{port}"),
             "<DeskFerryPeerPort/>".into(),
-            "<DeskFerryPeerPort>0</DeskFerryPeerPort>".into(),
-            "<DeskFerryPeerPort>65536</DeskFerryPeerPort>".into(),
-            "<DeskFerryPeerPort>+48989</DeskFerryPeerPort>".into(),
-            "<DeskFerryPeerPort> 48989</DeskFerryPeerPort>".into(),
-            "<DeskFerryPeerPort>48989 </DeskFerryPeerPort>".into(),
-            "<DeskFerryPeerPort>４８９８９</DeskFerryPeerPort>".into(),
-            "<DeskFerryPeerPort>48989<extra/></DeskFerryPeerPort>".into(),
-            "<DeskFerryPeerPort xmlns=\"urn:other\">48989</DeskFerryPeerPort>".into(),
         ] {
             let body = format!(
                 "<root status_code=\"200\"><uniqueid>abc</uniqueid><appversion>7.1.0</appversion><PairStatus>1</PairStatus><DeskFerryCaptureOutputId>output-a</DeskFerryCaptureOutputId>{metadata}</root>"
             );
             let info = ServerInfo::parse(&body, true).unwrap();
-            assert_eq!(info.peer_port, None, "{metadata}");
             assert_eq!(info.capture_output_id.as_deref(), Some("output-a"));
+            assert!(!info.fixed_display_lease);
+            assert!(!info.fixed_display_transition);
         }
     }
 

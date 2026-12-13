@@ -61,7 +61,7 @@ fn main() {
     if windows {
         assert!(
             target.starts_with("x86_64-"),
-            "DeskFerry currently packages only Windows x64"
+            "TernDock supports only x64 targets on Windows"
         );
         // Let CMake discover the installed Visual Studio version on a fresh
         // runner and keep the existing generator in an incremental build.

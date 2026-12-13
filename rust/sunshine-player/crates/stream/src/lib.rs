@@ -24,10 +24,7 @@ pub use microphone::{
 pub const VIDEO_H264: i32 = 0x0001;
 pub const VIDEO_HEVC: i32 = 0x0100;
 pub const VIDEO_AV1: i32 = 0x1000;
-pub const HOST_CLIPBOARD_TEXT: u32 = 0x04;
-pub const HOST_CLIPBOARD_IMAGE: u32 = 0x08;
 pub const HOST_CURSOR_SHAPE: u32 = 0x40;
-pub const KEY_MODIFIER_EXTENDED: u8 = 0x10;
 pub const KEY_FLAG_NON_NORMALIZED: u8 = 0x01;
 
 pub struct Config {
@@ -426,10 +423,6 @@ impl Connection {
         self.command(|s| unsafe { deskferry_stream_set_bitrate(s, kbps) })
     }
 
-    pub fn set_framerate(&self, fps: f32) -> Result<(), StreamError> {
-        self.command(|s| unsafe { deskferry_stream_set_framerate(s, fps) })
-    }
-
     /// The resulting ResolutionChanged event confirms whether the host applied the request.
     pub fn set_resolution(&self, width: u32, height: u32) -> Result<(), StreamError> {
         let width = i32::try_from(width).map_err(|_| StreamError::Invalid("width"))?;
@@ -595,7 +588,6 @@ unsafe extern "C" {
     fn deskferry_stream_cursor_mode(stream: *mut c_void, local: i32) -> i32;
     fn deskferry_stream_request_keyframe(stream: *mut c_void);
     fn deskferry_stream_set_bitrate(stream: *mut c_void, kbps: i32) -> i32;
-    fn deskferry_stream_set_framerate(stream: *mut c_void, fps: f32) -> i32;
     fn deskferry_stream_set_resolution(stream: *mut c_void, width: i32, height: i32) -> i32;
     fn deskferry_stream_network_stats(stream: *mut c_void) -> NativeNetworkStats;
 }

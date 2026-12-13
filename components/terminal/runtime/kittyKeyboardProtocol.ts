@@ -1066,6 +1066,3 @@ export const shouldTrackKittyKeyRelease = (
   type: "keyup",
   repeat: false,
 }) !== null;
-
-// Compatibility export for callers/tests introduced with the original partial implementation.
-export const encodeKittyControlKey = encodeKittyKeyEvent;

@@ -107,7 +107,6 @@ pub(super) struct Recovery {
     address: String,
     displays: Vec<Display>,
     pub(super) fixed_display: Option<String>,
-    peer_port: Option<u16>,
     display_state: DisplayRecovery,
     // Worker clones share one automatic VDD request per connection. Never
     // issue a second create when the first reply was lost during sign-in.
@@ -138,7 +137,6 @@ impl Recovery {
             address: endpoint.address,
             displays: Vec::new(),
             fixed_display: info.capture_output_id,
-            peer_port: info.peer_port,
             display_state: DisplayRecovery::default(),
             virtual_requested: Arc::default(),
             options: LaunchOptions {

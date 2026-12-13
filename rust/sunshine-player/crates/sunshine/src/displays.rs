@@ -502,18 +502,9 @@ impl DisplayTopology {
 
     /// Reports the sole newly active output after all original paths are read back.
     pub fn confirmed_extension(&self, before: &Self) -> Option<Display> {
-        (self.has_live_capture() && before.has_live_capture())
-            .then(|| self.extension_output(before, true))
-            .flatten()
-    }
-
-    /// Confirms an extension by stable output identity across stream changes.
-    pub fn confirmed_extension_layout(&self, before: &Self) -> Option<Display> {
-        self.extension_output(before, false)
-    }
-
-    fn extension_output(&self, before: &Self, require_same_source_names: bool) -> Option<Display> {
-        if !self.preserves_baseline(before, require_same_source_names)
+        if !self.has_live_capture()
+            || !before.has_live_capture()
+            || !self.preserves_baseline(before, true)
             || self.active_displays().count() != before.active_displays().count() + 1
         {
             return None;

@@ -39,7 +39,7 @@ impl Recovery {
             .collect::<Vec<_>>();
         emit(json!({
             "type": "displays", "displays": inventory, "vddState": vdd_state,
-            "captureOutputId": self.fixed_display, "peerPort": self.peer_port,
+            "captureOutputId": self.fixed_display,
             "currentDisplayId": current,
         }));
     }

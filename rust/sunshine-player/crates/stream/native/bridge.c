@@ -391,10 +391,6 @@ int deskferry_stream_set_bitrate(DeskFerryStream* stream, int kbps) {
     return LiSendStreamBitrateCtx(&stream->core.controlContext, kbps);
 }
 
-int deskferry_stream_set_framerate(DeskFerryStream* stream, float fps) {
-    return LiSendStreamFramerateCtx(&stream->core.controlContext, fps);
-}
-
 int deskferry_stream_set_resolution(DeskFerryStream* stream, int width, int height) {
     return LiRequestResolutionChangeCtx(&stream->core.controlContext, width, height);
 }
