@@ -122,6 +122,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
   effectiveFormDistro,
   getDistroOptionLabel,
   totpFlushRef,
+  isNewHost = false,
   onSelectPrimaryProtocol,
   activeProtocolTab,
   enabledProtocols,
@@ -177,6 +178,8 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
     proto === "sunshine" ? isSunshineAvailable() : proto === "ssh" || form.protocol === "sunshine" || resolvedEnabledProtocols.ssh
   ));
   const enabledCount = enabledProtocolList.length;
+  const showAllTabs = isNewHost && enabledCount === 1 && isSunshineAvailable();
+  const onlyEnabledTabs = !showAllTabs && resolvedEnabledProtocols.sunshine;
   const isCurrentTabEnabled = resolvedEnabledProtocols[currentTab];
   const isRdpPrimary = isRdpProtocol(form.protocol);
   const isVncPrimary = isVncProtocol(form.protocol);
@@ -197,7 +200,8 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
     !isCurrentTabEnabled
     && Boolean(onEnableSecondaryProtocol)
     && (
-      (resolvedEnabledProtocols.ssh && (currentTab === "rdp" || currentTab === "vnc" || currentTab === "telnet"))
+      currentTab === "sunshine"
+      || (resolvedEnabledProtocols.ssh && (currentTab === "rdp" || currentTab === "vnc" || currentTab === "telnet"))
       || (!resolvedEnabledProtocols.ssh && currentTab === "ssh" && (resolvedEnabledProtocols.rdp || resolvedEnabledProtocols.vnc || resolvedEnabledProtocols.telnet))
     );
 
@@ -303,19 +307,16 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
           className="overflow-hidden"
         >
           {/* Primary protocol selector: minimalist flat segmented control */}
-          {!(enabledCount === 1 && resolvedEnabledProtocols.sunshine) && <div
-            className={cn("gap-1 rounded-lg bg-secondary/60 p-1", resolvedEnabledProtocols.sunshine ? "flex flex-wrap" : "grid grid-cols-4")}
+          {(!onlyEnabledTabs || enabledCount > 1) && <div
+            className={cn(
+              "gap-1 rounded-lg bg-secondary/60 p-1",
+              showAllTabs ? "grid grid-cols-6" : onlyEnabledTabs ? "flex flex-wrap" : "grid grid-cols-4",
+            )}
             role="radiogroup"
             aria-label={t("hostDetails.protocol.label")}
           >
             {(
               [
-                {
-                  id: "sunshine",
-                  label: "Sunshine",
-                  icon: <Sun size={13} />,
-                  activeIcon: "text-amber-500",
-                },
                 {
                   id: "ssh",
                   label: "SSH",
@@ -335,13 +336,19 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                   activeIcon: "text-teal-500",
                 },
                 {
+                  id: "sunshine",
+                  label: "Sunshine",
+                  icon: <Sun size={13} />,
+                  activeIcon: "text-amber-500",
+                },
+                {
                   id: "telnet",
                   label: "Telnet",
                   icon: <Terminal size={13} />,
                   activeIcon: "text-amber-500",
                 },
               ] as const
-            ).filter((item) => resolvedEnabledProtocols.sunshine ? resolvedEnabledProtocols[item.id] : item.id !== "sunshine").map((item) => {
+            ).filter((item) => showAllTabs || (onlyEnabledTabs ? resolvedEnabledProtocols[item.id] : item.id !== "sunshine")).map((item) => {
               const active = currentTab === item.id;
               const isEnabled = resolvedEnabledProtocols[item.id];
               const isDefault = resolvedDefaultProtocol === item.id;
@@ -355,7 +362,8 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                   onClick={() => handleTabClick(item.id)}
                   className={cn(
                     "relative flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors",
-                    resolvedEnabledProtocols.sunshine && "grow",
+                    onlyEnabledTabs && "grow",
+                    showAllTabs && (item.id === "sunshine" || item.id === "telnet" ? "col-span-3" : "col-span-2"),
                     active
                       ? "bg-background text-foreground"
                       : "text-muted-foreground hover:text-foreground",
@@ -428,7 +436,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
               <SunshineHostFields form={form} setForm={setForm} onPaired={onSunshinePaired} />
             ) : (
               <p className="text-sm text-muted-foreground">
-                {text("Sunshine 暂仅支持 Windows。已保留这台主机的串流设置。", "Sunshine currently requires Windows. This host’s streaming settings are preserved.")}
+                {text("当前客户端不支持 Sunshine。已保留这台主机的串流设置。", "Sunshine is unavailable on this client. This host’s streaming settings are preserved.")}
               </p>
             )
           ) : isCompanionVncTab ? (

@@ -35,7 +35,7 @@ export default function SunshinePane(props: SunshinePaneProps) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground">
         <MonitorOff size={24} />
-        <p>{text('Sunshine 暂仅支持 Windows。已保留这台主机的串流设置。', 'Sunshine currently requires Windows. This host’s streaming settings are preserved.')}</p>
+        <p>{text('当前客户端不支持 Sunshine。已保留这台主机的串流设置。', 'Sunshine is unavailable on this client. This host’s streaming settings are preserved.')}</p>
         <Button variant="outline" onClick={() => props.onCloseSession(props.sessionId)}>{text('关闭标签页', 'Close tab')}</Button>
       </div>
     );

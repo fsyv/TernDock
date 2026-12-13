@@ -46,7 +46,7 @@ test("unavailable Sunshine remains identified and cannot silently fall back to S
   );
   const standalone = render("sunshine");
   assert.match(standalone, /data-protocol="sunshine" disabled/);
-  assert.match(standalone, /Currently requires Windows/);
+  assert.match(standalone, /Sunshine is unavailable on this client/);
   assert.doesNotMatch(standalone, /data-protocol="ssh"/);
   const mixed = render("ssh");
   assert.match(mixed, /aria-pressed="false"[^>]*data-protocol="ssh"/);

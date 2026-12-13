@@ -104,7 +104,7 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
         protocol: "sunshine",
         port: getSunshinePort(host),
         label: "Sunshine",
-        description: isSunshineAvailable() ? host.hostname : text("暂仅支持 Windows", "Currently requires Windows"),
+        description: isSunshineAvailable() ? host.hostname : text("当前客户端不支持 Sunshine", "Sunshine is unavailable on this client"),
         enabled: isSunshineAvailable(),
       });
     }

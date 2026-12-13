@@ -17,7 +17,7 @@ export function SunshineBadge({ host, onConnect, iconSize }: SunshineBadgeProps)
   const companion = host.protocol !== "sunshine";
   const available = isSunshineAvailable();
   const description = !available
-    ? text("Sunshine 暂仅支持 Windows", "Sunshine currently requires Windows")
+    ? text("当前客户端不支持 Sunshine", "Sunshine is unavailable on this client")
     : companion ? text("连接 Sunshine 桌面", "Connect to Sunshine desktop") : "Sunshine";
   const style = iconSize
     ? "inline-flex shrink-0 items-center justify-center text-amber-500 dark:text-amber-400"

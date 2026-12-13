@@ -56,7 +56,7 @@ test("editing a synced host without a player preserves the profile and offers no
   const root = renderer!.root;
   const buttons = root.findAllByType(Button);
   assert.ok(!buttons.some(button => button.props.children === "Save & connect"));
-  assert.match(JSON.stringify(renderer!.toJSON()), /Sunshine currently requires Windows/);
+  assert.match(JSON.stringify(renderer!.toJSON()), /Sunshine is unavailable on this client/);
   const save = buttons.find(button => button.props.children === "Save");
   assert.ok(save);
   await act(async () => save.props.onClick());
@@ -66,6 +66,56 @@ test("editing a synced host without a player preserves the profile and offers no
   assert.equal(saved[0].sunshineConfig?.fps, 120);
   assert.equal(saved[0].sunshineConfig?.width, 2560);
 });
+
+for (const available of [true, false]) {
+  test("New Host protocol tabs respect Sunshine availability: " + available, async (t) => {
+    const dom = installEditorDom();
+    Object.defineProperty(dom.window, "netcatty", { value: { sunshineAvailable: available } });
+    const saved: Host[] = [];
+    let renderer: ReactTestRenderer | undefined;
+    t.after(async () => {
+      if (renderer) await act(async () => { renderer!.unmount(); });
+      dom.cleanup();
+    });
+    await act(async () => {
+      renderer = create(
+        <I18nProvider locale="en"><TooltipProvider>
+          <HostDetailsPanel availableKeys={[]} identities={[]} groups={[]}
+            terminalThemeId="default" terminalFontSize={14} layout="inline"
+            onSave={host => saved.push(host)} onCancel={() => {}} />
+        </TooltipProvider></I18nProvider>,
+      );
+    });
+    const root = renderer!.root;
+    const tabs = () => root.findAll(node => node.type === "button" && node.props["data-primary-protocol"]);
+    const tab = (id: string) => tabs().find(node => node.props["data-primary-protocol"] === id)!;
+    assert.deepEqual(tabs().map(node => node.props["data-primary-protocol"]),
+      available ? ["ssh", "rdp", "vnc", "sunshine", "telnet"] : ["ssh", "rdp", "vnc", "telnet"]);
+    assert.equal(tab("ssh").props["aria-checked"], true);
+    if (!available) return;
+
+    const address = root.findAllByType(Input).find(input => input.props.placeholder === "IP or Hostname")!;
+    await act(async () => address.props.onChange({ target: { value: "desktop.example.com" } }));
+    await act(async () => tab("sunshine").props.onClick());
+    assert.equal(tab("sunshine").props["aria-checked"], true);
+    const fps = root.findAllByType(SunshineSelect).find(field => field.props.label === "Frame rate")!;
+    await act(async () => fps.props.onChange("120", null));
+    await act(async () => tab("rdp").props.onClick());
+    const rdp = root.findByType(HostDetailsConnectionSections).props.form;
+    assert.deepEqual(getHostEnabledProtocols(rdp), ["rdp"]);
+    assert.equal(rdp.port, 3389);
+    assert.equal(rdp.sunshineConfig, undefined);
+    await act(async () => tab("sunshine").props.onClick());
+    const save = root.findAllByType(Button).find(button => button.props.children === "Save")!;
+    await act(async () => save.props.onClick());
+    assert.equal(saved.length, 1);
+    assert.deepEqual(getHostEnabledProtocols(saved[0]), ["sunshine"]);
+    assert.equal(saved[0].hostname, "desktop.example.com");
+    assert.equal(saved[0].port, 47989);
+    assert.equal(saved[0].username, "");
+    assert.equal(saved[0].sunshineConfig?.fps, 120);
+  });
+}
 
 for (const primary of ["sunshine", "ssh", "rdp"] as const) {
   test("Sunshine host editor preserves " + primary + " and dispatches only the selected desktop", async () => {

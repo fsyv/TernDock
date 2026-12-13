@@ -669,11 +669,15 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
       ? "ask"
       : defaultConnectProtocol;
 
+  // Keep a new host's stream preferences across tab switches, out of other protocols' saved data.
+  const [sunshineDraft, setSunshineDraft] = useState<Host["sunshineConfig"]>();
   const handleSwitchOnlyProtocol = useCallback(
     (nextProtocol: EditableHostProtocol) => {
       setActiveProtocolTab(nextProtocol);
       setForm((host) => {
-        if (nextProtocol === "sunshine") return standaloneSunshineHost(host);
+        if (nextProtocol === "sunshine") {
+          return standaloneSunshineHost({ ...host, sunshineConfig: host.sunshineConfig ?? sunshineDraft });
+        }
         const prev = hasSunshine(host)
           ? { ...host, sunshineConfig: undefined, port: host.protocol === "sunshine" ? undefined : host.port }
           : host;
@@ -764,6 +768,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
       effectiveGroupDefaults?.username,
       effectiveGroupDefaults?.vncConfig?.port,
       initialData,
+      sunshineDraft,
     ],
   );
 
@@ -779,12 +784,13 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
   const handleSelectProtocolTab = useCallback(
     (tab: EditableHostProtocol) => {
       if (isUntouchedNewHost && !enabledProtocols[tab]) {
+        if (form.protocol === "sunshine") setSunshineDraft(form.sunshineConfig);
         handleSwitchOnlyProtocol(tab);
         return;
       }
       setActiveProtocolTab(tab);
     },
-    [enabledProtocols, handleSwitchOnlyProtocol, isUntouchedNewHost],
+    [enabledProtocols, form.protocol, form.sunshineConfig, handleSwitchOnlyProtocol, isUntouchedNewHost],
   );
 
   const handleEnableSecondaryProtocol = useCallback(
@@ -1825,6 +1831,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
         />}
 
         {!pluginProtocolActive ? <HostDetailsConnectionSections
+          isNewHost={!initialData}
           onSunshinePaired={() => {
             if (!initialData || !hasSunshine(initialData)) unsavedPairing.current = form.id;
           }}
