@@ -285,6 +285,7 @@ test('toolbar shortcuts update session preferences and view only preserves the o
   const bar = document.querySelector<HTMLElement>('[data-section="sunshine-toolbar"]')!;
   assert.notEqual(bar.style.display, 'none');
   assert.match(bar.textContent ?? '', /Reconnecting.*8 s/);
+  assert.equal(bar.querySelector('button[aria-label="Disconnect"]'), null);
   await click(toolbarButton('Cancel reconnect'));
   assert.deepEqual(actions, ['paste', 'screenshot', 'lock', 'cancel']);
 });
@@ -380,6 +381,25 @@ test('each in-session setting issues one update, including dependent controls an
   await toggle('Show statistics', { statistics: true });
   await oneChange(() => click(byText('Reset streaming settings for this host')),
     normalizeSunshineConfig({ enabled: true, port: 48789, defaultConnect: true }));
+});
+
+test('Sunshine disconnects directly from the toolbar in a tab, detached window and fullscreen', async t => {
+  const render = mount(t);
+  const noop = () => {};
+  const calls: string[] = [];
+  for (const mode of ['tab', 'detached', 'fullscreen']) {
+    await render(<SunshineToolbar
+      sessionId="test" desktop={{ blocked: false, viewing: false, controlling: false, stop: () => false, toggle: noop }}
+      config={normalizeSunshineConfig({})} onAudit={noop} configure={noop} displays={[]} playing
+      fullscreen={mode === 'fullscreen'} detached={mode === 'detached'} revealed notice="" panel={null}
+      setPanel={() => calls.push('panel')} onHover={noop} onFullscreen={noop} onMove={noop}
+      onClose={() => calls.push(mode)} onReconnect={noop} onCommand={noop} />);
+    const disconnect = toolbarButton('Disconnect');
+    assert.equal(disconnect.title, 'Disconnect');
+    assert.equal(disconnect.previousElementSibling, toolbarButton('More'));
+    await click(disconnect);
+  }
+  assert.deepEqual(calls, ['tab', 'detached', 'fullscreen']);
 });
 
 test('More routes each action once without invoking real clipboard, secure desktop or file operations', async t => {

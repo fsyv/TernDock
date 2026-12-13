@@ -79,6 +79,7 @@ const C2S = {
   SET_ENCODINGS: 0x17,
   SET_READ_ONLY: 0x18,
   XVP: 0x19,
+  VIEWPORT: 0x1a,
 } as const;
 
 export interface VncCapabilities {
@@ -104,6 +105,7 @@ export interface VncCanvasViewProps {
   clipboardSyncEnabled: boolean;
   showRemoteCursor: boolean;
   mapCmdToCtrl?: boolean;
+  officeKeys?: string;
   keyboardGrabActive: boolean;
   onRequestReleaseGrab: () => void;
   onConnected: (info: {
@@ -177,6 +179,14 @@ function buildPauseFrame(paused: boolean): Uint8Array {
   return new Uint8Array([C2S.PAUSE, paused ? 1 : 0]);
 }
 
+function buildViewportFrame(rect: VncViewport) {
+  const packet = new Uint8Array(9);
+  packet[0] = C2S.VIEWPORT;
+  const view = new DataView(packet.buffer);
+  [rect.x, rect.y, rect.width, rect.height].forEach((value, index) => view.setUint16(1 + index * 2, value));
+  return packet;
+}
+
 function buildRefreshFrame(incremental: boolean): Uint8Array {
   return new Uint8Array([C2S.REFRESH, incremental ? 1 : 0]);
 }
@@ -219,6 +229,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       clipboardSyncEnabled,
       showRemoteCursor,
       mapCmdToCtrl = false,
+      officeKeys = '',
       keyboardGrabActive,
       onRequestReleaseGrab,
       onConnected,
@@ -247,6 +258,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     const wheelAccumRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
     const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
     const wsRef = useRef<WebSocket | null>(null);
+    const regionUpdates = useRef(false);
     const refreshRef = useRef<{
       ready: Promise<boolean>;
       finish: (ok: boolean) => void;
@@ -393,7 +405,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
 
     // A hidden tab stops requesting incremental RFB frames. Refresh only on
     // demand, sharing one request until the viewport is fully repainted.
-    const refreshPausedFrame = useCallback((socket: WebSocket) => {
+    const refreshPausedFrame = useCallback((socket: WebSocket, region?: VncViewport) => {
       if (refreshRef.current) return refreshRef.current.ready;
       const framebuffer = framebufferRef.current;
       if (!framebuffer) return Promise.resolve(false);
@@ -405,10 +417,17 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         refreshRef.current = null;
         resolve(ok);
       };
-      const timer = window.setTimeout(() => finish(false), 4000);
+      const timer = window.setTimeout(() => {
+        finish(false);
+        // Some servers accept partial requests but never repaint the whole region.
+        if (region && socket === wsRef.current && socket.readyState === WebSocket.OPEN) {
+          regionUpdates.current = false;
+          socket.send(buildViewportFrame({ x: 0, y: 0, ...remoteSizeRef.current }));
+        }
+      }, 4000);
       refreshRef.current = { ready, finish, coverage: new VncRefreshCoverage(framebuffer.viewport) };
       try {
-        socket.send(buildRefreshFrame(false));
+        socket.send(region ? buildViewportFrame(region) : buildRefreshFrame(false));
       } catch {
         finish(false);
       }
@@ -431,7 +450,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           ...options,
           protocol: 'vnc',
         });
-        if (propsRef.current.isVisible) return capture();
+        if (propsRef.current.isVisible && !refreshRef.current) return capture();
         const socket = wsRef.current;
         if (socket?.readyState !== WebSocket.OPEN) return null;
         return refreshPausedFrame(socket).then((ok) =>
@@ -486,6 +505,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         const current = propsRef.current;
         if (socket !== wsRef.current || socket?.readyState !== WebSocket.OPEN
           || (!force && !current.clipboardSyncEnabled) || current.viewOnly) return false;
+        if (!current.isVisible || !current.isFocused
+          || (current.sessionId && isRemoteDesktopAiControlling(current.sessionId))) return false;
         if (!usesNativeMacClipboard()) return true;
         // Native clipboard reads have no browser focus guard. A window focus
         // event can also reach other visible panes, including split sessions.
@@ -499,7 +520,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         .then((text) => {
           if (canPush() && text && (force || text !== lastRemoteClipboardRef.current)) {
             lastRemoteClipboardRef.current = text;
-            sendBinary(buildClipboardFrame(text));
+            sendBinary(buildClipboardFrame(text.replace(/\r\n?/g, '\n')));
           }
         })
         .catch(() => {});
@@ -876,6 +897,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       if (!canvas) return;
       const framebuffer = framebufferRef.current ??= new VncFramebuffer(canvas);
       const { width, height } = remoteSizeRef.current;
+      const previous = framebuffer.viewport;
       if (!framebuffer.select(width, height, propsRef.current.viewport)) return;
       refreshRef.current?.finish(false);
       releaseAllInputs();
@@ -885,7 +907,12 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         containerRef.current.scrollTop = 0;
       }
       setVisibleRect(framebuffer.viewport);
-    }, [releaseAllInputs]);
+      const socket = wsRef.current;
+      if (regionUpdates.current && socket?.readyState === WebSocket.OPEN &&
+        (previous.width || framebuffer.viewport.width !== width || framebuffer.viewport.height !== height)) {
+        void refreshPausedFrame(socket, framebuffer.viewport);
+      }
+    }, [refreshPausedFrame, releaseAllInputs]);
 
     useLayoutEffect(() => {
       if (framebufferRef.current) applyViewport();
@@ -975,8 +1002,10 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
                 height?: number;
                 name?: string;
                 securityName?: string;
+                viewportUpdates?: boolean;
                 supports?: VncCapabilities;
               };
+              regionUpdates.current = info.viewportUpdates === true;
               const caps = info.supports ?? {};
               supportsRef.current = caps;
               const w = Math.max(1, Number(info.width) || 1280);
@@ -1178,7 +1207,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           }
 
           case S2C.CLIPBOARD: {
-            if (!propsRef.current.clipboardSyncEnabled) break;
+            if (!propsRef.current.clipboardSyncEnabled || !propsRef.current.isVisible || !propsRef.current.isFocused
+              || (propsRef.current.sessionId && isRemoteDesktopAiControlling(propsRef.current.sessionId))) break;
             const text = textDecoder.decode(bytes.subarray(1));
             lastRemoteClipboardRef.current = text;
             void navigator.clipboard?.writeText(text).catch(() => {});
@@ -1494,6 +1524,23 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           return;
         }
 
+        // Right Ctrl and chords with other modifiers always retain native terminal semantics.
+        const letter = e.code.startsWith('Key') ? e.code.slice(3) : '';
+        const ctrl = pressedKeysRef.current.get('ControlLeft');
+        if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && !pressedKeysRef.current.has('ControlRight')
+          && letter.length === 1 && officeKeys.includes(letter)) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.repeat) return;
+          if (ctrl) sendKeyRaw(ctrl.keysym, ctrl.keycode, false);
+          sendKeyRaw(0xffeb, domCodeToQemuKeycode('MetaLeft'), true);
+          const sym = letter.toLowerCase().charCodeAt(0);
+          sendKeyRaw(sym, domCodeToQemuKeycode(e.code), true);
+          sendKeyRaw(sym, domCodeToQemuKeycode(e.code), false);
+          sendKeyRaw(0xffeb, domCodeToQemuKeycode('MetaLeft'), false);
+          if (ctrl) sendKeyRaw(ctrl.keysym, ctrl.keycode, true);
+          return;
+        }
         const mapCmd = propsRef.current.mapCmdToCtrl;
         const isCmdMappedKey = mapCmd && (e.code === 'MetaLeft' || e.code === 'MetaRight' || e.metaKey);
 
@@ -1522,7 +1569,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         pressedKeysRef.current.set(e.code || e.key, { keysym, keycode });
         sendKeyRaw(keysym, keycode, true);
       },
-      [releaseAllInputs, sendKeyRaw],
+      [officeKeys, releaseAllInputs, sendKeyRaw],
     );
 
     const handleKeyUp = useCallback(

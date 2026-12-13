@@ -112,6 +112,7 @@ export function SunshineToolbar({
   const soundLabel = text('音量', 'Volume');
   const statsLabel = text('性能统计', 'Statistics');
   const moreLabel = text('更多', 'More');
+  const disconnectLabel = text('断开连接', 'Disconnect');
   const screenshotLabel = text('截图', 'Screenshot');
   const pasteLabel = text('键入剪贴板文本', 'Type clipboard text');
   const viewOnlyLabel = text('仅观看', 'View only');
@@ -276,6 +277,15 @@ export function SunshineToolbar({
             >
               <Ellipsis size={16} /><span className="hidden @min-[72rem]:inline">{moreLabel}</span>
             </Button>
+            {!reconfiguring && (
+              <Button
+                type="button" variant="ghost" size="icon"
+                className={cn(iconButton, 'text-muted-foreground hover:bg-destructive/10 hover:text-destructive')}
+                title={disconnectLabel} aria-label={disconnectLabel} onClick={onClose}
+              >
+                <Power size={13} />
+              </Button>
+            )}
           </div>
       </div>
       {panel && (
@@ -372,7 +382,7 @@ export function SunshineToolbar({
               </div>
               <footer className="sticky bottom-0 flex items-center gap-1 border-t border-border/60 bg-popover p-2">
                 <Action disabled={!playing} icon={<RefreshCw size={14} />} label={text('重新连接', 'Reconnect')} onClick={onReconnect} />
-                <Action icon={<Power size={14} />} label={text('断开连接', 'Disconnect')} destructive onClick={onClose} />
+                <Action icon={<Power size={14} />} label={disconnectLabel} destructive onClick={onClose} />
               </footer>
             </>
           )}

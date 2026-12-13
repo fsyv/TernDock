@@ -28,6 +28,12 @@ pub(super) enum Input {
     Clipboard {
         text: String,
     },
+    Viewport {
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+    },
     Refresh {
         #[serde(default)]
         incremental: bool,
@@ -85,6 +91,12 @@ impl Input {
                 quality: text().trim().to_owned(),
             },
             0x18 => Self::SetReadOnly { read_only: flag(0) },
+            0x1a if data.len() == 8 => Self::Viewport {
+                x: u16_at(0)?,
+                y: u16_at(2)?,
+                width: u16_at(4)?,
+                height: u16_at(6)?,
+            },
             0x19 => Self::Xvp {
                 action: text().trim().to_owned(),
             },

@@ -33,26 +33,32 @@ test('VNC switcher restores the last view per saved host and keeps temporary ses
   const connect = (id: string, ephemeral = false) => renderer.render(<Session key={id + ephemeral} id={id} ephemeral={ephemeral} />);
   try {
     await connect('A');
-    assert.equal(active(), '左屏');
+    assert.equal(active(), undefined);
+    await click('[data-vnc-layout="horizontal"]');
+    assert.equal(active(), '屏幕 1');
     await click('[data-vnc-display="1"]');
-    assert.equal(active(), '右屏');
+    assert.equal(active(), '屏幕 2');
     assert.match(env.document.querySelector('output')!.textContent!, /"x":3840/);
     await connect('B');
-    assert.equal(active(), '左屏');
+    assert.equal(active(), undefined);
+    await click('[data-vnc-layout="horizontal"]');
+    assert.equal(active(), '屏幕 1');
     await click('[data-vnc-display="all"]');
     assert.equal(active(), '总览');
     await connect('A', true);
-    assert.equal(active(), '左屏');
+    assert.equal(active(), undefined);
+    await click('[data-vnc-layout="horizontal"]');
+    assert.equal(active(), '屏幕 1');
     await click('[data-vnc-layout="single"]');
     assert.equal(active(), undefined);
     await connect('A');
-    assert.equal(active(), '右屏');
+    assert.equal(active(), '屏幕 2');
     await connect('B');
     assert.equal(active(), '总览');
     await click('[data-vnc-layout="vertical"]');
-    assert.equal(active(), '上屏');
+    assert.equal(active(), '屏幕 1');
     await click('[data-vnc-display="1"]');
-    assert.equal(active(), '下屏');
+    assert.equal(active(), '屏幕 2');
     const divider = env.document.querySelector('input');
     assert.ok(divider);
     const change = Object.getOwnPropertyDescriptor(env.window.HTMLInputElement.prototype, 'value')!.set!;
@@ -65,7 +71,7 @@ test('VNC switcher restores the last view per saved host and keeps temporary ses
     assert.match(env.document.querySelector('output')!.textContent!, /"y":960/);
     await connect('A');
     await connect('B');
-    assert.equal(active(), '下屏');
+    assert.equal(active(), '屏幕 2');
     assert.match(env.document.querySelector('output')!.textContent!, /"height":1200/);
   } finally {
     await renderer.unmount();

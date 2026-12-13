@@ -1,4 +1,5 @@
 import { MouseEvent,useCallback,useEffect,useMemo,useRef,useState } from 'react';
+import { isOfficeSshTarget } from '../../domain/vncOffice';
 import { flushSync } from 'react-dom';
 import { ConnectionLog,Host,SerialConfig,Snippet,TerminalSession,Workspace,WorkspaceNode,WorkspaceViewMode } from '../../domain/models';
 import { addLogView, getLogViewTabId, removeLogView, type LogView } from './logViewState';
@@ -1308,6 +1309,7 @@ export const useSessionState = ({
     sessionId: string,
     direction: SplitDirection,
     options?: {
+      officeHost?: Host;
       localShellType?: TerminalSession['shellType'];
       inheritedCwd?: string;
     },
@@ -1318,6 +1320,33 @@ export const useSessionState = ({
       position: direction === 'horizontal' ? 'bottom' : 'right',
     };
     const standaloneWorkspace = createWorkspaceEntity(sessionId, newSessionId, standaloneHint);
+    const office = options?.officeHost;
+    if (office) {
+      const source = sessionsRef.current.find(s => s.id === sessionId);
+      if (source?.protocol !== 'vnc' || !isOfficeSshTarget(source.hostname, office)
+        || (source.remoteDesktopCompanion ? office.id !== source.hostId : office.id === source.hostId)) return;
+      const wsId = source.workspaceId ?? standaloneWorkspace.id;
+      const existing = sessionsRef.current.find(s => s.workspaceId === wsId && s.hostId === office.id
+        && s.hostname === office.hostname && (s.port ?? 22) === (office.port ?? 22)
+        && s.username === office.username && (s.protocol ?? 'ssh') === 'ssh');
+      if (existing) {
+        setWorkspaces(prev => setWorkspaceFocusedSessionId(prev, wsId, existing.id));
+        if (existing.status === 'disconnected') terminalReconnectRegistry.request(existing.id);
+        return;
+      }
+      // Always create a terminal from the SSH profile. The desktop's port and credentials are separate.
+      const terminal = createWorkspaceHostTerminalSession(newSessionId, {
+        ...office, protocol: 'ssh', moshEnabled: false, etEnabled: false,
+      }, wsId);
+      setSessions(prev => addTerminalSessionIfMissing(prev.map(s =>
+        s.id === sessionId && !s.workspaceId ? { ...s, workspaceId: wsId } : s), terminal));
+      setWorkspaces(prev => setWorkspaceFocusedSessionId(source.workspaceId
+        ? insertWorkspacePaneIfMissing(prev, wsId, newSessionId, { ...standaloneHint, targetSessionId: sessionId })
+        : addWorkspaceIfMissing(prev, standaloneWorkspace), wsId, newSessionId));
+      if (!source.workspaceId) setTabOrder(prev => prev.map(id => id === sessionId ? wsId : id));
+      setActiveTabId(wsId);
+      return;
+    }
 
 	    setSessions(prevSessions => {
       const session = prevSessions.find(s => s.id === sessionId);

@@ -1,3 +1,4 @@
+import { isOfficeSshTarget } from './vncOffice';
 import type { Host } from "./models";
 
 /** Compare the selected SFTP target, including the temporary login identity. */
@@ -25,6 +26,9 @@ export function resolveTerminalSftpHost({
   authenticatedHost?: Host | null;
   followsTerminal: boolean;
 }): Host | null {
+  if (sessionHost?.protocol === 'vnc' && storedHost && isOfficeSshTarget(sessionHost.hostname, storedHost)) {
+    return storedHost;
+  }
   if (followsTerminal && sessionHost && authenticatedHost
     && authenticatedHost.id === sessionHost.id
     && authenticatedHost.hostname === sessionHost.hostname

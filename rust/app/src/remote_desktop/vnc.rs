@@ -215,7 +215,7 @@ async fn run_session(ws: &mut Socket, session: &Session) -> Result<(), String> {
         0x01,
         json!({
             "width": width, "height": height, "name": info.name, "securityType": security,
-            "securityName": security_name, "supports": state.capabilities,
+            "securityName": security_name, "supports": state.capabilities, "viewportUpdates": true,
         }),
     )
     .await?;
@@ -257,6 +257,8 @@ async fn send_clipboard(
 
 struct Client {
     area: Rect,
+    // RFB coordinates stay absolute. Only the subscription changes.
+    interest: Rect,
     layout: layout::Layout,
     capabilities: Capabilities,
     read_only: bool,
@@ -275,6 +277,7 @@ impl Client {
     fn new(width: u16, height: u16, read_only: bool) -> Self {
         Self {
             area: Rect::new(0, 0, width, height),
+            interest: Rect::new(0, 0, width, height),
             layout: layout::Layout::default(),
             capabilities: Capabilities::default(),
             read_only,
@@ -320,7 +323,24 @@ impl Client {
                 event = events.recv() => {
                     let before = self.capabilities;
                     match event {
-                        Some(Event::Rect(value)) => send_rect(ws, value).await?,
+                        Some(Event::Rect(value)) => {
+                            let r = value.rect;
+                            let v = self.interest;
+                            if r.x >= v.x + v.width || r.y >= v.y + v.height
+                                || r.x.saturating_add(r.width) <= v.x || r.y.saturating_add(r.height) <= v.y {
+                                continue;
+                            }
+                            // CopyRect may refer to pixels that were never sent while cropped.
+                            if let RectPayload::CopyRect { src_x, src_y } = &value.payload
+                                && (*src_x < v.x || *src_y < v.y
+                                    || src_x.saturating_add(r.width) > v.x + v.width
+                                    || src_y.saturating_add(r.height) > v.y + v.height)
+                            {
+                                send(&mut writer, &rfb::framebuffer_update_request(false, v)).await?;
+                                continue;
+                            }
+                            send_rect(ws, value).await?;
+                        }
                         Some(Event::Pseudo(value)) => self.pseudo(value, ws, &mut writer).await?,
                         Some(Event::Frame) => {
                             ws.send(frame(0x0b, &[], &[])).await.map_err(display)?;
@@ -328,7 +348,7 @@ impl Client {
                                 self.enable_continuous(&mut writer).await?;
                             }
                             if !self.paused && !self.continuous {
-                                send(&mut writer, &rfb::framebuffer_update_request(true, self.area)).await?;
+                                send(&mut writer, &rfb::framebuffer_update_request(true, self.interest)).await?;
                             }
                         }
                         Some(Event::Clipboard(value)) => self.clipboard(value, ws, &mut writer).await?,
@@ -347,7 +367,7 @@ impl Client {
                             let was_continuous = std::mem::take(&mut self.continuous);
                             if !self.paused {
                                 if was_continuous {
-                                    send(&mut writer, &rfb::framebuffer_update_request(true, self.area)).await?;
+                                    send(&mut writer, &rfb::framebuffer_update_request(true, self.interest)).await?;
                                 } else {
                                     self.enable_continuous(&mut writer).await?;
                                 }
@@ -379,7 +399,7 @@ impl Client {
         &mut self,
         writer: &mut (impl AsyncWrite + Unpin),
     ) -> Result<(), String> {
-        send(writer, &rfb::enable_continuous_updates(true, self.area)).await?;
+        send(writer, &rfb::enable_continuous_updates(true, self.interest)).await?;
         self.continuous = true;
         Ok(())
     }
@@ -395,6 +415,7 @@ impl Client {
         let changed = (width, height) != (self.area.width, self.area.height);
         if changed {
             self.area = Rect::new(0, 0, width, height);
+            self.interest = self.area;
             ws.send(frame(0x06, &[width, height], &[]))
                 .await
                 .map_err(display)?;
@@ -425,7 +446,11 @@ impl Client {
             PseudoRect::DesktopSize { width, height } => {
                 self.resize(width, height, None, ws, writer).await?;
                 if !self.paused {
-                    send(writer, &rfb::framebuffer_update_request(false, self.area)).await?;
+                    send(
+                        writer,
+                        &rfb::framebuffer_update_request(false, self.interest),
+                    )
+                    .await?;
                 }
             }
             PseudoRect::ExtendedDesktopSize {
@@ -482,17 +507,40 @@ impl Client {
         config: &Config,
     ) -> Result<(), String> {
         match input {
+            Input::Viewport {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let rect = Rect::new(x, y, width, height);
+                if rect.is_empty()
+                    || x.checked_add(width).is_none_or(|n| n > self.area.width)
+                    || y.checked_add(height).is_none_or(|n| n > self.area.height)
+                {
+                    return Ok(());
+                }
+                self.interest = rect;
+                if self.continuous {
+                    self.enable_continuous(writer).await?;
+                }
+                send(writer, &rfb::framebuffer_update_request(false, rect)).await?;
+            }
             Input::Refresh { incremental } if !incremental || !self.continuous => {
                 send(
                     writer,
-                    &rfb::framebuffer_update_request(incremental, self.area),
+                    &rfb::framebuffer_update_request(incremental, self.interest),
                 )
                 .await?
             }
             Input::Pause { paused } if paused != self.paused => {
                 self.paused = paused;
                 if !paused && !self.continuous {
-                    send(writer, &rfb::framebuffer_update_request(true, self.area)).await?;
+                    send(
+                        writer,
+                        &rfb::framebuffer_update_request(true, self.interest),
+                    )
+                    .await?;
                 }
             }
             Input::SetEncodings { quality } if !quality.is_empty() => {
@@ -501,7 +549,11 @@ impl Client {
                     &rfb::set_encodings(&encodings(Some(&quality), config)),
                 )
                 .await?;
-                send(writer, &rfb::framebuffer_update_request(false, self.area)).await?;
+                send(
+                    writer,
+                    &rfb::framebuffer_update_request(false, self.interest),
+                )
+                .await?;
             }
             Input::SetReadOnly { read_only } => self.read_only = read_only,
             _ if self.read_only => {}
@@ -768,6 +820,44 @@ mod tests {
                 }]
             )
         );
+    }
+
+    #[tokio::test]
+    async fn crop_uses_absolute_rfb_coordinates_and_independent_full_refresh() {
+        let config =
+            serde_json::from_value(json!({"protocol":"vnc","hostname":"localhost"})).unwrap();
+        let mut client = Client::new(7680, 2160, false);
+        let mut wire = Vec::new();
+        let crop = Rect::new(3840, 0, 3840, 2160);
+        let packet = [0x1a, 15, 0, 0, 0, 15, 0, 8, 112];
+        client
+            .input(Input::binary(&packet).unwrap(), &mut wire, &config)
+            .await
+            .unwrap();
+        assert_eq!(wire, rfb::framebuffer_update_request(false, crop));
+        wire.clear();
+        client
+            .input(
+                Input::Viewport {
+                    x: 65535,
+                    y: 0,
+                    width: 42,
+                    height: 42,
+                },
+                &mut wire,
+                &config,
+            )
+            .await
+            .unwrap();
+        client
+            .input(Input::Refresh { incremental: true }, &mut wire, &config)
+            .await
+            .unwrap();
+        assert_eq!(wire, rfb::framebuffer_update_request(true, crop));
+        assert_eq!(client.area.width, 7680);
+        wire.clear();
+        client.enable_continuous(&mut wire).await.unwrap();
+        assert_eq!(wire, rfb::enable_continuous_updates(true, crop));
     }
 
     #[tokio::test]

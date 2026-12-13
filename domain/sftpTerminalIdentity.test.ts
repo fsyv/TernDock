@@ -8,6 +8,16 @@ const host = (id: string, username: string): Host => ({
   tags: [], os: "linux",
 });
 
+test("VNC resolves only an explicitly chosen SSH endpoint for the same address", () => {
+  const vnc = { ...host("macmini", "screen"), protocol: "vnc", port: 5900 } as const;
+  const ssh = { ...host("office", "work"), protocol: "ssh", hostname: vnc.hostname, port: 2222 } as const;
+  const pick = (storedHost: Host) => resolveTerminalSftpHost({ sessionHost: vnc, storedHost, followsTerminal: true });
+  assert.equal(pick(ssh), ssh);
+  assert.equal(pick({ ...ssh, ephemeral: true }), vnc);
+  assert.equal(pick({ ...ssh, hostname: "other.test" }), vnc);
+  assert.equal(pick({ ...ssh, protocol: "rdp" }), vnc);
+});
+
 test("SFTP target changes when a focused session uses another saved identity", () => {
   const root = host("shared", "root");
   const deploy = { ...root, username: "deploy", identityId: "deploy-id" };

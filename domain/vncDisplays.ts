@@ -1,12 +1,19 @@
 export type VncSize = { width: number; height: number };
 export type VncViewport = VncSize & { x: number; y: number };
 export type VncScreen = VncViewport & { id: number; primary?: boolean };
-export type VncLayoutMode = 'auto' | 'single' | 'horizontal' | 'vertical';
+export type VncLayoutMode = 'auto' | 'single' | 'horizontal' | 'vertical' | 'custom';
 export type VncDisplaySelection = 'all' | number;
+export const OFFICE_KEYS = 'ACVXSZFTW';
+export type VncQuality = 'auto' | 'high' | 'medium' | 'low' | 'lossless';
 export interface VncDisplayPreference {
+  officeKeys?: string;
+  quality?: VncQuality;
   mode: VncLayoutMode;
   selected?: VncDisplaySelection;
   screenId?: number;
+  count?: number;
+  extent?: VncSize;
+  regions?: VncScreen[];
   // For non-identical screens retain a divider only for the matching extent.
   divider?: { extent: number; position: number };
 }
@@ -15,8 +22,16 @@ export function vncDisplayPreference(value: unknown): VncDisplayPreference {
   const input = value as Partial<VncDisplayPreference> | null;
   const mode = input?.mode;
   const pref: VncDisplayPreference = {
-    mode: mode === 'horizontal' || mode === 'vertical' || mode === 'single' ? mode : 'auto',
+    mode: mode === 'horizontal' || mode === 'vertical' || mode === 'single' || mode === 'custom' ? mode : 'auto',
   };
+  if (input?.count && Number.isInteger(input.count) && input.count >= 2 && input.count <= 16) pref.count = input.count;
+  const size = input?.extent;
+  if (size && Number.isSafeInteger(size.width) && size.width > 0 && Number.isSafeInteger(size.height) && size.height > 0) {
+    pref.extent = size;
+    if (validGeometry(input.regions, size)) pref.regions = input.regions;
+  }
+  if (typeof input?.officeKeys === 'string') pref.officeKeys = [...OFFICE_KEYS].filter(k => input.officeKeys!.includes(k)).join('');
+  if (input?.quality && ['auto', 'high', 'medium', 'low', 'lossless'].includes(input.quality)) pref.quality = input.quality;
   const selected = input?.selected;
   if (selected === 'all' || (typeof selected === 'number' && Number.isInteger(selected) && selected >= 0 && selected < 255)) {
     pref.selected = selected;
@@ -53,6 +68,14 @@ export function validGeometry(screens: unknown, size: VncSize): screens is VncSc
 function separate(size: VncSize, vertical: boolean, pref: VncDisplayPreference): VncScreen[] {
   const extent = vertical ? size.height : size.width;
   if (extent < 2) return [];
+  const count = pref.count ?? 2;
+  if (extent < count) return [];
+  if (count > 2) return Array.from({ length: count }, (_, id) => {
+    const start = Math.floor(id * extent / count);
+    const length = Math.floor((id + 1) * extent / count) - start;
+    return vertical ? { id, x: 0, y: start, width: size.width, height: length }
+      : { id, x: start, y: 0, width: length, height: size.height };
+  });
   const boundary = pref.divider?.extent === extent ? pref.divider.position : Math.floor(extent / 2);
   return vertical ? [
     { id: 0, x: 0, y: 0, width: size.width, height: boundary },
@@ -73,12 +96,16 @@ function arrangement(screens: readonly VncScreen[]) {
 }
 
 export function resolveVncDisplays(
-  size: VncSize | null, reported: readonly VncScreen[], pref: VncDisplayPreference, mac: boolean,
+  size: VncSize | null, reported: readonly VncScreen[], pref: VncDisplayPreference,
 ) {
   let screens: VncScreen[] = [];
-  let source: 'host' | 'inferred' | 'manual' | 'none' = 'none';
+  let source: 'host' | 'manual' | 'none' = 'none';
   if (size && size.width > 0 && size.height > 0 && pref.mode !== 'single') {
-    if (pref.mode !== 'auto') {
+    const matches = !pref.extent || (size.width === pref.extent.width && size.height === pref.extent.height);
+    if (pref.mode === 'custom' && matches) {
+      screens = validGeometry(pref.regions, size) ? pref.regions : [];
+      source = 'manual';
+    } else if ((pref.mode === 'vertical' || pref.mode === 'horizontal') && matches) {
       screens = separate(size, pref.mode === 'vertical', pref);
       source = 'manual';
     } else if (reported.length > 1 && validGeometry(reported, size)) {
@@ -88,29 +115,20 @@ export function resolveVncDisplays(
         screens.reverse();
       }
       source = 'host';
-    } else if (reported.length === 0 || mac) {
-      // RFB servers can also export one flat image. Only suggest a split for
-      // two common landscape aspect ratios; a real ultrawide can keep All.
-      const { width, height } = size;
-      const horizontal = width >= 2560 && (width * 9 === height * 32 || width * 5 === height * 16);
-      const vertical = mac && height >= 1800 && (width * 9 === height * 8 || width * 5 === height * 4);
-      if (horizontal || vertical) {
-        screens = separate(size, vertical, pref);
-        source = 'inferred';
-      }
     }
   }
   let selected: VncDisplaySelection = 'all';
-  if (screens.length > 1 && pref.selected !== 'all') {
+  if (screens.length && pref.selected !== 'all') {
     const pinned = source === 'host' ? screens.findIndex(s => s.id === pref.screenId) : -1;
     if (pinned >= 0) selected = pinned;
+    else if (pref.screenId != null) selected = 'all';
     else if (typeof pref.selected === 'number') selected = screens[pref.selected] ? pref.selected : 'all';
-    else if (source !== 'inferred' || mac) selected = Math.max(0, screens.findIndex(s => s.primary));
+    else selected = Math.max(0, screens.findIndex(s => s.primary));
   }
   return {
     size, source, screens, selected, arrangement: arrangement(screens),
     viewport: selected === 'all' ? null : screens[selected],
     // "Single" is a local display choice, never permission to merge remote monitors.
-    disableRemoteResize: screens.length > 1 || reported.length > 1,
+    disableRemoteResize: screens.length > 0 || reported.length > 1,
   };
 }

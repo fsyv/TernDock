@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, Check, KeyRound, Loader2, Plug, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { useClipboardBackend } from '../../application/state/useClipboardBackend';
+import type { VncOfficePicker } from '../../application/state/useVncOffice';
 import { useVncDisplays } from '../../application/state/useVncDisplays';
 import { getConnectionLogsSnapshot } from '../../application/state/connectionLogsStore';
 import {
@@ -139,6 +140,8 @@ export interface RemoteDesktopPaneProps {
   onCloseSession?: (sessionId: string) => void;
   onPopOut?: (sessionId: string) => void;
   onOpenSftp?: () => void;
+  officePicker?: VncOfficePicker;
+  onOpenOfficeTerminal?: () => void;
   isSftpOpen?: boolean;
   onAskAi?: (payload: RemoteDesktopScreenshotDraftPayload | null) => void;
   onTerminalDataCapture?: (sessionId: string, data: string) => void | Promise<void>;
@@ -210,6 +213,10 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   onStatusChange,
   onCloseSession,
   onPopOut,
+  onOpenSftp,
+  isSftpOpen,
+  officePicker,
+  onOpenOfficeTerminal,
   onAskAi,
   onTerminalDataCapture,
 }) => {
@@ -276,7 +283,6 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     }
     return spec.vncConfig?.scalingMode ?? 'fit';
   });
-  const [quality, setQuality] = useState<RemoteDesktopQualityPreset>('auto');
   const [highDpi, setHighDpi] = useState<boolean>(true);
   const [mapCmdToCtrl, setMapCmdToCtrl] = useState<boolean>(isMac);
   const [showRemoteCursor, setShowRemoteCursor] = useState<boolean>(() => Boolean(spec.vncConfig?.showRemoteCursor ?? true));
@@ -295,6 +301,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   const [rdpSecurityInfo, setRdpSecurityInfo] = useState<RdpNegotiatedSecurityInfo | null>(null);
   const [desktopTitle, setDesktopTitle] = useState<string | null>(null);
   const vncDisplays = useVncDisplays(host, !isRdp, resolution, desktopTitle);
+  const quality = isRdp ? 'auto' : vncDisplays.quality;
   const effectiveDisplayMode = vncDisplays.disableRemoteResize && displayMode === 'dynamic' ? 'fit' : displayMode;
   // Resolution presets, multi-monitor, RDPDR local shared folders, and live telemetry
   const [fixedResolution, setFixedResolution] = useState<{ width: number; height: number } | null>(null);
@@ -1399,10 +1406,11 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     }
   }, []);
 
+  const saveVncQuality = vncDisplays.setQuality;
   const handleChangeQuality = useCallback((nextQuality: RemoteDesktopQualityPreset) => {
-    setQuality(nextQuality);
+    saveVncQuality(nextQuality);
     canvasHandleRef.current?.setQuality?.(nextQuality);
-  }, []);
+  }, [saveVncQuality]);
 
   const handleSendXvpAction = useCallback((action: 'shutdown' | 'reboot' | 'reset') => {
     canvasHandleRef.current?.sendXvpAction?.(action);
@@ -1811,6 +1819,10 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         encrypted={encrypted}
         legacySecurityBadge={isRdp ? formatStandardRdpSecurityBadge(rdpSecurityInfo) : null}
         resolution={visibleSize}
+        onOpenSftp={onOpenSftp}
+        isSftpOpen={isSftpOpen}
+        officePicker={officePicker}
+        onOpenOfficeTerminal={onOpenOfficeTerminal}
         vncDisplays={!isRdp && status === 'connected' ? vncDisplays : undefined}
         isFullscreen={isFullscreen}
         keyboardGrabActive={keyboardGrabActive}
@@ -1934,6 +1946,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
             sessionId={sessionId}
             isFocused={isFocused}
             isVisible={isVisible}
+            officeKeys={vncDisplays.officeKeys}
             viewport={vncDisplays.viewport}
             disableRemoteResize={vncDisplays.disableRemoteResize}
             onScreensChange={vncDisplays.setReported}

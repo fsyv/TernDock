@@ -40,12 +40,16 @@ function renderToolbar(overrides: Partial<RemoteDesktopToolbarProps> = {}): stri
   );
 }
 
-test('RemoteDesktopToolbar does not expose SFTP button on graphical remote desktop toolbar', () => {
+test('only VNC with an SSH profile exposes the office tools', () => {
   const withoutSftp = renderToolbar();
   assert.doesNotMatch(withoutSftp, /data-testid="remote-desktop-sftp-btn"/);
 
   const withSftpProp = renderToolbar({ onOpenSftp: () => {}, isSftpOpen: true });
-  assert.doesNotMatch(withSftpProp, /data-testid="remote-desktop-sftp-btn"/);
+  assert.doesNotMatch(withSftpProp, /data-vnc-office/);
+  const vnc = renderToolbar({ protocol: 'vnc', onOpenOfficeTerminal: () => {}, onOpenSftp: () => {}, isSftpOpen: true });
+  assert.match(vnc, /data-vnc-office="terminal"/);
+  assert.match(vnc, /data-vnc-office="files"/);
+  assert.doesNotMatch(renderToolbar({ protocol: 'vnc' }), /data-vnc-office/);
 });
 
 test('RemoteDesktopToolbar fullscreen wrapper leaves top edge completely unblocked when hidden', () => {

@@ -106,7 +106,7 @@ async function mountVnc(t: TestContext) {
     value: () => ({ getTracks: () => [] }),
   });
   const render = (viewport: VncViewport | null, visible = true,
-    overrides?: Partial<Pick<VncCanvasViewProps, 'clipboardSyncEnabled' | 'viewOnly' | 'isFocused'>>) => renderer.render(
+    overrides?: Partial<Pick<VncCanvasViewProps, 'clipboardSyncEnabled' | 'viewOnly' | 'isFocused' | 'officeKeys'>>) => renderer.render(
     <VncCanvasView
       ref={handle} wsUrl="ws://127.0.0.1:9999/test" isVisible={visible} displayMode="fit" viewport={viewport}
       viewOnly={false} clipboardSyncEnabled={false} showRemoteCursor keyboardGrabActive={false}
@@ -129,6 +129,58 @@ async function mountVnc(t: TestContext) {
   canvas.getBoundingClientRect = () => new env.window.DOMRect(100, 50, 960, 540);
   return { env, canvas, sent, pointers, handle, sockets, render };
 }
+
+test('VNC uses absolute viewport refreshes when the bridge advertises region support', async t => {
+  const { sent, sockets, render } = await mountVnc(t);
+  await runWithAct(() => sockets[0].receive(0x01, { width: 7680, height: 2160, viewportUpdates: true }));
+  await render(right);
+  assert.deepEqual([...sent.at(-1)!], [0x1a, 15, 0, 0, 0, 15, 0, 8, 112]);
+  await render(null);
+  assert.deepEqual([...sent.at(-1)!], [0x1a, 0, 0, 0, 0, 30, 0, 8, 112]);
+});
+
+test('Mac office shortcuts translate left Ctrl only and release Command', async t => {
+  const { env, canvas, sent, render } = await mountVnc(t);
+  await render(null, true, { officeKeys: 'CV' });
+  const key = (code: string, key: string, type = 'keydown') => dispatchDomEvent(canvas, new env.window.KeyboardEvent(type,
+    { code, key, ctrlKey: true, bubbles: true, cancelable: true }));
+  const symbols = () => sent.filter(v => v[0] === 0x11).map(v => [new DataView(v.buffer as ArrayBuffer).getUint32(1), v[5]]);
+  await key('ControlLeft', 'Control');
+  await key('KeyC', 'c');
+  await key('ControlLeft', 'Control', 'keyup');
+  assert.deepEqual(symbols(), [[65507,1],[65507,0],[65515,1],[99,1],[99,0],[65515,0],[65507,1],[65507,0]]);
+  sent.length = 0;
+  await key('ControlRight', 'Control');
+  await key('KeyC', 'c');
+  assert.deepEqual(symbols(), [[65508,1],[99,1]]);
+});
+
+test('VNC commits Chinese once, ignores input in view-only mode and isolates clipboard events', async t => {
+  const { env, sockets, sent, render } = await mountVnc(t);
+  const ime = env.document.querySelector('textarea')!;
+  const commit = () => dispatchDomEvent(ime, new env.window.CompositionEvent('compositionend', {
+    bubbles: true, data: '办公',
+  }));
+  await commit();
+  const symbols = () => sent.filter(v => v[0] === 0x11).map(v => [new DataView(v.buffer as ArrayBuffer).getUint32(1), v[5]]);
+  assert.deepEqual(symbols(), [...'办公'].flatMap(c => [1, 0].map(d => [0x1000000 + c.charCodeAt(0), d])));
+  sent.length = 0;
+  await render(null, true, { viewOnly: true });
+  await commit();
+  assert.deepEqual(symbols(), []);
+  const writes: string[] = [];
+  Object.defineProperty(env.window.navigator, 'clipboard', { value: {
+    writeText: async (value: string) => { writes.push(value); },
+  } });
+  const incoming = () => runWithAct(() => sockets[0].onmessage?.({
+    data: new Uint8Array([0x07, ...new TextEncoder().encode('办公')]).buffer,
+  }));
+  for (const [visible, focused] of [[false, true], [true, false], [true, true]]) {
+    await render(null, visible, { clipboardSyncEnabled: true, isFocused: focused });
+    await incoming();
+  }
+  assert.deepEqual(writes, ['办公']);
+});
 
 test('macOS VNC reads only for the focused session and discards a pending sync when disabled', async t => {
   const { env, sent, render } = await mountVnc(t);

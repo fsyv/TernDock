@@ -953,7 +953,7 @@ windowsChecks: try {
   if (vncMultiOnly || sshUbuntuOnly) {
     if (vncMultiOnly) {
       const { checkVncMulti } = await import("./check-vnc-multi.mjs");
-      await checkVncMulti({ evaluate, request });
+      await checkVncMulti({ evaluate, request, serveFixtureFiles });
     }
     if (sshUbuntuOnly) {
       const { checkSshUbuntu } = await import("./check-sftp-sudo.mjs");

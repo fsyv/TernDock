@@ -1,27 +1,24 @@
 import React, { useState } from 'react';
-import { Columns2, LayoutGrid, Monitor, Rows2 } from 'lucide-react';
+import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { Check, ChevronDown, Columns2, LayoutGrid, Monitor, Rows2, Scan, Star, Undo2 } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import type { VncDisplayControls } from '../../application/state/useVncDisplays';
-import type { VncDisplaySelection } from '../../domain/vncDisplays';
+import { OFFICE_KEYS, type VncQuality, type VncDisplaySelection } from '../../domain/vncDisplays';
 import { cn } from '../../lib/utils';
 import { tr } from './remoteDesktopHelpers';
 
-function useLabels(view: VncDisplayControls) {
+function useLabels() {
   const { t } = useI18n();
   return (index: VncDisplaySelection) => {
     if (index === 'all') return tr(t, 'remoteDesktop.vnc.overview', 'Overview');
-    if (view.arrangement === 'horizontal') return index === 0
-      ? tr(t, 'remoteDesktop.vnc.left', 'Left') : tr(t, 'remoteDesktop.vnc.right', 'Right');
-    if (view.arrangement === 'vertical') return index === 0
-      ? tr(t, 'remoteDesktop.vnc.top', 'Top') : tr(t, 'remoteDesktop.vnc.bottom', 'Bottom');
     return tr(t, 'remoteDesktop.vnc.screen', 'Display {number}', { number: index + 1 });
   };
 }
 
 export function VncScreenSwitcher({ view, compact }: { view: VncDisplayControls; compact: boolean }) {
   const { t } = useI18n();
-  const label = useLabels(view);
-  if (view.screens.length < 2) return null;
+  const label = useLabels();
+  if (!view.screens.length) return null;
   const title = tr(t, 'remoteDesktop.display.monitorSwitcher', 'Switch active monitor');
   const options: VncDisplaySelection[] = [...view.screens.map((_, i) => i), 'all'];
   function description(index: VncDisplaySelection) {
@@ -29,11 +26,27 @@ export function VncScreenSwitcher({ view, compact }: { view: VncDisplayControls;
     return size ? label(index) + ' · ' + size.width + '×' + size.height : label(index);
   }
 
-  if (view.screens.length > 3) return (
-    <select aria-label={title} className="h-6 max-w-32 rounded-md border border-border/70 bg-background text-xs"
-      value={view.selected} onChange={e => view.select(e.target.value === 'all' ? 'all' : Number(e.target.value))}>
-      {options.map(i => <option key={i} value={i}>{description(i)}</option>)}
-    </select>
+  if (view.screens.length !== 2) return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button type="button" title={title} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs hover:bg-muted">
+          <Monitor size={14} />{label(view.selected)}<ChevronDown size={12} />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent className="w-64 p-2 text-xs">
+        <ScreenMap view={view} />
+        <div className="mt-2 max-h-56 overflow-auto">
+          {options.map(i => <PopoverClose key={i} asChild>
+            <button type="button" data-vnc-display={i} aria-pressed={view.selected === i}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted aria-pressed:bg-primary/10"
+              onClick={() => view.select(i)}>
+              {description(i)}{i !== 'all' && view.screens[i].primary && <Star size={12} />}
+              {view.selected === i && <Check className="ml-auto" size={12} />}
+            </button>
+          </PopoverClose>)}
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 
   return (
@@ -59,6 +72,78 @@ export function VncScreenSwitcher({ view, compact }: { view: VncDisplayControls;
       })}
     </div>
   );
+}
+
+export function VncOfficeOptions({ view, quality, changeQuality, compact }: {
+  view: VncDisplayControls; quality: VncQuality; changeQuality: (value: VncQuality) => void; compact: boolean;
+}) {
+  const { t } = useI18n();
+  const presets = [
+    ['high', tr(t, 'remoteDesktop.vnc.office', 'Office HD')],
+    ['medium', tr(t, 'remoteDesktop.vnc.smooth', 'Smooth')],
+    ['low', tr(t, 'remoteDesktop.vnc.economy', 'Data saver')],
+  ] as const;
+  const title = presets.find(item => item[0] === quality)?.[1] ?? tr(t, 'remoteDesktop.toolbar.quality', 'Quality');
+  return <Popover>
+    <PopoverTrigger asChild>
+      <button type="button" className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs hover:bg-muted" title={title}>
+        <Scan size={14} />{!compact && title}<ChevronDown size={12} />
+      </button>
+    </PopoverTrigger>
+    <PopoverContent className="w-64 space-y-2 p-3 text-xs">
+      {presets.map(([id, name]) => <PopoverClose key={id} asChild>
+        <button type="button" aria-pressed={quality === id} className="flex w-full items-center justify-between rounded px-2 py-1 hover:bg-muted aria-pressed:bg-primary/10"
+          onClick={() => changeQuality(id)}>{name}{quality === id && <Check size={12} />}</button>
+      </PopoverClose>)}
+      <div className="flex items-center justify-between border-t pt-2">
+        <label className="flex items-center gap-2"><input type="checkbox" checked={!!view.officeKeys}
+          onChange={e => view.setOfficeKeys(e.target.checked ? OFFICE_KEYS : '')} />Ctrl → ⌘</label>
+        <span className="text-muted-foreground">{tr(t, 'remoteDesktop.vnc.nativeCtrl', 'Right Ctrl stays native')}</span>
+      </div>
+      {!!view.officeKeys && <div className="flex flex-wrap gap-1">
+        {[...OFFICE_KEYS].map(k => <button type="button" key={k} aria-pressed={view.officeKeys.includes(k)}
+          className="rounded border px-1.5 py-1 font-mono aria-pressed:border-primary aria-pressed:text-primary"
+          onClick={() => view.setOfficeKeys(view.officeKeys.includes(k) ? view.officeKeys.replace(k, '') : view.officeKeys + k)}>{k}</button>)}
+      </div>}
+    </PopoverContent>
+  </Popover>;
+}
+
+function ScreenMap({ view, draw = false }: { view: VncDisplayControls; draw?: boolean }) {
+  const [box, setBox] = useState<number[] | null>(null);
+  const size = view.size;
+  if (!size) return null;
+  const point = (event: React.PointerEvent<HTMLDivElement>) => {
+    const r = event.currentTarget.getBoundingClientRect();
+    return [Math.max(0, Math.min(size.width, Math.round((event.clientX - r.left) / r.width * size.width))),
+      Math.max(0, Math.min(size.height, Math.round((event.clientY - r.top) / r.height * size.height)))];
+  };
+  const rect = ([x, y, x2, y2]: number[]) => ({
+    x: Math.min(x, x2), y: Math.min(y, y2), width: Math.abs(x - x2), height: Math.abs(y - y2),
+  });
+  const regions = box ? [...view.screens, { id: -1, ...rect(box) }] : view.screens;
+  return <div className={cn('relative mx-auto mt-1 touch-none select-none overflow-hidden rounded bg-muted', draw && 'cursor-crosshair')}
+    style={{ aspectRatio: size.width / size.height, width: 'min(100%, ' + (112 * size.width / size.height) + 'px)' }}
+    onPointerDown={event => {
+      if (!draw || event.button !== 0 || view.screens.length >= 16) return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      const start = point(event);
+      setBox([...start, ...start]);
+    }}
+    onPointerMove={event => { if (box) setBox([...box.slice(0, 2), ...point(event)]); }}
+    onPointerCancel={() => setBox(null)}
+    onPointerUp={event => {
+      if (!box) return;
+      const next = rect([...box.slice(0, 2), ...point(event)]);
+      setBox(null);
+      if (next.width >= 32 && next.height >= 32) view.setRegions([...view.screens, { ...next, id: view.screens.length }]);
+    }}>
+    {regions.map((s, i) => <button type="button" key={s.id} disabled={draw} onClick={() => view.select(i)}
+      className={cn('absolute rounded-sm border border-primary/50 text-xs', draw && 'pointer-events-none',
+        view.selected === i || s.id === -1 ? 'bg-primary/25' : 'bg-background/50 hover:bg-primary/10')}
+      style={{ left: s.x / size.width * 100 + '%', top: s.y / size.height * 100 + '%',
+        width: s.width / size.width * 100 + '%', height: s.height / size.height * 100 + '%' }}>{i + 1}</button>)}
+  </div>;
 }
 
 function Divider({ view }: { view: VncDisplayControls }) {
@@ -95,6 +180,7 @@ export function VncLayoutOptions({ view }: { view: VncDisplayControls }) {
     ['single', Monitor, tr(t, 'remoteDesktop.display.monitorSingle', 'Single display')],
     ['horizontal', Columns2, tr(t, 'remoteDesktop.vnc.horizontal', 'Side by side')],
     ['vertical', Rows2, tr(t, 'remoteDesktop.vnc.vertical', 'Stacked')],
+    ['custom', Scan, tr(t, 'remoteDesktop.vnc.custom', 'Custom regions')],
   ] as const;
   return (
     <section className="mt-2 space-y-2 border-t border-border/60 pt-2">
@@ -111,11 +197,28 @@ export function VncLayoutOptions({ view }: { view: VncDisplayControls }) {
           </button>
         ))}
       </div>
-      {view.source === 'manual' && <Divider key={view.mode + ':' + view.screens[1]?.x + ':' + view.screens[1]?.y} view={view} />}
-      <p className="px-1 text-[11px] leading-relaxed text-muted-foreground">
-        {view.source === 'inferred'
-          ? tr(t, 'remoteDesktop.vnc.inferred', 'Split evenly based on the desktop size. Choose Single display for an ultrawide screen.')
-          : tr(t, 'remoteDesktop.vnc.localOnly', 'Saved for this host on this device. Remote display settings are unchanged.')}
+      {(view.mode === 'horizontal' || view.mode === 'vertical') && (
+        <div className="mt-1 flex items-center justify-between px-1">
+          {tr(t, 'remoteDesktop.vnc.count', 'Displays')}
+          <div className="flex items-center gap-2">
+            <button type="button" className="rounded border px-2 py-1 disabled:opacity-40" disabled={view.count <= 2} onClick={() => view.setCount(view.count - 1)}>−</button>
+            {view.count}
+            <button type="button" className="rounded border px-2 py-1 disabled:opacity-40" disabled={view.count >= 16} onClick={() => view.setCount(view.count + 1)}>+</button>
+          </div>
+        </div>
+      )}
+      {view.source === 'manual' && view.count === 2 && view.mode !== 'custom' &&
+        <Divider key={view.mode + ':' + view.screens[1]?.x + ':' + view.screens[1]?.y} view={view} />}
+      {view.mode === 'custom' && <div className="mt-2">
+        <div className="flex items-center justify-between px-1">
+          {tr(t, 'remoteDesktop.vnc.draw', 'Drag to add a region')}
+          <button type="button" className="rounded border p-1" disabled={!view.screens.length}
+            aria-label={tr(t, 'remoteDesktop.vnc.undo', 'Undo')} onClick={() => view.setRegions(view.screens.slice(0, -1))}><Undo2 size={13} /></button>
+        </div>
+        <ScreenMap view={view} draw />
+      </div>}
+      <p className="mt-1 px-1 text-[10px] leading-relaxed text-muted-foreground">
+        {tr(t, 'remoteDesktop.vnc.localOnly', 'Saved for this host on this device. Remote display settings are unchanged.')}
       </p>
     </section>
   );

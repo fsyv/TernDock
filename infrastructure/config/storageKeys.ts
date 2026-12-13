@@ -396,6 +396,7 @@ export const SUNSHINE_DESKTOP_PRIVACY_PREFIX = 'terndock_sunshine_privacy_v1:';
 
 // Remote Desktop RDPDR local shared folders per host (device-local, never synced to cloud/iOS)
 export const STORAGE_KEY_REMOTE_DESKTOP_SHARED_FOLDERS = 'netcatty_remote_desktop_shared_folders_v1';
+export const STORAGE_KEY_VNC_SSH_PREFIX = 'terndock_vnc_ssh_v1:';
 export const STORAGE_KEY_VNC_VIEW_PREFIX = 'terndock_vnc_view_v1:';
 
 // External Editor remote SSH integration settings (device-local: executable paths & host trust)

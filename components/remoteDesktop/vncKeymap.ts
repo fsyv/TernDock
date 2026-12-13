@@ -413,7 +413,7 @@ export function domCodeToQemuKeycode(code: string | undefined): number | null {
  */
 export function textToVncKeysymSequence(text: string): number[] {
   if (!text) return [];
-  const normalized = text.replace(/\r\n/g, '\n');
+  const normalized = text.replace(/\r\n?/g, '\n');
   const keysyms: number[] = [];
   for (const ch of normalized) {
     const sym = unicodeCharToVncKeysym(ch);

@@ -11,6 +11,7 @@ import { createTerminalSelectionAttachment } from '../../application/state/termi
 import { getTopTabInsertionTarget, isPointInsideRect, WORKSPACE_SESSION_DRAG_TYPE } from '../../application/state/terminalDragData';
 import { useAIState } from '../../application/state/useAIState';
 import { useAISessionsStore } from '../../application/state/aiSessionsStore';
+import { useVncOffice } from '../../application/state/useVncOffice';
 import { useStoredBoolean } from '../../application/state/useStoredBoolean';
 import { isSavedVaultHost } from '../../domain/ephemeralHosts';
 import {
@@ -900,7 +901,7 @@ export interface TerminalLayerProps {
     sessionId: string,
     tabInsertionTarget?: { tabId: string; position: 'before' | 'after'; additionalTabIds?: readonly string[] },
   ) => void;
-  onSplitSession?: (sessionId: string, direction: SplitDirection) => void;
+  onSplitSession?: (sessionId: string, direction: SplitDirection, officeHost?: Host) => void;
   onConnectToHost: (host: Host) => string | void;
   onConnectRemoteDesktop?: (
     host: Host,
@@ -1019,7 +1020,7 @@ interface TerminalPaneProps {
   onCommandExecuted?: (command: string, hostId: string, hostLabel: string, sessionId: string) => void;
   onCommandSubmitted?: (command: string, hostId: string, hostLabel: string, sessionId: string) => void;
   onSetWorkspaceFocusedSession?: (workspaceId: string, sessionId: string) => void;
-  onSplitSession?: (sessionId: string, direction: SplitDirection) => void;
+  onSplitSession?: (sessionId: string, direction: SplitDirection, officeHost?: Host) => void;
   onConnectRemoteDesktop?: (
     host: Host,
     protocol: RemoteDesktopProtocol,
@@ -1105,6 +1106,7 @@ const terminalPanePropsAreEqual = (
 ): boolean => (
   prev.session === next.session &&
   prev.host === next.host &&
+  (prev.session.protocol !== 'vnc' || prev.hostMap === next.hostMap) &&
   (prev.session.protocol !== 'sunshine' || prev.hostMap.get(prev.session.hostId) === next.hostMap.get(next.session.hostId)) &&
   prev.sessionHostResolved === next.sessionHostResolved &&
   prev.chainHosts === next.chainHosts &&
@@ -1839,9 +1841,18 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
     () => false,
   );
   const canOpenCompanionSftp = isRemoteDesktop && canOpenCompanionRemoteDesktopSftp(session, host);
+  const { selected, picker } = useVncOffice(
+    session.protocol === 'vnc' && !session.remoteDesktopCompanion && hostMap.get(session.hostId)?.hostname === session.hostname
+      ? hostMap.get(session.hostId) : undefined,
+    hostMap,
+  );
+  const sshTarget = canOpenCompanionSftp ? host : selected;
+  const openOfficeTerminal = useCallback(() => {
+    if (sshTarget && session.protocol === 'vnc') onSplitSession?.(session.id, 'horizontal', sshTarget);
+  }, [sshTarget, session.id, session.protocol, onSplitSession]);
   const handleOpenCompanionSftp = useCallback(() => {
-    onOpenSftp(host, undefined, undefined, session.id);
-  }, [host, onOpenSftp, session.id]);
+    if (sshTarget) onOpenSftp(sshTarget, undefined, undefined, session.id);
+  }, [sshTarget, onOpenSftp, session.id]);
   const handleRemoteDesktopAskAi = useCallback(
     (payload: RemoteDesktopScreenshotDraftPayload | null) => {
       invokeRemoteDesktopAskAi(session.id, payload);
@@ -1914,8 +1925,10 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
               onStatusChange={handleRemoteDesktopStatusChange}
               onCloseSession={onCloseSession}
               onPopOut={onCopySessionToNewWindow}
-              onOpenSftp={canOpenCompanionSftp ? handleOpenCompanionSftp : undefined}
-              isSftpOpen={canOpenCompanionSftp ? isRemoteDesktopSftpOpen : false}
+              officePicker={picker}
+              onOpenOfficeTerminal={session.protocol === 'vnc' && sshTarget && onSplitSession ? openOfficeTerminal : undefined}
+              onOpenSftp={sshTarget ? handleOpenCompanionSftp : undefined}
+              isSftpOpen={sshTarget ? isRemoteDesktopSftpOpen : false}
               onAskAi={hasRemoteDesktopAskAi ? handleRemoteDesktopAskAi : undefined}
               onTerminalDataCapture={onTerminalDataCapture}
             />
@@ -2136,7 +2149,7 @@ interface TerminalPanesHostProps {
   onCommandExecuted?: (command: string, hostId: string, hostLabel: string, sessionId: string) => void;
   onCommandSubmitted?: (command: string, hostId: string, hostLabel: string, sessionId: string) => void;
   onSetWorkspaceFocusedSession?: (workspaceId: string, sessionId: string) => void;
-  onSplitSession?: (sessionId: string, direction: SplitDirection) => void;
+  onSplitSession?: (sessionId: string, direction: SplitDirection, officeHost?: Host) => void;
   onConnectRemoteDesktop?: (
     host: Host,
     protocol: RemoteDesktopProtocol,

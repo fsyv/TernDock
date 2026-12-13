@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import ssh2 from "ssh2";
+import { generateFixtureIdentity } from "./fixture-ssh-identity.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:net";
@@ -24,7 +27,7 @@ const fill = (x, y, w, h, color) => Buffer.concat([u16(x, y, w, h), i32(7), Buff
 // loopback listener. No VNC software, OS display changes or credentials needed.
 async function fixture() {
   const sockets = new Set();
-  const state = { sessions: 0, pointers: [], resizes: 0, error: null };
+  const state = { sessions: 0, regions: [], pointers: [], resizes: 0, error: null };
   const server = createServer(socket => {
     sockets.add(socket);
     socket.setNoDelay();
@@ -78,7 +81,25 @@ async function fixture() {
           stage++;
           state.sessions++;
           state.send = (...rects) => socket.write(update(...rects));
-          state.send(...[0, 1920, 3840, 5760].map(x => fill(x, 0, 1920, height, x < half ? magenta : green)));
+          const layout = Buffer.concat([
+            u16(0, 0, width, height), i32(-308), Buffer.from([2, 0, 0, 0]),
+            i32(41), u16(0, 0, half, height), i32(0),
+            i32(42), u16(half, 0, half, height), i32(0),
+          ]);
+          const tiles = [0, 1920, 3840, 5760].map(x => fill(x, 0, 1920, height, x < half ? magenta : green));
+          if (state.sessions <= 2) tiles.unshift(layout);
+          state.send(...tiles);
+        } else if (type === 3 && msg[1] === 0 && msg.readUInt16BE(8) === height) {
+          const x = msg.readUInt16BE(2), end = x + msg.readUInt16BE(6);
+          state.regions.push([x, end]);
+          const tiles = [];
+          for (let at = x; at < end;) {
+            const next = Math.min(end, at + 1920, at < half ? half : width);
+            tiles.push(fill(at, 0, next - at, height, at < half ? magenta : green));
+            at = next;
+          }
+          if (state.patch) tiles.push(fill(half - 100, 500, 200, 50, white));
+          state.send(...tiles);
         } else if (type === 5) {
           state.pointers.push([msg[1], msg.readUInt16BE(2), msg.readUInt16BE(4)]);
         } else if (type === 251) {
@@ -106,7 +127,7 @@ async function fixture() {
   return state;
 }
 
-export async function checkVncMulti({ evaluate, request }) {
+export async function checkVncMulti({ evaluate, request, serveFixtureFiles }) {
   const peer = await fixture();
   const host = {
     id: "vnc-dual-fixture", label: "macmini", hostname: "127.0.0.1", protocol: "vnc", os: "macos",
@@ -123,7 +144,9 @@ export async function checkVncMulti({ evaluate, request }) {
     const status = await evaluate(`({
       viewport:document.querySelector('${canvas}')?.dataset.vncViewport,
       controls:[...document.querySelectorAll('[data-vnc-display]')].map(b => [b.dataset.vncDisplay,b.ariaPressed]),
-      dialog: document.querySelector('[role=dialog]')?.textContent?.slice(0,100)
+      dialog: document.querySelector('[role=dialog]')?.textContent?.slice(0,100),
+      office: [...document.querySelectorAll('[data-vnc-office]')].map(button => button.dataset.vncOffice),
+      fixture: document.body.innerText.slice(-540)
     })`);
     assert.fail(description + ' ' + JSON.stringify({ sessions:peer.sessions, lastPointer:peer.pointers.at(-1), status }));
   };
@@ -233,10 +256,12 @@ export async function checkVncMulti({ evaluate, request }) {
     await open();
     await expectView(1, half, half, [[200, 100, ...green], [3800, 2000, ...green]]);
     assert.equal(peer.sessions, 2);
-    console.log("VNC inferred two 4K displays. Both drag offsets, right-screen PNG, scoped AI snapshot and reopening on the same display passed.");
+    assert(peer.regions.some(([x, end]) => x === half && end === width), 'second display requested with absolute bounds');
+    console.log("VNC detected two 4K displays. Both drag offsets, right-screen PNG, scoped AI snapshot and reopening on the same display passed.");
 
-    // A hidden desktop keeps receiving frame updates. This update spans
-    // the boundary and must be split on the visible projection only.
+    // Some peers send tiles beyond the requested bounds. The visible
+    // projection must only draw the intersection with this display.
+    peer.patch = true;
     peer.send(fill(half - 100, 500, 200, 50, white));
     await expectView(1, half, half, [[50, 510, ...white], [125, 510, ...green]]);
     await select("all");
@@ -275,6 +300,89 @@ export async function checkVncMulti({ evaluate, request }) {
     assert.equal(peer.sessions, 2);
     assert.equal(peer.resizes, 0, "local display switching must not resize the remote desktop");
     await close();
+    // Reopen the standalone desktop and link it to a second saved SSH record.
+    const key = generateFixtureIdentity();
+    const fingerprint = "SHA256:" + createHash("sha256").update(ssh2.utils.parseKey(key.private).getPublicSSH())
+      .digest("base64").replace(/=+$/, "");
+    const clients = new Set();
+    let terminals = 0;
+    const ssh = new ssh2.Server({ hostKeys: [key.private] }, client => {
+      clients.add(client);
+      client.on("close", () => clients.delete(client));
+      client.on("error", () => {});
+      client.on("authentication", auth => {
+        if (auth.username === "tester" && auth.method === "password" && auth.password === "fixture") auth.accept();
+        else auth.reject(["password"]);
+      });
+      client.on("ready", () => client.on("session", accept => {
+        const channel = accept();
+        channel.on("pty", accept => accept?.());
+        channel.on("shell", accept => {
+          const stream = accept();
+          terminals++;
+          stream.write("TD office terminal ready\\r\\n$ ");
+          stream.on("data", () => {});
+        });
+        channel.on("sftp", accept => serveFixtureFiles(accept(), {
+          files: new Map([["/office.txt", Buffer.from("TD")]]), directories: new Set(["/"]), modes: new Map(),
+        }));
+      }));
+    });
+    ssh.listen(0, "127.0.0.1");
+    await once(ssh, "listening");
+    try {
+      const port = ssh.address().port;
+      const office = { id: "office-ssh", label: "macmini ssh", hostname: host.hostname, os: "macos", tags: [],
+        username: "tester", password: "fixture", authMethod: "password", protocol: "ssh", port };
+      const known = { id: "office", hostname: host.hostname, port, keyType: "ssh-ed25519", fingerprint, addedAt: Date.now() };
+      await evaluate(`(() => {
+        for (const [key, value] of Object.entries(${JSON.stringify({netcatty_known_hosts_v1: [known], netcatty_hosts_v1: [host, office]})})) {
+          const oldValue = localStorage.getItem(key), newValue = JSON.stringify(value);
+          localStorage.setItem(key, newValue);
+          window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage }));
+        }
+      })()`);
+      await open();
+      const tool = name => `document.querySelector('[data-vnc-office="${name}"]')`;
+      await wait(() => evaluate(`!!${tool("terminal")} && !!document.querySelector('${canvas}')`), "office toolbar");
+      assert.equal(await evaluate(`${tool("account")}?.textContent`), "macmini ssh");
+      // Simulate macOS Screen Sharing returning one 7680-wide framebuffer and no layout.
+      await wait(() => evaluate(`document.querySelector('${canvas}')?.dataset.vncViewport === '0,0,7680,2160'
+        && !document.querySelector('[data-vnc-display]')`), "no guessed displays on a wide desktop");
+      await evaluate(`document.querySelector('button:has(svg.lucide-scaling)')?.click()`);
+      await wait(() => evaluate(`!!document.querySelector('[data-vnc-layout="horizontal"]')`), "screen layout menu");
+      await evaluate(`document.querySelector('[data-vnc-layout="horizontal"]').click()`);
+      await expectView(0, 0, half, [[200, 100, ...magenta]]);
+      await request("Input.dispatchKeyEvent", {type:"keyDown", key:"Escape", code:"Escape", windowsVirtualKeyCode:27});
+      await request("Input.dispatchKeyEvent", {type:"keyUp", key:"Escape", code:"Escape", windowsVirtualKeyCode:27});
+      await wait(() => evaluate(`!document.querySelector('[data-vnc-layout]')`), "layout menu closed");
+      const sizeBar = async width => {
+        await evaluate(`${tool("terminal")}.parentElement.style.width = "${width}px"`);
+        await delay(250);
+        return evaluate(`(() => {const b=${tool("terminal")}.parentElement;return [b.clientWidth,b.scrollWidth]})()`);
+      };
+      for (const width of [1400, 1180, 1080, 1000, 800, 650, 1180, 1400]) {
+        const [client, content] = await sizeBar(width);
+        assert.equal(client, width);
+        assert(content <= client + 1, 'VNC controls must fit at width ' + width + ', got ' + content);
+      }
+      await evaluate(`${tool("terminal")}.parentElement.style.width = ""`);
+      await evaluate(`${tool("files")}.click()`);
+      await wait(() => evaluate(`document.querySelector('[data-section="terminal-sftp-panel"]')?.textContent.includes("office.txt")`), "integrated file list");
+      await evaluate(`${tool("terminal")}.click()`);
+      await wait(() => terminals === 1, "integrated SSH terminal");
+      await delay(600);
+      await wait(() => evaluate(`[...document.querySelectorAll('[data-section="terminal-sftp-panel"]')]
+        .some(panel => panel.getBoundingClientRect().width > 0 && panel.textContent.includes("office.txt"))`), "file list retained after split");
+      await evaluate(`${tool("terminal")}.click()`);
+      await delay(400);
+      assert.equal(terminals, 1);
+      assert.equal(peer.sessions, 3);
+      console.log("One live VNC, one SSH terminal and the SFTP file list in the same workspace passed.");
+    } finally {
+      for (const client of clients) client.end();
+      ssh.close();
+    }
     console.log("VNC preserved cross-boundary changes, the overview, live server layout and return to 1080p without reconnecting or sending SetDesktopSize.");
   } finally {
     peer.close();

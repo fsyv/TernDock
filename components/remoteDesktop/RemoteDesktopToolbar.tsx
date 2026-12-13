@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -56,8 +56,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
+import type { VncOfficePicker } from '../../application/state/useVncOffice';
 import type { VncDisplayControls } from '../../application/state/useVncDisplays';
-import { VncLayoutOptions, VncScreenSwitcher } from './VncDisplayControls';
+import { VncLayoutOptions, VncOfficeOptions, VncScreenSwitcher } from './VncDisplayControls';
 import type { RdpMultiMonitorMode } from '../../domain/models/connection';
 import {
   classifyNetworkQualityTier,
@@ -161,6 +162,8 @@ export interface RemoteDesktopToolbarProps {
   onUploadLocalClipboardFiles?: (files: FileList | File[]) => void;
   // Companion SFTP
   onOpenSftp?: () => void;
+  officePicker?: VncOfficePicker;
+  onOpenOfficeTerminal?: () => void;
   isSftpOpen?: boolean;
   // AI Vision & Computer Use
   onAskAiFull?: () => void;
@@ -426,7 +429,7 @@ type ToolbarBarDensity = 'wide' | 'compact' | 'narrow';
 
 function resolveBarDensity(width: number, hasVncScreens: boolean): ToolbarBarDensity {
   if (width < (hasVncScreens ? 640 : 540)) return 'narrow';
-  if (width < (hasVncScreens ? 1080 : 820)) return 'compact';
+  if (width < (hasVncScreens ? 1280 : 820)) return 'compact';
   return 'wide';
 }
 
@@ -668,6 +671,10 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
   activeMonitorIndex = 'all',
   onSelectActiveMonitor,
   vncDisplays,
+  officePicker,
+  onOpenOfficeTerminal,
+  onOpenSftp,
+  isSftpOpen,
   sharedFolders = [],
   onAddSharedFolder,
   onRemoveSharedFolder,
@@ -910,15 +917,21 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
     };
   }, [cancelHoverDwellTimer, cancelHoverHideTimer, isFullscreen, pinnedFullscreen, scheduleHoverHide]);
 
-  const hasVncScreens = !isRdp && (vncDisplays?.screens.length ?? 0) > 1;
+  const hasVncScreens = !isRdp && (vncDisplays?.screens.length ?? 0) > 0;
   useEffect(() => {
     const el = isFullscreen ? fullscreenWrapperRef.current : barRef.current;
-    if (!el || (isFullscreen && !hasVncScreens) || typeof ResizeObserver === 'undefined') return undefined;
+    if (!el || (isFullscreen && isRdp) || typeof ResizeObserver === 'undefined') return undefined;
     const applyWidth = (w: number) => {
       if (w > 0) {
         // Leave space for the screen strip without hiding the disconnect button.
         const next = resolveBarDensity(w, hasVncScreens);
-        setBarDensity((prev) => (prev === next ? prev : next));
+        // A resize within the same density tier does not trigger a render.
+        // In that case the layout effect below would never remeasure the bar.
+        const bar = barRef.current;
+        const overflowing = !isRdp && bar && bar.scrollWidth > bar.clientWidth + 1;
+        setBarDensity(prev => prev === next && overflowing
+          ? (prev === 'wide' ? 'compact' : 'narrow')
+          : next);
       }
     };
     applyWidth(el.getBoundingClientRect().width);
@@ -929,11 +942,22 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [hasVncScreens, isFullscreen]);
+  }, [hasVncScreens, isFullscreen, isRdp]);
+
+  // The saved SSH label, locale and number of displays affect the space
+  // needed. Tighten only when measured content would hide the right edge.
+  // The resize observer above restores labels when the window grows.
+  useLayoutEffect(() => {
+    const bar = barRef.current;
+    if (isRdp || !bar?.clientWidth || barDensity === 'narrow') return;
+    if (bar.scrollWidth > bar.clientWidth + 1) {
+      setBarDensity(barDensity === 'wide' ? 'compact' : 'narrow');
+    }
+  });
 
   // Responsive container breakpoints (discretized into 3 tiers so drag-resizing causes 0 idle re-renders)
-  const compactLabels = (!isFullscreen || hasVncScreens) && barDensity !== 'wide';
-  const narrowMode = (!isFullscreen || hasVncScreens) && barDensity === 'narrow';
+  const compactLabels = (!isFullscreen || !isRdp) && barDensity !== 'wide';
+  const narrowMode = (!isFullscreen || !isRdp) && barDensity === 'narrow';
   const specialKeyItems = isRdp ? RDP_SPECIAL_KEY_ITEMS : VNC_SPECIAL_KEY_ITEMS;
 
   const statusDotClass =
@@ -955,7 +979,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
       ref={barRef}
       className={cn(
         'flex items-center gap-1 text-xs select-none overflow-hidden',
-        hasVncScreens && 'overflow-x-auto [scrollbar-width:none]',
+        !isRdp && 'overflow-x-auto [scrollbar-width:none]',
         isFullscreen
           ? 'h-9 rounded-full border border-border/70 bg-background/95 px-3 shadow-xl ring-1 ring-black/10 backdrop-blur-md'
           : 'h-9 w-full min-w-0 shrink-0 border-b border-border/60 bg-background px-2',
@@ -1231,7 +1255,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
             {!compactLabels && <span>{activeDisplayLabel}</span>}
           </Button>
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-64 p-2 text-xs">
+        <PopoverContent align="start" className="max-h-[80vh] w-64 overflow-y-auto p-2 text-xs">
           <div className="space-y-0.5">
             {DISPLAY_MODE_OPTIONS.map((opt) => {
               const disabled = opt.id === 'dynamic' && !isRdp && !supportsDynamicResize;
@@ -1419,6 +1443,54 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
       </Popover>
 
       {!isRdp && vncDisplays && <VncScreenSwitcher view={vncDisplays} compact={compactLabels} />}
+
+      {!isRdp && vncDisplays && <VncOfficeOptions view={vncDisplays} quality={quality} changeQuality={onChangeQuality} compact={compactLabels} />}
+
+      {!isRdp && officePicker && (
+        <Popover>
+          <PopoverTrigger asChild>
+            <button type="button" data-vnc-office="account" className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs hover:bg-muted"
+              title={officePicker.options.find(o => o.id === officePicker.selected)?.endpoint ?? 'SSH / SFTP'}>
+              <span className="max-w-28 truncate">{narrowMode ? 'SSH' : officePicker.options.find(o => o.id === officePicker.selected)?.label ?? 'SSH / SFTP'}</span>
+              <ChevronDown size={12} />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent className="max-h-64 w-60 overflow-auto p-2 text-xs">
+            {officePicker.options.map(o => <PopoverClose key={o.id} asChild>
+              <button type="button" className="flex w-full items-center rounded p-2 text-left hover:bg-muted"
+                aria-pressed={o.id === officePicker.selected} onClick={() => officePicker.choose(o.id)}>
+                <span className="min-w-0 flex-1"><span className="block truncate">{o.label}</span>
+                  <span className="block truncate text-muted-foreground">{o.endpoint}</span></span>
+                {o.id === officePicker.selected && <Check size={12} />}
+              </button>
+            </PopoverClose>)}
+          </PopoverContent>
+        </Popover>
+      )}
+      {!isRdp && onOpenOfficeTerminal && (
+        <Button type="button" size="sm" variant="ghost" className="h-7 shrink-0 gap-1 px-2 text-xs"
+          data-vnc-office="terminal" title="SSH" onClick={onOpenOfficeTerminal}>
+          <Terminal size={14} />{!compactLabels && tr(t, 'remoteDesktop.vnc.terminal', 'Terminal')}
+        </Button>
+      )}
+      {!isRdp && onOpenSftp && (
+        <Button type="button" size="sm" variant={isSftpOpen ? 'secondary' : 'ghost'} aria-pressed={!!isSftpOpen}
+          className="h-7 shrink-0 gap-1 px-2 text-xs" data-vnc-office="files" title="SFTP" onClick={onOpenSftp}>
+          <FolderOpen size={14} />{!compactLabels && tr(t, 'remoteDesktop.vnc.files', 'Files')}
+        </Button>
+      )}
+      {!isRdp && !officePicker && !onOpenSftp && !onOpenOfficeTerminal && vncDisplays && (
+        <Popover>
+          <PopoverTrigger asChild>
+            <button type="button" className="flex h-7 shrink-0 items-center gap-1 rounded px-2 text-xs hover:bg-muted" title="SSH / SFTP">
+              <Terminal size={14} />{!compactLabels && 'SSH / SFTP'}
+            </button>
+          </PopoverTrigger>
+          <PopoverContent className="w-64 p-3 text-xs leading-relaxed">
+            {tr(t, 'remoteDesktop.vnc.addSsh', 'Edit this host, add SSH under Add connection and reconnect VNC in the main window.')}
+          </PopoverContent>
+        </Popover>
+      )}
 
       {/* Active Monitor Switcher Pill (RDP Multi-Monitor >1) */}
       {isRdp && monitorCount > 1 && onSelectActiveMonitor && (
