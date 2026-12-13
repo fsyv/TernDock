@@ -20,7 +20,7 @@ export interface SunshineDisplays {
   scale?: number;
 }
 type Bounds = { x: number; y: number; width: number; height: number };
-type Layout = Bounds & { visible: boolean; focused: boolean; cutouts?: Bounds[] };
+type Layout = Bounds & { visible: boolean; focused: boolean; cutouts?: (Bounds & { radius?: number })[] };
 type Command = 'reconnect' | 'screenshot' | 'release' | 'paste' | 'ctrlAltDel' | 'stop';
 
 export interface SunshineEvent {

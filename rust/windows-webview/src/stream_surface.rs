@@ -1,7 +1,9 @@
 use std::io;
 use windows_sys::Win32::{
     Foundation::{GetLastError, HWND, SetLastError},
-    Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn},
+    Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn,
+    },
     UI::WindowsAndMessaging::{
         GWL_STYLE, GetParent, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOP, SW_HIDE,
         SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetParent,
@@ -43,7 +45,7 @@ impl Surface {
         self,
         parent: isize,
         bounds: [i32; 4],
-        cutouts: &[[i32; 4]],
+        cutouts: &[[i32; 5]],
         visible: bool,
     ) -> io::Result<()> {
         let window = self.checked()?;
@@ -87,8 +89,18 @@ impl Surface {
             if region.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            for &[left, top, w, h] in cutouts {
-                let hole = CreateRectRgn(left - x, top - y, left - x + w, top - y + h);
+            for &[left, top, w, h, radius] in cutouts {
+                if w <= 0 || h <= 0 {
+                    continue;
+                }
+                let (l, t) = (left - x, top - y);
+                let diameter = radius.clamp(0, w.min(h) / 2) * 2;
+                let hole = if diameter > 0 {
+                    // GDI shrinks the right and bottom edges of a rounded region by one.
+                    CreateRoundRectRgn(l, t, l + w + 1, t + h + 1, diameter, diameter)
+                } else {
+                    CreateRectRgn(l, t, l + w, t + h)
+                };
                 if hole.is_null() || CombineRgn(region, region, hole, RGN_DIFF) == 0 {
                     DeleteObject(hole);
                     DeleteObject(region);

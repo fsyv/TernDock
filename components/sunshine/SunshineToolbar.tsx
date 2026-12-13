@@ -59,7 +59,7 @@ function StreamStatistics({ stats, onHide }: { stats?: SunshineEvent; onHide: ()
       data-sunshine-overlay=""
       aria-label={text('隐藏性能统计', 'Hide statistics')}
       onClick={onHide}
-      className="absolute bottom-3 left-3 z-10 space-y-1 rounded-lg border border-white/15 bg-zinc-950 px-3 py-2 text-left font-mono text-[11px] tabular-nums text-zinc-100 shadow-lg"
+      className="absolute bottom-3 left-3 z-10 space-y-1 rounded-lg border border-white/15 bg-zinc-950 px-3 py-2 text-left font-mono text-[11px] tabular-nums text-zinc-100"
     >
       <span className="flex items-center justify-between gap-4">
         <span>{stats?.width && stats.height ? `${stats.width} × ${stats.height}` : '—'}</span>
@@ -177,7 +177,7 @@ export function SunshineToolbar({
             'app-no-drag z-20 flex min-h-9 shrink-0 flex-wrap items-center gap-1 bg-background px-2 text-xs text-foreground select-none',
             keyboardFocus,
             fullscreen
-              ? 'absolute left-1/2 top-2 w-max max-w-full -translate-x-1/2 rounded-2xl border border-border/70 px-3 shadow-xl'
+              ? 'absolute left-1/2 top-2 w-max max-w-full -translate-x-1/2 rounded-2xl border border-border/70 px-3'
               : 'w-full border-b border-border/60',
           )}
           onMouseEnter={() => onHover(true)}
@@ -295,7 +295,7 @@ export function SunshineToolbar({
           style={panelTop ? { top: panelTop, maxHeight: 'calc(100% - ' + (panelTop + 8) + 'px)' } : undefined}
           aria-label={panel === 'settings' ? moreLabel : titles[panel]}
           className={cn(
-            'app-no-drag absolute right-2 top-11 z-30 max-h-[calc(100%-3.5rem)] max-w-[calc(100%-1rem)] overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover text-popover-foreground shadow-xl',
+            'app-no-drag absolute right-2 top-11 z-30 max-h-[calc(100%-3.5rem)] max-w-[calc(100%-1rem)] overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover text-popover-foreground',
             keyboardFocus,
             fullscreen && 'top-14 max-h-[calc(100%-4rem)]',
             devices ? 'w-[406px]' : panel === 'sound' || panel === 'clipboard' ? 'w-64' : 'w-[324px]',
@@ -391,7 +391,7 @@ export function SunshineToolbar({
       {playing && config.statistics && <StreamStatistics stats={stats} onHide={() => configure({ statistics: false })} />}
       {playing && notice && (
         <div data-sunshine-overlay="" role="status"
-          className="absolute bottom-4 left-1/2 z-10 max-w-[80%] -translate-x-1/2 rounded-lg border border-white/15 bg-zinc-950 px-3 py-2 text-xs text-white shadow-lg">
+          className="absolute bottom-4 left-1/2 z-10 max-w-[80%] -translate-x-1/2 rounded-lg border border-white/15 bg-zinc-950 px-3 py-2 text-xs text-white">
           {notice}
         </div>
       )}

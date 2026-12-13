@@ -56,7 +56,7 @@ impl Media {
         })
     }
 
-    pub fn place(&self, parent: isize, rect: [i32; 4], holes: &[[i32; 4]], scaling: &str) {
+    pub fn place(&self, parent: isize, rect: [i32; 4], holes: &[[i32; 5]], scaling: &str) {
         let mode = match scaling {
             "stretch" => 1,
             "original" => 2,

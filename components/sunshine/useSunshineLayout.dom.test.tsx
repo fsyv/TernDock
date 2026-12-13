@@ -46,24 +46,35 @@ test('minimizing without an animation frame releases Sunshine focus and keeps on
   const focus = () => layout.mock.calls.at(-1)?.arguments[1].focused;
   await renderer.render(<Probe visible playing />);
   assert.equal(focus(), true);
-  // A portalled list initially has no measured area. When positioned, its
-  // wrapper has the final bounds while the menu is still animating.
+  // A portalled list owns keyboard input even before it has a measured area.
   const wrapper = env.document.createElement('div');
   wrapper.setAttribute('data-radix-popper-content-wrapper', '');
   wrapper.innerHTML = '<div data-sunshine-select data-native-view-occluder role="listbox"></div>';
   const list = wrapper.firstElementChild!;
-  list.getBoundingClientRect = () => new env.window.DOMRect(25, 35, 80, 40);
+  list.getBoundingClientRect = () => new env.window.DOMRect(0, 0, 0, 0);
   wrapper.getBoundingClientRect = () => new env.window.DOMRect(0, 0, 0, 0);
   Object.defineProperty(env.window, 'devicePixelRatio', { configurable: true, value: 1.5 });
   env.document.body.append(wrapper);
   const measure = () => dispatchDomEvent(env.document, new env.window.Event('visibilitychange'));
   await measure();
   assert.equal(focus(), false);
+  // Use the actual painted border, not the differently positioned wrapper.
   wrapper.getBoundingClientRect = () => new env.window.DOMRect(20, 30, 120, 160);
+  list.getBoundingClientRect = () => new env.window.DOMRect(20, 34, 120, 160);
+  list.setAttribute('style', 'border-top-left-radius:8px;border-top-right-radius:8px;border-bottom-left-radius:8px;border-bottom-right-radius:8px');
   await measure();
   assert.deepEqual(layout.mock.calls.at(-1)?.arguments[1].cutouts, [
-    { x: 30, y: 45, width: 180, height: 240 },
+    { x: 30, y: 51, width: 180, height: 240, radius: 12 },
   ]);
+  list.setAttribute('style', 'border-top-left-radius: 8px');
+  await measure();
+  assert.deepEqual(layout.mock.calls.at(-1)?.arguments[1].cutouts, [
+    { x: 30, y: 51, width: 180, height: 240 },
+  ]);
+  list.setAttribute('style', 'opacity: 0');
+  await measure();
+  assert.deepEqual(layout.mock.calls.at(-1)?.arguments[1].cutouts, []);
+  assert.equal(focus(), false);
   wrapper.remove();
   await measure();
   assert.equal(focus(), true);

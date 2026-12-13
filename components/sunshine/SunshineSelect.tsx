@@ -44,9 +44,11 @@ export function SunshineSelect({ label, value, options, onChange, onOpenChange, 
       <SelectContent
         align="end"
         collisionPadding={8}
+        sideOffset={4}
+        style={{ translate: 'none' }}
         data-native-view-occluder=""
         data-sunshine-select=""
-        className="app-no-drag max-h-[min(20rem,var(--radix-select-content-available-height))] max-w-[calc(100vw-1rem)]"
+        className="app-no-drag shadow-none max-h-[min(20rem,var(--radix-select-content-available-height))] max-w-[calc(100vw-1rem)]"
         onCloseAutoFocus={event => {
           // Custom resolution / frame rate opens its own dialog. Do not let
           // the select's deferred focus restoration steal the first input.

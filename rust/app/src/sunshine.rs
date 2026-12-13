@@ -111,9 +111,16 @@ struct Rect {
     y: i32,
     width: i32,
     height: i32,
+    radius: i32,
 }
 
 impl Rect {
+    // Match the native mask format on both platforms, in physical pixels.
+    fn cutout(&self) -> [i32; 5] {
+        let [x, y, w, h] = self.bounds();
+        [x, y, w, h, self.radius.clamp(0, w.min(h).max(0) / 2)]
+    }
+
     fn bounds(&self) -> [i32; 4] {
         [self.x, self.y, self.width, self.height].map(|v| v.clamp(-100_000, 100_000))
     }
@@ -198,7 +205,7 @@ impl Session {
             return Ok(());
         }
         let (parent, layout) = layout.unwrap();
-        let holes: Vec<_> = layout.cutouts.iter().take(128).map(Rect::bounds).collect();
+        let holes: Vec<_> = layout.cutouts.iter().take(128).map(Rect::cutout).collect();
         #[cfg(target_os = "macos")]
         if layout.visible {
             let view = self.view.lock().unwrap();
@@ -368,6 +375,7 @@ impl Session {
                     y: 0,
                     width: size.width as i32,
                     height: size.height as i32,
+                    radius: 0,
                 },
                 visible: false,
                 focused: false,

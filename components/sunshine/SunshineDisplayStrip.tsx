@@ -40,11 +40,14 @@ export function SunshineDisplayStrip({
     return (
       <ContextMenu key={target ? 'screen:' + target.id : 'current'} onOpenChange={onOpenChange} modal={false}>
         <ContextMenuTrigger asChild>{button}</ContextMenuTrigger>
-        <ContextMenuContent data-native-view-occluder="" data-sunshine-display-menu="" className="max-w-72">
-          <ContextMenuLabel className="break-words text-xs">{detail}</ContextMenuLabel>
+        <ContextMenuContent
+          data-native-view-occluder="" data-sunshine-display-menu=""
+          className="max-w-72 shadow-none" style={{ animation: 'none' }}
+        >
+          <ContextMenuLabel className="whitespace-normal break-words text-xs">{detail}</ContextMenuLabel>
           <ContextMenuSeparator />
-          {target && <ContextMenuItem disabled={busy} onSelect={() => configure({ displayId: target.id })}>
-            <Monitor size={14} className="mr-2" />{text('切换到', 'Switch to ') + target.name}
+          {target && <ContextMenuItem className="whitespace-normal break-words" disabled={busy} onSelect={() => configure({ displayId: target.id })}>
+            <Monitor size={14} className="mr-2 shrink-0" /><span className="min-w-0">{text('切换到', 'Switch to ') + target.name}</span>
           </ContextMenuItem>}
           <ContextMenuItem onSelect={onOpenPanel}>
             <MonitorCog size={14} className="mr-2" />

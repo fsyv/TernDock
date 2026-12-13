@@ -116,7 +116,7 @@ void td_media_place(void *ptr, intptr_t parent, const int32_t *rect, const int32
                     size_t count, int scaling) {
     @autoreleasepool {
         TDStream *stream = (__bridge TDStream *)ptr;
-        NSData *boxes = [NSData dataWithBytes:holes length:count * 4 * sizeof(int32_t)];
+        NSData *boxes = [NSData dataWithBytes:holes length:count * 5 * sizeof(int32_t)];
         CGRect bounds = CGRectMake(rect[0], rect[1], rect[2], rect[3]);
         dispatch_async(dispatch_get_main_queue(), ^{
             NSWindow *window = lookupWindow(parent);
@@ -160,14 +160,19 @@ void td_media_place(void *ptr, intptr_t parent, const int32_t *rect, const int32
             CALayer *masked = stream.viewport;
             masked.mask = nil;
             for (size_t i=0; i<count; ++i) {
-                const int32_t *r = (const int32_t *)boxes.bytes + i*4;
+                const int32_t *r = (const int32_t *)boxes.bytes + i*5;
                 CGRect hole = CGRectMake((r[0]-bounds.origin.x)/scale, (r[1]-bounds.origin.y)/scale,
                                          r[2]/scale, r[3]/scale);
                 if (!view.isFlipped) hole.origin.y = box.size.height - CGRectGetMaxY(hole);
                 if (!CGRectIntersectsRect(stream.viewport.bounds, hole)) continue;
                 CGMutablePathRef path = CGPathCreateMutable();
                 CGPathAddRect(path, NULL, stream.viewport.bounds);
-                CGPathAddRect(path, NULL, hole);
+                CGFloat radius = r[4] / scale;
+                if (radius > 0) {
+                    CGPathAddRoundedRect(path, NULL, hole, radius, radius);
+                } else {
+                    CGPathAddRect(path, NULL, hole);
+                }
                 CAShapeLayer *mask = [CAShapeLayer layer];
                 mask.frame = stream.viewport.bounds;
                 mask.path = path;

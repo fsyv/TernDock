@@ -17,6 +17,21 @@ function physicalBounds(rect: DOMRect) {
   };
 }
 
+// The video is a native view above the WebView. Keep transparent corners
+// showing video, including when the menu extends outside the video bounds.
+function overlayBounds(box: DOMRect, style: CSSStyleDeclaration) {
+  const bounds = physicalBounds(box);
+  const corners = [style.borderTopLeftRadius, style.borderTopRightRadius,
+    style.borderBottomRightRadius, style.borderBottomLeftRadius];
+  // Sunshine surfaces use circular, uniform CSS radii. Preserve rectangular
+  // clipping for unrelated overlays with mixed corners or percentage values.
+  const value = corners[0];
+  if (!value?.endsWith('px') || !corners.every(corner => corner === value)) return bounds;
+  const radius = Math.min(Math.round(parseFloat(value) * (window.devicePixelRatio || 1)),
+    Math.floor(Math.min(bounds.width, bounds.height) / 2));
+  return radius > 0 ? { ...bounds, radius } : bounds;
+}
+
 interface LayoutOptions {
   sessionId: string;
   visible: boolean;
@@ -50,17 +65,18 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
       const cutouts = [];
       // A select can own keyboard navigation before Popper has measured
       // its portal, or when the list fits entirely above the video.
-      let blocked = !!document.querySelector('[data-sunshine-select][role="listbox"]:not([data-state="closed"])');
+      let blocked = !!document.querySelector(
+        '[data-sunshine-select][role="listbox"]:not([data-state="closed"]), [data-sunshine-display-menu][data-state="open"]',
+      );
       for (const node of overlays) {
         if (node.contains(target) || node.closest('[hidden], [inert], [data-state="closed"]')) continue;
-        // The list itself scales during its opening animation. Its positioned
-        // wrapper already has the final size needed for the native cutout.
-        const bounds = node.matches('[data-sunshine-select]')
-          ? node.closest('[data-radix-popper-content-wrapper]') ?? node : node;
-        const box = bounds.getBoundingClientRect();
+        // Popper's wrapper can differ from the painted menu by a CSS offset.
+        const box = node.getBoundingClientRect();
         if (box.width <= 0 || box.height <= 0 || box.right <= rect.x || box.bottom <= rect.y
-          || box.left >= rect.right || box.top >= rect.bottom || getComputedStyle(node).visibility === 'hidden') continue;
-        cutouts.push(physicalBounds(box));
+          || box.left >= rect.right || box.top >= rect.bottom) continue;
+        const style = getComputedStyle(node);
+        if (style.visibility === 'hidden' || style.display === 'none' || style.opacity === '0') continue;
+        cutouts.push(overlayBounds(box, style));
         if (!node.hasAttribute('data-sunshine-overlay')) blocked = true;
       }
       const layout = {
