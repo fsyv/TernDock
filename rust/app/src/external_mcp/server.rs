@@ -24,7 +24,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{Scope, agent, files, renderer};
+#[cfg(windows)]
+use super::agent;
+use super::{Scope, files, renderer};
 use crate::app_lock::AppLock;
 
 pub(super) const PATH: &str = "/mcp";
@@ -40,6 +42,7 @@ type Reply = Response<Full<Bytes>>;
 #[derive(Clone)]
 pub(super) enum Endpoint {
     External(Arc<Scope>),
+    #[cfg(windows)]
     Agent(Arc<agent::Tools>),
 }
 
@@ -50,6 +53,7 @@ impl Endpoint {
                 scope.active.load(Ordering::Acquire)
                     && bool::from(token.as_bytes().ct_eq(scope.token.lock().unwrap().as_bytes()))
             }
+            #[cfg(windows)]
             Self::Agent(tools) => tools.authorized(token),
         }
     }
@@ -57,6 +61,7 @@ impl Endpoint {
     fn revision(&self) -> u64 {
         match self {
             Self::External(scope) => scope.privacy_revision(),
+            #[cfg(windows)]
             Self::Agent(_) => 0,
         }
     }
@@ -223,11 +228,23 @@ async fn handle(
                         if endpoint.authorized(&token)
                             && app.state::<AppLock>().require_unlocked().is_ok() =>
                     {
-                        if let Endpoint::External(scope) = &endpoint {
-                            scope.record_activity();
+                        match &endpoint {
+                            Endpoint::External(scope) => scope.record_activity(),
+                            #[cfg(windows)]
+                            Endpoint::Agent(_) => {}
                         }
                         let privacy_revision = endpoint.revision();
+                        #[cfg(target_os = "macos")]
+                        let audit = match &endpoint {
+                            Endpoint::External(scope) => {
+                                scope.audit.begin(&message, scope.permission_mode())
+                            }
+                        };
                         let result = dispatch(message, &app, &endpoint).await;
+                        #[cfg(target_os = "macos")]
+                        if let Some(call) = audit {
+                            call.finish(result.as_ref());
+                        }
                         if privacy_revision != endpoint.revision()
                             || !endpoint.authorized(&token)
                             || app.state::<AppLock>().require_unlocked().is_err()
@@ -283,6 +300,7 @@ async fn dispatch(message: Value, app: &AppHandle, endpoint: &Endpoint) -> Optio
         Some("tools/list") => {
             let tools = match endpoint {
                 Endpoint::External(_) => &*super::catalog::TOOLS,
+                #[cfg(windows)]
                 Endpoint::Agent(_) => &*agent::CATALOG,
             };
             json!({"tools":tools.iter().map(|tool| &tool.info).collect::<Vec<_>>()})
@@ -291,6 +309,7 @@ async fn dispatch(message: Value, app: &AppHandle, endpoint: &Endpoint) -> Optio
             let arguments = &params["arguments"];
             let scope = match endpoint {
                 Endpoint::External(scope) => scope,
+                #[cfg(windows)]
                 Endpoint::Agent(tools) => {
                     let Some(tool) = agent::CATALOG.iter().find(|tool| tool.info["name"] == params["name"]) else {
                         return Some(rpc_error(id, -32602, "Unknown tool"));
@@ -301,7 +320,6 @@ async fn dispatch(message: Value, app: &AppHandle, endpoint: &Endpoint) -> Optio
                     });
                 }
             };
-            #[cfg(windows)]
             if params["name"] == "terminal_execute" {
                 return Some(match renderer::terminal_execute(app, scope, arguments).await {
                     Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),

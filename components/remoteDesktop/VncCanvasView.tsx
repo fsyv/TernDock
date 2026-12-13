@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { useClipboardBackend, usesNativeMacClipboard } from '../../application/state/useClipboardBackend';
 import {
   permilleToFramebufferCoord,
   resolveChordToVncKeysyms,
@@ -14,6 +15,7 @@ import {
   type RemoteDesktopAction,
 } from '../../domain/remoteDesktopActionCodec';
 import type { VncScreen, VncViewport } from '../../domain/vncDisplays';
+import { isRemoteDesktopAiControlling } from '../../infrastructure/remoteDesktop/remoteDesktopControlRegistry';
 import {
   captureFrameFromCanvas,
   type RemoteDesktopCaptureRequest,
@@ -47,7 +49,7 @@ import {
   captureCanvasThumbnailJpeg,
   createStableCanvasCaptureStream,
 } from './remoteDesktopVideoCapture';
-import { decodeVncScreens, VncFramebuffer } from './VncCanvasViewFramebuffer';
+import { decodeVncScreens, VncFramebuffer, VncRefreshCoverage } from './VncCanvasViewFramebuffer';
 
 // VNC binary WebSocket opcodes must match rust/app/src/remote_desktop/vnc.rs.
 const S2C = {
@@ -91,6 +93,8 @@ export interface VncCapabilities {
 
 export interface VncCanvasViewProps {
   wsUrl: string;
+  sessionId?: string;
+  isFocused?: boolean;
   isVisible: boolean;
   displayMode: RemoteDesktopDisplayMode;
   viewport?: VncViewport | null;
@@ -204,6 +208,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
   function VncCanvasView(
     {
       wsUrl,
+      sessionId,
+      isFocused = true,
       isVisible,
       displayMode,
       viewport,
@@ -226,6 +232,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     },
     ref,
   ) {
+    const { readClipboardTextForSync } = useClipboardBackend();
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const framebufferRef = useRef<VncFramebuffer | null>(null);
@@ -240,6 +247,11 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     const wheelAccumRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
     const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
     const wsRef = useRef<WebSocket | null>(null);
+    const refreshRef = useRef<{
+      ready: Promise<boolean>;
+      finish: (ok: boolean) => void;
+      coverage: VncRefreshCoverage;
+    } | null>(null);
     const supportsRef = useRef<VncCapabilities>({});
     const [dynamicResizeReadySeq, setDynamicResizeReadySeq] = useState(0);
     const pressedKeysRef = useRef<Map<string, { keysym: number; keycode: number | null }>>(new Map());
@@ -281,6 +293,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     };
 
     const propsRef = useRef({
+      sessionId,
+      isFocused,
       viewOnly,
       viewport,
       disableRemoteResize,
@@ -291,6 +305,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       keyboardGrabActive,
     });
     propsRef.current = {
+      sessionId,
+      isFocused,
       viewOnly,
       viewport,
       disableRemoteResize,
@@ -375,6 +391,30 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       });
     }, []);
 
+    // A hidden tab stops requesting incremental RFB frames. Refresh only on
+    // demand, sharing one request until the viewport is fully repainted.
+    const refreshPausedFrame = useCallback((socket: WebSocket) => {
+      if (refreshRef.current) return refreshRef.current.ready;
+      const framebuffer = framebufferRef.current;
+      if (!framebuffer) return Promise.resolve(false);
+      let resolve!: (ok: boolean) => void;
+      const ready = new Promise<boolean>((done) => { resolve = done; });
+      const finish = (ok: boolean) => {
+        if (refreshRef.current?.ready !== ready) return;
+        window.clearTimeout(timer);
+        refreshRef.current = null;
+        resolve(ok);
+      };
+      const timer = window.setTimeout(() => finish(false), 4000);
+      refreshRef.current = { ready, finish, coverage: new VncRefreshCoverage(framebuffer.viewport) };
+      try {
+        socket.send(buildRefreshFrame(false));
+      } catch {
+        finish(false);
+      }
+      return ready;
+    }, []);
+
     const captureFrame = useCallback(
       (
         options?: RemoteDesktopCaptureRequest & {
@@ -384,15 +424,21 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           hostname?: string;
           includePreview?: boolean;
         },
-      ): RemoteDesktopProviderFrame | null => {
+      ): RemoteDesktopProviderFrame | Promise<RemoteDesktopProviderFrame | null> | null => {
         const canvas = canvasRef.current;
         if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
-        return captureFrameFromCanvas(canvas, {
+        const capture = () => captureFrameFromCanvas(canvas, {
           ...options,
           protocol: 'vnc',
         });
+        if (propsRef.current.isVisible) return capture();
+        const socket = wsRef.current;
+        if (socket?.readyState !== WebSocket.OPEN) return null;
+        return refreshPausedFrame(socket).then((ok) =>
+          ok && socket === wsRef.current && canvas === canvasRef.current ? capture() : null,
+        );
       },
-      [],
+      [refreshPausedFrame],
     );
 
     const getCanvasRect = useCallback((): DOMRect | null => {
@@ -435,17 +481,29 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
 
     // Sync local clipboard to VNC server on focus or manual request
     const syncLocalClipboardToServer = useCallback((force = false) => {
-      if ((!force && !propsRef.current.clipboardSyncEnabled) || propsRef.current.viewOnly) return;
-      void navigator.clipboard
-        ?.readText()
+      const socket = wsRef.current;
+      const canPush = () => {
+        const current = propsRef.current;
+        if (socket !== wsRef.current || socket?.readyState !== WebSocket.OPEN
+          || (!force && !current.clipboardSyncEnabled) || current.viewOnly) return false;
+        if (!usesNativeMacClipboard()) return true;
+        // Native clipboard reads have no browser focus guard. A window focus
+        // event can also reach other visible panes, including split sessions.
+        const doc = canvasRef.current?.ownerDocument;
+        if (!current.isVisible || !current.isFocused || !doc || doc.hidden || !doc.hasFocus()
+          || (current.sessionId && isRemoteDesktopAiControlling(current.sessionId))) return false;
+        return force || doc.activeElement === canvasRef.current || doc.activeElement === imeInputRef.current;
+      };
+      if (!canPush()) return;
+      void readClipboardTextForSync()
         .then((text) => {
-          if (text && (force || text !== lastRemoteClipboardRef.current)) {
+          if (canPush() && text && (force || text !== lastRemoteClipboardRef.current)) {
             lastRemoteClipboardRef.current = text;
             sendBinary(buildClipboardFrame(text));
           }
         })
         .catch(() => {});
-    }, [sendBinary]);
+    }, [readClipboardTextForSync, sendBinary]);
 
     const syncClipboardNow = useCallback(() => syncLocalClipboardToServer(true), [syncLocalClipboardToServer]);
 
@@ -819,6 +877,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       const framebuffer = framebufferRef.current ??= new VncFramebuffer(canvas);
       const { width, height } = remoteSizeRef.current;
       if (!framebuffer.select(width, height, propsRef.current.viewport)) return;
+      refreshRef.current?.finish(false);
       releaseAllInputs();
       cachedCanvasRectRef.current = null;
       if (containerRef.current) {
@@ -979,9 +1038,12 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
             if (w === 0 || h === 0 || bytes.byteLength < 9 + expectedLen) break;
             // Zero-copy view over the owned WebSocket ArrayBuffer
             const pixelView = new Uint8ClampedArray(event.data, 9, expectedLen);
+            const pending = refreshRef.current;
             enqueueSyncPaint(() => {
               if (disposed) return;
-              framebufferRef.current?.raw(new ImageData(pixelView, w, h), x, y);
+              if (framebufferRef.current?.raw(new ImageData(pixelView, w, h), x, y)) {
+                pending?.coverage.paint(x, y, w, h);
+              }
             });
             break;
           }
@@ -1011,13 +1073,17 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
             if (w === 0 || h === 0) break;
             const jpegBlob = new Blob([bytes.subarray(9)], { type: 'image/jpeg' });
             const bitmapPromise = createImageBitmap(jpegBlob).catch(() => null);
+            // Attribute a delayed decode to the request at receipt time only.
+            const pending = refreshRef.current;
             // Always run callback so `bitmap.close()` is guaranteed even if disposed mid-decode!
             enqueueAsyncPaint(async () => {
               const bitmap = await bitmapPromise;
               if (!bitmap) return;
               try {
                 if (disposed) return;
-                framebufferRef.current?.jpeg(bitmap, x, y, w, h);
+                if (framebufferRef.current?.jpeg(bitmap, x, y, w, h)) {
+                  pending?.coverage.paint(x, y, w, h);
+                }
               } finally {
                 bitmap.close();
               }
@@ -1151,6 +1217,12 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
 
           case S2C.FRAME_SYNC: {
             frameCountRef.current += 1;
+            const pending = refreshRef.current;
+            // LibVNCServer may send ExtendedDesktopSize alone before the
+            // requested pixels. CopyRect also only reuses existing pixels.
+            if (pending) enqueueSyncPaint(() => {
+              if (!disposed && pending.coverage.complete()) pending.finish(true);
+            });
             break;
           }
 
@@ -1167,6 +1239,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
 
       ws.onclose = (ev) => {
         if (disposed) return;
+        refreshRef.current?.finish(false);
         wsRef.current = null;
         callbacksRef.current.onDisconnected(ev.reason || undefined);
       };
@@ -1184,6 +1257,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         multiScreenRef.current = false;
         supportsRef.current = {};
         if (wsRef.current === ws) {
+          refreshRef.current?.finish(false);
           wsRef.current = null;
         }
         if (ws) {

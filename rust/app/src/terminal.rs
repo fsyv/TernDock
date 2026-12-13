@@ -487,6 +487,8 @@ pub async fn start_local(
         if let Some(cwd) = cwd {
             command.cwd(cwd);
         }
+        #[cfg(target_os = "macos")]
+        crate::macos::local_shell_defaults(&mut command);
         for (name, value) in options.env {
             command.env(name, value);
         }
@@ -593,7 +595,7 @@ pub async fn local_session_pwd(
     window: WebviewWindow,
     session_id: String,
 ) -> Result<serde_json::Value, String> {
-    // Called only through ssh::session_pwd, which already checked the app lock.
+    window.state::<crate::app_lock::AppLock>().require_unlocked()?;
     let missing = || serde_json::json!({"success": false, "error": "Could not determine cwd"});
     let Some(session) = window
         .state::<Terminals>()
@@ -685,14 +687,14 @@ pub async fn write_local(
     window
         .state::<crate::app_lock::AppLock>()
         .require_unlocked()?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let Some(flow) = flow::for_session(window.app_handle(), window.label(), &session_id) {
         flow.update_input();
     }
     write_terminal(&window, &session_id, bytes).await
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) async fn write_reviewed_command(
     window: &WebviewWindow, id: &str, expected_flow: &Arc<flow::OutputFlow>, revision: u64, bytes: Vec<u8>,
 ) -> Result<u64, String> {
@@ -705,7 +707,7 @@ pub(crate) async fn write_reviewed_command(
     Ok(input)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) async fn interrupt_reviewed_command(
     window: &WebviewWindow, id: &str, expected_flow: &Arc<flow::OutputFlow>, input_revision: u64,
 ) {

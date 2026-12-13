@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import { ChevronDown, RotateCcw } from "lucide-react";
 import { normalizeSunshineConfig, type SunshineConfig, VIRTUAL_SECONDARY_ID } from "../../domain/sunshine";
+import { usesSunshineWebInput } from "../../infrastructure/sunshine/availability";
 import type { SunshineDisplay } from "../../infrastructure/sunshine/bridge";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -181,6 +182,7 @@ function NumberField({ value, label, min, max, onCommit }: {
 function AdvancedSettings({ config, onChange, displays = [], inSession, vddState, fixedOutput, group: page }: SettingsProps) {
   const text = useSunshineText();
   const prefs = normalizeSunshineConfig(config);
+  const mac = usesSunshineWebInput();
   const toggle = (key: ToggleKey, label: string, disabled = false) => (
     <label className="flex min-h-8 items-center justify-between gap-2 text-sm">
       <span className={disabled ? "text-muted-foreground" : ""}>{label}</span>
@@ -225,8 +227,8 @@ function AdvancedSettings({ config, onChange, displays = [], inSession, vddState
         ? text("（未启用）", " (inactive)") : text("（标识未确认）", " (unconfirmed)"))
       : text("上次使用的屏幕", "Last used display"));
   }
-  const hdrUnavailable = !prefs.hardware || prefs.codec === "h264";
-  const chromaUnavailable = prefs.resolution === "fixed" && (Math.max(prefs.width, prefs.height) > 1920 || Math.min(prefs.width, prefs.height) > 1080)
+  const hdrUnavailable = mac || !prefs.hardware || prefs.codec === "h264";
+  const chromaUnavailable = mac || prefs.resolution === "fixed" && (Math.max(prefs.width, prefs.height) > 1920 || Math.min(prefs.width, prefs.height) > 1080)
     || (!prefs.followRefresh && prefs.fps > 60);
   const heading = "mb-2 text-xs font-medium text-muted-foreground";
   const group = page ? "space-y-2" : "space-y-2 border-t border-border/60 pt-3";
@@ -262,11 +264,12 @@ function AdvancedSettings({ config, onChange, displays = [], inSession, vddState
         </label>
         {!!prefs.bitrate && <NumberField label={text("码率 (Mbps)", "Bitrate (Mbps)")} min={1} max={1000} value={prefs.bitrate} onCommit={(bitrate) => onChange({ bitrate })} />}
         {choice("codec", text("视频编码", "Codec"), [["auto", auto], ["h264", "H.264"], ["hevc", "HEVC"], ["av1", "AV1"]])}
+        {mac && <p className="text-xs text-muted-foreground">{text("macOS 当前支持自动或 H.264，SDR 4:2:0。其他编码设置可保留给 Windows 使用。", "On macOS choose Auto or H.264 with SDR 4:2:0. Other codec settings can be saved for Windows.")}</p>}
         {toggle("hardware", text("硬件解码", "Hardware decoding"))}
         {toggle("hdr", "HDR", hdrUnavailable && !prefs.hdr)}
-        {hdrUnavailable && <p className="text-xs text-muted-foreground">{text("HDR 需要硬件解码及 HEVC 或 AV1。", "HDR requires hardware decoding and HEVC or AV1.")}</p>}
+        {hdrUnavailable && !mac && <p className="text-xs text-muted-foreground">{text("HDR 需要硬件解码及 HEVC 或 AV1。", "HDR requires hardware decoding and HEVC or AV1.")}</p>}
         {toggle("chroma444", text("4:4:4 色彩", "4:4:4 color"), chromaUnavailable && !prefs.chroma444)}
-        {chromaUnavailable && <p className="text-xs text-muted-foreground">{text("4:4:4 支持最高 1080p、60 FPS 的 SDR 画面。", "4:4:4 supports SDR up to 1080p at 60 FPS.")}</p>}
+        {chromaUnavailable && !mac && <p className="text-xs text-muted-foreground">{text("4:4:4 支持最高 1080p、60 FPS 的 SDR 画面。", "4:4:4 supports SDR up to 1080p at 60 FPS.")}</p>}
       </section>}
       {(!page || page === "input") && <section className={inSession ? "order-first space-y-2" : group}>
         {!page && <h4 className={heading}>{text("操控", "Input")}</h4>}
@@ -280,7 +283,7 @@ function AdvancedSettings({ config, onChange, displays = [], inSession, vddState
         {toggle("remoteKeys", text("转发系统快捷键", "Forward system shortcuts"), prefs.viewOnly)}
         {!prefs.viewOnly && (prefs.remoteKeys || prefs.lockMouse) && <p className="text-xs text-muted-foreground">{text("按 Ctrl + Alt + Shift 释放键鼠", "Press Ctrl + Alt + Shift to release input")}</p>}
         {toggle("gamepad", text("手柄转发", "Gamepad"), prefs.viewOnly)}
-        {prefs.gamepad && toggle("rumble", text("手柄振动", "Vibration"), prefs.viewOnly)}
+        {prefs.gamepad && toggle("rumble", text("手柄振动", "Vibration"), prefs.viewOnly || mac)}
         {toggle("clipboard", text("剪贴板同步", "Sync clipboard"), prefs.viewOnly)}
       </section>}
       {(!page || page === "audio") && <section className={group}>
@@ -291,8 +294,9 @@ function AdvancedSettings({ config, onChange, displays = [], inSession, vddState
           <input className="min-w-0 flex-1 accent-primary" type="range" min={0} max={100} value={prefs.volume} onChange={(event) => onChange({ volume: event.target.valueAsNumber })} />
           <span className="w-10 text-right text-xs tabular-nums">{prefs.volume}%</span>
         </label>}
+        {mac && <p className="text-xs text-muted-foreground">{text("macOS 支持立体声播放，暂不支持麦克风转发。", "macOS supports stereo playback. Microphone forwarding is unavailable.")}</p>}
         {toggle("hostAudio", text("主机同时播放声音", "Also play on host"))}
-        {toggle("microphone", text("麦克风", "Microphone"), prefs.viewOnly)}
+        {toggle("microphone", text("麦克风", "Microphone"), mac ? !prefs.microphone : prefs.viewOnly)}
         {prefs.viewOnly && <p className="text-xs text-muted-foreground">
           {text("仅观看时暂停麦克风。", "Microphone is paused in view only mode.")}
         </p>}

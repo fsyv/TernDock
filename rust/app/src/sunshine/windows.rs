@@ -116,7 +116,7 @@ pub(super) fn claim(window: &WebviewWindow) -> Result<Value, String> {
         if view.owner != window.label() {
             view.owner = window.label().to_owned();
             view.layout = None;
-            if let Some(surface) = view.surface {
+            if let Some(surface) = &view.surface {
                 surface.hide();
             }
         }
@@ -137,7 +137,8 @@ pub(super) fn reattach(window: &WebviewWindow, session: &Session) -> Result<(), 
         .app
         .get_webview_window(&session.root)
         .ok_or("原窗口已关闭")?;
-    let parent = root.hwnd().map_err(error)?.0 as isize;
+    #[cfg(windows)]
+    let parent = super::window_id(&root)?;
     save_geometry(window, session);
     {
         let _guard = session.placement.lock().unwrap();
@@ -145,8 +146,11 @@ pub(super) fn reattach(window: &WebviewWindow, session: &Session) -> Result<(), 
         if view.detached.as_deref() != Some(window.label()) {
             return Ok(());
         }
-        if let Some(surface) = view.surface {
+        if let Some(surface) = &view.surface {
+            #[cfg(windows)]
             surface.place(parent, [0; 4], &[], false).map_err(error)?;
+            #[cfg(target_os = "macos")]
+            surface.hide();
         }
         view.owner = session.root.clone();
         view.layout = None;

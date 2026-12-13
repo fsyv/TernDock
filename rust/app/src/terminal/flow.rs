@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -32,7 +32,7 @@ struct State {
     backed_up: bool,
     flushing: bool,
     closed: bool,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     command_display: Option<crate::ai_capabilities::commands::DisplayFilter>,
 }
 
@@ -116,9 +116,9 @@ pub(crate) struct OutputFlow {
     wake: Notify,
     protocol: &'static str,
     subscribers: OnceLock<broadcast::Sender<Arc<str>>>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     revision: AtomicU64,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     input_revision: AtomicU64,
     pub(crate) zmodem: super::zmodem::Control,
 }
@@ -148,16 +148,16 @@ impl OutputFlow {
                 backed_up: false,
                 flushing: false,
                 closed: false,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 command_display: None,
             }),
             blocking: Condvar::new(),
             wake: Notify::new(),
             protocol,
             subscribers: OnceLock::new(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             revision: AtomicU64::new(0),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             input_revision: AtomicU64::new(0),
             zmodem: super::zmodem::Control::default(),
         })
@@ -351,24 +351,24 @@ impl OutputFlow {
             .subscribe()
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn revision(&self) -> u64 {
         self.revision.load(Ordering::Acquire)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn update_input(&self) {
         self.revision.fetch_add(1, Ordering::AcqRel);
         self.input_revision.fetch_add(1, Ordering::AcqRel);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn claim_command_input(&self, expected: u64) -> Option<u64> {
         self.revision.compare_exchange(expected, expected.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire).ok()?;
         Some(self.input_revision.fetch_add(1, Ordering::AcqRel).wrapping_add(1))
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn claim_command_interrupt(&self, expected: u64) -> bool {
         let claimed = self.input_revision.compare_exchange(expected, expected.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire).is_ok();
         if claimed {
@@ -377,7 +377,7 @@ impl OutputFlow {
         claimed
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn begin_command_display(
         &self,
         owner: &str,
@@ -396,7 +396,7 @@ impl OutputFlow {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn end_command_display(&self, marker: &str) {
         let mut state = self.state.lock().unwrap();
         if state.command_display.as_ref().is_some_and(|filter| filter.marker() == marker) {
@@ -415,9 +415,9 @@ impl OutputFlow {
         {
             let _ = output.send(Arc::from(data.as_str()));
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         self.revision.fetch_add(1, Ordering::AcqRel);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let data = match state.command_display.as_mut() {
             Some(filter) => {
                 let visible = filter.push(&data);

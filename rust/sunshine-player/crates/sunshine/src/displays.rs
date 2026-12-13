@@ -311,6 +311,15 @@ impl PairedHost {
     }
 }
 
+impl DisplayList {
+    /// Only a complete, empty inventory has no paths left to probe. Do not
+    /// interpret filtered, stale-count or inactive entries as a headless host.
+    pub fn into_headless_layout(self) -> Option<DisplayTopology> {
+        (self.inventory_complete && self.displays.is_empty())
+            .then(|| DisplayTopology::reconcile(self, None, vec![]))
+    }
+}
+
 impl DisplayTopology {
     fn live_virtual_matches(&self, probe: impl FnOnce(&str) -> ActiveProbe) -> bool {
         let Some(captured) = &self.current else {
@@ -350,11 +359,14 @@ impl DisplayTopology {
     /// reports exactly one stable active output and it is the Zako screen.
     /// This does not prove which screen a previous connection was capturing.
     pub fn has_only_stable_virtual_display(&self) -> bool {
-        self.can_use_virtual_without_physical_display()
-            && self
-                .active_displays()
-                .next()
-                .is_some_and(|display| self.confirms_exclusive_output(&display.id))
+        self.sole_virtual_output_id().is_some()
+    }
+
+    /// A stable resume target. Call verified_capture after opening the stream.
+    pub fn sole_virtual_output_id(&self) -> Option<&str> {
+        let id = self.active_displays().next()?.id.as_str();
+        (self.can_use_virtual_without_physical_display() && self.confirms_exclusive_output(id))
+            .then_some(id)
     }
 
     /// Re-read before each negotiation, including Resume. In particular, do not
@@ -856,6 +868,33 @@ mod tests {
     }
 
     #[test]
+    fn headless_layout_requires_an_explicit_complete_empty_list() {
+        let ready = inventory(vec![]).into_headless_layout().unwrap();
+        assert!(ready.can_use_virtual_without_physical_display());
+        for devices in [
+            physical(),
+            virtual_only(),
+            vec![fixture_display(0, "off", false, false, "DELL")],
+        ] {
+            assert!(inventory(devices).into_headless_layout().is_none());
+        }
+        let incomplete =
+            DisplayList::parse(r#"{"status_code":200,"count":1,"displays":[]}"#).unwrap();
+        assert!(incomplete.into_headless_layout().is_none());
+        let missing = DisplayList::parse(
+            r#"{"status_code":200,"displays":[],"vdd":{"state":"driver_missing"}}"#,
+        )
+        .unwrap();
+        assert!(
+            missing
+                .into_headless_layout()
+                .unwrap()
+                .check_virtual_secondary()
+                .is_err()
+        );
+    }
+
+    #[test]
     fn cached_empty_list_requires_two_matching_live_primary_vdd_reads() {
         let mut layout = snapshot(vec![], None);
         let current = CapturedDisplay::parse(&virtual_only()[0].to_string()).unwrap();
@@ -898,7 +937,13 @@ mod tests {
     fn default_resume_requires_one_live_stable_zako_and_never_implies_capture() {
         let layout = snapshot(virtual_only(), None);
         assert!(layout.has_only_stable_virtual_display());
+        assert_eq!(layout.sole_virtual_output_id(), Some("zako"));
         assert!(layout.verified_capture("zako").is_none());
+        assert!(
+            snapshot(virtual_only(), Some("zako"))
+                .verified_capture("zako")
+                .is_some()
+        );
         assert!(!snapshot(vec![], None).has_only_stable_virtual_display());
         assert!(!snapshot(physical(), None).has_only_stable_virtual_display());
         let mut mixed = physical();

@@ -1308,6 +1308,8 @@ export const enVaultMessages: Messages = {
   'remoteDesktop.clipboard.pushNow': 'Push Local Clipboard Now',
   'remoteDesktop.clipboard.pushed': 'Local clipboard synced to remote',
   'remoteDesktop.disconnected.title': 'Session Disconnected',
+  'remoteDesktop.disconnected.macLocalNetwork': 'Check the host address and port. If the host is on your local network, check access for TernDock in System Settings → Privacy & Security → Local Network.',
+  'remoteDesktop.disconnected.otherUser': 'Another user has connected to this host. Check with them before reconnecting to avoid interrupting their session.',
   'remoteDesktop.auth.reenter': 'Credentials',
   'remoteDesktop.auth.cancelled': 'Authentication cancelled.',
   'remoteDesktop.cert.rejected': 'TLS certificate rejected by user.',

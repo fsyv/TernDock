@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable version for the local build, for example v1.2.3"
+        description: "Stable version for the local build, for example v1.2.3.5"
         type: string
         required: true
       build_image:
@@ -48,10 +48,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: npm run smoke:rust:macos -- "$RELEASE_TAG"
-      - name: Test native terminal probes
+      - name: Test native terminal and MCP probes
         run: |
           target="$(rustc -vV | awk '/^host:/ {print $2}')"
-          cargo test --manifest-path rust/app/Cargo.toml --locked --target "$target" macos_
+          node scripts/check-macos-mcp.mjs "rust/app/target/$target/debug/bundle/macos/TernDock.app" --smoke
+          cargo test --manifest-path rust/app/Cargo.toml --locked --target "$target" -- macos_ external_mcp:: ai_capabilities::commands::
       - name: Build and verify Intel and Apple Silicon disk image
         if: inputs.build_image
         env:

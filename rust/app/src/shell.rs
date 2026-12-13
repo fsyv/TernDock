@@ -22,6 +22,8 @@ pub(crate) fn executable(name: &str) -> Option<PathBuf> {
     } else {
         env::var_os("PATH").unwrap_or_default()
     };
+    #[cfg(target_os = "macos")]
+    let bases = crate::macos::shell_path(Some(&bases));
     env::split_paths(&bases).find_map(|base| {
         let path = base.join(name);
         if is_executable(&path) {

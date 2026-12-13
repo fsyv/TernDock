@@ -2,6 +2,13 @@
 
 #[cfg(windows)]
 mod ai_cli_discovery;
+// MCP client registration shares the CLI runner without the Windows SDK hosts.
+#[cfg(target_os = "macos")]
+mod ai_cli_discovery {
+    pub(crate) mod environment;
+    mod process;
+    pub(crate) use process::run_mcp_setup;
+}
 mod ai_provider;
 mod ai_privacy;
 mod ai_skills;
@@ -26,9 +33,9 @@ mod desktop_zoom;
 mod dialogs;
 mod directory_completion;
 mod editor_window;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod external_mcp;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod ai_capabilities;
 mod external_links;
 #[cfg(windows)]
@@ -43,6 +50,8 @@ mod local_files;
 mod log_shutdown;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
+#[cfg(any(windows, target_os = "macos"))]
+mod notifications;
 mod oauth_callback;
 mod open_file;
 #[cfg(windows)]
@@ -63,7 +72,7 @@ mod remote_desktop;
 mod scripts;
 mod session_logs;
 mod session_window;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod sunshine;
 mod shell;
 mod ssh;
@@ -74,7 +83,7 @@ mod terminal_popup;
 mod tool_outputs;
 mod upload_stages;
 mod vault_backups;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod windows_version;
 
 use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -128,12 +137,17 @@ fn window_action(window: WebviewWindow, action: &str, title: Option<String>) -> 
     if action == "renderer-ready"
         && window.label() == "main"
         && window.app_handle().config().identifier == "app.terndock.smoke"
-        && std::env::var_os("TERNDOCK_MACOS_SMOKE").as_deref() == Some(std::ffi::OsStr::new("1"))
         && result.is_ok()
         && window.is_visible().unwrap_or(false)
     {
-        eprintln!("TERNDOCK_MACOS_MAIN_RENDERER_READY");
-        window.app_handle().exit(0);
+        match std::env::var("TERNDOCK_MACOS_SMOKE").as_deref() {
+            Ok("1") => {
+                eprintln!("TERNDOCK_MACOS_MAIN_RENDERER_READY");
+                window.app_handle().exit(0);
+            }
+            Ok("mcp") => external_mcp::smoke::start(window.clone()),
+            _ => {}
+        }
     }
     result.map_err(|error| error.to_string())
 }
@@ -152,7 +166,7 @@ fn window_state(window: WebviewWindow, kind: &str) -> Result<bool, String> {
 fn app_info(app: tauri::AppHandle) -> serde_json::Value {
     let package = app.package_info();
     let version = package.version.to_string();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let version = windows_version::display(&version);
     let platform = match std::env::consts::OS {
         "windows" => "win32",
@@ -214,16 +228,27 @@ fn desktop_window<'a>(
     let windows_build = serde_json::json!(netcatty_windows_webview::desktop::build_number());
     #[cfg(not(windows))]
     let windows_build = serde_json::Value::Null;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let catty_native_reviews = serde_json::json!(external_mcp::catty_vault_review_tools()
         .into_iter().chain(ai_capabilities::sftp_actions::review_tools())
         .chain(["session_reconnect", "session_recover", "host_open"]).collect::<Vec<_>>());
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let catty_native_reviews = serde_json::json!([]);
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(route.into()))
         .decorations(cfg!(target_os = "macos"));
     #[cfg(windows)]
     let builder = builder.additional_browser_args(DESKTOP_WEBVIEW_ARGS);
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    let builder = external_mcp::smoke::isolate_webview(app, builder);
+    // WKWebView can suspend timers after minimization. Keep terminal output,
+    // remote frames and MCP responses live only in session-bearing WebViews.
+    // Wry checks for macOS 14+ before setting the WebKit scheduling policy.
+    #[cfg(target_os = "macos")]
+    let builder = if desktop_tray::is_session_window(label) {
+        builder.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+    } else {
+        builder
+    };
     // The renderer reserves space for AppKit's traffic lights in its own
     // toolbar. Avoid a second, native title strip above the tab bar.
     #[cfg(target_os = "macos")]
@@ -268,6 +293,11 @@ fn desktop_window<'a>(
 async fn settings_window(app: tauri::AppHandle, open: bool) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("settings") {
         if open {
+            #[cfg(target_os = "macos")]
+            {
+                app.state::<app_lock::AppLock>().require_unlocked()?;
+                window.unminimize().map_err(|error| error.to_string())?;
+            }
             window.show().and_then(|_| window.set_focus())
         } else {
             window.close()
@@ -292,6 +322,9 @@ fn release_window_services(app: &tauri::AppHandle, label: &str) {
         if let Some(turns) = app.try_state::<ai_cli_discovery::turns::Turns>() {
             turns.cancel(Some(label), None);
         }
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
         if let Some(scopes) = app.try_state::<ai_capabilities::ChatScopes>() {
             scopes.clear_window(label);
         }
@@ -325,9 +358,9 @@ fn desktop_context() -> tauri::Context<tauri::Wry> {
 }
 
 fn main() {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let Some(code) = external_mcp::bootstrap() {
         std::process::exit(code);
     }
@@ -358,9 +391,10 @@ fn main() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.menu(desktop_tray::macos_menu);
+    #[cfg(any(windows, target_os = "macos"))]
+    let builder = builder.manage(sunshine::Streams::default());
     #[cfg(windows)]
     let builder = builder
-        .manage(sunshine::Streams::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(appearance::Appearance::default())
         .manage(local_file_drag::LocalFileDrags::default())
@@ -382,6 +416,10 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .on_menu_event(desktop_tray::menu_event)
         .on_page_load(|_webview, _page| {
+            #[cfg(target_os = "macos")]
+            if matches!(_page.event(), tauri::webview::PageLoadEvent::Started) && _webview.label() == "main" {
+                sunshine::close_owner(_webview.app_handle(), "main");
+            }
             #[cfg(windows)]
             match _page.event() {
                 tauri::webview::PageLoadEvent::Finished => appearance::window_loaded(_webview),
@@ -405,7 +443,7 @@ fn main() {
             if let WindowEvent::ThemeChanged(theme) = event {
                 appearance::theme_changed(window, *theme);
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if matches!(event, WindowEvent::Focused(true)) {
                 external_mcp::ApprovalAttention::focus_gained(window.app_handle());
             }
@@ -445,7 +483,7 @@ fn main() {
                 window
                     .state::<host_browser::panel::Panels>()
                     .close_window(window.label());
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 sunshine::close_owner(window.app_handle(), window.label());
                 window
                     .state::<ai_provider::AiProviderTransport>()
@@ -531,19 +569,19 @@ fn main() {
                 ai_provider::ai_sync_web_search,
                 ai_provider::ai_allowlist_add_host,
                 ai_provider::ai_fetch,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 external_mcp::external_mcp,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 ai_capabilities::ai_capability,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 ai_capabilities::commands::ai_exec_terminal,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 ai_capabilities::commands::ai_terminal_control,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 ai_capabilities::update_ai_scope,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 ai_capabilities::update_ai_live_sessions,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 ai_capabilities::update_ai_attachments,
                 ai_provider::ai_chat_stream,
                 ai_provider::ai_chat_cancel,
@@ -558,6 +596,8 @@ fn main() {
                 ssh::auth::totp::scan_totp_screen,
                 crash_logs::crash_log,
                 desktop_settings::settings_changed,
+                #[cfg(target_os = "macos")]
+                desktop_settings::set_window_theme,
                 #[cfg(any(windows, target_os = "macos"))]
                 desktop_settings::get_system_info,
                 #[cfg(any(windows, target_os = "macos"))]
@@ -625,7 +665,7 @@ fn main() {
                 clipboard_text,
                 settings_window,
                 app_lock::app_lock,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 sunshine::sunshine,
                 archive::extract_local_archive,
                 credentials::credentials_available,
@@ -637,6 +677,8 @@ fn main() {
                 appearance::set_appearance,
                 #[cfg(windows)]
                 appearance::show_notification,
+                #[cfg(target_os = "macos")]
+                notifications::macos::show_notification,
                 #[cfg(windows)]
                 ai_cli_request,
                 #[cfg(windows)]
@@ -797,6 +839,8 @@ fn main() {
             let lock = app_lock::AppLock::load(lock_path)?;
             let locked = lock.require_unlocked().is_err();
             app.manage(lock);
+            #[cfg(target_os = "macos")]
+            notifications::macos::install(app.handle());
             app.manage(temp_dirs::TempDirs::load(
                 app.path().app_cache_dir()?.join("TernDock"),
                 app.path().app_data_dir()?.join("temp-dir-pref.json"),
@@ -829,11 +873,17 @@ fn main() {
             {
                 app.manage(ai_cli_discovery::codex_login::Logins::default());
                 app.manage(ai_cli_discovery::turns::Turns::default());
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            {
                 app.manage(external_mcp::ExternalMcp::default());
                 app.manage(external_mcp::ApprovalAttention::default());
                 app.manage(external_mcp::CattyApprovals::default());
                 app.manage(ai_capabilities::ChatScopes::default());
                 app.manage(ai_capabilities::commands::Commands::default());
+            }
+            #[cfg(windows)]
+            {
                 app.manage(deep_links::LaunchIntents::load(app.handle())?);
                 match plugin_guest::Plugins::load(app.handle()) {
                     Ok(host) => {
@@ -893,7 +943,7 @@ fn main() {
                 let _ = desktop_tray::reveal_main(app);
             }
             if matches!(event, tauri::RunEvent::Exit) {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 sunshine::shutdown(app);
                 #[cfg(windows)]
                 app.state::<remote_editor::bridge::Bridge>().stop();
@@ -901,7 +951,7 @@ fn main() {
                 app.state::<ai_cli_discovery::codex_login::Logins>().cancel_all();
                 #[cfg(windows)]
                 app.state::<ai_cli_discovery::turns::Turns>().cancel(None, None);
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 app.state::<external_mcp::ExternalMcp>().stop();
                 app.state::<oauth_callback::OAuthCallback>().shutdown();
                 app.state::<remote_desktop::recordings::Recordings>()

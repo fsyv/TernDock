@@ -79,6 +79,14 @@ test('classifyRdpConnectFailure never auto-downgrades explicit security modes', 
 });
 
 test('classifyRdpConnectFailure never retries on auth, RDCleanPath, ProxyConnect, or unrelated General/JS errors', () => {
+  const unreachable = 'received an RDCleanPath error: target unreachable (code 103)';
+  const result = classifyRdpConnectFailure(
+    makeIronError(IRON_ERROR_KIND.RDCleanPath, unreachable), IRON_ERROR_KIND, 'auto', 'none',
+  );
+  assert.equal(result.nextFallbackStage, null);
+  assert.equal(result.message, unreachable);
+  assert.equal(result.isAuthError, false);
+
   const authCases = [
     [IRON_ERROR_KIND.WrongPassword, 'wrong password'],
     [IRON_ERROR_KIND.LogonFailure, 'logon failure'],

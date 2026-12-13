@@ -296,7 +296,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     ref,
   ) {
     const { t } = useI18n();
-    const { readClipboardImagePng } = useClipboardBackend();
+    const { readClipboardImagePng, readClipboardTextForSync } = useClipboardBackend();
     const containerRef = useRef<HTMLDivElement | null>(null);
     const viewportRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -764,7 +764,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       try {
         // A denied or unsupported read of one format must not block the other.
         const [textResult, pngResult] = await Promise.allSettled([
-          Promise.resolve().then(() => navigator.clipboard?.readText()),
+          readClipboardTextForSync(),
           readClipboardImagePng(),
         ]);
         // A file drop or session change can happen while clipboard reads are pending.
@@ -795,7 +795,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       } catch {
         // Clipboard permission or empty
       }
-    }, [clearLocalClipboardFiles, ownsClipboard, readClipboardImagePng]);
+    }, [clearLocalClipboardFiles, ownsClipboard, readClipboardImagePng, readClipboardTextForSync]);
 
     const syncClipboardNow = useCallback(() => syncLocalClipboardToRdp(true), [syncLocalClipboardToRdp]);
 

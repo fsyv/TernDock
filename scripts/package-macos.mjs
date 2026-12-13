@@ -7,6 +7,7 @@ import process from "node:process";
 import { fileURLToPath, URL } from "node:url";
 import { packageVersion } from "./release-version.mjs";
 import { prepareMacosResources } from "./prepare-rust-macos-resources.mjs";
+import { prepareMacCrypto } from "./prepare-macos-openssl.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const appRoot = join(root, "rust/app");
@@ -23,15 +24,22 @@ export function macBuildPlan(args, hostArch = process.arch) {
     if (arg === "--smoke" && !smoke) smoke = true;
     else if (arg.startsWith("--arch=") && arch === undefined) arch = arg.slice(7);
     else if (arg.startsWith("v") && tag === undefined) tag = arg;
-    else throw new Error("Usage: npm run pack:rust:macos -- vX.Y.Z [--arch=universal|arm64|x64]");
+    else throw new Error("Usage: npm run pack:rust:macos -- vX.Y.Z.R [--arch=universal|arm64|x64]");
   }
   if (smoke && arch !== undefined) throw new Error("The smoke test always runs on the native architecture.");
   arch ??= smoke ? hostArch : "universal";
   const target = targets.get(arch);
   if (!target) throw new Error("Unsupported macOS architecture: " + arch);
-  const version = smoke && tag === undefined ? "0.0.0" : packageVersion(tag, root);
+  const { version, tauriVersion } = smoke && tag === undefined
+    ? { version: "0.0.0.0", tauriVersion: "0.0.0" }
+    : packageVersion(tag, root);
+  const [major, minor, patch, revision] = version.split(".").map(Number);
+  // Keep the build increasing when the fork revision resets on an upstream bump.
+  // The last field packs two 16-bit components without dropping the revision.
+  const shortVersion = [major, minor, patch].join(".");
+  const buildVersion = [major, minor, patch * 65536 + revision].join(".");
   return {
-    target, arch, smoke, version,
+    target, arch, smoke, version, tauriVersion, shortVersion, buildVersion,
     identifier: smoke ? "app.terndock.smoke" : "app.terndock.desktop",
     architectures: arch === "universal" ? ["arm64", "x86_64"] : [arch === "arm64" ? "arm64" : "x86_64"],
     image: smoke ? null : "TernDock_" + version + "_" + arch + ".dmg",
@@ -43,7 +51,9 @@ export function verifyMacBundle(app, plan, output = readCommand, checkAccess = a
   const plist = join(contents, "Info.plist");
   const expected = {
     CFBundleIdentifier: plan.identifier,
-    CFBundleShortVersionString: plan.version,
+    CFBundleName: "TernDock",
+    CFBundleShortVersionString: plan.shortVersion,
+    CFBundleVersion: plan.buildVersion,
     CFBundleExecutable: "terndock",
   };
   for (const [key, value] of Object.entries(expected)) {
@@ -54,7 +64,18 @@ export function verifyMacBundle(app, plan, output = readCommand, checkAccess = a
   const executable = join(contents, "MacOS/terndock");
   const verify = (file, archs) => {
     checkAccess(file, constants.X_OK);
-    output("/usr/bin/lipo", [file, "-verify_arch", ...archs]);
+    // Match the entire slice set. A universal executable also passes
+    // -verify_arch for either CPU and could otherwise ship as a thin DMG.
+    const actual = output("/usr/bin/lipo", ["-archs", file]).trim().split(/\s+/);
+    if (actual.length !== archs.length || !archs.every(arch => actual.includes(arch))) {
+      throw new Error(`Unexpected architectures in ${file}: expected ${archs}, got ${actual}`);
+    }
+    const libraries = output("/usr/bin/otool", ["-arch", "all", "-L", file]).split("\n");
+    for (const line of libraries.filter(line => /^\s/.test(line))) {
+      if (!/^\s+\/(System\/Library|usr\/lib)\//.test(line)) {
+        throw new Error("Unexpected non-system dependency in " + file + ": " + line.trim());
+      }
+    }
     output("/usr/bin/codesign", ["--verify", "--strict", file]);
   };
   for (const client of clients) verify(join(contents, "Resources", client), ["arm64", "x86_64"]);
@@ -117,6 +138,24 @@ function buildImage(app, plan) {
   }
 }
 
+// Compile just the observer preference into the debug probe. Use the real
+// adapter and key so React's independent startup effects agree on the mode.
+export async function smokeObserverInit() {
+  const { build } = await import("esbuild");
+  const result = await build({
+    stdin: {
+      resolveDir: root,
+      contents: `
+        import { localStorageAdapter } from "./infrastructure/persistence/localStorageAdapter";
+        import { STORAGE_KEY_AI_PERMISSION_MODE } from "./infrastructure/config/storageKeys";
+        localStorageAdapter.writeString(STORAGE_KEY_AI_PERMISSION_MODE, "observer");
+      `,
+    },
+    bundle: true, write: false, platform: "browser", format: "iife", minify: true,
+  });
+  return result.outputFiles[0].text.trim();
+}
+
 async function main() {
   if (process.platform !== "darwin") throw new Error("Use npm run check:rust:macos on this host. AppKit and the Apple SDK are required to build the app.");
   const plan = macBuildPlan(process.argv.slice(2));
@@ -125,19 +164,33 @@ async function main() {
     if (/^(APPLE_|TAURI_SIGNING_|TERNDOCK_MACOS_SMOKE$)/.test(key)) delete env[key];
   }
   readCommand("/usr/bin/xcrun", ["--sdk", "macosx", "--show-sdk-path"]);
+  env.MACOSX_DEPLOYMENT_TARGET = "13.0";
   const installed = new Set(readCommand("rustup", ["target", "list", "--installed"]).split(/\s+/));
   const required = plan.architectures.map(arch => (arch === "arm64" ? "aarch64" : arch) + "-apple-darwin");
   const missing = required.filter(triple => !installed.has(triple));
   if (missing.length) throw new Error("Missing Rust targets. Run rustup target add " + missing.join(" "));
   await prepareMacosResources(root, env);
+  prepareMacCrypto(plan.architectures, env);
   execFileSync(process.execPath, [env.npm_execpath, "run", "build:rust:frontend"], { cwd: root, env, stdio: "inherit" });
+  if (plan.smoke) env.TERNDOCK_MACOS_OBSERVER_INIT = await smokeObserverInit();
   const tauri = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
-  const overlay = JSON.stringify({ version: plan.version, identifier: plan.identifier });
+  const overlay = JSON.stringify({
+    version: plan.tauriVersion, identifier: plan.identifier,
+    bundle: { macOS: { bundleVersion: plan.buildVersion } },
+  });
   execFileSync(process.execPath, [
     tauri, "build", ...(plan.smoke ? ["--debug"] : []), "--target", plan.target,
     "--config", overlay, "--bundles", "app", "--", "--locked",
   ], { cwd: appRoot, env, stdio: "inherit" });
   const app = join(env.CARGO_TARGET_DIR, plan.target, plan.smoke ? "debug" : "release", "bundle/macos/TernDock.app");
+  // Tauri 2.13 maps the full SemVer (including +revision) to the short
+  // version and only exposes a configuration key for CFBundleVersion.
+  const plist = join(app, "Contents/Info.plist");
+  const current = readCommand("/usr/bin/plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", plist]);
+  if (current !== plan.tauriVersion && current !== plan.shortVersion) {
+    throw new Error("Unexpected embedded Tauri version: " + current);
+  }
+  readCommand("/usr/bin/plutil", ["-replace", "CFBundleShortVersionString", "-string", plan.shortVersion, plist]);
   signLocalBundle(app);
   const executable = verifyMacBundle(app, plan);
   if (plan.smoke) {

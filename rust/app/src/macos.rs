@@ -1,7 +1,45 @@
-//! Native macOS lookups. Only IDs from the running PTY and system utilities
-//! selected by the application are accepted here.
+//! Native macOS shell setup and lookups for the running PTY.
 #[cfg(target_os = "macos")]
-use std::{process::Stdio, time::Duration};
+use std::{env, ffi::OsString, path::Path, process::Stdio, time::Duration};
+
+#[cfg(target_os = "macos")]
+const UTF8_LOCALE: &str = "en_US.UTF-8";
+
+/// LaunchServices supplies a minimal PATH. Keep inherited entries first and
+/// append installed Homebrew directories, without sourcing user shell scripts.
+#[cfg(target_os = "macos")]
+pub(crate) fn shell_path(inherited: Option<&std::ffi::OsStr>) -> OsString {
+    let inherited = inherited
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".as_ref());
+    let mut paths: Vec<_> = env::split_paths(inherited).collect();
+    let mut prefixes = ["/opt/homebrew", "/usr/local"];
+    if cfg!(target_arch = "x86_64") {
+        prefixes.reverse();
+    }
+    for prefix in prefixes {
+        for name in ["bin", "sbin"] {
+            let dir = Path::new(prefix).join(name);
+            if !paths.contains(&dir) && dir.is_dir() {
+                paths.push(dir);
+            }
+        }
+    }
+    env::join_paths(paths).unwrap_or_else(|_| inherited.to_owned())
+}
+
+/// Apply defaults to a child only, before per-session overrides. A shell
+/// started by Finder with no locale counts the bytes of Chinese input.
+#[cfg(target_os = "macos")]
+pub(crate) fn local_shell_defaults(command: &mut portable_pty::CommandBuilder) {
+    command.env("PATH", shell_path(command.get_env("PATH")));
+    if ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .all(|key| command.get_env(key).is_none_or(|value| value.is_empty()))
+    {
+        command.env("LANG", UTF8_LOCALE);
+    }
+}
 
 /// Finder starts applications without the interactive shell's PATH.
 /// Respect an explicit PATH first, then prefer the native Homebrew install.
@@ -26,6 +64,8 @@ async fn output(program: &str, args: &[&str], limit: u64, seconds: u64) -> Optio
 
     let mut child = Command::new(program)
         .args(args)
+        // In the C locale lsof escapes non-ASCII bytes, even with -F0.
+        .env("LC_ALL", UTF8_LOCALE)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -77,7 +117,18 @@ pub(crate) async fn cwd(pid: u32) -> Option<String> {
         2,
     )
     .await?;
-    parse_cwd(&bytes, pid).map(str::to_owned)
+    let escaped = parse_cwd(&bytes, pid)?;
+    // lsof doubles literal backslashes. Never mistake escaped control
+    // characters (for example "\\n") for ordinary path components.
+    let mut path = String::with_capacity(escaped.len());
+    let mut chars = escaped.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && chars.next() != Some('\\') {
+            return None;
+        }
+        path.push(ch);
+    }
+    Some(path)
 }
 
 fn parse_cwd(bytes: &[u8], pid: u32) -> Option<&str> {
@@ -204,10 +255,77 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_finder_defaults_preserve_custom_path_and_locale() {
+        let mut command = portable_pty::CommandBuilder::new("/bin/zsh");
+        command.env_clear();
+        local_shell_defaults(&mut command);
+        assert_eq!(command.get_env("LANG"), Some(UTF8_LOCALE.as_ref()));
+        let path = command.get_env("PATH").unwrap();
+        assert!(env::split_paths(path).any(|entry| entry == Path::new("/usr/bin")));
+        if Path::new("/opt/homebrew/bin").is_dir() {
+            assert!(env::split_paths(path).any(|entry| entry == Path::new("/opt/homebrew/bin")));
+        }
+        command.env("PATH", "/custom/bin:/opt/homebrew/bin");
+        command.env("LANG", "zh_CN.UTF-8");
+        local_shell_defaults(&mut command);
+        assert_eq!(command.get_env("LANG"), Some("zh_CN.UTF-8".as_ref()));
+        let paths: Vec<_> = env::split_paths(command.get_env("PATH").unwrap()).collect();
+        assert_eq!(paths[0], Path::new("/custom/bin"));
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|dir| *dir == Path::new("/opt/homebrew/bin"))
+                .count(),
+            1
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_login_zsh_uses_utf8_and_resized_pty() {
+        use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+        use std::io::{BufRead, BufReader, Write};
+
+        let dimensions = |rows, cols| PtySize {
+            rows,
+            cols,
+            ..Default::default()
+        };
+        let pty = native_pty_system().openpty(dimensions(24, 80)).unwrap();
+        let mut command = CommandBuilder::new("/bin/zsh");
+        command.env_clear();
+        local_shell_defaults(&mut command);
+        // -f avoids loading user shell configuration. Keep the slave alive
+        // until output has been consumed, as macOS discards unread PTY data.
+        command.args([
+            "-flc",
+            r#"[[ -o login ]] && read -r -t 5 text && echo "length=${#text}" && stty size && read -r -t 5 ack"#,
+        ]);
+        let reader = BufReader::new(pty.master.try_clone_reader().unwrap());
+        let mut writer = pty.master.take_writer().unwrap();
+        let mut child = pty.slave.spawn_command(command).unwrap();
+        drop(pty.slave);
+        pty.master.resize(dimensions(42, 104)).unwrap();
+        writeln!(writer, "中文").unwrap();
+        let mut lines = Vec::new();
+        for line in reader.lines() {
+            lines.push(line.unwrap());
+            if lines.last().is_some_and(|line| line == "42 104") {
+                writeln!(writer, "ok").unwrap();
+                break;
+            }
+        }
+        assert!(child.wait().unwrap().success());
+        assert!(lines.iter().any(|line| line == "length=2"), "{lines:?}");
+        assert!(lines.iter().any(|line| line == "42 104"), "{lines:?}");
+    }
+
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn macos_native_probes_use_the_spawned_shell() {
         let directory = tempfile::Builder::new()
-            .prefix("TernDock 目录 ")
+            .prefix("TernDock 目录 \\ ")
             .tempdir()
             .unwrap();
         let mut shell = tokio::process::Command::new("/bin/sh")

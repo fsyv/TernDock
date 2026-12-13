@@ -3,6 +3,7 @@ import { useCallback, useRef } from "react";
 import type { RefObject } from "react";
 import { requestMultilinePasteConfirm } from "../../../application/state/multilinePasteConfirmStore";
 import { netcattyBridge } from "../../../infrastructure/services/netcattyBridge";
+import { readTerminalClipboardText, writeTerminalClipboardText } from "../../../infrastructure/services/terminalClipboard";
 import { logger } from "../../../lib/logger";
 import type { MultilinePasteConfirmGate } from "../terminalClipboardPaste";
 import type { TerminalBroadcastInputOptions } from "../terminalHelpers";
@@ -175,7 +176,7 @@ export const useTerminalContextActions = ({
         normalizeTextOnCopyRef?.current ?? true,
       );
     if (selection) {
-      navigator.clipboard.writeText(selection);
+      void writeTerminalClipboardText(selection).catch((err) => logger.warn("Terminal copy failed", err));
     }
   }, [normalizeTextOnCopyRef, termRef]);
 
@@ -200,7 +201,7 @@ export const useTerminalContextActions = ({
         isSensitiveInput: () => passwordPromptActiveRef?.current === true,
         broadcastPasswordBypass: () => broadcastPasswordBypassRef?.current === true,
         onClipboardImageUploadResult,
-        readClipboardText: () => navigator.clipboard.readText(),
+        readClipboardText: readTerminalClipboardText,
         scrollOnPaste: scrollOnPasteRef?.current ?? false,
         onPasteData: broadcastUserPasteData,
         sessionId: sessionRef.current,

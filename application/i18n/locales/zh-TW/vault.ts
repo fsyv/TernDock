@@ -1302,6 +1302,8 @@ export const zhTWVaultMessages: Messages = {
   'remoteDesktop.clipboard.pushNow': '立即推送本機剪貼簿',
   'remoteDesktop.clipboard.pushed': '已將本機剪貼簿同步至遠端',
   'remoteDesktop.disconnected.title': '工作階段已中斷連線',
+  'remoteDesktop.disconnected.macLocalNetwork': '請檢查主機位址和連接埠。若主機位於區域網路，請前往「系統設定 → 隱私權與安全性 → 區域網路」，確認 TernDock 是否有存取權限。',
+  'remoteDesktop.disconnected.otherUser': '其他使用者已連線到這台主機。重新連線前，請先與對方確認，以免中斷對方的工作階段。',
   'remoteDesktop.auth.reenter': '憑證',
   'remoteDesktop.auth.cancelled': '已取消身分驗證。',
   'remoteDesktop.cert.rejected': '使用者已拒絕 TLS 憑證。',

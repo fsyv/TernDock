@@ -300,7 +300,7 @@
   const externalMcpSetup = (action, client) =>
     invoke("external_mcp", { operation: "clientSetup", input: { action, client } });
   const updateAiSessionScope = (sessions, chatSessionId, merge, delegationTag) => {
-    if (!isWindows || typeof chatSessionId !== "string" || !chatSessionId) return;
+    if (!(isWindows || isMac) || typeof chatSessionId !== "string" || !chatSessionId) return;
     if (chatSessionId === "__external_mcp__" && !delegationTag) {
       return invoke("external_mcp", {
         operation: merge ? "mergeSessions" : "sessions", input: { sessions, chatSessionId },
@@ -737,9 +737,11 @@
   }
 
   const api = {
-    sunshineAvailable: isWindows,
+    sunshineAvailable: isWindows || isMac,
+    ...(isMac ? { sunshineWebInput: true } : {}),
     ...(isMac ? { updateSource: "manual" } : {}),
     ...(isMac || isWindows ? {
+      showSystemNotification: (payload) => invoke("show_notification", { payload: payload ?? {} }),
       getSessionPwd: (sessionId, options) => invoke("session_pwd", { sessionId, options: options ?? null }),
       ptyGetChildProcesses: (sessionId) => invoke("pty_get_child_processes", { sessionId }),
       getSystemInfo: () => invoke("get_system_info"),
@@ -1043,7 +1045,7 @@
     aiSyncProviders: (providers) => invoke("ai_sync_providers", { providers }),
     aiSyncWebSearch: (apiHost, apiKey) => invoke("ai_sync_web_search", { apiHost: apiHost ?? null, apiKey: apiKey ?? null }),
     aiMcpSyncPermissionGrants: (grants) => invoke("ai_privacy", { operation: "syncNoteGrants", payload: grants }),
-    ...(isWindows ? {
+    ...(isWindows || isMac ? {
       externalMcpGetStatus: () => invoke("external_mcp", { operation: "status", input: null }),
       externalMcpSetEnabled: (enabled) => invoke("external_mcp", { operation: "enabled", input: { enabled } }),
       externalMcpSetConfig: (input) => invoke("external_mcp", { operation: "configure", input: input ?? {} }),
@@ -1545,6 +1547,7 @@
     windowIsMaximized: () => windowState("maximized"),
     windowIsFullscreen: () => windowState("fullscreen"),
     windowFocus: () => windowAction("focus"),
+    ...(isMac ? { setTheme: (theme) => invoke("set_window_theme", { theme }) } : {}),
     setTerminalKeyboardFocus: (focused) => { terminalKeyboardFocus = focused === true; },
     setCloseToTray: (enabled) => trayPreferences("close", enabled),
     isCloseToTray: () => trayPreferences("close"),
@@ -1766,7 +1769,6 @@
       setLanguage: (language) => setAppearance("language", { language }),
       onLanguageChanged: (callback) => subscribe("netcatty:languageChanged", callback, undefined, ownWindowEvent()),
       onSystemThemeChanged: (callback) => subscribe("netcatty:system-theme-changed", callback, undefined, ownWindowEvent()),
-      showSystemNotification: (payload) => invoke("show_notification", { payload: payload ?? {} }),
       aiDiscoverAgents: (options) => aiCli("discover", options),
       aiPrewarmShellEnv: () => aiCli("prewarm"),
       aiResolveCli: (options) => aiCli("resolve", options),

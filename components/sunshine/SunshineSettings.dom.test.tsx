@@ -386,12 +386,13 @@ test('More routes each action once without invoking real clipboard, secure deskt
   const render = mount(t);
   const calls: string[] = [];
   const record = (name: string) => () => { calls.push(name); };
-  await render(<SunshineToolbar
+  const toolbar = () => <SunshineToolbar
     sessionId="test" desktop={{ blocked: false, viewing: false, controlling: false, stop: () => false, toggle: record('lock') }}
     config={normalizeSunshineConfig({})} onAudit={record('audit')} configure={record('configure')} displays={[]} playing
     reconfiguring={false} fullscreen={false} detached={false} revealed notice="" panel="settings"
     setPanel={panel => { calls.push(String(panel)); }} onHover={() => {}} onFullscreen={record('fullscreen')}
-    onMove={record('move')} onClose={record('close')} onReconnect={record('reconnect')} onCommand={name => { calls.push(name); }} />);
+    onMove={record('move')} onClose={record('close')} onReconnect={record('reconnect')} onCommand={name => { calls.push(name); }} />;
+  await render(toolbar());
   for (const label of ['Move to new window', 'Displays and scaling', 'Folder mapping', 'USB devices', 'AI activity',
     'Release input', 'Send Ctrl+Alt+Del', 'Type clipboard text', 'Screenshot', 'Reconnect', 'Disconnect']) {
     const button = [...document.querySelectorAll('button')].find(node => node.textContent?.trim().startsWith(label));
@@ -399,4 +400,10 @@ test('More routes each action once without invoking real clipboard, secure deskt
     await click(button);
   }
   assert.deepEqual(calls, ['move', 'displays', 'folders', 'usb', 'audit', 'release', 'ctrlAltDel', 'paste', 'screenshot', 'reconnect', 'close']);
+
+  Object.defineProperty(dom.window, 'netcatty', { value: { sunshineWebInput: true }, configurable: true });
+  t.after(() => { Reflect.deleteProperty(dom.window, 'netcatty'); });
+  await render(toolbar());
+  assert.doesNotMatch(document.body.textContent!, /USB devices/);
+  assert.match(document.body.textContent!, /Folder mapping/);
 });

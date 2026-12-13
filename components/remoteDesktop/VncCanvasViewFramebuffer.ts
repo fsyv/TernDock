@@ -16,6 +16,58 @@ function setSize(canvas: HTMLCanvasElement, width: number, height: number) {
   if (canvas.height !== height) canvas.height = height;
 }
 
+// A non-incremental refresh supplies every pixel explicitly. RFB can split
+// the answer into overlapping strips or JPEG tiles and send independent
+// metadata-only updates. Track the union once per pending background read.
+export class VncRefreshCoverage {
+  private words?: Uint32Array;
+  private full = false;
+
+  constructor(readonly viewport: VncViewport) {}
+
+  paint(x: number, y: number, w: number, h: number) {
+    if (this.full) return;
+    const v = this.viewport;
+    const left = Math.max(0, x - v.x);
+    const right = Math.min(v.width, x + w - v.x);
+    const top = Math.max(0, y - v.y);
+    const bottom = Math.min(v.height, y + h - v.y);
+    if (left >= right || top >= bottom) return;
+    if (left === 0 && top === 0 && right === v.width && bottom === v.height) {
+      this.full = true;
+      return;
+    }
+
+    // One bit per pixel only for tiled refreshes, at most 8 MiB under
+    // the RFB decoder's 64-megapixel limit. Mark trailing padding as done.
+    if (!this.words) {
+      const pixels = v.width * v.height;
+      this.words = new Uint32Array(Math.ceil(pixels / 32));
+      if (pixels % 32) this.words[this.words.length - 1] = 0xffffffff << (pixels % 32);
+    }
+    const words = this.words;
+    for (let row = top; row < bottom; row++) {
+      const start = row * v.width + left;
+      const end = row * v.width + right - 1;
+      const first = start >>> 5;
+      const last = end >>> 5;
+      const from = 0xffffffff << (start % 32);
+      const to = 0xffffffff >>> (31 - end % 32);
+      if (first === last) {
+        words[first] |= from & to;
+      } else {
+        words[first] |= from;
+        words.fill(0xffffffff, first + 1, last);
+        words[last] |= to;
+      }
+    }
+  }
+
+  complete() {
+    return this.full || !!this.words?.every(word => word === 0xffffffff);
+  }
+}
+
 // The DOM canvas always represents exactly what can be viewed, clicked,
 // recorded or captured. Only cropped sessions need a second, full framebuffer
 // to retain off-screen changes and CopyRect sources across monitor boundaries.
@@ -76,6 +128,7 @@ export class VncFramebuffer {
     if (!this.backing || this.intersects(x, y, data.width, data.height)) {
       this.output?.putImageData(data, x - this.viewport.x, y - this.viewport.y);
     }
+    return !!this.output;
   }
 
   jpeg(image: ImageBitmap, x: number, y: number, width: number, height: number) {
@@ -83,6 +136,7 @@ export class VncFramebuffer {
     if (!this.backing || this.intersects(x, y, width, height)) {
       this.output?.drawImage(image, x - this.viewport.x, y - this.viewport.y, width, height);
     }
+    return !!this.output;
   }
 
   copy(srcX: number, srcY: number, x: number, y: number, width: number, height: number) {

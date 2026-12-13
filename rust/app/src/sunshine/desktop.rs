@@ -27,6 +27,23 @@ impl Bridge {
         self.0.lock().unwrap().take();
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn owns(&self, request: &Value, view: &View) -> bool {
+        let Some(id) = request["requestId"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+        else {
+            return false;
+        };
+        self.0.lock().unwrap().as_ref().is_some_and(|active| {
+            ready(view, &active.owner, active.connection)
+                && active
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(pending, _)| *pending == id)
+        })
+    }
+
     pub(super) fn resolve(&self, mut reply: Value) {
         let Some(id) = reply["requestId"]
             .as_str()
@@ -111,6 +128,9 @@ pub(crate) fn authorize(
     let view = session.view.lock().unwrap();
     if !ready(&view, &target.owner, target.connection_id) {
         return Err("Sunshine connection changed".into());
+    }
+    if input && view.input["config"]["viewOnly"] == true {
+        return Err("Sunshine is in view-only mode".into());
     }
     let generation = view.desktop_generation;
     let mut state = session.desktop.0.lock().unwrap();

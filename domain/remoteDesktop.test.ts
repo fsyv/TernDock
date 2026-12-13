@@ -17,6 +17,7 @@ import {
   hasCompanionRdp,
   hasCompanionVnc,
   hasValidRdpFixedResolution,
+  initialRemoteDesktopAction,
   parseRdpDimensionDraft,
   isRdpProtocol,
   isRemoteDesktopProtocol,
@@ -29,10 +30,40 @@ import {
   resolveEffectiveRdpSecurityMode,
   resolveNextRdpAutoFallback,
   resolveRemoteDesktopConnectionSpec,
+  resolveRemoteDesktopDisconnectHint,
   sanitizeRdpConfig,
   sanitizeVncConfig,
   splitWindowsUserDomain,
 } from './remoteDesktop';
+
+test('Mac RDP restores a disconnected tab without taking over the console or prompting', () => {
+  const saved = { protocol: 'rdp' as const, username: 'user', needsPasswordPrompt: false };
+  const missing = { ...saved, needsPasswordPrompt: true };
+  for (const spec of [saved, missing]) {
+    assert.equal(initialRemoteDesktopAction(spec, true, true), 'wait');
+    assert.equal(initialRemoteDesktopAction(spec, false, true), spec === saved ? 'connect' : 'prompt');
+    assert.equal(initialRemoteDesktopAction(spec, true, false), spec === saved ? 'connect' : 'prompt');
+  }
+  assert.equal(initialRemoteDesktopAction({ ...missing, protocol: 'vnc' }, true, true), 'connect');
+});
+
+test('macOS RDP disconnect hints only match the specific transport or session message', () => {
+  const unreachable = 'received an RDCleanPath error: target unreachable (code 103)';
+  const displaced = 'Another user connected to the server, forcing the disconnection of the current connection.';
+  assert.equal(resolveRemoteDesktopDisconnectHint('rdp', unreachable, true), 'macLocalNetwork');
+  assert.equal(resolveRemoteDesktopDisconnectHint('rdp', displaced, true), 'otherUser');
+  for (const error of [unreachable, displaced]) {
+    assert.equal(resolveRemoteDesktopDisconnectHint('vnc', error, true), null);
+    assert.equal(resolveRemoteDesktopDisconnectHint('rdp', error, false), null);
+  }
+  for (const error of [
+    null, 'target unreachable', 'connection failed (code 103)', 'Another user connected',
+    unreachable.replace('103', '1030'), 'RDCleanPath error: DNS resolution failed (code 104)',
+    'RDCleanPath error: TLS handshake failed (code 105)',
+  ]) {
+    assert.equal(resolveRemoteDesktopDisconnectHint('rdp', error, true), null);
+  }
+});
 
 test('protocol predicates identify VNC and RDP accurately', () => {
   assert.equal(isVncProtocol('vnc'), true);

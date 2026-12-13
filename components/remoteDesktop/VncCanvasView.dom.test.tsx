@@ -4,8 +4,8 @@ import React from 'react';
 import type { VncScreen, VncViewport } from '../../domain/vncDisplays';
 import { createDomRenderer, dispatchDomEvent, installDomEnvironment, runWithAct } from '../test-support/renderReactDom';
 import type { RemoteDesktopCanvasHandle } from './remoteDesktopHelpers';
-import { VncCanvasView } from './VncCanvasView';
-import { decodeVncScreens, VncFramebuffer } from './VncCanvasViewFramebuffer';
+import { VncCanvasView, type VncCanvasViewProps } from './VncCanvasView';
+import { decodeVncScreens, VncFramebuffer, VncRefreshCoverage } from './VncCanvasViewFramebuffer';
 
 const left = { id: 1, x: 0, y: 0, width: 3840, height: 2160 };
 const right = { ...left, id: 2, x: 3840 };
@@ -82,6 +82,7 @@ async function mountVnc(t: TestContext) {
     static OPEN = 1;
     readyState = Socket.OPEN;
     onmessage?: (event: { data: ArrayBuffer }) => void;
+    onclose?: (event: { reason: string }) => void;
     constructor() { sockets.push(this); }
     send(frame: Uint8Array) { sent.push(frame); }
     close() { this.readyState = 3; }
@@ -89,20 +90,29 @@ async function mountVnc(t: TestContext) {
       const json = new TextEncoder().encode(JSON.stringify(payload));
       this.onmessage?.({ data: new Uint8Array([opcode, ...json]).buffer });
     }
+    rect(opcode: number, x: number, y: number, width: number, height: number) {
+      const data = new ArrayBuffer(9 + (opcode === 0x02 ? width * height * 4 : 4));
+      const view = new DataView(data);
+      view.setUint8(0, opcode);
+      [x, y, width, height].forEach((value, index) => view.setUint16(1 + index * 2, value));
+      this.onmessage?.({ data });
+    }
   }
   Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: Socket });
   Object.defineProperty(env.window.HTMLCanvasElement.prototype, 'getContext', {
-    value: () => ({ drawImage() {}, clearRect() {} }),
+    value: () => ({ drawImage() {}, clearRect() {}, putImageData() {} }),
   });
   Object.defineProperty(env.window.HTMLCanvasElement.prototype, 'captureStream', {
     value: () => ({ getTracks: () => [] }),
   });
-  const render = (viewport: VncViewport | null) => renderer.render(
+  const render = (viewport: VncViewport | null, visible = true,
+    overrides?: Partial<Pick<VncCanvasViewProps, 'clipboardSyncEnabled' | 'viewOnly' | 'isFocused'>>) => renderer.render(
     <VncCanvasView
-      ref={handle} wsUrl="ws://127.0.0.1:9999/test" isVisible displayMode="fit" viewport={viewport}
+      ref={handle} wsUrl="ws://127.0.0.1:9999/test" isVisible={visible} displayMode="fit" viewport={viewport}
       viewOnly={false} clipboardSyncEnabled={false} showRemoteCursor keyboardGrabActive={false}
       onRequestReleaseGrab={() => {}} onConnected={() => {}} onDesktopResize={() => {}}
       onScreensChange={(screens) => layouts.push(screens)} onError={() => {}} onDisconnected={() => {}}
+      {...overrides}
     />,
   );
   const pointers = () => sent.filter((f) => f[0] === 0x10).map((f) => [
@@ -119,6 +129,135 @@ async function mountVnc(t: TestContext) {
   canvas.getBoundingClientRect = () => new env.window.DOMRect(100, 50, 960, 540);
   return { env, canvas, sent, pointers, handle, sockets, render };
 }
+
+test('macOS VNC reads only for the focused session and discards a pending sync when disabled', async t => {
+  const { env, sent, render } = await mountVnc(t);
+  let nativeReads = 0;
+  let browserReads = 0;
+  let read = async () => 'local';
+  Object.defineProperty(env.window, 'netcatty', { value: {
+    readClipboardText: () => { nativeReads++; return read(); },
+  } });
+  Object.defineProperty(env.document, 'hidden', { value: false });
+  Object.defineProperty(env.window.navigator, 'platform', { value: 'MacIntel' });
+  Object.defineProperty(env.window.navigator, 'clipboard', { value: {
+    readText: async () => { browserReads++; return 'browser'; },
+  } });
+  const focusWindow = () => dispatchDomEvent(env.window, new env.window.Event('focus'));
+  const clipboard = () => sent.filter(frame => frame[0] === 0x14)
+    .map(frame => new TextDecoder().decode(frame.subarray(1)));
+  const enabled = { clipboardSyncEnabled: true };
+  await runWithAct(() => env.document.querySelector('textarea')!.focus());
+  await focusWindow();
+  await render(null, true, { ...enabled, isFocused: false });
+  await focusWindow();
+  await render(null, true, { ...enabled, viewOnly: true });
+  await focusWindow();
+  assert.equal(nativeReads, 0);
+  await render(null, true, enabled);
+  await focusWindow();
+  assert.equal(nativeReads, 1);
+  assert.deepEqual(clipboard(), ['local']);
+  let finish!: (value: string) => void;
+  read = () => new Promise(resolve => { finish = resolve; });
+  await focusWindow();
+  assert.equal(nativeReads, 2);
+  await render(null);
+  finish('late');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(clipboard(), ['local']);
+  assert.equal(browserReads, 0);
+});
+
+test('VNC refresh coverage requires every pixel even across word boundaries and overlapped tiles', () => {
+  for (const width of [1, 7, 31, 32, 33, 64, 65, 800]) {
+    const coverage = new VncRefreshCoverage({ x: 10, y: 8, width, height: 10 });
+    coverage.paint(0, 0, width + 10, 13);
+    coverage.paint(0, 14, width + 10, 4);
+    coverage.paint(11, 11, width, 7);
+    assert.equal(coverage.complete(), false);
+    coverage.paint(10, 13, 1, 1);
+    assert.equal(coverage.complete(), true);
+  }
+});
+
+test('background VNC snapshots wait for a shared full refresh and discard disconnected frames', async t => {
+  const { env, handle, sent, sockets, render } = await mountVnc(t);
+  const original = globalThis.ImageData;
+  Object.defineProperty(globalThis, 'ImageData', {
+    configurable: true, writable: true,
+    value: class {
+      constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {}
+    },
+  });
+  t.after(() => { globalThis.ImageData = original; });
+  let snapshots = 0;
+  Object.defineProperty(env.window.HTMLCanvasElement.prototype, 'toDataURL', {
+    value: () => { snapshots++; return 'data:image/jpeg;base64,YQ=='; },
+  });
+  await render({ x: 100, y: 50, width: 131, height: 3 }, false);
+  const start = sent.length;
+  const first = handle.current!.captureFrame!();
+  const second = handle.current!.captureFrame!();
+  assert.deepEqual(sent.slice(start), [new Uint8Array([0x15, 0])]);
+  assert.equal(snapshots, 0);
+  // LibVNCServer sends ExtendedDesktopSize in its own update ahead of
+  // the requested pixels. A queued incremental patch may arrive too.
+  const socket = sockets[0];
+  socket.receive(0x0d, layout);
+  socket.receive(0x0b, {});
+  await Promise.resolve();
+  assert.equal(snapshots, 0);
+  socket.rect(0x03, 100, 50, 131, 3);
+  socket.rect(0x02, 0, 0, 10, 10);
+  socket.rect(0x02, 100, 50, 130, 3);
+  socket.rect(0x02, 100, 50, 130, 3);
+  socket.receive(0x0b, {});
+  await Promise.resolve();
+  assert.equal(snapshots, 0);
+  socket.rect(0x02, 230, 50, 5, 3);
+  await Promise.resolve();
+  assert.equal(snapshots, 0);
+  socket.receive(0x0b, {});
+  assert.equal((await first)?.base64Data, 'YQ==');
+  assert.equal((await second)?.base64Data, 'YQ==');
+  assert.deepEqual(sent.slice(start), [new Uint8Array([0x15, 0])]);
+  const pending = handle.current!.captureFrame!();
+  sockets[0].onclose?.({ reason: 'disconnected' });
+  assert.equal(await pending, null);
+  assert.equal(snapshots, 2);
+});
+
+test('background VNC snapshots ignore JPEG decodes started before the request and wait for the new paint', async t => {
+  const { env, handle, sockets, render } = await mountVnc(t);
+  const original = globalThis.createImageBitmap;
+  const decodes: Array<() => void> = [];
+  let closed = 0;
+  Object.defineProperty(globalThis, 'createImageBitmap', {
+    configurable: true, writable: true,
+    value: () => new Promise(resolve => decodes.push(() => resolve({ close: () => { closed++; } }))),
+  });
+  t.after(() => { globalThis.createImageBitmap = original; });
+  let captures = 0;
+  Object.defineProperty(env.window.HTMLCanvasElement.prototype, 'toDataURL', {
+    value: () => { captures++; return 'data:image/jpeg;base64,Yg=='; },
+  });
+  await render(null, false);
+  const socket = sockets[0];
+  socket.rect(0x04, 0, 0, layout.width, layout.height);
+  const pending = handle.current!.captureFrame!();
+  socket.receive(0x0b, {});
+  socket.rect(0x04, 0, 0, layout.width, layout.height);
+  socket.receive(0x0b, {});
+  decodes[0]();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(closed, 1);
+  assert.equal(captures, 0);
+  decodes[1]();
+  assert.equal((await pending)?.base64Data, 'Yg==');
+  assert.equal(closed, 2);
+  assert.equal(captures, 1);
+});
 
 test('switching VNC screens projects input, cancels drags and keeps one connection without resizing the server', async t => {
   const { env, canvas, sent, pointers, handle, sockets, render } = await mountVnc(t);

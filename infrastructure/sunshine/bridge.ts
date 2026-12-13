@@ -1,4 +1,5 @@
 import type { Host } from '../../domain/models';
+import type { SunshineWebInput } from '../../domain/sunshineWebInput';
 import type { SunshineDesktopInput } from '../../domain/sunshineDesktopInput';
 import { isSunshineAvailable } from './availability';
 import { getSunshinePort, normalizeSunshineConfig, type SunshineConfig } from '../../domain/sunshine';
@@ -68,7 +69,7 @@ function native(): Native | undefined {
 
 async function request<T = void>(action: string, input: object = {}): Promise<T> {
   const api = native();
-  if (!api) throw new Error('请使用 Windows 版 TernDock 连接 Sunshine');
+  if (!api) throw new Error('请使用支持 Sunshine 的 TernDock 桌面版本');
   try {
     return await api.core.invoke<T>('sunshine', { action, input });
   } catch (cause) {
@@ -120,6 +121,7 @@ function options(value: SunshineConfig) {
 }
 
 export const sunshine = {
+  manualInput: (sessionId: string, event: SunshineWebInput) => request('manualInput', { sessionId, event }),
   desktopRequest: (sessionId: string, op: 'snapshot' | 'input' | 'release', event?: SunshineDesktopInput) =>
     request<{ ok: boolean; error?: string; png?: string }>('desktopRequest', { sessionId, op, event }),
   discover: () => request<{ name: string; address: string; port: number }[]>('discover'),

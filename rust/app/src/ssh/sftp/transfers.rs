@@ -234,7 +234,7 @@ pub struct Transfer {
 }
 
 impl Transfer {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(super) fn agent_copy(
         transfer_id: String,
         sftp_id: String,

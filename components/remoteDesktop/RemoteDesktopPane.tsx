@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, KeyRound, Loader2, Plug, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
+import { useClipboardBackend } from '../../application/state/useClipboardBackend';
 import { useVncDisplays } from '../../application/state/useVncDisplays';
 import { getConnectionLogsSnapshot } from '../../application/state/connectionLogsStore';
 import {
@@ -24,9 +25,11 @@ import {
 import {
   computeMonitorLayoutEntries,
   formatStandardRdpSecurityBadge,
+  initialRemoteDesktopAction,
   resolveEffectiveRdpSecurityMode,
   resolveRdpViewport,
   resolveRemoteDesktopConnectionSpec,
+  resolveRemoteDesktopDisconnectHint,
   type MonitorLayoutSpec,
   type RdpAutoFallbackStage,
   type RdpDisplayControlCaps,
@@ -130,6 +133,7 @@ export interface RemoteDesktopPaneProps {
   knownHosts?: KnownHost[];
   isVisible: boolean;
   isFocused: boolean;
+  restoredDisconnected?: boolean;
   inWorkspace?: boolean;
   onStatusChange?: (sessionId: string, status: TerminalSession['status']) => void;
   onCloseSession?: (sessionId: string) => void;
@@ -202,6 +206,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   knownHosts,
   isVisible,
   isFocused,
+  restoredDisconnected = false,
   onStatusChange,
   onCloseSession,
   onPopOut,
@@ -209,6 +214,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   onTerminalDataCapture,
 }) => {
   const { t } = useI18n();
+  const { readClipboardTextForSync } = useClipboardBackend();
   const isRdp = protocol === 'rdp';
   const paneRootRef = useRef<HTMLDivElement | null>(null);
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null);
@@ -240,19 +246,17 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     domain: spec.domain,
   }));
 
-  // For RDP with missing password or username, prompt immediately; for VNC, allow trying None auth
-  // if no password is configured unless user was already prompted.
-  const [needsAuthPrompt, setNeedsAuthPrompt] = useState<boolean>(
-    () => isRdp && (spec.needsPasswordPrompt || !spec.username),
-  );
+  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
+  const initialAction = initialRemoteDesktopAction(spec, restoredDisconnected, isMac);
+  const [needsAuthPrompt, setNeedsAuthPrompt] = useState(initialAction === 'prompt');
   // Explicit connection intent prevents dismissing the credential prompt from auto-connecting.
   const [connectionIntent, setConnectionIntent] = useState<'active' | 'idle'>(
-    () => (isRdp && (spec.needsPasswordPrompt || !spec.username) ? 'idle' : 'active'),
+    initialAction === 'connect' ? 'active' : 'idle',
   );
   const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null);
 
   const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected'>(
-    needsAuthPrompt ? 'disconnected' : 'connecting',
+    initialAction === 'connect' ? 'connecting' : 'disconnected',
   );
   const statusRef = useRef<'connecting' | 'connected' | 'disconnected'>(status);
   statusRef.current = status;
@@ -274,9 +278,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   });
   const [quality, setQuality] = useState<RemoteDesktopQualityPreset>('auto');
   const [highDpi, setHighDpi] = useState<boolean>(true);
-  const [mapCmdToCtrl, setMapCmdToCtrl] = useState<boolean>(() => (
-    typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '')
-  ));
+  const [mapCmdToCtrl, setMapCmdToCtrl] = useState<boolean>(isMac);
   const [showRemoteCursor, setShowRemoteCursor] = useState<boolean>(() => Boolean(spec.vncConfig?.showRemoteCursor ?? true));
   const [supportsDynamicResize, setSupportsDynamicResize] = useState<boolean>(isRdp);
   const [supportsXvp, setSupportsXvp] = useState<boolean>(false);
@@ -1169,9 +1171,14 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   const handleReconnect = useCallback(() => {
     setDisconnectError(null);
     setAutoFallbackStage('none');
+    if (initialAction === 'wait' && (!credentials.username || !credentials.password)) {
+      setNeedsAuthPrompt(true);
+      setConnectionIntent('idle');
+      return;
+    }
     setConnectionIntent('active');
     setConnectAttempt((n) => n + 1);
-  }, []);
+  }, [initialAction, credentials]);
 
   const handleDisconnect = useCallback(() => {
     releaseKeyboardGrab();
@@ -1228,7 +1235,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
 
   const handleTypeClipboard = useCallback(async () => {
     try {
-      const text = await navigator.clipboard?.readText();
+      const text = await readClipboardTextForSync();
       if (!text) {
         toast.info(tr(t, 'remoteDesktop.clipboard.empty', 'Clipboard is empty'));
         return;
@@ -1237,7 +1244,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     } catch {
       toast.error(tr(t, 'remoteDesktop.clipboard.readFailed', 'Unable to read clipboard'));
     }
-  }, [t]);
+  }, [readClipboardTextForSync, t]);
 
   const handleScreenshotCopy = useCallback(async () => {
     const blob = await canvasHandleRef.current?.captureScreenshot();
@@ -1924,6 +1931,8 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
           <VncCanvasView
             ref={canvasHandleRef}
             wsUrl={wsUrl}
+            sessionId={sessionId}
+            isFocused={isFocused}
             isVisible={isVisible}
             viewport={vncDisplays.viewport}
             disableRemoteResize={vncDisplays.disableRemoteResize}
@@ -2169,6 +2178,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         {status === 'disconnected' && !needsAuthPrompt && !pendingCert && (() => {
           const displayError = sanitizeRemoteDesktopError(disconnectError);
           const hasError = Boolean(displayError);
+          const hint = resolveRemoteDesktopDisconnectHint(protocol, displayError, isMac);
           return (
             <div className="absolute inset-0 z-20 flex items-center justify-center bg-background/85 p-6 backdrop-blur-sm">
               <div className="w-[460px] max-w-[90vw] rounded-xl border border-border/70 bg-card/95 p-5 text-card-foreground shadow-xl space-y-4 animate-in fade-in-0 zoom-in-95 duration-200">
@@ -2257,7 +2267,16 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
                   {displayError ? (
                     <div className="flex items-start gap-2 text-destructive">
                       <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-destructive" />
-                      <span className="break-words">{displayError}</span>
+                      <div className="min-w-0 break-words">
+                        <span>{displayError}</span>
+                        {hint && (
+                          <p className="mt-1.5 text-muted-foreground">
+                            {hint === 'macLocalNetwork'
+                              ? t('remoteDesktop.disconnected.macLocalNetwork')
+                              : t('remoteDesktop.disconnected.otherUser')}
+                          </p>
+                        )}
+                      </div>
                     </div>
                   ) : (
                     <div className="flex items-center gap-2 text-muted-foreground">

@@ -314,7 +314,7 @@ impl Runtime {
 pub struct PortForwards(Mutex<Runtime>);
 
 impl PortForwards {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn external_tunnels(&self) -> Vec<Value> {
         self.0
             .lock()

@@ -1,5 +1,6 @@
+import process from "node:process";
 import { build } from "esbuild";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 import { writeRustMcpCatalog, writeRustAgentMcpCatalog } from "./build-rust-mcp-catalog.cjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -56,7 +57,7 @@ await build({
   globalName: "NetcattyMcpSetup",
   platform: "browser",
   target: "es2022",
-  define: { "process.platform": '"win32"' },
+  define: { "process.platform": JSON.stringify(process.platform) },
   plugins: [{
     name: "rust-external-mcp-setup",
     setup(build) {

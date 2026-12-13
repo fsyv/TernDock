@@ -12,7 +12,13 @@ use std::{
 use tauri::{AppHandle, Manager};
 use tempfile::NamedTempFile;
 use uuid::Uuid;
+#[cfg(windows)]
 use windows_dpapi::{Scope, decrypt_data, encrypt_data};
+
+#[cfg(windows)]
+pub(super) const PAIR_FILE: &str = "pair.dpapi";
+#[cfg(target_os = "macos")]
+pub(super) const PAIR_FILE: &str = "pair.keychain";
 
 #[derive(Deserialize, Serialize)]
 struct Pairing {
@@ -20,6 +26,12 @@ struct Pairing {
     server_certificate: Vec<u8>,
     certificate: Vec<u8>,
     private_key: Vec<u8>,
+}
+
+impl Drop for Pairing {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.private_key);
+    }
 }
 
 impl Pairing {
@@ -61,12 +73,19 @@ pub(super) fn write(path: &Path, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn read_pair(dir: &Path) -> Result<Option<(Pairing, Vec<u8>)>, String> {
-    let bytes = match fs::read(dir.join("pair.dpapi")) {
+fn read_pair(_app: &AppHandle, dir: &Path) -> Result<Option<(Pairing, Vec<u8>)>, String> {
+    let bytes = match fs::read(dir.join(PAIR_FILE)) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(error(err)),
     };
+    #[cfg(target_os = "macos")]
+    let secret = zeroize::Zeroizing::new(
+        crate::credentials::unprotect(_app, std::str::from_utf8(&bytes).map_err(error)?)
+            .ok_or("无法通过钥匙串解密串流配对记录，请检查权限。")?
+            .into_bytes(),
+    );
+    #[cfg(windows)]
     let secret = zeroize::Zeroizing::new(decrypt_data(&bytes, Scope::User, None).map_err(error)?);
     let pair = serde_json::from_slice(&secret).map_err(error)?;
     Ok(Some((pair, bytes)))
@@ -101,7 +120,7 @@ pub(super) fn discover() -> Result<Value, String> {
 
 pub(super) fn paired(app: &AppHandle, input: &Value) -> Result<PairedHost, String> {
     let dir = directory(app, field(input, "hostId")?)?;
-    let (pair, _) = read_pair(&dir)?.ok_or("请先配对 Sunshine 主机")?;
+    let (pair, _) = read_pair(app, &dir)?.ok_or("请先配对 Sunshine 主机")?;
     let client = pair.authenticate(&Host::probe(&endpoint(input)?).map_err(error)?)?;
     let info = client.info().map_err(error)?;
     if !info.paired || info.id != pair.server_id {
@@ -218,7 +237,7 @@ pub(super) fn probe(app: &AppHandle, input: &Value) -> Result<Value, String> {
     let dir = directory(app, field(input, "hostId")?)?;
     let mut result = json!({"name":host.info.name,"displays":[]});
     let mut paired = false;
-    if let Some((pair, _)) = read_pair(&dir)? {
+    if let Some((pair, _)) = read_pair(app, &dir)? {
         let client = pair.authenticate(&host)?;
         let info = client
             .info()
@@ -260,7 +279,7 @@ pub(super) fn pairing(
                 active.remove(id);
             }
             if action == "forget" {
-                match fs::remove_file(dir.join("pair.dpapi")) {
+                match fs::remove_file(dir.join(PAIR_FILE)) {
                     Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
                         return Err(error(err));
                     }
@@ -297,7 +316,14 @@ pub(super) fn pairing(
             private_key: identity.private_key_pem().map_err(error)?.into_bytes(),
         };
         let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&secret).map_err(error)?);
-        encrypt_data(&bytes, Scope::User, None).map_err(error)
+        #[cfg(windows)]
+        let encrypted = encrypt_data(&bytes, Scope::User, None).map_err(error)?;
+        #[cfg(target_os = "macos")]
+        let encrypted =
+            crate::credentials::protect(app, std::str::from_utf8(&bytes).map_err(error)?)?
+                .ok_or("无法使用钥匙串保护串流私钥，未保存配对。")?
+                .into_bytes();
+        Ok::<_, String>(encrypted)
     })();
     let mut active = streams.pairings.lock().unwrap();
     if active.get(id) != Some(&ticket) {
@@ -305,14 +331,25 @@ pub(super) fn pairing(
     }
     active.remove(id);
     app.state::<crate::app_lock::AppLock>().require_unlocked()?;
-    write(&dir.join("pair.dpapi"), &attempt?)?;
+    write(&dir.join(PAIR_FILE), &attempt?)?;
     Ok(Value::Null)
 }
 
-pub(super) fn prepare(app: &AppHandle, input: &Value, peers: &[Value]) -> Result<Value, String> {
+pub(super) struct Prepared {
+    pub address: String,
+    pub desktop: u32,
+    #[cfg(windows)]
+    pub encrypted: Vec<u8>,
+    #[cfg(target_os = "macos")]
+    pub client: PairedHost,
+    #[cfg(target_os = "macos")]
+    pub info: deskferry_sunshine::ServerInfo,
+}
+
+pub(super) fn prepare(app: &AppHandle, input: &Value, peers: &[Value]) -> Result<Prepared, String> {
     let address = endpoint(input)?;
     let dir = directory(app, field(input, "hostId")?)?;
-    let (pair, encrypted) = read_pair(&dir)?.ok_or("请先配对 Sunshine 主机")?;
+    let (pair, _encrypted) = read_pair(app, &dir)?.ok_or("请先配对 Sunshine 主机")?;
     let host = Host::probe(&address).map_err(error)?;
     let client = pair.authenticate(&host)?;
     let info = client.info().map_err(error)?;
@@ -346,12 +383,19 @@ pub(super) fn prepare(app: &AppHandle, input: &Value, peers: &[Value]) -> Result
             .map_or("其他应用", |app| &app.name);
         return Err(format!("主机正在串流 {title}，请先在主机上结束该串流。"));
     }
-    // Reuse the authenticated DPAPI blob on the player's private stdin.
-    // Never stage keys in session folders or include them in renderer events.
-    Ok(json!({
-        "type":"start", "address":address, "appId":desktop.id,
-        "config":input["config"], "pairing":encrypted,
-    }))
+    Ok(Prepared {
+        #[cfg(windows)]
+        address,
+        #[cfg(windows)]
+        encrypted: _encrypted,
+        desktop: desktop.id,
+        #[cfg(target_os = "macos")]
+        address: host.address,
+        #[cfg(target_os = "macos")]
+        client,
+        #[cfg(target_os = "macos")]
+        info,
+    })
 }
 
 #[cfg(test)]

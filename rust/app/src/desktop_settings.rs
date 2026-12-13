@@ -1,6 +1,28 @@
 use serde_json::Value;
 use tauri::{Emitter, EventTarget, Manager, WebviewWindow};
 
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn set_window_theme(window: WebviewWindow, theme: &str) -> Result<bool, String> {
+    let label = window.label();
+    if !crate::desktop_tray::is_session_window(label)
+        && label != "settings"
+        && !label.starts_with("editor-window-")
+    {
+        return Ok(false);
+    }
+    // On AppKit this is application-wide. None restores OS preference
+    // tracking in both the native panels and WebKit's color media queries.
+    let theme = match theme {
+        "dark" => Some(tauri::Theme::Dark),
+        "light" => Some(tauri::Theme::Light),
+        "system" => None,
+        _ => return Err("Unknown theme".into()),
+    };
+    window.set_theme(theme).map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
 #[cfg(windows)]
 #[tauri::command]
 pub fn get_system_info() -> Value {

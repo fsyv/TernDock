@@ -1310,6 +1310,8 @@ export const esVaultMessages: Messages = {
   'remoteDesktop.clipboard.pushNow': 'Enviar portapapeles local ahora',
   'remoteDesktop.clipboard.pushed': 'Portapapeles local sincronizado con el remoto',
   'remoteDesktop.disconnected.title': 'Sesión desconectada',
+  'remoteDesktop.disconnected.macLocalNetwork': 'Comprueba la dirección y el puerto del equipo. Si está en la red local, revisa el permiso de TernDock en Ajustes del Sistema → Privacidad y seguridad → Red local.',
+  'remoteDesktop.disconnected.otherUser': 'Otro usuario se ha conectado a este equipo. Consúltale antes de volver a conectarte para no interrumpir su sesión.',
   'remoteDesktop.auth.reenter': 'Credenciales',
   'remoteDesktop.auth.cancelled': 'Autenticación cancelada.',
   'remoteDesktop.cert.rejected': 'Certificado TLS rechazado por el usuario.',

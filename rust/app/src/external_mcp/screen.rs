@@ -6,10 +6,10 @@ use tokio::time::sleep;
 use uuid::Uuid;
 
 use super::{PermissionMode, Scope, Session, timestamp};
+use crate::sunshine::desktop as stream;
 use crate::{
     app_lock::AppLock,
     remote_desktop::{DesktopTarget, RemoteDesktops},
-    sunshine::desktop as stream,
     terminal_popup::handoff::{VAULT_AGENT_EVENT, renderer_request},
 };
 

@@ -1900,6 +1900,7 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
           <Suspense fallback={<div className="h-full w-full bg-black" aria-hidden="true" />}>
             <LazyRemoteDesktopPane
               sessionId={session.id}
+              restoredDisconnected={session.restoreState === 'restored-disconnected'}
               workspaceId={session.workspaceId}
               protocol={session.protocol}
               host={host}

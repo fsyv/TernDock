@@ -107,7 +107,7 @@ fn hex_fingerprint(value: &str) -> String {
 }
 
 struct Session {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     connection_id: Uuid,
     id: String,
     window: WebviewWindow,
@@ -170,7 +170,7 @@ pub struct RemoteDesktops(
 );
 
 // Bind an approval to one transport, even when a reconnect reuses the same tab.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[derive(PartialEq, Eq)]
 pub(crate) struct DesktopTarget {
     pub(crate) owner: String,
@@ -178,7 +178,7 @@ pub(crate) struct DesktopTarget {
 }
 
 impl RemoteDesktops {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn capability_target(&self, origin: &str, id: &str) -> Option<DesktopTarget> {
         let sessions = self.0.lock().ok()?;
         // The original renderer registers screenshots under the tab ID and
@@ -361,7 +361,7 @@ pub async fn start_remote_desktop(
     );
     let protocol = config.protocol.clone();
     let session = Arc::new(Session {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         connection_id: Uuid::new_v4(),
         id: id.clone(),
         window: window.clone(),

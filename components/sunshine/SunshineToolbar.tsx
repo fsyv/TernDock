@@ -7,6 +7,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { useSunshineDesktop } from '../../application/state/useSunshineDesktop';
 import type { SunshineConfig } from '../../domain/sunshine';
 import type { SunshineEvent } from '../../infrastructure/sunshine/bridge';
+import { usesSunshineWebInput } from '../../infrastructure/sunshine/availability';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { Switch } from '../ui/switch';
@@ -351,7 +352,7 @@ export function SunshineToolbar({
                   label={detached ? text('合并到主窗口', 'Return to main window') : text('移动到独立窗口', 'Move to new window')} onClick={onMove} />
                 <Action disabled={!playing} icon={<MonitorCog size={14} />} label={titles.displays} next onClick={() => setPanel('displays')} />
                 <Action disabled={!playing} icon={<FolderOpen size={14} />} label={titles.folders} next onClick={() => setPanel('folders')} />
-                <Action disabled={!playing} icon={<Usb size={14} />} label={titles.usb} next onClick={() => setPanel('usb')} />
+                {!usesSunshineWebInput() && <Action disabled={!playing} icon={<Usb size={14} />} label={titles.usb} next onClick={() => setPanel('usb')} />}
                 <Action icon={<History size={14} />} label={text('AI 操作记录', 'AI activity')} onClick={onAudit} />
               </div>
               <div className="space-y-0.5 border-b border-border/60 p-2">

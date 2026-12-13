@@ -30,12 +30,14 @@ struct ChatScope {
     recovery: Arc<Recovery>,
 }
 
+#[cfg(windows)]
 pub(crate) struct ScopedReads {
     window: WebviewWindow,
     chat: String,
     lifetime: Arc<()>,
 }
 
+#[cfg(windows)]
 impl ScopedReads {
     pub(crate) fn bind(window: &WebviewWindow, chat: &str) -> Result<Self, String> {
         authorize(window, chat)?;

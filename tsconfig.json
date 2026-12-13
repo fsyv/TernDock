@@ -28,6 +28,12 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
+  "exclude": [
+    "**/node_modules",
+    "**/bower_components",
+    "**/jspm_packages",
+    "rust/**/target"
+  ],
   "include": [
     "global.d.ts",
     "**/*.ts",
