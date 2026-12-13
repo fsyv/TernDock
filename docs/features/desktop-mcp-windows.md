@@ -53,4 +53,4 @@ TD 会在审批前及实际执行时核对截图标识。切换显示器、打�
 按 [Windows 串流测试说明](sunshine-windows.md) 准备带 xrdp 和 OpenSSH 的容器与调试程序。以下参数只能与 `node rust/check-windows-terminal.mjs --external-mcp-rdp-only` 一起用于隔离数据目录。
 
 - `--protocol-cycles=50` 每轮都新建 SSH、复用连接读写 SFTP、登录 RDP、拖选并在远端核对选区。每十轮切断一次 RDP 转发连接，验证同一标签页内重连和拖选。单独加 `--rdp-drop` 可以只验证一次断线。
-- `--protocol-soak=28800` 保持同一组 SSH、SFTP 和 RDP 连接八小时。TD 调试窗口最小化后，约每半分钟核对一次终端序号、文件内容以及 MCP 改变和还原 xterm 背景后的截图颜色。遇到断连、画面不符或采样中断即停止。
+- `--protocol-soak=28800` 保持同一组 SSH、SFTP 和 RDP 连接八小时。TD 调试窗口最小化后，约每半分钟核对一次终端序号、文件内容以及 MCP 改变和还原 xterm 背景后的截图颜色。每轮操作前后检查调试程序的原生窗口是否最小化。切断运行测试程序的 Windows 登录会话可能改变窗口状态，请保持该会话在线。遇到断连、画面不符、窗口恢复或采样中断即停止。
