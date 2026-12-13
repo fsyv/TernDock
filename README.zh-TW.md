@@ -10,7 +10,7 @@
 
 感謝 [Netcatty](https://github.com/binaricat/Netcatty) 的作者 [binaricat](https://github.com/binaricat) 和[所有貢獻者](https://github.com/binaricat/Netcatty/graphs/contributors)。TernDock 是 Netcatty 的分支，沿用了它的主機管理、終端機、檔案傳輸和分頁介面。
 
-TernDock 在此基礎上加入了對 [Sunshine 基地版](https://www.alkaidlab.com/) 的支援。你可以在同一個視窗用 SSH 查看伺服器記錄、用 RDP 操作測試機，再切換到 Sunshine 連上遊戲電腦。
+TernDock 在此基礎上加入了對 [Sunshine 基地版](https://www.alkaidlab.com/) 的支援。你可以在同一個視窗用 SSH 查看伺服器記錄、用 RDP 存取 Windows 桌面，再切換到 Sunshine 連上遊戲電腦。
 
 [下載最新版](https://github.com/fsyv/TernDock/releases/latest) · [版本記錄](https://github.com/fsyv/TernDock/releases) · [回報問題](https://github.com/fsyv/TernDock/issues)
 
@@ -22,7 +22,7 @@ TernDock 適用於 Windows 與 macOS。你可以將不同用途的主機存放�
 | --- | --- |
 | 登入伺服器、分割終端機畫面、查看記錄 | SSH |
 | 在本機與伺服器之間上傳、下載檔案 | SFTP |
-| 連上 Windows 辦公電腦或測試機 | RDP |
+| 存取 Windows 遠端桌面 | RDP |
 | 連上已啟用螢幕共享的 Mac 或其他 VNC 主機 | VNC |
 | 串流遠端桌面、操作繪圖軟體或玩遊戲 | Sunshine 基地版 |
 
@@ -57,9 +57,9 @@ TernDock 適用於 Windows 與 macOS。你可以將不同用途的主機存放�
 
 詳細說明請見 [Windows 串流指南](docs/features/sunshine-windows.md)和 [macOS 串流指南](docs/features/sunshine-macos.md)。目前開發與測試以基地版為主，官方原版 Sunshine 尚未驗證。
 
-## 讓 Codex 在背景操作測試機
+## 透過 MCP 控制遠端桌面
 
-如果硬體接在另一台測試機上，你可以先用 TernDock 連上測試機，再授權 Codex 透過 MCP 查看遠端畫面、操作測試程式。將 TernDock 最小化後，你仍然可以在本機使用鍵盤和滑鼠。
+授權後，Codex 等支援 MCP 的用戶端可以透過 TernDock 檢視已連線的遠端桌面，並操作遠端應用程式。即使將 TernDock 最小化，遠端操作也能在背景繼續，不影響本機鍵盤和滑鼠的使用。
 
 在「設定 → AI → 外部 MCP」中選擇本次啟用或持續啟用。完全結束應用程式後，本次啟用的授權就會失效。只需查看畫面時，可以使用僅檢視模式。
 

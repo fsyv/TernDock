@@ -10,7 +10,7 @@
 
 Thank you to [binaricat](https://github.com/binaricat) and [everyone who contributed](https://github.com/binaricat/Netcatty/graphs/contributors) to [Netcatty](https://github.com/binaricat/Netcatty). TernDock is a fork of Netcatty and builds on its host manager, terminal, file transfers and tabbed interface.
 
-TernDock adds desktop streaming with [Sunshine 基地版](https://www.alkaidlab.com/). You can check server logs over SSH, use RDP to run a test on another machine and switch to a gaming PC over Sunshine, all in one window.
+TernDock adds desktop streaming with [Sunshine 基地版](https://www.alkaidlab.com/). You can check server logs over SSH, access a Windows desktop over RDP and switch to a gaming PC over Sunshine, all in one window.
 
 [Download TernDock](https://github.com/fsyv/TernDock/releases/latest) · [Release notes](https://github.com/fsyv/TernDock/releases) · [Report a problem](https://github.com/fsyv/TernDock/issues)
 
@@ -22,7 +22,7 @@ TernDock runs on Windows and macOS. Save your hosts in one list, double-click a 
 | --- | --- |
 | Run commands, split terminals or follow logs | SSH |
 | Upload and download files | SFTP |
-| Work on a Windows desktop or test machine | RDP |
+| Access a remote Windows desktop | RDP |
 | Connect to a Mac with Screen Sharing enabled or another VNC host | VNC |
 | Stream a desktop for graphics work or gaming | Sunshine 基地版 |
 
@@ -57,9 +57,9 @@ Change resolution and frame rate in the stream toolbar. Find the other settings 
 
 See the [Windows streaming guide](docs/features/sunshine-windows.md) and [macOS streaming guide](docs/features/sunshine-macos.md). Development and testing target Sunshine 基地版. Compatibility with upstream Sunshine is unverified.
 
-## Let Codex use a test machine in the background
+## Control a remote desktop through MCP
 
-If your hardware is attached to a separate test PC, connect to it in TernDock first. You can then authorize Codex to read the remote screen and operate the test application through MCP. TernDock can stay minimized while you keep using your local mouse and keyboard.
+With your permission, MCP clients such as Codex can view a connected remote desktop and interact with remote applications through TernDock. They can keep working in the background while TernDock is minimized, leaving your local keyboard and mouse free.
 
 Under **Settings → AI → External MCP**, enable it for the current run or keep it enabled across restarts. Temporary access ends when you quit the app completely. Use view-only mode when remote input is unnecessary.
 

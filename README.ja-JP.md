@@ -10,7 +10,7 @@
 
 [Netcatty](https://github.com/binaricat/Netcatty) の作者 [binaricat](https://github.com/binaricat) さんと[コントリビューターの皆さん](https://github.com/binaricat/Netcatty/graphs/contributors) に感謝します。TernDock は Netcatty からフォークしたプロジェクトで、ホスト管理、ターミナル、ファイル転送、タブ式の画面構成を引き継いでいます。
 
-TernDock では新たに [Sunshine 基地版](https://www.alkaidlab.com/) によるデスクトップ配信に対応しました。SSH でログを確認し、RDP でテスト機を操作し、Sunshine でゲーム用 PC に接続する作業を、ひとつのウィンドウで切り替えられます。
+TernDock では新たに [Sunshine 基地版](https://www.alkaidlab.com/) によるデスクトップ配信に対応しました。SSH でログを確認し、RDP で Windows デスクトップにアクセスし、Sunshine でゲーム用 PC に接続する作業を、ひとつのウィンドウで切り替えられます。
 
 [最新版をダウンロード](https://github.com/fsyv/TernDock/releases/latest) · [リリース履歴](https://github.com/fsyv/TernDock/releases) · [問題を報告](https://github.com/fsyv/TernDock/issues)
 
@@ -22,7 +22,7 @@ TernDock は Windows と macOS で動作するリモート接続クライアン�
 | --- | --- |
 | サーバーにログインし、画面を分割してコマンドを実行したりログを確認したりする | SSH |
 | 手元の PC とサーバーの間でファイルを転送する | SFTP |
-| 業務用の Windows PC やテスト機を操作する | RDP |
+| Windows のリモートデスクトップにアクセスする | RDP |
 | 画面共有を有効にした Mac やほかの VNC ホストに接続する | VNC |
 | デスクトップをストリーミングしてグラフィックスアプリやゲームを使う | Sunshine 基地版 |
 
@@ -57,9 +57,9 @@ TernDock は Windows と macOS で動作するリモート接続クライアン�
 
 詳しくは [Windows 配信ガイド](docs/features/sunshine-windows.md)と [macOS 配信ガイド](docs/features/sunshine-macos.md)をご覧ください。開発とテストは基地版を対象としています。オリジナル版 Sunshine との互換性は未確認です。
 
-## Codex でテスト機をバックグラウンド操作する
+## MCP 経由でリモートデスクトップを操作する
 
-機器をつないだテスト用 PC に、まず TernDock で接続します。Codex に MCP 経由のアクセスを許可すると、リモート画面の確認やテストアプリの操作ができます。TernDock を最小化しても、手元のマウスとキーボードはそのまま使えます。
+アクセスを許可すると、Codex などの MCP 対応クライアントから、TernDock で接続中のリモートデスクトップを表示し、接続先のアプリを操作できます。TernDock を最小化してもリモート操作はバックグラウンドで続き、手元のキーボードとマウスはそのまま使えます。
 
 「設定 → AI → 外部 MCP」で今回のみ有効にするか、常時有効にするかを選びます。今回のみの場合、アプリを完全に終了すると無効になります。画面の確認だけでよい場合は閲覧専用モードを使用してください。
 

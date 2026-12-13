@@ -10,7 +10,7 @@
 
 感谢 [Netcatty](https://github.com/binaricat/Netcatty) 的作者 [binaricat](https://github.com/binaricat) 和[所有贡献者](https://github.com/binaricat/Netcatty/graphs/contributors)。TernDock 是基于 Netcatty 开发的独立分支，沿用了它的主机管理、终端、文件传输和多标签界面。
 
-TernDock 在此基础上增加了对 [Sunshine 基地版](https://www.alkaidlab.com/) 的支持。你可以在一个窗口里用 SSH 查看服务器日志，用 RDP 操作测试机，再切到 Sunshine 连接游戏电脑。
+TernDock 在此基础上增加了对 [Sunshine 基地版](https://www.alkaidlab.com/) 的支持。你可以在一个窗口里用 SSH 查看服务器日志，用 RDP 访问 Windows 桌面，再切到 Sunshine 连接游戏电脑。
 
 [下载最新版](https://github.com/fsyv/TernDock/releases/latest) · [查看更新记录](https://github.com/fsyv/TernDock/releases) · [反馈问题](https://github.com/fsyv/TernDock/issues)
 
@@ -22,7 +22,7 @@ TernDock 是运行在 Windows 和 macOS 上的远程连接客户端。你可以�
 | --- | --- |
 | 登录服务器，分屏运行命令，查看日志 | SSH |
 | 在本机和服务器之间上传、下载文件 | SFTP |
-| 连接 Windows 办公电脑或测试机 | RDP |
+| 访问 Windows 远程桌面 | RDP |
 | 连接开了屏幕共享的 Mac 或其他 VNC 主机 | VNC |
 | 串流远端桌面，操作图形软件或玩游戏 | Sunshine 基地版 |
 
@@ -57,9 +57,9 @@ TernDock 是运行在 Windows 和 macOS 上的远程连接客户端。你可以�
 
 详细说明见 [Windows 串流指南](docs/features/sunshine-windows.md) 和 [macOS 串流指南](docs/features/sunshine-macos.md)。当前适配和测试针对基地版，官方原版 Sunshine 尚未验证。
 
-## 让 Codex 在后台操作测试机
+## 通过 MCP 控制远程桌面
 
-假设你正在本机写代码，硬件接在另一台测试机上。你可以先用 TernDock 连上测试机，再授权 Codex 通过 MCP 查看远端画面、操作测试程序。把 TernDock 最小化后，你仍然可以在本机使用键盘和鼠标。
+经授权后，Codex 等支持 MCP 的客户端可以通过 TernDock 查看已连接的远程桌面，并操作远端应用。即使将 TernDock 最小化，远程操作也能在后台继续，不影响本机键盘和鼠标的使用。
 
 在「设置 → AI → 外部 MCP」中选择「本次开启」或「始终开启」。本次开启会在完全退出应用后失效。只需要查看画面时，可将连接设为「仅观看」。
 
@@ -69,7 +69,7 @@ TernDock 是运行在 Windows 和 macOS 上的远程连接客户端。你可以�
 
 TernDock 使用 Rust、Tauri 和 React 开发。项目不定期更新，按需同步上游改动。
 
-版本号采用四段格式，例如 `1.2.3.9` 中的 `1.2.3` 对应 Netcatty 上游版本，最后的 `9` 是 TernDock 的修订号。
+版本号采用四段格式，例如 `1.2.3.x` 中的 `1.2.3` 对应 Netcatty 上游版本，最后的 `x` 是 TernDock 的修订号。
 
 - **从源码构建**　[Windows 构建与发布](docs/windows-release.md) · [macOS 开发与构建](docs/macos-development.md)
 - **报告问题**　请在 [Issues](https://github.com/fsyv/TernDock/issues) 附上系统、TernDock 版本、连接方式和复现步骤。上传截图或日志前请遮盖主机地址、账号、PIN 和密钥。
