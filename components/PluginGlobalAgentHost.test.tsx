@@ -27,15 +27,15 @@ test('installed global Chat UI reuses actual Catty runtime, configured HTTP tran
   const { registerAppAppLockRuntime, getAppAppLockRuntime } = await import('../application/state/appRuntimeBridge');
   const keys = await import('../infrastructure/config/storageKeys');
   const { createGlobalAgentProviderFixture } = await import('../scripts/plugin-global-agent-provider-fixture.mjs');
-  const { createPluginHostService } = require('../electron/plugins/hostService.cjs');
-  const { inProcessBrowserRuntime } = require('../electron/plugins/fixtures/inProcessBrowserRuntime.cjs');
-  const { createPreloadApi } = require('../electron/preload/api.cjs');
-  const { registerProviderHandlers } = require('../electron/bridges/aiBridge/providerHandlers.cjs');
-  const { registerCattyExecHandlers } = require('../electron/bridges/aiBridge/cattyExecHandlers.cjs');
-  const { registerAgentProcessHandlers } = require('../electron/bridges/aiBridge/agentProcessHandlers.cjs');
-  const { registerPrivacyHandlers } = require('../electron/bridges/aiBridge/privacyHandlers.cjs');
-  const aiBridge = require('../electron/bridges/aiBridge.cjs'); const mcp = require('../electron/bridges/mcpServerBridge.cjs');
-  const privacy = require('../electron/shared/aiPrivacyService.cjs');
+  const { createPluginHostService } = require('../test-support/plugins/hostService.cjs');
+  const { inProcessBrowserRuntime } = require('../test-support/plugins/fixtures/inProcessBrowserRuntime.cjs');
+  const { createRendererFixture } = require('../test-support/ipc/rendererApi.cjs');
+  const { registerProviderHandlers } = require('../test-support/bridges/aiBridge/providerHandlers.cjs');
+  const { registerCattyExecHandlers } = require('../test-support/bridges/aiBridge/cattyExecHandlers.cjs');
+  const { registerAgentProcessHandlers } = require('../test-support/bridges/aiBridge/agentProcessHandlers.cjs');
+  const { registerPrivacyHandlers } = require('../test-support/bridges/aiBridge/privacyHandlers.cjs');
+  const aiBridge = require('../test-support/bridges/aiBridge.cjs'); const mcp = require('../test-support/bridges/mcpServerBridge.cjs');
+  const privacy = require('../runtime/shared/aiPrivacyService.cjs');
   const { server, counts } = createGlobalAgentProviderFixture({ delayMs: 30 });
   const oldLock = getAppAppLockRuntime(); const root = createRoot(document.getElementById('root')!);
   let service: ReturnType<typeof createPluginHostService> | undefined; let panel: JSDOM | undefined;
@@ -61,7 +61,7 @@ test('installed global Chat UI reuses actual Catty runtime, configured HTTP tran
     mcp.init({ sessions: new Map(), terminalWorkerManager: worker, cliDiscoveryFilePath: path.join(directory, 'discovery.json') }); mcp.setPermissionMode('observer');
     const common = { ipcMain, validateSender: (event: { sender: unknown }) => event.sender === sender,
       validateSenderOrSettings: (event: { sender: unknown }) => event.sender === sender, mcpServerBridge: mcp, aiPrivacyService: privacy };
-    const providerContext = { ...common, require: createRequire(path.join(rootPath, 'electron/bridges/aiBridge.cjs')),
+    const providerContext = { ...common, require: createRequire(path.join(rootPath, 'test-support/bridges/aiBridge.cjs')),
       providerConfigs: [] as Array<{ id: string; baseURL?: string; apiKey?: string }>, webSearchApiHost: null,
       injectApiKeyIntoRequest: (url: string, headers: Record<string, string>, providerId: string) => {
         const provider = providerContext.providerConfigs.find((entry) => entry.id === providerId);
@@ -81,7 +81,7 @@ test('installed global Chat UI reuses actual Catty runtime, configured HTTP tran
       if (channel === 'netcatty:plugins:agent-host-response') trustedReplies.push(payload);
       return result;
     };
-    const api = createPreloadApi({ ipcRenderer, webUtils: {} }); Object.defineProperty(dom.window, 'netcatty', { value: api });
+    const api = createRendererFixture({ ipcRenderer, webUtils: {} }); Object.defineProperty(dom.window, 'netcatty', { value: api });
     registerAppAppLockRuntime({ locked: false } as NonNullable<ReturnType<typeof getAppAppLockRuntime>>);
     dom.window.localStorage.setItem(keys.STORAGE_KEY_AI_PROVIDERS, JSON.stringify([{ id: 'fixture-provider', name: 'Synthetic fixture', providerId: 'custom', enabled: true,
       baseURL: endpoint, defaultModel: 'global-agent-fixture', apiKey: 'FIXTURE_ONLY_API_MARKER' }]));

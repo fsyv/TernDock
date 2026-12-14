@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import tls from "node:tls";
 import { promisify } from "node:util";
-import cleanPath from "../electron/bridges/rdpCleanPathProxy.cjs";
+import cleanPath from "../test-support/bridges/rdpCleanPathProxy.cjs";
 
 const execute = promisify(execFile);
 const hostname = "127.0.0.1";

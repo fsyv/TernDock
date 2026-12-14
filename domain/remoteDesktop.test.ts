@@ -9,6 +9,7 @@ import {
   computeMonitorVirtualBounds,
   resolveRdpViewport,
   DEFAULT_RDP_PORT,
+  DEFAULT_RDP_RESOLUTION_MODE,
   DEFAULT_VNC_PORT,
   formatBandwidthBps,
   formatStandardRdpSecurityBadge,
@@ -47,14 +48,17 @@ test('Mac RDP restores a disconnected tab without taking over the console or pro
   assert.equal(initialRemoteDesktopAction({ ...missing, protocol: 'vnc' }, true, true), 'connect');
 });
 
-test('macOS RDP disconnect hints only match the specific transport or session message', () => {
+test('RDP recognizes a displaced session on every client and restricts the local network hint to macOS', () => {
   const unreachable = 'received an RDCleanPath error: target unreachable (code 103)';
   const displaced = 'Another user connected to the server, forcing the disconnection of the current connection.';
   assert.equal(resolveRemoteDesktopDisconnectHint('rdp', unreachable, true), 'macLocalNetwork');
   assert.equal(resolveRemoteDesktopDisconnectHint('rdp', displaced, true), 'otherUser');
-  for (const error of [unreachable, displaced]) {
+  const fromWindows = '[Protocol independent error] ' + displaced;
+  assert.equal(resolveRemoteDesktopDisconnectHint('rdp', fromWindows, false), 'otherUser');
+  assert.equal(resolveRemoteDesktopDisconnectHint('rdp', unreachable, false), null);
+  for (const error of [unreachable, displaced, fromWindows]) {
     assert.equal(resolveRemoteDesktopDisconnectHint('vnc', error, true), null);
-    assert.equal(resolveRemoteDesktopDisconnectHint('rdp', error, false), null);
+    assert.equal(resolveRemoteDesktopDisconnectHint('vnc', error, false), null);
   }
   for (const error of [
     null, 'target unreachable', 'connection failed (code 103)', 'Another user connected',
@@ -346,6 +350,15 @@ test('RDP_RESOLUTION_PRESETS contains expected standard presets', () => {
     RDP_RESOLUTION_PRESETS.map((p) => `${p.width}x${p.height}`),
     ['2560x1440', '1920x1080', '1600x900', '1440x900', '1366x768', '1280x800', '1280x720'],
   );
+});
+
+test('RDP defaults to dynamic size and device pixels unless high DPI is disabled', () => {
+  assert.equal(DEFAULT_RDP_RESOLUTION_MODE, 'dynamic');
+  const viewport = { paneWidth: 1280, paneHeight: 720, dpr: 1.5 };
+  const [scaled] = computeMonitorLayoutEntries('single', viewport);
+  const [unscaled] = computeMonitorLayoutEntries('single', { ...viewport, highDpi: false });
+  assert.deepEqual([scaled.width, scaled.height, scaled.scaleFactor], [1920, 1080, 150]);
+  assert.deepEqual([unscaled.width, unscaled.height, unscaled.scaleFactor], [1280, 720, 100]);
 });
 
 test('computeMonitorLayoutEntries produces normalized even-width non-overlapping layouts with primary at (0,0)', () => {

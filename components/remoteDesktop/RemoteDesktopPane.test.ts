@@ -39,9 +39,9 @@ test('RemoteDesktopPane uses the same root for fullscreen ownership and the port
   assert.match(source, /const paneContent = \(\s*<div\s+ref=\{setPaneRoot\}/);
   assert.match(
     source,
-    /const root = paneRootRef.current;\s*setIsFullscreen\(Boolean\(root && document.fullscreenElement === root\)\)/,
+    /const active = Boolean\(root && ownsPaneFullscreen\(root\)\);[\s\S]*setIsFullscreen\(active\)/,
   );
   assert.match(source, /document.addEventListener\('fullscreenchange', handleFsChange\)/);
   assert.match(source, /document.removeEventListener\('fullscreenchange', handleFsChange\)/);
-  assert.match(source, /const root = paneRootRef.current;[\s\S]*root.requestFullscreen\(\)/);
+  assert.match(source, /const root = paneRootRef.current;[\s\S]*setPaneFullscreen\(root, true\)/);
 });

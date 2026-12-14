@@ -180,6 +180,11 @@ pub(crate) struct DesktopTarget {
 impl RemoteDesktops {
     #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn capability_target(&self, origin: &str, id: &str) -> Option<DesktopTarget> {
+        self.match_target(origin, id, None)
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn match_target(&self, origin: &str, id: &str, protocol: Option<&str>) -> Option<DesktopTarget> {
         let sessions = self.0.lock().ok()?;
         // The original renderer registers screenshots under the tab ID and
         // opens each transport as tabId:connectAttempt:nonce.
@@ -201,6 +206,7 @@ impl RemoteDesktops {
             .iter()
             .filter(|((owner, _), session)| {
                 (owner == origin || (origin == "main" && owner.starts_with("session-window-")))
+                    && protocol.is_none_or(|value| value == session.config.protocol)
                     && belongs_to_tab(session)
             });
         let ((owner, _), session) = candidates.next()?;

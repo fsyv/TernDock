@@ -153,6 +153,51 @@ test('RemoteDesktopToolbar DOM: top edge has no pointer-events-auto blocker when
   }
 });
 
+test('Windows edge fallback reveals without browser movement and discards stale probes', async (t) => {
+  const env = installDomEnvironment();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const renderer = await createDomRenderer(env.document);
+  let samples = 0;
+  let finish: ((value: boolean) => void) | undefined;
+  Object.assign(env.window, { netcatty: {
+    windowPointerAtPaneTop: async () => {
+      samples++;
+      if (samples === 2) return false;
+      if (samples === 5) return new Promise<boolean>(resolve => { finish = resolve; });
+      return true;
+    },
+  } });
+  const tick = () => runWithAct(async () => {
+    t.mock.timers.tick(FULLSCREEN_TOOLBAR_REVEAL_DWELL_MS);
+    await Promise.resolve();
+  });
+  try {
+    await renderer.render(renderHarness(createBaseProps({ isFullscreen: true })));
+    const pill = getPill(env.document);
+    Object.defineProperty(env.document, 'hidden', { configurable: true, value: true });
+    await tick();
+    assert.equal(samples, 0, 'no native queries in background');
+    Object.defineProperty(env.document, 'hidden', { configurable: true, value: false });
+    for (let i = 0; i < 3; i++) {
+      await tick();
+      assert.equal(pill.getAttribute('data-revealed'), 'false');
+    }
+    await tick();
+    assert.equal(pill.getAttribute('data-revealed'), 'true');
+    await tick();
+    await tick();
+    assert.equal(samples, 5, 'no parallel probes');
+    await renderer.render(renderHarness(createBaseProps({ isFullscreen: false })));
+    finish?.(true);
+    await tick();
+    await tick();
+    assert.equal(samples, 5, 'no polling after exit');
+  } finally {
+    await renderer.unmount();
+    env.cleanup();
+  }
+});
+
 test('RemoteDesktopToolbar DOM: top-edge dwell reveals toolbar, early move/blur cancels, and hover/click hides cleanly', async (t) => {
   const env = installDomEnvironment();
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -168,8 +213,26 @@ test('RemoteDesktopToolbar DOM: top-edge dwell reveals toolbar, early move/blur 
     const canvas = env.document.querySelector<HTMLCanvasElement>('[data-testid="remote-canvas"]');
     assert.ok(canvas);
 
+    // The Windows shell can deliver the final coordinate as a pointer
+    // or wheel event without a compatibility mousemove.
+    for (const type of ['pointermove', 'wheel']) {
+      await dispatchDomEvent(canvas, new env.window.MouseEvent(type, {
+        clientX: 820, clientY: 3, bubbles: true,
+      }));
+      await runWithAct(() => { t.mock.timers.tick(FULLSCREEN_TOOLBAR_REVEAL_DWELL_MS); });
+      assert.equal(pill.getAttribute('data-revealed'), 'true', type);
+      assert.equal(pill.hasAttribute('inert'), false);
+      await dispatchMouseMove(env.window, 820, 600);
+      await runWithAct(() => { t.mock.timers.tick(FULLSCREEN_TOOLBAR_HIDE_DELAY_MS); });
+      assert.equal(pill.getAttribute('data-revealed'), 'false');
+      assert.equal(pill.hasAttribute('inert'), true);
+    }
+
     // Moving away before dwell completes cancels reveal.
-    await dispatchMouseMove(env.window, 960, FULLSCREEN_TOOLBAR_TOP_EDGE_PX);
+    // Entering from a second monitor and stopping can produce no mousemove.
+    await dispatchDomEvent(env.document, new env.window.MouseEvent('mouseenter', {
+      clientX: 960, clientY: FULLSCREEN_TOOLBAR_TOP_EDGE_PX,
+    }));
     await runWithAct(() => {
       t.mock.timers.tick(FULLSCREEN_TOOLBAR_REVEAL_DWELL_MS - 40);
     });
@@ -197,7 +260,7 @@ test('RemoteDesktopToolbar DOM: top-edge dwell reveals toolbar, early move/blur 
     await runWithAct(() => {
       t.mock.timers.tick(100);
     });
-    await dispatchMouseMove(env.window, 962, 1);
+    await dispatchMouseMove(env.window, 962, FULLSCREEN_TOOLBAR_TOP_EDGE_PX + 2);
     await runWithAct(() => {
       t.mock.timers.tick(FULLSCREEN_TOOLBAR_REVEAL_DWELL_MS - 101);
     });
@@ -221,8 +284,10 @@ test('RemoteDesktopToolbar DOM: top-edge dwell reveals toolbar, early move/blur 
     });
     assert.equal(pill.getAttribute('data-revealed'), 'false');
 
-    // Re-reveal, hover onto the pill, leave pill, then re-enter before hide delay -> stays open.
-    await dispatchMouseMove(env.window, 960, 0);
+    // Re-reveal on entry alone, then leave and re-enter the pill before the hide delay.
+    await dispatchDomEvent(env.document, new env.window.MouseEvent('mouseenter', {
+      clientX: 960, clientY: 8,
+    }));
     await runWithAct(() => {
       t.mock.timers.tick(FULLSCREEN_TOOLBAR_REVEAL_DWELL_MS);
     });
@@ -372,7 +437,7 @@ test('RemoteDesktopToolbar DOM: pinned fullscreen, non-fullscreen, and cleanup o
     const baselinePointerDownListeners = activeWindowPointerDownListeners;
     const baselineMouseDownListeners = activeWindowMouseDownListeners;
 
-    // Enter fullscreen -> listeners attached, pill hidden.
+    // On entry the exit action is immediately available, then the toolbar hides.
     await renderer.render(renderHarness(createBaseProps({ isFullscreen: true })));
     const wrapper = env.document.querySelector('[data-testid="remote-desktop-fullscreen-toolbar-wrapper"]');
     assert.ok(wrapper);
@@ -386,6 +451,11 @@ test('RemoteDesktopToolbar DOM: pinned fullscreen, non-fullscreen, and cleanup o
     assert.equal(activeWindowMouseDownListeners, baselineMouseDownListeners + 1);
     assert.equal(activeWindowBlurListeners, 1);
     assert.equal(activeDocumentLeaveListeners, 1);
+
+    assert.equal(pill.getAttribute('data-revealed'), 'true');
+    assert.equal(pill.querySelector('button')?.getAttribute('aria-label'), 'Exit Fullscreen');
+    await runWithAct(() => { t.mock.timers.tick(2500); });
+    assert.equal(pill.getAttribute('data-revealed'), 'false');
 
     // Reveal then click Pin -> stays revealed, window dwell listeners cleaned up while pinned.
     await dispatchMouseMove(env.window, 960, 1);
@@ -437,12 +507,19 @@ test('RemoteDesktopToolbar DOM: pinned fullscreen, non-fullscreen, and cleanup o
     assert.equal(activeWindowBlurListeners, 0);
     assert.equal(activeDocumentLeaveListeners, 0);
 
-    // Re-entering fullscreen after waiting starts hidden (stale dwell did not fire).
+    // Re-entering shows a fresh toolbar even after the previous dwell expired.
     await runWithAct(() => {
       t.mock.timers.tick(FULLSCREEN_TOOLBAR_REVEAL_DWELL_MS + 200);
     });
-    await renderer.render(renderHarness(createBaseProps({ isFullscreen: true })));
+    let exits = 0;
+    await renderer.render(renderHarness(createBaseProps({ isFullscreen: true, onToggleFullscreen: () => { exits++; } })));
     const pillAfterReenter = getPill(env.document);
+    assert.equal(pillAfterReenter.getAttribute('data-revealed'), 'true');
+    const exitButton = pillAfterReenter.querySelector('button');
+    assert.ok(exitButton);
+    await dispatchDomEvent(exitButton, new env.window.MouseEvent('click', { bubbles: true }));
+    assert.equal(exits, 1);
+    await runWithAct(() => { t.mock.timers.tick(2500); });
     assert.equal(pillAfterReenter.getAttribute('data-revealed'), 'false');
 
     // Start another dwell timer, then unmount -> all fullscreen listeners removed cleanly.

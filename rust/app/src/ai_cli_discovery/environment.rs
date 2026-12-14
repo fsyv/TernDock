@@ -413,6 +413,32 @@ pub(super) fn read_bounded(path: &Path) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= CONFIG_LIMIT).then_some(bytes)
 }
 
+#[cfg(all(test, windows))]
+#[test]
+fn copilot_uses_external_installations_and_respects_custom_paths() {
+    use super::copilot_catalog::{launch, selected_path};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = Environment {
+        vars: BTreeMap::new(),
+        directories: vec![dir.path().to_owned()],
+    };
+    assert!(launch(&env, None).is_none());
+    let custom = dir.path().join("custom cli.exe");
+    env.vars.insert(env_key("COPILOT_CLI_PATH"), custom.clone().into());
+    assert!(selected_path(&env).is_none());
+    std::fs::write(&custom, b"").unwrap();
+    assert_eq!(launch(&env, None), Some((custom.clone(), None)));
+
+    let on_path = dir.path().join("copilot.EXE");
+    std::fs::write(&on_path, b"").unwrap();
+    assert_eq!(selected_path(&env), Some(on_path.clone()));
+    assert_eq!(launch(&env, None), Some((on_path, None)));
+    assert_eq!(launch(&env, custom.to_str()), Some((custom.clone(), None)));
+    std::fs::remove_file(&custom).unwrap();
+    assert!(launch(&env, custom.to_str()).is_none());
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;

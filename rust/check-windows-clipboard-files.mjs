@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import reference from "../electron/bridges/clipboardFiles.cjs";
+import { pathToFileURL } from "node:url";
 
 const fixture = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -121,17 +121,33 @@ export async function checkWindowsClipboardFiles(evaluate, directory) {
   const parent = path.join(directory, "文件夹");
   const file = path.join(parent, "已复制的文件.txt");
   await mkdir(parent);
-  await writeFile(file, "netcatty clipboard fixture");
+  const content = "TernDock 剪贴板内容";
+  await writeFile(file, content);
+  // The expected descriptors come from the actual fixture, independently of
+  // the decoder. Duplicates and a missing file must not reach the renderer.
+  const expected = [
+    { path: file, name: path.basename(file), size: Buffer.byteLength(content), isDirectory: false },
+    { path: parent, name: path.basename(parent), size: 0, isDirectory: true },
+  ];
   const paths = [file, parent, file, path.join(parent, "missing")].join("\0") + "\0\0";
   const wide = Buffer.from(paths, "utf16le");
   const dropHeader = Buffer.alloc(20);
   dropHeader.writeUInt32LE(20, 0);
   dropHeader.writeUInt32LE(1, 16);
   const drop = Buffer.concat([dropHeader, wide]);
+  const uris = [file, parent, file, path.join(parent, "missing")].map(entry => pathToFileURL(entry).href);
+  const uriList = "# ignored\r\n" + uris.join("\r\n") + "\r\n";
   const samples = [
-    ["FileNameW", wide, "FileNameW"],
-    ["FileName", Buffer.from(paths, "utf8"), "FileName"],
-    ["NativeDrop", drop, "CF_HDROP"],
+    ["FileNameW", wide],
+    ["FileName", Buffer.from(paths, "utf8")],
+    ["NativeDrop", drop],
+    ["FileDrop", drop],
+    ["text/uri-list", Buffer.from(uriList)],
+    ["UnicodeText", Buffer.from(uriList + "\0", "utf16le")],
+    ["FileDrop", Buffer.alloc(12), []],
+    ["UnicodeText", Buffer.from(file + "\0", "utf16le"), []],
+    // More than a pipe buffer, including CRLF and a UTF-16 surrogate pair.
+    ["UnicodeText", Buffer.from("TD 中文 📄\r\n".repeat(8192) + "\0", "utf16le"), []],
   ];
   const child = spawn("powershell.exe", [
     "-STA", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(fixture, "utf16le").toString("base64"),
@@ -144,18 +160,18 @@ export async function checkWindowsClipboardFiles(evaluate, directory) {
   }
   try {
     await expect("ready");
-    for (const [format, data, originalFormat] of samples) {
-      const baseline = reference.readClipboardFiles({
-        clipboard: { availableFormats: () => [originalFormat], readBuffer: () => data },
-      });
-      assert.equal(baseline.length, 2);
+    for (const [format, data, baseline = expected] of samples) {
       child.stdin.write(format + "|" + data.toString("base64") + "\n");
       await expect("set");
       assert.deepEqual(await evaluate("netcatty.readClipboardFiles()"), baseline, format);
+      if (format === "UnicodeText") {
+        const text = await evaluate("netcatty.readClipboardText()");
+        assert.ok(text === data.toString("utf16le").slice(0, -1), "clipboard text was lost or truncated");
+      }
     }
   } finally {
     child.stdin.end();
     assert.deepEqual(await stopped, [0, null]);
   }
-  console.log("Installed WebView2 matched the original for native file-drop and both legacy Windows clipboard formats, including Unicode names and duplicate removal.");
+  console.log("Installed WebView2 verified Windows file drops, legacy formats, file URIs, Unicode byte counts, duplicate removal and invalid clipboard data.");
 }

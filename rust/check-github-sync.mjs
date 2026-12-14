@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import original from '../electron/bridges/githubAuthBridge.cjs';
+import original from '../test-support/bridges/githubAuthBridge.cjs';
 import { startProviderFixture } from './check-provider-fixture.mjs';
 
 const clientId = 'github-fixture +';

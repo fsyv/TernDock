@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
-import original from '../electron/bridges/oauthBridge.cjs';
+import original from '../test-support/bridges/oauthBridge.cjs';
 
 function resultOf(promise) {
   return promise.then(value => ({ value }), error => ({ error: error.message }));

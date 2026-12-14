@@ -97,8 +97,9 @@ async fn copy(
         &format!("{}/.", request.source_path.trim_end_matches('/')),
         false,
     );
-    let target_path = request.target_path.replace('\\', "/");
-    let target_path = target_path.trim_end_matches('/');
+    // Use the same remote path as the SFTP lstat above. Backslashes are
+    // literal characters on the POSIX hosts that support this fast path.
+    let target_path = request.target_path.trim_end_matches('/');
     if target_path.is_empty() {
         return Some(false);
     }

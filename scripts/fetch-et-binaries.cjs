@@ -3,7 +3,7 @@
 //
 // Download platform-specific EternalTerminal `et` client binaries built by
 // the `build-et-binaries` GitHub Actions workflow into resources/et/, so
-// electron-builder can bundle them via `extraResources`. Designed to be
+// Tauri can bundle them via `extraResources`. Designed to be
 // idempotent and safe to skip in dev / CI matrix legs that don't ship et
 // (e.g. when ET_BIN_RELEASE is unset).
 //

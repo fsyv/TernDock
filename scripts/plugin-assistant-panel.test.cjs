@@ -111,7 +111,7 @@ test("Stop during expired-session reopening discards the late session without se
 });
 
 test("expired real selected Note requires explicit re-selection and fresh content permission without duplicate review", async (t) => {
-  const { PluginAIContextService } = require("../electron/plugins/ai/aiContextService.cjs");
+  const { PluginAIContextService } = require("../test-support/plugins/ai/aiContextService.cjs");
   let now = 0; let selections = 0; let reads = 0; let modelCalls = 0;
   let contentAllowed = false;
   const grants = []; const reviews = [];

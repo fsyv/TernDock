@@ -46,6 +46,8 @@ if (!$ffmpegDir) {
 $env:CARGO_TARGET_DIR = Join-Path $project 'target'
 $env:DESKFERRY_FFMPEG_DIR = $ffmpegDir
 $env:DESKFERRY_OPENSSL_ROOT = $OpenSslRoot
+$runtime = $env:TERNDOCK_FFMPEG_RUNTIME
+if (!$runtime) { $runtime = $ffmpegDir }
 
 Push-Location -LiteralPath $project
 $stage = $null
@@ -61,14 +63,14 @@ try {
     $ffmpegDlls = 'avcodec-62.dll', 'avutil-60.dll', 'swscale-9.dll', 'swresample-6.dll'
     Copy-Item -LiteralPath (Join-Path $project 'target\x86_64-pc-windows-msvc\release\terndock-stream.exe') -Destination $stage -Force
     foreach ($name in $ffmpegDlls) {
-        Copy-Item -LiteralPath (Join-Path $ffmpegDir "bin\$name") -Destination $stage -Force
+        Copy-Item -LiteralPath (Join-Path $runtime "bin\$name") -Destination $stage -Force
     }
     foreach ($name in $runtimeDlls) {
         Copy-Item -LiteralPath (Join-Path $VisualCppRuntimeDir $name) -Destination $stage -Force
     }
     Copy-Item -LiteralPath $crypto,(Join-Path $project 'THIRD_PARTY_NOTICES.md') -Destination $stage -Force
     $dllNames = $ffmpegDlls + 'libcrypto-3-x64.dll' + $runtimeDlls
-    & (Join-Path $PSScriptRoot 'stage-native-notices.ps1') -StageDir $stage -FfmpegDir $ffmpegDir `
+    & (Join-Path $PSScriptRoot 'stage-native-notices.ps1') -StageDir $stage -FfmpegDir $runtime `
         -OpenSslRoot $OpenSslRoot -DllNames $dllNames
 
     if (!(Test-Path -LiteralPath $bundle)) {

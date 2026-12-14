@@ -18,17 +18,39 @@ struct Pending {
 
 #[tauri::command]
 pub fn session_logs_finalized(window: WebviewWindow, request: String, success: bool) {
-    let Ok(id) = Uuid::parse_str(&request) else {
-        return;
-    };
-    let state = window.state::<PendingLogShutdown>();
-    let mut pending = state.0.lock().unwrap();
-    if let Some(entry) = pending
-        .get_mut(window.label())
-        .filter(|entry| entry.request == id)
-        && let Some(complete) = entry.complete.take()
-    {
-        let _ = complete.send(success);
+    window
+        .state::<PendingLogShutdown>()
+        .acknowledge(window.label(), &request, success);
+}
+
+impl PendingLogShutdown {
+    fn acknowledge(&self, label: &str, request: &str, success: bool) {
+        let Ok(id) = Uuid::parse_str(request) else {
+            return;
+        };
+        let mut pending = self.0.lock().unwrap();
+        if let Some(entry) = pending.get_mut(label).filter(|entry| entry.request == id)
+            && let Some(complete) = entry.complete.take()
+        {
+            let _ = complete.send(success);
+        }
+    }
+
+    fn reserve(&self, label: &str) -> Option<(Uuid, oneshot::Receiver<bool>)> {
+        let mut pending = self.0.lock().unwrap();
+        if pending.contains_key(label) {
+            return None;
+        }
+        let request = Uuid::new_v4();
+        let (complete, completed) = oneshot::channel();
+        pending.insert(
+            label.to_owned(),
+            Pending {
+                request,
+                complete: Some(complete),
+            },
+        );
+        Some((request, completed))
     }
 }
 
@@ -66,21 +88,7 @@ pub fn close_after_log_shutdown(app: AppHandle, label: String) {
 }
 
 fn reserve(app: &AppHandle, label: &str) -> Option<(Uuid, oneshot::Receiver<bool>)> {
-    let request = Uuid::new_v4();
-    let (complete, completed) = oneshot::channel();
-    let state = app.state::<PendingLogShutdown>();
-    let mut pending = state.0.lock().unwrap();
-    if pending.contains_key(label) {
-        return None;
-    }
-    pending.insert(
-        label.to_owned(),
-        Pending {
-            request,
-            complete: Some(complete),
-        },
-    );
-    Some((request, completed))
+    app.state::<PendingLogShutdown>().reserve(label)
 }
 
 async fn finalize(window: &WebviewWindow, request: Uuid, completed: oneshot::Receiver<bool>) {
@@ -115,4 +123,28 @@ pub(crate) async fn finalize_for_update(app: &AppHandle, labels: &[String]) {
         }
     }))
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finalization_matches_window_and_request_and_settles_only_once() {
+        let state = PendingLogShutdown::default();
+        let (request, mut main) = state.reserve("main").unwrap();
+        let (other, mut moved) = state.reserve("session-window-1").unwrap();
+        assert!(state.reserve("main").is_none());
+        state.acknowledge("main", "bad-id", true);
+        state.acknowledge("main", &other.to_string(), true);
+        state.acknowledge("session-window-1", &request.to_string(), true);
+        assert_eq!(main.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        assert_eq!(moved.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        state.acknowledge("main", &request.to_string(), false);
+        state.acknowledge("main", &request.to_string(), true);
+        state.acknowledge("session-window-1", &other.to_string(), true);
+        assert!(!main.try_recv().unwrap());
+        assert!(moved.try_recv().unwrap());
+        assert!(state.reserve("main").is_none());
+    }
 }

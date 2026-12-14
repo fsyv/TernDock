@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import original from '../electron/bridges/onedriveAuthBridge.cjs';
+import original from '../test-support/bridges/onedriveAuthBridge.cjs';
 import { startProviderFixture } from './check-provider-fixture.mjs';
 
 const graph = 'https://graph.microsoft.com/v1.0/me';

@@ -16,6 +16,7 @@ for (const patch of PATCHES) {
   test(`${patch.file}: applies once and rejects unknown or ambiguous shapes`, () => {
     const first = patchXtermSource(`before;${patch.original}after`, patch);
     assert.equal(first.changed, true);
+    assert.deepEqual(patchXtermSource(patch.previous, patch), { source: patch.replacement, changed: true });
     assert.equal(first.source, `before;${patch.replacement}after`);
     assert.match(first.source, /new Map/);
     assert.match(first.source, /\.has\(fontFamily\)/);
@@ -32,7 +33,7 @@ test("version guard matches the pinned package dependency", () => {
   assert.equal(EXPECTED_VERSION, require("../package.json").devDependencies["@xterm/addon-ligatures"]);
 });
 
-function createLoader(patch) {
+function createLoader(patch, netcatty) {
   const state = { requests: 0, queries: 0, blobs: 0, buffers: 0, parses: 0, permission: "granted" };
   state.parse = buffer => ({ family: buffer.family });
   const metadata = ["Font A", "Font B"].map(family => ({
@@ -49,6 +50,7 @@ function createLoader(patch) {
     return state.parse(buffer);
   };
   const context = {
+    window: { netcatty },
     Error,
     navigator: {
       permissions: { request: async permission => {
@@ -95,6 +97,23 @@ function createLoader(patch) {
 }
 
 for (const patch of PATCHES) {
+  if (!patch.file.endsWith(".ts")) {
+    test(`${patch.file}: native font lookup never requests browser permissions`, async () => {
+      const names = [];
+      const { load, state } = createLoader(patch, {
+        readLigatureFont: async family => {
+          names.push(family);
+          return family === "Font B" ? { family } : null;
+        },
+      });
+      assert.deepEqual(await load("Missing, Font B, monospace", 1e5), { family: "Font B" });
+      assert.equal(await load("monospace, Font B", 1e5), undefined);
+      assert.deepEqual(names, ["Missing", "Font B"]);
+      assert.equal(state.requests, 0);
+      assert.equal(state.queries, 0);
+    });
+  }
+
   test(`${patch.file}: shares in-flight parses and retains results by family`, async () => {
     const { load, state } = createLoader(patch);
     let finishParse;

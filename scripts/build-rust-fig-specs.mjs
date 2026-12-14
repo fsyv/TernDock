@@ -1,16 +1,16 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import figSpecs from '../electron/main/figSpecs.cjs';
+import figSpecs from '../runtime/autocomplete/figSpecs.cjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const electronDir = path.join(root, 'electron');
+const runtimeDir = path.join(root, 'runtime');
 const out = path.join(root, 'dist', 'fig-specs');
 await mkdir(out, { recursive: true });
 
 const lists = {
-  default: await figSpecs.listFigSpecs(electronDir),
-  macos: await figSpecs.listFigSpecs(electronDir, 'macos'),
+  default: await figSpecs.listFigSpecs(runtimeDir),
+  macos: await figSpecs.listFigSpecs(runtimeDir, 'macos'),
 };
 const defaultIds = Object.create(null);
 const macOverrides = Object.create(null);
@@ -22,7 +22,7 @@ const writeSpec = async content => {
 };
 async function load(name, os) {
   try {
-    const spec = await figSpecs.loadFigSpec(electronDir, name, os);
+    const spec = await figSpecs.loadFigSpec(runtimeDir, name, os);
     return spec ? JSON.stringify(spec) : null;
   } catch (error) {
     console.warn('[Fig]', name, error.message);

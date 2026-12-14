@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import original from '../electron/bridges/googleAuthBridge.cjs';
+import original from '../test-support/bridges/googleAuthBridge.cjs';
 import { startProviderFixture } from './check-provider-fixture.mjs';
 const drive = 'https://www.googleapis.com/drive/v3/files';
 const upload = 'https://www.googleapis.com/upload/drive/v3/files';

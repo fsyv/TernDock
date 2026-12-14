@@ -54,6 +54,28 @@ test('tab pairing survives RDP switches, hides its PIN and defers playback until
   }
 });
 
+test('the pairing tab preserves the failing handshake step after returning from RDP', async t => {
+  const dom = installDomEnvironment();
+  t.mock.method(sunshine, 'pin', async () => '4567');
+  const message = '连接主机超时：验证主机密钥';
+  t.mock.method(sunshine, 'pair', async () => { throw new Error(message); });
+  const connected = t.mock.fn();
+  let tree: ReactTestRenderer | undefined;
+  const view = (visible: boolean) => <I18nProvider locale="en"><SunshinePairDialog inTab
+    host={host} visible={visible} onPaired={connected} onClose={() => {}} /></I18nProvider>;
+  try {
+    await act(async () => { tree = create(view(true)); });
+    await act(async () => { tree?.update(view(false)); await delay(15); });
+    await act(async () => { tree?.update(view(true)); });
+    assert.equal(tree!.root.findByProps({ role: 'alert' }).children.join(''), message);
+    assert.doesNotMatch(JSON.stringify(tree!.toJSON()), /4567/);
+    assert.equal(connected.mock.callCount(), 0);
+  } finally {
+    await act(async () => tree?.unmount());
+    dom.cleanup();
+  }
+});
+
 test('closing an in-flight tab only cancels its own pairing attempt', async t => {
   const dom = installDomEnvironment();
   t.mock.method(sunshine, 'pin', async () => '4567');

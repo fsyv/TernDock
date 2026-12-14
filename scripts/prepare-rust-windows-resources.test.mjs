@@ -115,14 +115,15 @@ test("Sunshine bundle excludes and preserves obsolete files and survives failed 
   write(join(bundle, "avcodec-61.dll"), "previous");
   write(join(bundle, "avcodec-62.dll"), "old");
   write(join(bundle, "custom/file.txt"), "local");
-  function run(fail) {
+  function run(fail, runtime = "") {
     return spawnSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-Command", `
       $env:PATH = ''
       function cargo { $global:LASTEXITCODE = 0 }
       & ./scripts/build-player.ps1 -OpenSslRoot $PWD.Path -VisualCppRuntimeDir (Join-Path $PWD.Path 'bin')
     `], {
       cwd: root, encoding: "utf8", timeout: 15000,
-      env: { ...process.env, DESKFERRY_FFMPEG_DIR: root, FAIL_NOTICES: fail ? "true" : "" },
+      env: { ...process.env, DESKFERRY_FFMPEG_DIR: root, TERNDOCK_FFMPEG_RUNTIME: runtime,
+        FAIL_NOTICES: fail ? "true" : "" },
     });
   }
   const failure = run(true);
@@ -137,5 +138,16 @@ test("Sunshine bundle excludes and preserves obsolete files and survives failed 
   const saved = readdirSync(target).find(name => name.startsWith("bundle-previous-"));
   assert.equal(readFileSync(join(target, saved, "avcodec-61.dll"), "utf8"), "previous");
   assert.equal(readFileSync(join(target, saved, "custom/file.txt"), "utf8"), "local");
+  const runtime = join(root, "runtime");
+  write(join(runtime, "bin/avcodec-62.dll"), "decoder");
+  assert.notEqual(run(false, runtime).status, 0, "partial runtime must not mix with SDK DLLs");
+  assert.equal(readFileSync(join(bundle, "avcodec-62.dll"), "utf8"), "new");
+  for (const name of ["avutil-60.dll", "swscale-9.dll", "swresample-6.dll"]) {
+    write(join(runtime, "bin", name), "decoder");
+  }
+  const compact = run(false, runtime);
+  assert.equal(compact.status, 0, compact.stderr);
+  assert.equal(readFileSync(join(bundle, "avcodec-62.dll"), "utf8"), "decoder");
+  assert.equal(readFileSync(join(bundle, "libcrypto-3-x64.dll"), "utf8"), "new");
   assert.ok(!readdirSync(target).some(name => name.startsWith("stage-")));
 });

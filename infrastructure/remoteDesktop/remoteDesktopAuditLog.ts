@@ -1,5 +1,6 @@
 import {
   sanitizeRemoteDesktopActionsForAudit,
+  summarizeRemoteDesktopActions,
   type DesktopControlProtocol,
   type RemoteDesktopAction,
 } from '../../domain/remoteDesktopActionCodec';
@@ -77,6 +78,18 @@ function isValidStoredEntry(value: unknown): value is RemoteDesktopAuditEntry {
   );
 }
 
+// Old audit entries also duplicated key presses in the display summary.
+function redactEntry(entry: RemoteDesktopAuditEntry): RemoteDesktopAuditEntry {
+  const actions = sanitizeRemoteDesktopActionsForAudit(entry.actions);
+  const changed = actions.some((action, i) => {
+    const original = entry.actions[i];
+    return (action.type === 'key' && original.type === 'key' && action.key !== original.key)
+      || (action.type === 'type' && original.type === 'type' && action.text !== original.text);
+  });
+  if (!changed) return entry;
+  return { ...entry, actions, summary: summarizeRemoteDesktopActions(actions) };
+}
+
 function loadEntries(): RemoteDesktopAuditEntry[] {
   if (auditEntries !== null) return auditEntries;
   if (!hasLocalStorage()) {
@@ -89,7 +102,16 @@ function loadEntries(): RemoteDesktopAuditEntry[] {
     return auditEntries;
   }
   const valid = raw.filter(isValidStoredEntry);
-  auditEntries = valid.slice(-MAX_REMOTE_DESKTOP_AUDIT_ENTRIES);
+  const recent = valid.slice(-MAX_REMOTE_DESKTOP_AUDIT_ENTRIES);
+  auditEntries = recent.map(entry => {
+    try {
+      return redactEntry(entry);
+    } catch {
+      // Malformed historical payloads must never prevent a desktop session.
+      return { ...entry, actions: [], summary: '[REDACTED]' };
+    }
+  });
+  if (auditEntries.some((entry, i) => entry !== recent[i])) persistEntries(auditEntries);
   return auditEntries;
 }
 
@@ -133,7 +155,7 @@ export function appendRemoteDesktopAuditEntry(
     actionCount: Math.max(0, Math.round(input.actionCount)),
     completedActions: Math.max(0, Math.round(input.completedActions)),
     summary: input.summary,
-    actions: sanitizeRemoteDesktopActionsForAudit(input.actions),
+    actions: input.actions.map(action => ({ ...action })),
     ...(input.highRiskChords && input.highRiskChords.length > 0
       ? { highRiskChords: [...input.highRiskChords] }
       : {}),
@@ -146,13 +168,14 @@ export function appendRemoteDesktopAuditEntry(
     ...(input.captureId ? { captureId: input.captureId } : {}),
   };
 
-  entries.push(entry);
+  const safeEntry = redactEntry(entry);
+  entries.push(safeEntry);
   if (entries.length > MAX_REMOTE_DESKTOP_AUDIT_ENTRIES) {
     entries.splice(0, entries.length - MAX_REMOTE_DESKTOP_AUDIT_ENTRIES);
   }
   persistEntries(entries);
   notifyListeners();
-  return entry;
+  return safeEntry;
 }
 
 /**

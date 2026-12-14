@@ -6,7 +6,7 @@ import {createRequire} from 'node:module';
 const root=new URL('../../../', import.meta.url);
 const require=createRequire(new URL('package.json',root));
 const ts=require('typescript');
-const bridge=require('./electron/bridges/terminalBridge.cjs');
+const bridge=require('./test-support/bridges/terminalBridge.cjs');
 test('serial input combinations preserve the preceding device bytes after CJK deletion', async () => {
 const modules = await Promise.all([
 'components/terminal/runtime/terminalPacedBroadcast.ts', 'components/terminal/runtime/terminalReportSequence.ts', 'domain/terminalBroadcast.ts', 'domain/serialCharMetrics.ts', 'components/terminal/runtime/terminalInputSanitize.ts',

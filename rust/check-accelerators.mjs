@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import original from "../electron/bridges/systemManager/gpuOps.cjs";
+import original from "../test-support/bridges/systemManager/gpuOps.cjs";
 
 const run = promisify(execFile);
 const mixed = [

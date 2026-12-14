@@ -15,8 +15,8 @@ const require = createRequire(import.meta.url);
 test('directory picker changes a real POSIX PTY cwd with quoted names and directory symlinks', {
   skip: process.platform === 'win32', timeout: 20000,
 }, async t => {
-  const tempDirBridge = require('../../electron/bridges/tempDirBridge.cjs');
-  const { readLocalSessionCwd } = require('../../electron/bridges/localSessionCwd.cjs');
+  const tempDirBridge = require('../../test-support/bridges/tempDirBridge.cjs');
+  const { readLocalSessionCwd } = require('../../test-support/bridges/localSessionCwd.cjs');
   const pty = require('node-pty') as typeof import('node-pty');
   tempDirBridge.ensureTempDir();
   const fixture = fs.mkdtempSync(tempDirBridge.getTempFilePath('directory-picker-'));
@@ -59,8 +59,8 @@ test('directory picker changes a real POSIX PTY cwd with quoted names and direct
 test('a real nested Bash OSC 7 cwd survives outer PTY probes after output settles', {
   skip: process.platform !== 'linux', timeout: 20000,
 }, async t => {
-  const tempDirBridge = require('../../electron/bridges/tempDirBridge.cjs');
-  const { readLocalSessionCwd } = require('../../electron/bridges/localSessionCwd.cjs');
+  const tempDirBridge = require('../../test-support/bridges/tempDirBridge.cjs');
+  const { readLocalSessionCwd } = require('../../test-support/bridges/localSessionCwd.cjs');
   const pty = require('node-pty') as typeof import('node-pty');
   tempDirBridge.ensureTempDir();
   const fixture = fs.mkdtempSync(tempDirBridge.getTempFilePath('nested-directory-shell-'));
@@ -117,8 +117,8 @@ test('a real nested Bash OSC 7 cwd survives outer PTY probes after output settle
 test('manual cd and delayed shell functions update the observed cwd without shell integration', {
   skip: process.platform === 'win32', timeout: 20000,
 }, async t => {
-  const tempDirBridge = require('../../electron/bridges/tempDirBridge.cjs');
-  const { readLocalSessionCwd } = require('../../electron/bridges/localSessionCwd.cjs');
+  const tempDirBridge = require('../../test-support/bridges/tempDirBridge.cjs');
+  const { readLocalSessionCwd } = require('../../test-support/bridges/localSessionCwd.cjs');
   const pty = require('node-pty') as typeof import('node-pty');
   tempDirBridge.ensureTempDir();
   const fixture = fs.mkdtempSync(tempDirBridge.getTempFilePath('manual-directory-cd-'));

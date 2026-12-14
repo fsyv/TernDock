@@ -227,6 +227,7 @@ export const esAiMessages: Messages = {
   'ai.copilot.path': 'Ruta:',
   'ai.copilot.notFoundHint': 'No se pudo encontrar copilot en el PATH. Instálalo o especifica la ruta del ejecutable a continuación.',
   'ai.copilot.customPathPlaceholder': 'p. ej. /usr/local/bin/copilot',
+  'ai.copilot.installGuide': 'Guía de instalación',
   'ai.copilot.check': 'Verificar',
   'ai.copilot.resetPath': 'Restablecer',
 

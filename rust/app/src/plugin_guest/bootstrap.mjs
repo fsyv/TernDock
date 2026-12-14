@@ -36,7 +36,7 @@ function handshake(event) {
 
 window.addEventListener("message", handshake);
 try {
-  await import("../../../../electron/plugins/runtime/browserRuntime.mjs");
+  await import("../../../../runtime/plugins/runtime/browserRuntime.mjs");
 } catch (error) {
   transport.postMessage({ netcattyGuest: { type: "load-error", message: String(error).slice(0, 1024) } });
 }

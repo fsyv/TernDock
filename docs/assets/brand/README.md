@@ -15,4 +15,4 @@ node node_modules/@tauri-apps/cli/tauri.js icon public/icon.png -o rust/app/targ
 Copy-Item -LiteralPath rust/app/target/tern-icons/icon.icns -Destination build/icon.icns
 ```
 
-Run `node --test scripts/mac-dock-icon.test.cjs electron/bridges/appIconManager.test.cjs` and inspect the 16 px and 32 px icons on light and dark backgrounds.
+Run `node --test scripts/mac-dock-icon.test.cjs` and inspect the 16 px and 32 px icons on light and dark backgrounds.

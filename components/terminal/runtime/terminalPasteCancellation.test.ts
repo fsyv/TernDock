@@ -10,7 +10,7 @@ import * as pacedHelpers from "./terminalPacedBroadcast";
 import { setTerminalBootEpoch } from "../../../domain/terminalBootEpoch";
 
 const require = createRequire(import.meta.url);
-const bridge = require("../../../electron/bridges/terminalBridge.cjs");
+const bridge = require("../../../test-support/bridges/terminalBridge.cjs");
 const runtime = readFileSync(new URL("./createXTermRuntime.ts", import.meta.url), "utf8");
 const layer = readFileSync(new URL("../../TerminalLayer.tsx", import.meta.url), "utf8");
 const backend = readFileSync(new URL("../../../application/state/useTerminalBackend.ts", import.meta.url), "utf8");

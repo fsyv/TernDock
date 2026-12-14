@@ -41,7 +41,7 @@ unique; each catalog entry must exactly equal the index's current, non-withdrawn
 source-only entry. Withdrawal does not disable, uninstall or delete any existing
 plugin: this is catalog admission, not a remote installed-code kill switch.
 
-Schemas are vendored under `electron/plugins/distribution/`, with provenance and
+Schemas are vendored under `runtime/plugins/distribution/`, with provenance and
 fixtures described there. All schema references resolve locally; schema validation
 does not fetch GitHub or netcatty.com.
 

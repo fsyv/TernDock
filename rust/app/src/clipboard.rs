@@ -42,7 +42,37 @@ fn clipboard_files() -> Vec<Value> {
 }
 
 #[cfg(windows)]
-use windows::clipboard_files;
+pub(crate) use windows::bootstrap_reader;
+
+fn read_text() -> Result<String, String> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
+    match clipboard.get_text() {
+        Ok(text) => Ok(text),
+        Err(arboard::Error::ContentNotAvailable) => Ok(String::new()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub(crate) async fn text(value: Option<String>) -> Result<Option<String>, String> {
+    if let Some(value) = value {
+        return tauri::async_runtime::spawn_blocking(move || {
+            arboard::Clipboard::new()
+                .and_then(|mut clipboard| clipboard.set_text(value))
+                .map(|_| None)
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+    #[cfg(windows)]
+    let result = String::from_utf8(windows::read(windows::TEXT).await?)
+        .map_err(|_| "Invalid clipboard text")?;
+    #[cfg(not(windows))]
+    let result = tauri::async_runtime::spawn_blocking(read_text)
+        .await
+        .map_err(|error| error.to_string())??;
+    Ok(Some(result))
+}
 
 fn uri_files(text: &str) -> Vec<Value> {
     describe(
@@ -72,9 +102,18 @@ fn png(clipboard: &mut arboard::Clipboard) -> Option<Vec<u8>> {
 
 #[tauri::command]
 pub async fn clipboard_data(window: WebviewWindow, operation: String) -> Result<Value, String> {
+    #[cfg(windows)]
+    if operation == "files" {
+        let lock = window.state::<crate::app_lock::AppLock>();
+        lock.require_unlocked()?;
+        let files = windows::read(windows::FILES).await?;
+        lock.require_unlocked()?;
+        return serde_json::from_slice(&files).map_err(|_| "Invalid clipboard file list".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         window.state::<crate::app_lock::AppLock>().require_unlocked()?;
         match operation.as_str() {
+            #[cfg(not(windows))]
             "files" => Ok(json!(clipboard_files())),
             "hasImage" => Ok(json!(arboard::Clipboard::new().ok().and_then(|mut clipboard| clipboard.get_image().ok())
                 .is_some_and(|image| image.width > 0 && image.height > 0))),

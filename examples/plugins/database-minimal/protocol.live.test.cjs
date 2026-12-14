@@ -13,9 +13,9 @@ const process = require("node:process");
 const { setTimeout } = require("node:timers");
 const fs = require("node:fs/promises");
 const os = require("node:os");
-const { PluginByteStreamBroker } = require("../../../electron/plugins/byteStreamBroker.cjs");
-const { createPluginHostService } = require("../../../electron/plugins/hostService.cjs");
-const { inProcessBrowserRuntime } = require("../../../electron/plugins/fixtures/inProcessBrowserRuntime.cjs");
+const { PluginByteStreamBroker } = require("../../../test-support/plugins/byteStreamBroker.cjs");
+const { createPluginHostService } = require("../../../test-support/plugins/hostService.cjs");
+const { inProcessBrowserRuntime } = require("../../../test-support/plugins/fixtures/inProcessBrowserRuntime.cjs");
 const FIXTURE_IMAGE = "mariadb:11.4@sha256:250e1609e93c0e6aecf64bfbab2d84d5e89d2481540fe77447ff6c855c3b1873";
 
 function docker(args, input) {

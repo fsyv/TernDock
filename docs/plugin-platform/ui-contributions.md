@@ -4,7 +4,7 @@ Status: unpublished plugin platform; host-rendered browser views enabled in norm
 
 Phase 4 of [#2269](https://github.com/binaricat/Netcatty/issues/2269)
 connects the manifest contribution contract to Netcatty's native UI and to a
-separate sandbox for fully custom views. It does not expose Electron IPC, React
+separate sandbox for fully custom views. It does not expose desktop IPC, React
 components, the main document, or a browser network stack to plugin code.
 
 ## Activation and ownership
@@ -104,7 +104,7 @@ renderer snapshots fail closed immediately when their host context changes, so
 stale UI cannot execute a context-gated action. Menu placements display the
 first active platform binding unless the manifest suppresses it, and holding Alt
 selects the declared same-plugin alternate command. Application-menu
-accelerators pass through a strict bounded parser before reaching Electron.
+accelerators pass through a strict bounded parser before registration.
 
 Terminal context-menu, toolbar, status-bar, and active-terminal keybinding
 invocations receive host-owned `terminal.sessionId`, `terminal.status`,

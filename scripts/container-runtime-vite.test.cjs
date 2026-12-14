@@ -14,7 +14,7 @@ async function checkDevImport() {
   const { createRequire } = await import("node:module");
   const assert = (await import("node:assert/strict")).default;
   const require = createRequire(`${process.cwd()}/package.json`);
-  const temp = require("./electron/bridges/tempDirBridge.cjs");
+  const temp = require("./test-support/bridges/tempDirBridge.cjs");
   const cacheDir = mkdtempSync(`${temp.getTempFilePath("container-runtime-vite")}-`);
   let server;
   try {

@@ -34,6 +34,7 @@ sed -e 's,^port=3389$,port=tcp://127.0.0.1:3391,' \
     /etc/xrdp/xrdp.ini > "$fixture/xrdp.ini"
 sed -e 's,^KillDisconnected=.*$,KillDisconnected=true,' \
     -e 's,^DisconnectedTimeLimit=.*$,DisconnectedTimeLimit=10,' \
+    -e 's,^Policy=.*$,Policy=UBD,' \
     /etc/xrdp/sesman.ini > "$fixture/sesman.ini"
 /bin/sh /usr/share/xrdp/socksetup
 

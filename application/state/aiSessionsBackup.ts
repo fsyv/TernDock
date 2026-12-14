@@ -4,7 +4,7 @@ import type { AISession } from '../../infrastructure/ai/types';
  * Renderer-side logic for the AI session durability layer (issue #4015 R2
  * follow-up): a disk mirror of the localStorage session store plus a
  * restore-on-empty-store boot path. The IPC plumbing lives in
- * `electron/bridges/aiSessionsBackupBridge.cjs`; this module keeps the
+ * `test-support/bridges/aiSessionsBackupBridge.cjs`; this module keeps the
  * decisions pure so they can be tested without Electron.
  */
 

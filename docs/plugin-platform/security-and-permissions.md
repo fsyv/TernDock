@@ -191,8 +191,7 @@ listing is limited to 1,000 entries.
 
 ### Secrets and credentials
 
-Secret values are encrypted with Electron `safeStorage`; unavailable OS
-encryption or Linux's insecure `basic_text` fallback denies the operation.
+Plugin secrets require OS-backed encryption. The host rejects operations when encryption is unavailable.
 SQLite stores ciphertext plus a `SecretRef` containing an opaque random ID and
 the non-secret originating key, never plaintext. The key lets lease permission
 checks use the same manifest resource as `secrets.get`/`set`; post-permission
@@ -245,12 +244,7 @@ persisted as a containment failure and blocks replacement activation.
 
 The raw-message token bucket runs before schema traversal. Capability
 concurrency/rate, logging rate, per-category byte windows, companion count and
-pending RPC limits bound retained work. Electron process metrics enforce memory
-and sustained-CPU policy for browser/utility runtimes and companion processes.
-The runtime monitor is attached and takes its first sample immediately when the
-BrowserWindow renderer or utility process is created, before initialize or
-activation runs. A process policy violation disables and stops only its owning
-plugin.
+pending RPC limits bound retained work.
 
 Network, filesystem, secret, credential and companion handlers recheck the
 active runtime immediately before commits or returned results. Cancellation,

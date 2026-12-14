@@ -227,6 +227,7 @@ export const zhCNAiMessages: Messages = {
   'ai.copilot.path': '路径：',
   'ai.copilot.notFoundHint': '在 PATH 中未找到 copilot。请安装或在下方指定可执行文件路径。',
   'ai.copilot.customPathPlaceholder': '例如 /usr/local/bin/copilot',
+  'ai.copilot.installGuide': '安装指南',
   'ai.copilot.check': '检查',
   'ai.copilot.resetPath': '重置',
 

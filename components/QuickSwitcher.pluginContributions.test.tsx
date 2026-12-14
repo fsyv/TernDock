@@ -161,8 +161,8 @@ test('packaged Starter contributions are discoverable through the real palette b
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const require = createRequire(import.meta.url);
-  const { PluginDatabase } = require('../electron/plugins/database.cjs');
-  const { PluginContributionService } = require('../electron/plugins/contributionService.cjs');
+  const { PluginDatabase } = require('../test-support/plugins/database.cjs');
+  const { PluginContributionService } = require('../test-support/plugins/contributionService.cjs');
   const manifest = JSON.parse(readFileSync(new URL('../examples/plugins/starter-netcatty/netcatty.plugin.json', import.meta.url), 'utf8'));
   const root = mkdtempSync(join(tmpdir(), 'starter-palette-'));
   const database = new PluginDatabase(join(root, 'plugins.sqlite'));

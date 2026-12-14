@@ -1,6 +1,6 @@
 # Plugin platform threat model
 
-Status: phase 3 internal security boundary
+Scope: upstream Netcatty plugin architecture. Use this model to review the Tauri host against the original isolation requirements. Implementation references to Electron apply only to the upstream host.
 
 Plugins are untrusted code. A useful plugin may parse terminal output, display
 content, call remote services, or ship a native companion; none of those needs

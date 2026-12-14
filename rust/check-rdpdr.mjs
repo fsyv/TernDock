@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import originalRdpdr from "../electron/bridges/remoteDesktopRdpdrBridge.cjs";
+import originalRdpdr from "../test-support/bridges/remoteDesktopRdpdrBridge.cjs";
 
 const { createRemoteDesktopRdpdrBridge, NTSTATUS, CREATE_OPTIONS, DESIRED_ACCESS,
   CREATE_DISPOSITION, FILE_INFO_CLASS, FS_INFO_CLASS, unixMsToFiletimeString } = originalRdpdr;

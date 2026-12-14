@@ -13,7 +13,7 @@ import { isTransferCancelledFlag } from "./sftp/transferCancelLatch";
 import { globalSftpTransferScheduler } from "./sftp/globalTransferScheduler";
 
 const require = createRequire(import.meta.url);
-const { createPackedDownloadLifecycle } = require("../../electron/bridges/sftpBridge/packedDownloadLifecycle.cjs");
+const { createPackedDownloadLifecycle } = require("../../test-support/bridges/sftpBridge/packedDownloadLifecycle.cjs");
 
 const makePackedTask = (id: string, status: TransferTask["status"] = "transferring"): TransferTask => ({
   id, fileName: "2 selected", sourcePath: "/srv", targetPath: "/downloads",

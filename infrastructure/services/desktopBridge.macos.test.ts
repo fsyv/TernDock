@@ -16,8 +16,8 @@ function loadBridge(userAgent: string) {
       },
       webviewWindow: { getCurrentWebviewWindow: () => ({ label: 'main' }) },
       event: {
-        listen: async (name: string, receive: (event: { payload?: unknown }) => void, options: { target: { label: string } }) => {
-          listeners.set(name, { target: options.target.label, receive });
+        listen: async (name: string, receive: (event: { payload?: unknown }) => void, options?: { target: { label: string } }) => {
+          listeners.set(name, { target: options?.target.label ?? "*", receive });
           return () => listeners.delete(name);
         },
       },
@@ -31,6 +31,48 @@ function loadBridge(userAgent: string) {
   });
   return { api: webview.netcatty as NetcattyBridge, calls, listeners };
 }
+
+test('plugin changes keep one global listener across a restart and only notify current subscribers', async () => {
+  const { api, listeners } = loadBridge('Windows NT 10.0');
+  const event = 'netcatty:plugins:contributions-changed';
+  const seen: string[] = [];
+  const subscribe = api.onPluginContributionsChanged!;
+  const off = subscribe(() => seen.push('stale'));
+  const listener = listeners.get(event)!;
+  assert.equal(listener.target, '*');
+  off();
+  await Promise.resolve();
+  const stop = subscribe(change => seen.push(change.reason));
+  assert.equal(listeners.get(event), listener);
+  listener.receive({ payload: { reason: 'restarted' } });
+  stop();
+  listener.receive({ payload: { reason: 'disabled' } });
+  assert.deepEqual(seen, ['restarted']);
+});
+
+test('desktop events keep a single native handler but drop closed pane callbacks', async () => {
+  const { api, listeners } = loadBridge('Windows NT 10.0');
+  const seen: string[] = [];
+  const first = api.remoteDesktop!.onStatus(() => seen.push('first'));
+  const event = 'netcatty:remote-desktop:status';
+  const listener = listeners.get(event);
+  assert.ok(listener);
+  const second = api.remoteDesktop!.onStatus(() => seen.push('second'));
+  assert.equal(listeners.get(event), listener);
+  assert.equal(listener.target, 'main');
+  listener.receive({ payload: { sessionId: 'one', status: 'connected' } });
+  first();
+  await Promise.resolve();
+  listener.receive({ payload: { sessionId: 'two', status: 'connected' } });
+  second();
+  await Promise.resolve();
+  listener.receive({ payload: { sessionId: 'two', status: 'closed' } });
+  const third = api.remoteDesktop!.onStatus(() => seen.push('third'));
+  assert.equal(listeners.get(event), listener);
+  listener.receive({ payload: { sessionId: 'three', status: 'connected' } });
+  third();
+  assert.deepEqual(seen, ['first', 'second', 'second', 'third']);
+});
 
 test('macOS WebKit can report readiness and inspect PTY sessions without Windows commands', async () => {
   const { api, calls } = loadBridge('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15');

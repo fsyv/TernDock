@@ -3,7 +3,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { AGENT_KINDS, listAgentToolSpecs, listCattyToolSpecs } = require("../electron/capabilities/codegen/toolSurfaces.cjs");
+const { AGENT_KINDS, listAgentToolSpecs, listCattyToolSpecs } = require("../runtime/capabilities/codegen/toolSurfaces.cjs");
 
 const generatedDir = path.join(
   __dirname,

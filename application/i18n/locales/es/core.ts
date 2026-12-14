@@ -141,7 +141,7 @@ export const esCoreMessages: Messages = {
   'placeholder.workspaceName': 'Nombre del espacio de trabajo',
   'placeholder.sessionName': 'Nombre de la sesión',
   'placeholder.searchHosts': 'Buscar hosts o etiquetas...',
-  'toast.settingsUnavailable': 'La ventana de configuración no está disponible en esta plataforma.',
+  'toast.settingsUnavailable': 'No se pudo abrir la ventana de configuración. Inténtalo de nuevo.',
   'credentials.protectionUnavailable.title': 'Protección de credenciales no disponible',
   'credentials.protectionUnavailable.message': 'Las contraseñas y claves guardadas no se pueden descifrar automáticamente en este dispositivo. Vuelve a ingresar las credenciales antes de conectarte.',
   'credentials.protectionUnavailable.action': 'Abrir configuración',

@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
-import original from '../electron/bridges/cloudSyncBridge.cjs';
+import original from '../test-support/bridges/cloudSyncBridge.cjs';
 import { selfSignedLoopbackCertificate } from './check-provider-fixture.mjs';
 
 const resourceId = '/netcatty-vault.json';

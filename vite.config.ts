@@ -44,7 +44,7 @@ const devContentSecurityPolicyPlugin = () => ({
 
 /**
  * Stale pre-bundles return 504 after git pull / npm install. Vite retries the
- * module once optimize finishes — do not full-reload the Electron window.
+ * module once optimize finishes — do not full-reload the desktop window.
  * Opening the lazy AI panel pulls `ai` / streamdown; a 504 there used to flash
  * the boot splash and wipe renderer state.
  */
@@ -78,7 +78,7 @@ export function isFontsourceStylesheetId(id: string): boolean {
 }
 
 /**
- * Electron/Chromium always supports WOFF2; strip redundant legacy `.woff`
+ * The desktop WebView supports WOFF2; strip redundant legacy `.woff`
  * fallbacks from `@fontsource/*` stylesheets when a `.woff2` source is present
  * so Vite does not emit unused `.woff` assets into `dist/assets/`.
  */
@@ -199,7 +199,7 @@ export default defineConfig(() => {
         },
       },
       build: {
-        // The shared runtime is also required by Electron; convert it for browser builds.
+        // Convert the shared CommonJS runtime for browser builds.
         commonjsOptions: {
           include: [
             /node_modules/,

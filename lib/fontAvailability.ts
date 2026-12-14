@@ -11,10 +11,10 @@
  *   1. KNOWN_BUNDLED_FAMILIES — fonts we ship via @font-face / @fontsource.
  *      Always true.
  *   2. setSystemFamilies() — an authoritative Set populated by fontStore
- *      after Local Font Access API returns. Membership lookup. When
+ *      after native font discovery returns. Membership lookup. When
  *      populated, this is the only signal needed for system fonts.
  *   3. Canvas width fallback — used only before setSystemFamilies() runs
- *      or when the Font Access API is unavailable / denied. A font counts
+ *      or when the native font list is unavailable. A font counts
  *      as installed only when its rendered width differs from ALL three
  *      generic fallbacks (serif, sans-serif, monospace).
  */
@@ -68,7 +68,7 @@ export function extractPrimaryFamily(familyCssString: string): string {
 }
 
 /**
- * Called by fontStore once Local Font Access API has returned the full
+ * Called by fontStore once native font discovery has returned the full
  * list of installed family names (lower-cased). After this runs,
  * isFontInstalled answers from this authoritative set rather than from
  * canvas measurement.
@@ -158,13 +158,13 @@ export function detectInstalledWithContext(
 export function isFontInstalled(family: string): boolean {
   if (KNOWN_BUNDLED_FAMILIES.has(family)) return true;
 
-  // Authoritative path: Local Font Access API enumeration.
+  // Authoritative path: native font discovery enumeration.
   if (systemFamilies) {
     return systemFamilies.has(family.toLowerCase());
   }
 
   // Fallback path: canvas measurement, cached per family. Only used
-  // before setSystemFamilies has run, or when the API is denied.
+  // before setSystemFamilies has run, or when discovery fails.
   const cached = cache.get(family);
   if (cached !== undefined) return cached;
 

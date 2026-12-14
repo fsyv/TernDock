@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { JSDOM } from 'jsdom';
-import { observeRdpDisplay, rdpDynamicSize, rdpInitialSize } from './rdpDisplay';
+import { observeRdpDisplay, rdpDynamicSize, rdpInitialSize, rdpNativeCanvasSize } from './rdpDisplay';
 
 function fixture(t: TestContext) {
   const dom = new JSDOM('<div><canvas width="2560" height="1420"></canvas></div>', { pretendToBeVisual: true });
@@ -23,10 +23,10 @@ function fixture(t: TestContext) {
     return query;
   } });
   container.getBoundingClientRect = () => new win.DOMRect(0, 0, width, height);
-  const timers = new Map<number, () => void>();
+  const timers = new Map<number, { fn: () => void; delay: number }>();
   let nextTimer = 0;
-  Object.defineProperty(win, 'setTimeout', { value: (fn: () => void) => {
-    timers.set(++nextTimer, fn);
+  Object.defineProperty(win, 'setTimeout', { value: (fn: () => void, delay: number) => {
+    timers.set(++nextTimer, { fn, delay });
     return nextTimer;
   } });
   Object.defineProperty(win, 'clearTimeout', { value: (id: number) => timers.delete(id) });
@@ -73,10 +73,10 @@ function fixture(t: TestContext) {
       canvas.height = h;
       await Promise.resolve();
     },
-    flush() {
-      const pending = [...timers.values()];
-      timers.clear();
-      pending.forEach((fn) => fn());
+    flush(ms = 200) {
+      for (const [id, { fn, delay }] of [...timers]) {
+        if (delay <= ms && timers.delete(id)) fn();
+      }
     },
   };
 }
@@ -93,6 +93,9 @@ test('RDP follows backing scale without any CSS resize, including a hidden displ
   assert.equal(f.requests.length, 1);
   f.setHidden(false);
   f.flush();
+  assert.equal(f.requests.length, 1);
+  f.flush(2500); // the hidden desktop did not acknowledge the first request
+  f.flush();
   assert.deepEqual(f.requests[1], [1706, 946, 100]);
   f.observer.dispose();
   f.scale(2);
@@ -107,8 +110,48 @@ test('RDP ignores invalid WebView sizes and preserves DPR, codec alignment and u
     width: 2560, height: 1420, scaleFactor: 150,
   });
   assert.deepEqual(rdpDynamicSize({ width: 3840, height: 2160 }, true, 3), {
-    width: 3840, height: 2160, scaleFactor: 200,
+    width: 3840, height: 2160, scaleFactor: 100,
   });
+});
+
+test('RDP keeps native pixel mapping at laptop scaling and leaves the odd alignment pixel unused', () => {
+  for (const dpr of [1, 1.25, 1.5, 1.75, 2, 2.25, 2.5]) {
+    const viewport = { width: 1281, height: 801, dpr };
+    const frame = rdpDynamicSize(viewport, true, dpr)!;
+    assert.equal(frame.scaleFactor, dpr * 100);
+    const size = rdpNativeCanvasSize('dynamic', frame, viewport)!;
+    assert.equal(Math.round(size.width * dpr), frame.width);
+    assert.equal(Math.round(size.height * dpr), frame.height);
+  }
+  const viewport = { width: 1707, height: 947, dpr: 1.5 };
+  const frame = { width: 2560, height: 1420 };
+  assert.deepEqual(rdpNativeCanvasSize('dynamic', frame, viewport), { width: 2560 / 1.5, height: 1420 / 1.5 });
+});
+
+test('actual size uses physical pixels while fit and stretch retain scaling for mismatched desktops', () => {
+  const frame = { width: 1920, height: 1080 };
+  const viewport = { width: 1000, height: 600, dpr: 1.5 };
+  assert.deepEqual(rdpNativeCanvasSize('actual', frame, viewport), { width: 1280, height: 720 });
+  assert.equal(rdpNativeCanvasSize('fit', frame, viewport), null);
+  assert.equal(rdpNativeCanvasSize('dynamic', frame, viewport), null);
+  assert.equal(rdpNativeCanvasSize('stretch', frame, { ...frame, dpr: 1 }), null);
+  assert.deepEqual(rdpDynamicSize({ width: 1920, height: 1200 }, true, 2), {
+    width: 3456, height: 2160, scaleFactor: 180,
+  });
+});
+
+test('a small change in viewport size is negotiated once even when the server rounds its reply', async (t) => {
+  const f = fixture(t);
+  f.flush();
+  f.viewport(1704, 947);
+  f.flush();
+  assert.deepEqual(f.requests, [[2556, 1420, 150]]);
+  await f.frame(2552, 1420);
+  f.flush();
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(rdpNativeCanvasSize('dynamic', { width: 2552, height: 1420 }, {
+    width: 1704, height: 947, dpr: 1.5,
+  }), { width: 2552 / 1.5, height: 1420 / 1.5 });
 });
 
 test('opening on a fractional-DPI display agrees with restore, and hidden starts use configured pixels once', () => {
@@ -198,12 +241,55 @@ test('fixed or background tabs still report actual pixels, and reactivation work
   assert.deepEqual(f.requests, [[2560, 1420, 150]]);
 });
 
-test('display-control readiness retries the latest viewport and teardown cancels pending observations', async (t) => {
+test('focus and window changes wait for reactivation, then use only the latest viewport', async t => {
+  const f = fixture(t);
+  f.viewport(480, 828);
+  f.flush();
+  f.focus();
+  f.flush();
+  f.viewport(390, 828);
+  f.flush();
+  f.viewport(1400, 828);
+  f.flush();
+  f.viewport(1707, 1067);
+  f.flush();
+  assert.deepEqual(f.requests, [[720, 1242, 150]]);
+  await f.frame(720, 1242);
+  f.flush();
+  assert.deepEqual(f.requests, [[720, 1242, 150], [2560, 1600, 150]]);
+  await f.frame(2560, 1600);
+  f.flush(3000);
+  assert.equal(f.requests.length, 2);
+});
+
+test('channel readiness retries a pre-capabilities request only when no framebuffer arrived', async t => {
+  const f = fixture(t);
+  f.viewport(1280, 720);
+  f.flush();
+  f.observer.controlReady();
+  f.flush();
+  assert.equal(f.requests.length, 1);
+  f.flush(2500);
+  f.flush();
+  assert.equal(f.requests.length, 2);
+  f.observer.controlReady();
+  await f.frame(1920, 1080);
+  f.flush(3000);
+  f.flush();
+  assert.equal(f.requests.length, 2);
+});
+
+test('unacknowledged display requests time out without a retry loop and teardown cancels pending observations', async (t) => {
   const f = fixture(t);
   f.viewport(1024, 768);
   f.viewport(1280, 720);
   f.setHighDpi(false);
   f.flush();
+  f.observer.refresh();
+  f.flush();
+  f.flush(2500);
+  f.flush();
+  assert.deepEqual(f.requests, [[1280, 720, 100]]);
   f.observer.refresh();
   f.flush();
   assert.deepEqual(f.requests, [[1280, 720, 100], [1280, 720, 100]]);

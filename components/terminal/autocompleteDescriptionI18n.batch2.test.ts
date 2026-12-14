@@ -18,7 +18,7 @@ const DEFERRED_NODE_KEY =
 const specs = Object.fromEntries(
   await Promise.all(
     COMMANDS.map(async (name) => {
-      const localSpec = path.join(ROOT, "electron/specs", `${name}.js`);
+      const localSpec = path.join(ROOT, "runtime/specs", `${name}.js`);
       const specFile = fs.existsSync(localSpec) ? localSpec : path.join(SPEC_DIR, `${name}.js`);
       const mod = await import(pathToFileURL(specFile).href);
       return [name, mod.default?.default ?? mod.default] as const;

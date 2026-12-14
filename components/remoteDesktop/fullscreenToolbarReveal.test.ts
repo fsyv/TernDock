@@ -70,7 +70,7 @@ test('isPointerInFullscreenTopEdge respects offset container top and unmeasured 
     true,
   );
   assert.equal(
-    isPointerInFullscreenTopEdge({ clientX: 500, clientY: 30, buttons: 0 }, offsetRect),
+    isPointerInFullscreenTopEdge({ clientX: 500, clientY: 24 + FULLSCREEN_TOOLBAR_TOP_EDGE_PX + 1, buttons: 0 }, offsetRect),
     false,
   );
   // Unmeasured rect (e.g. JSDOM default width=0) falls back to viewport clientY.
@@ -79,7 +79,7 @@ test('isPointerInFullscreenTopEdge respects offset container top and unmeasured 
     true,
   );
   assert.equal(
-    isPointerInFullscreenTopEdge({ clientX: 200, clientY: 10, buttons: 0 }, null),
+    isPointerInFullscreenTopEdge({ clientX: 200, clientY: FULLSCREEN_TOOLBAR_TOP_EDGE_PX + 1, buttons: 0 }, null),
     false,
   );
 });
@@ -138,7 +138,7 @@ test('evaluateFullscreenToolbarPointerMove transitions cleanly for hidden and re
   // Leaving top edge or pressing a mouse button cancels pending dwell.
   assert.equal(
     evaluateFullscreenToolbarPointerMove(
-      { clientX: 402, clientY: 12, buttons: 0 },
+      { clientX: 402, clientY: FULLSCREEN_TOOLBAR_TOP_EDGE_PX + 5, buttons: 0 },
       FULLSCREEN_RECT,
       {
         revealed: false,

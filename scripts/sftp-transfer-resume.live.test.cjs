@@ -11,7 +11,7 @@ const { Server } = require("ssh2");
 const SftpClient = require("ssh2-sftp-client");
 
 async function main() {
-  const tempBridgePath = require.resolve("../electron/bridges/tempDirBridge.cjs");
+  const tempBridgePath = require.resolve("../test-support/bridges/tempDirBridge.cjs");
   const managedTempBridge = require(tempBridgePath);
   const root = fs.mkdtempSync(`${managedTempBridge.getTempFilePath("sftp-live")}-`);
   try {
@@ -31,16 +31,16 @@ async function runFixture(root) {
   let bridge;
   if (process.env.SFTP_LIVE_BASELINE_REF) {
     const Module = require("node:module");
-    const filename = path.resolve(__dirname, "../electron/bridges/transferBridge.cjs");
+    const filename = path.resolve(__dirname, "../test-support/bridges/transferBridge.cjs");
     const baseline = new Module(filename, module);
     baseline.filename = filename;
     baseline.paths = Module._nodeModulePaths(path.dirname(filename));
-    baseline._compile(require("node:child_process").execFileSync("git", ["show", `${process.env.SFTP_LIVE_BASELINE_REF}:electron/bridges/transferBridge.cjs`], { cwd: path.resolve(__dirname, ".."), encoding: "utf8" }), filename);
+    baseline._compile(require("node:child_process").execFileSync("git", ["show", `${process.env.SFTP_LIVE_BASELINE_REF}:test-support/bridges/transferBridge.cjs`], { cwd: path.resolve(__dirname, ".."), encoding: "utf8" }), filename);
     bridge = baseline.exports;
   } else {
-    bridge = require("../electron/bridges/transferBridge.cjs");
+    bridge = require("../test-support/bridges/transferBridge.cjs");
   }
-  const tempDirBridge = require("../electron/bridges/tempDirBridge.cjs");
+  const tempDirBridge = require("../test-support/bridges/tempDirBridge.cjs");
   assert.equal(path.dirname(tempDirBridge.getTempDir()), root, "fixture staging must remain isolated");
   const bytes = Number(process.env.SFTP_LIVE_MIB || 8) * 1024 * 1024;
   const fileCount = Number(process.env.SFTP_LIVE_FILES || 1);
@@ -153,7 +153,7 @@ if (process.env.NETCATTY_SFTP_LIVE === "1") {
   const test = require("node:test");
   for (const existingParent of [false, true]) {
     test(`live SFTP fixture cleans setup failure with ${existingParent ? "existing" : "fresh"} managed parent`, (t) => {
-      const tempDirBridge = require("../electron/bridges/tempDirBridge.cjs");
+      const tempDirBridge = require("../test-support/bridges/tempDirBridge.cjs");
       const testRoot = fs.mkdtempSync(`${tempDirBridge.getTempFilePath("sftp-live-setup-test")}-`);
       t.after(() => fs.rmSync(testRoot, { recursive: true, force: true }));
       const managedParent = path.join(testRoot, "Netcatty");

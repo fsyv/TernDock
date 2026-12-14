@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import original from "../electron/bridges/aiBridge/sdk/opencodeDriver.cjs";
+import original from "../test-support/bridges/aiBridge/sdk/opencodeDriver.cjs";
 
 export async function checkOpenCodeModels(evaluate, profile) {
   const binaries = [process.env.NETCATTY_TEST_OPENCODE_V1_BINARY, process.env.NETCATTY_TEST_OPENCODE_V2_BINARY];

@@ -47,7 +47,7 @@ export async function checkCleanInstall({ evaluate, connectWebView, eventually, 
   fixture.listen(0, "127.0.0.1");
   await once(fixture, "listening");
   try {
-    assert.equal((await evaluate("netcatty.getAppInfo()")).name, "TernDock");
+    assert.equal((await evaluate("netcatty.getAppInfo()")).name, process.env.NETCATTY_TEST_PRODUCT_NAME || "TernDock");
     await eventually(() => evaluate(`[...document.images].some(img =>
       img.getAttribute("src") === "/icon.svg" && img.complete && img.naturalWidth && img.getClientRects().length)`),
       Boolean, "the TernDock bird on the empty Vault");
@@ -59,6 +59,21 @@ export async function checkCleanInstall({ evaluate, connectWebView, eventually, 
     assert(Array.isArray(await evaluate("netcatty.listSerialPorts()")));
     console.log("Windows Hello and serial discovery answered through the native bridge.", { hello: hello.reason });
     await eventually(() => click(evaluate, "button", "^(New Host|新建主机)$"), Boolean, "the original New Host button");
+    const protocols = await eventually(() => evaluate(`Array.from(document.querySelectorAll("button[data-primary-protocol]"))
+      .filter(node => node.getClientRects().length && !node.disabled).map(node => node.dataset.primaryProtocol)`),
+      rows => rows.length > 0, "protocols visible in the New Host form");
+    assert.deepEqual(protocols.sort(), ["rdp", "ssh", "sunshine", "telnet", "vnc"]);
+    for (const protocol of ["sunshine", "rdp", "vnc", "telnet", "ssh"]) {
+      const selector = 'button[data-primary-protocol="' + protocol + '"]';
+      await evaluate(`document.querySelector(${encode(selector)}).click()`);
+      await eventually(() => evaluate(`document.querySelector(${encode(selector)})?.getAttribute("aria-checked")`),
+        checked => checked === "true", "active " + protocol + " tab");
+      if (protocol === "sunshine") {
+        await eventually(() => evaluate(`[...document.querySelectorAll("button")].some(node =>
+          node.getClientRects().length && /查找局域网主机|Find hosts on this network/.test(node.textContent))`),
+        Boolean, "Sunshine connection controls without a secondary protocol prompt");
+      }
+    }
     const fields = [
       ["Label \\(e.g., Production Server\\)|名称（例如：Production Server）", label],
       ["IP or Hostname|IP 或 主机名", "127.0.0.1"],
@@ -82,9 +97,32 @@ export async function checkCleanInstall({ evaluate, connectWebView, eventually, 
     assert.equal(saved[0].port, fixture.address().port);
     assert.equal(saved[0].username, user);
 
-    await evaluate("netcatty.openSettingsWindow()");
+    await eventually(() => evaluate(`(() => {
+      const button = document.querySelector("button.top-tab-utility-btn .lucide-settings")?.closest("button");
+      if (!button || !button.getClientRects().length || button.disabled) return false;
+      window.tdSettingsError = false;
+      const observer = window.tdSettingsObserver = new MutationObserver(changes => {
+        for (const change of changes) {
+          for (const node of change.addedNodes) {
+            if (/无法打开设置窗口|当前平台无法|Could not open the settings window|settings.*not supported/i.test(node.textContent)) {
+              window.tdSettingsError = true;
+            }
+          }
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      button.click();
+      return true;
+    })()`), Boolean, "open settings via the title bar");
     const settings = await connectWebView("#/settings");
     try {
+      assert.equal(await evaluate("netcatty.openSettingsWindow()"), true, "activating settings reports success");
+      for (const page of [evaluate, settings.evaluate]) {
+        assert.equal(await page(`netcatty.listSystemFonts().then(names => names.length > 0 &&
+          names.every(name => typeof name === "string" && name.trim()))`), true, "native font families available");
+      }
+      assert.equal(await evaluate("(tdSettingsObserver.disconnect(), tdSettingsError)"), false,
+        "opening settings did not also show a failure toast");
       await eventually(() => settings.evaluate(`(() => {
         const tab = document.querySelector('[role="tab"][id$="-trigger-application"]');
         tab?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));

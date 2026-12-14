@@ -37,6 +37,8 @@ fixture=$(mktemp -d /tmp/netcatty-sftp.XXXXXX)
 cat > "$fixture/sshd_config" <<EOF
 Port 6022
 ListenAddress 127.0.0.1
+X11Forwarding yes
+X11UseLocalhost yes
 PidFile $fixture/sshd.pid
 UsePAM yes
 PasswordAuthentication yes

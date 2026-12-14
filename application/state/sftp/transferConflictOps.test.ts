@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import { createTestLink } from "./__testLink";
 import path from "node:path";
 import test from "node:test";
 import React from "react";
@@ -68,8 +69,8 @@ test("same-pane link replacement preserves the source, including aliased parent 
   await fs.mkdir(path.join(dir, "source"));
   await fs.mkdir(path.join(dir, "other"));
   await fs.writeFile(path.join(dir, "source", "file"), "keep original contents");
-  await fs.symlink("file", path.join(dir, "source", "link"));
-  await fs.symlink("source", path.join(dir, "alias"));
+  const link = await createTestLink(path.join(dir, "source", "link"), "file");
+  await createTestLink(path.join(dir, "alias"), "source", true);
   netcattyBridge.get = () => ({
     realpathLocal: fs.realpath,
     lstatLocal: async (value: string) => {
@@ -91,14 +92,14 @@ test("same-pane link replacement preserves the source, including aliased parent 
     await assert.rejects(ops.deleteTargetPath(
       { ...task, targetPath: `${dir}/${parent}/link` }, pane, null, "auto", "symlink",
     ), /Choose Duplicate or Skip/);
-    assert.equal(await fs.readlink(task.sourcePath), "file");
-    assert.equal(await fs.readFile(task.sourcePath, "utf8"), "keep original contents");
+    assert.equal(await fs.readlink(task.sourcePath), link.target);
+    assert.equal(await fs.readFile(link.file, "utf8"), "keep original contents");
   }
   assert.equal(deletes, 0);
   const duplicate = await ops.getDuplicateTarget(task, pane, null, "auto");
   assert.equal(duplicate.fileName, "link (copy)");
-  await fs.symlink("../source/file", path.join(dir, "other", "link"));
+  await createTestLink(path.join(dir, "other", "link"), "../source/file");
   await ops.deleteTargetPath({ ...task, targetPath: path.join(dir, "other", "link") }, pane, null, "auto", "symlink");
   assert.equal(deletes, 1);
-  assert.equal(await fs.readlink(task.sourcePath), "file");
+  assert.equal(await fs.readlink(task.sourcePath), link.target);
 });

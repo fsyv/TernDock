@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { link, mkdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
-import reference from "../electron/bridges/tempDirBridge.cjs";
+import reference from "../test-support/bridges/tempDirBridge.cjs";
 
 export async function checkToolOutputs(evaluate, profile) {
   const call = (name, ...args) => evaluate(`netcatty[${JSON.stringify(name)}](${args.map(arg => JSON.stringify(arg)).join(",")})`);

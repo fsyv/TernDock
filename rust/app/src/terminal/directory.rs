@@ -23,7 +23,7 @@ const PS_PREFIX: &str = "\x1b]633;P;NetcattyDirectory=";
 const CMD_PREFIX: &str = "\x1b]633;P;NetcattyCmdDirectory=";
 const MAX_SEQUENCE: u64 = 9_007_199_254_740_991;
 const POWERSHELL_SCRIPT: &str =
-    include_str!("../../../../electron/bridges/shellIntegration/directory.ps1");
+    include_str!("../../../../runtime/terminal/directory.ps1");
 const BASE64: GeneralPurpose = GeneralPurpose::new(
     &alphabet::STANDARD,
     GeneralPurposeConfig::new()

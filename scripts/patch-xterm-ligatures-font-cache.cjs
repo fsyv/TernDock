@@ -65,7 +65,42 @@ async function loadUncached(fontFamily: string, cacheSize: number): Promise<Font
   },
 ];
 
+// Bypass both browser Font Access APIs inside TernDock. Keep the upstream
+// loader for the legacy renderer. Match the addon's own family parsing,
+// generic-family stop condition, and built-in fallback when no face resolves.
+for (const patch of PATCHES) {
+  const ts = patch.file.endsWith(".ts");
+  const esm = patch.file.endsWith(".mjs");
+  const head = ts ? "async function loadUncached(fontFamily: string, cacheSize: number): Promise<Font | undefined> {"
+    : esm ? "async function(g,f){" : "async function(e,t){";
+  const parse = ts ? "parse(fontFamily)" : esm ? "Or(g)" : "(0,o.default)(e)";
+  const generics = ts ? "genericFontFamilies" : esm ? "ih" : "i";
+  const unpack = ts ? "loadBuffer" : esm ? "Hi" : "(0,r.loadBuffer)";
+  const size = ts ? "cacheSize" : esm ? "f" : "t";
+  const host = ts
+    ? "(window as Window & { netcatty?: { readLigatureFont?: (name: string) => Promise<ArrayBuffer | null> } })"
+    : "window";
+  const native = `
+    const readFace = typeof window !== "undefined" && ${host}.netcatty?.readLigatureFont;
+    if (readFace) {
+      for (const name of ${parse}) {
+        if (${generics}.includes(name)) return undefined;
+        const bytes = await readFace(name);
+        if (bytes) return ${unpack}(bytes, { cacheSize: ${size} });
+      }
+      return undefined;
+    }
+  `;
+  patch.previous = patch.replacement;
+  patch.replacement = patch.previous.replace(head, head + native);
+}
+
 function patchXtermSource(source, patch) {
+  // Upgrade already-patched node_modules without requiring a reinstall.
+  if (patch.previous && !source.includes(patch.replacement) &&
+      !source.includes(patch.original) && source.split(patch.previous).length === 2) {
+    return { source: source.replace(patch.previous, patch.replacement), changed: true };
+  }
   const originalCount = source.split(patch.original).length - 1;
   const patchedCount = source.split(patch.replacement).length - 1;
   if (originalCount === 1 && patchedCount === 0) {

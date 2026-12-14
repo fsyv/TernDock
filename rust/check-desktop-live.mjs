@@ -3,7 +3,9 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as pause } from "node:timers/promises";
 import process from "node:process";
@@ -15,8 +17,34 @@ if (!protocols.every(name => ["rdp", "vnc", "sunshine"].includes(name)) || !host
     || Number(seconds) > 43200 || (mode && mode !== "--verify-wait")) {
   throw new Error("Usage: node rust/check-desktop-live.mjs rdp|vnc|sunshine|rdp+sunshine hostname [0..43200] [--verify-wait]");
 }
+function installedExecutable() {
+  if (process.env.TERNDOCK_INSTALLED_EXE) return process.env.TERNDOCK_INSTALLED_EXE;
+  // NSIS can install on any drive. Prefer its current registration to a
+  // stale binary left at the default location after moving the app.
+  let directory;
+  try {
+    // reg.exe uses the console code page and can corrupt non-ASCII paths.
+    directory = execFileSync(join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-Command",
+        "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " +
+        "Get-ItemPropertyValue -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TernDock' " +
+        "-Name InstallLocation -ErrorAction Stop"],
+      { windowsHide: true, timeout: 5000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
+      .trim().replace(/^"|"$/g, "");
+  } catch {
+    // Older packages may not register the directory.
+  }
+  const candidates = [
+    directory && isAbsolute(directory) && join(directory, "terndock.exe"),
+    join(process.env.LOCALAPPDATA, "TernDock", "terndock.exe"),
+    join(process.env.LOCALAPPDATA, "Programs", "TernDock", "terndock.exe"),
+  ];
+  const path = candidates.find(candidate => candidate && existsSync(candidate));
+  if (!path) throw new Error("Set TERNDOCK_INSTALLED_EXE to the installed TernDock executable.");
+  return path;
+}
 const transport = new StdioClientTransport({
-  command: process.env.TERNDOCK_INSTALLED_EXE || join(process.env.LOCALAPPDATA, "Programs", "TernDock", "terndock.exe"),
+  command: installedExecutable(),
   args: ["--desktop-mcp-stdio", join(process.env.APPDATA, "app.terndock.desktop", "external-mcp", "discovery.json")],
   stderr: "ignore",
 });

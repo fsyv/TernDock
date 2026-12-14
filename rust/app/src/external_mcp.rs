@@ -169,6 +169,9 @@ impl Scope {
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Session {
+    // Native ownership is never accepted from a renderer or sent to a client.
+    #[serde(skip)]
+    publisher: String,
     session_id: String,
     #[serde(default)]
     host_id: String,
@@ -424,6 +427,45 @@ struct State {
 #[derive(Default)]
 pub(crate) struct ExternalMcp(AsyncMutex<State>);
 
+fn publish_sessions(
+    current: &mut Vec<Session>,
+    owner: &str,
+    incoming: Vec<Session>,
+    merge: bool,
+) -> Result<(), &'static str> {
+    let mut combined: Vec<_> = current.iter()
+        .filter(|s| merge || s.publisher != owner)
+        .cloned()
+        .collect();
+    for mut session in incoming {
+        session.publisher = owner.to_owned();
+        if let Some(existing) = combined.iter_mut().find(|s| s.id() == session.id()) {
+            if existing.publisher != owner {
+                return Err("Session belongs to another window");
+            }
+            *existing = session;
+        } else if combined.len() < MAX_SCOPE_SESSIONS {
+            combined.push(session);
+        } else {
+            return Err("External MCP session list is too large");
+        }
+    }
+    *current = combined;
+    Ok(())
+}
+
+pub(crate) fn remove_peer(app: &AppHandle, owner: &str) {
+    let app = app.clone();
+    let owner = owner.to_owned();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<ExternalMcp>();
+        let state = state.0.lock().await;
+        if let Some(runtime) = &state.running {
+            runtime.scope.sessions.lock().unwrap().retain(|s| s.publisher != owner);
+        }
+    });
+}
+
 pub(crate) async fn permits_ai_writes(app: &AppHandle) -> bool {
     ai_permission_mode(app).await != PermissionMode::Observer
 }
@@ -574,7 +616,9 @@ impl ExternalMcp {
 
 #[tauri::command]
 pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: Value) -> Value {
-    if !matches!(window.label(), "main" | "settings")
+    let peer = window.label().starts_with("session-window-")
+        && operation == "sessions" && input["chatSessionId"] == CHAT_ID;
+    if (!peer && !matches!(window.label(), "main" | "settings"))
         || window.state::<AppLock>().require_unlocked().is_err()
     {
         return json!({"ok":false,"error":"Unauthorized IPC sender"});
@@ -702,7 +746,7 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
             Err(error) => Err(error),
         },
         "sessions" | "mergeSessions"
-            if window.label() == "main" && input["chatSessionId"] == CHAT_ID =>
+            if (peer || window.label() == "main") && input["chatSessionId"] == CHAT_ID =>
         {
             if input["sessions"].to_string().len() > 2 * 1024 * 1024 {
                 return json!({"ok":false,"error":"External MCP session list is too large"});
@@ -710,26 +754,18 @@ pub async fn external_mcp(window: WebviewWindow, operation: String, mut input: V
             match serde_json::from_value::<Vec<Session>>(input["sessions"].take()) {
                 Ok(mut sessions) if sessions.len() <= MAX_SCOPE_SESSIONS => {
                     sessions.retain(Session::valid);
-                    if let Some(runtime) = &state.running {
-                        let mut current = runtime.scope.sessions.lock().unwrap();
-                        if operation == "mergeSessions" {
-                            let mut combined = current.clone();
-                            for session in sessions {
-                                if let Some(existing) = combined
-                                    .iter_mut()
-                                    .find(|existing| existing.session_id == session.session_id)
-                                {
-                                    *existing = session;
-                                } else if combined.len() < MAX_SCOPE_SESSIONS {
-                                    combined.push(session);
-                                } else {
-                                    return json!({"ok":false,"error":"External MCP session list is too large"});
-                                }
-                            }
-                            *current = combined;
-                        } else {
-                            *current = sessions;
-                        }
+                    let Some(runtime) = &state.running else {
+                        return json!({"ok":false,"error":"External MCP is not running"});
+                    };
+                    if peer {
+                        let desktops = app.state::<crate::remote_desktop::RemoteDesktops>();
+                        sessions.retain(|session| session.connected
+                            && matches!(session.protocol(), "rdp" | "vnc")
+                            && desktops.match_target(window.label(), session.id(), Some(session.protocol())).is_some());
+                    }
+                    let mut current = runtime.scope.sessions.lock().unwrap();
+                    if let Err(error) = publish_sessions(&mut current, window.label(), sessions, operation == "mergeSessions") {
+                        return json!({"ok":false,"error":error});
                     }
                     return json!({"ok":true});
                 }

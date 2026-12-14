@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { JSDOM } from 'jsdom';
@@ -11,8 +11,7 @@ import { selectConnectionLogForTerminalDataCapture } from '../../domain/connecti
 import type { TerminalSession } from '../../domain/models';
 import { createConnectionLogBuffer } from '../../components/terminal/connectionLogBuffer';
 import { handleTerminalDataCaptureImpl, startRestoredSessionConnectionLogImpl } from './AppHandlers';
-import { createPreloadApi } from '../../electron/preload/api.cjs';
-import { finalizeSessionLogs } from '../../electron/bridges/sessionLogShutdown.cjs';
+import { createTauriWindow } from './__fixtures__/tauriWindow.cjs';
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -61,27 +60,25 @@ test('quit persists replay before acknowledgment; restored reconnect keeps the o
     });
     const buffer = createConnectionLogBuffer(10000);
     buffer.append('output before quitting\r\n');
-    const ipcMain = new EventEmitter();
-    const ipcRenderer = new EventEmitter() as EventEmitter & { send: (channel: string, payload: unknown) => void };
-    const webContents = { send: (channel: string, payload: unknown) => ipcRenderer.emit(channel, {}, payload) };
-    ipcRenderer.send = (channel, payload) => ipcMain.emit(channel, { sender: webContents }, payload);
-    const api = createPreloadApi({ ipcRenderer });
+    const request = randomUUID();
+    let settle!: (result: unknown) => void;
+    const quit = new Promise<unknown>(resolve => { settle = resolve; });
+    let acknowledged = false;
+    const { api, emit } = createTauriWindow((command: string, args: unknown) => {
+      acknowledged = true;
+      settle({ command, args });
+    });
     const off = api.onFinalizeSessionLogs(() => capture(buffer.toString()));
     let release!: () => void;
     const blockedWrite = withVaultImportLock('connection-logs', () => new Promise<void>((resolve) => { release = resolve; }));
     await tick();
-    let acknowledged = false;
     await act(async () => {
-      const options = { ipcMain, timeoutMs: 5000 };
-      const quit = finalizeSessionLogs(webContents, options).then((success: boolean) => {
-        acknowledged = true;
-        assert.equal(success, true);
-      });
+      emit('netcatty:finalize-session-logs', request);
       await tick();
       assert.equal(acknowledged, false, 'main must wait for the persistence queue');
       release();
       await blockedWrite;
-      await quit;
+      assert.deepEqual(await quit, { command: 'session_logs_finalized', args: { request, success: true } });
     });
     off();
     // Remounting reads durable storage. Node has no IndexedDB, so this also

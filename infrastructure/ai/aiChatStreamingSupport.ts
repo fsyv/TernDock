@@ -100,8 +100,8 @@ export function formatToolErrorContent(error: unknown, fallback = 'Tool executio
 
 // Non-terminal readiness verdict surfaced by the terminal.execute gate
 // (#4195/#4198). Kept in sync with READINESS_UNKNOWN in
-// electron/bridges/ai/shellReadinessState.cjs and SHELL_READINESS_UNKNOWN_CODE
-// in electron/capabilities/codegen/mcpToolRegistry.cjs. The active Catty SDK
+// runtime/bridges/ai/shellReadinessState.cjs and SHELL_READINESS_UNKNOWN_CODE
+// in runtime/capabilities/codegen/mcpToolRegistry.cjs. The active Catty SDK
 // path (capabilityTools.ts -> agentEventAdapter.ts -> AgentRuntime) preserves
 // this `code` on the result so every error classifier can honour it.
 export const SHELL_READINESS_UNKNOWN_CODE = 'SHELL_READINESS_UNKNOWN';

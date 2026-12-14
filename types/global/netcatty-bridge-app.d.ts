@@ -85,7 +85,6 @@ declare global {
     }): Promise<{
       success: boolean;
       settings: { mode: 'system' | 'direct' | 'custom'; url: string; bypass: string };
-      electronConfig?: unknown;
     }>;
     getHttpNetworkProxy?(): Promise<{
       settings: { mode: 'system' | 'direct' | 'custom'; url: string; bypass: string };

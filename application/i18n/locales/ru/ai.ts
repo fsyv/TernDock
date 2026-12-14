@@ -227,6 +227,7 @@ export const ruAiMessages: Messages = {
   'ai.copilot.path': 'Путь:',
   'ai.copilot.notFoundHint': 'Не удалось найти copilot в PATH. Установите его или укажите путь к исполняемому файлу ниже.',
   'ai.copilot.customPathPlaceholder': 'например, /usr/local/bin/copilot',
+  'ai.copilot.installGuide': 'Инструкция по установке',
   'ai.copilot.check': 'Проверить',
   'ai.copilot.resetPath': 'Сбросить',
 

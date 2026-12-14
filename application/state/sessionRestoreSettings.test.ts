@@ -79,8 +79,7 @@ test("session restore persistence can be disabled for non-main windows", () => {
   const hookSource = readFileSync(new URL("./useSessionState.ts", import.meta.url), "utf8");
   const traySource = readFileSync(new URL("../../components/TrayPanel.tsx", import.meta.url), "utf8");
   const appSource = readFileSync(new URL("../../App.tsx", import.meta.url), "utf8");
-  const registerBridgesSource = readFileSync(new URL("../../electron/main/registerBridges.cjs", import.meta.url), "utf8");
-  const mainWindowSource = readFileSync(new URL("../../electron/bridges/windowManager/mainWindow.cjs", import.meta.url), "utf8");
+  const peerSource = readFileSync(new URL("../../rust/app/src/session_window.rs", import.meta.url), "utf8");
 
   assert.match(hookSource, /persistSessionRestore\?: boolean/);
   assert.match(hookSource, /restoreEnabled: persistSessionRestore && resolveRestorePreviousSessionSetting/);
@@ -96,13 +95,8 @@ test("session restore persistence can be disabled for non-main windows", () => {
     /useSessionState\(\{ persistSessionRestore \}\)/,
   );
   assert.equal(windowRoute(""), "main");
-  assert.match(registerBridgesSource, /route: "session-window"/);
-  assert.match(registerBridgesSource, /registerAsMainWindow: false/);
-  assert.match(mainWindowSource, /const rendererHash = typeof route === "string"/);
-  assert.match(mainWindowSource, /registerAsMainWindow = true/);
-  assert.match(mainWindowSource, /if \(registerAsMainWindow\)/);
-  assert.match(mainWindowSource, /loadURL\(`\$\{getDevRendererBaseUrl\(devServerUrl\)\}\$\{rendererHash\}`\)/);
-  assert.match(mainWindowSource, /loadURL\(`app:\/\/netcatty\/index\.html\$\{rendererHash\}`\)/);
+  assert.match(peerSource, /format!\("session-window-\{\}"/);
+  assert.match(peerSource, /desktop_window\(app, &label, "index\.html#\/session-window"\)/);
 });
 
 test("session peer windows do not run main-window startup effects", () => {

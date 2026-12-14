@@ -254,6 +254,28 @@ pub(super) fn probe(app: &AppHandle, input: &Value) -> Result<Value, String> {
     Ok(result)
 }
 
+fn pairing_error(err: deskferry_sunshine::Error) -> String {
+    use deskferry_sunshine::Error;
+    match err {
+        Error::Timeout("等待主机确认 PIN") | Error::Host { status: 408, .. } => {
+            "本次配对请求已超时。请重新配对，在 Sunshine 中选择最新的 TernDock 请求并输入新 PIN。"
+                .into()
+        }
+        Error::Host { status: 429, .. } => {
+            "主机正在限制配对次数。请先处理 Sunshine 中过期的待配对请求，稍后再试。".into()
+        }
+        Error::Network { stage, source } => {
+            let reason = if source.is_connect() {
+                "无法建立连接"
+            } else {
+                "连接中断，未收到完整响应"
+            };
+            format!("配对失败（{stage}）：{reason}。")
+        }
+        other => other.to_string(),
+    }
+}
+
 pub(super) fn pairing(
     app: &AppHandle,
     owner: &str,
@@ -294,23 +316,23 @@ pub(super) fn pairing(
         active.insert(id.to_owned(), ticket.clone());
     }
     let attempt = (|| {
-        let host = Host::probe(&endpoint(input)?).map_err(error)?;
+        let host = Host::probe(&endpoint(input)?)
+            .map_err(|err| format!("无法读取 Sunshine 主机信息。{err}"))?;
         let identity = Identity::generate().map_err(error)?;
         if streams.pairings.lock().unwrap().get(id) != Some(&ticket) {
             return Err("配对已取消".to_owned());
         }
         let pin = field(input, "pin")?;
-        let certificate = host.pair(&identity, pin).map_err(error)?;
-        let authenticated = host
-            .paired(&identity, &certificate)
-            .map_err(error)?
-            .info()
-            .map_err(error)?;
-        if !authenticated.paired || authenticated.id != host.info.id {
-            return Err("主机未确认配对，请重试".to_owned());
-        }
+        let request_name = format!("TernDock-{:08X}", ticket.0.as_fields().0);
+        // Pairing verifies both PairStatus and the host ID over pinned
+        // TLS. Persist immediately instead of opening another TLS session.
+        let certificate = host
+            .pair_named_while(&identity, pin, &request_name, || {
+                streams.pairings.lock().unwrap().get(id) == Some(&ticket)
+            })
+            .map_err(pairing_error)?;
         let secret = Pairing {
-            server_id: authenticated.id,
+            server_id: host.info.id,
             server_certificate: certificate,
             certificate: identity.certificate_pem().to_vec(),
             private_key: identity.private_key_pem().map_err(error)?.into_bytes(),
@@ -331,7 +353,8 @@ pub(super) fn pairing(
     }
     active.remove(id);
     app.state::<crate::app_lock::AppLock>().require_unlocked()?;
-    write(&dir.join(PAIR_FILE), &attempt?)?;
+    write(&dir.join(PAIR_FILE), &attempt?)
+        .map_err(|err| format!("主机已确认配对，但本机保存配对信息失败。{err}"))?;
     Ok(Value::Null)
 }
 

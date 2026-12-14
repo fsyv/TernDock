@@ -23,6 +23,7 @@ export const DEFAULT_RDP_WIDTH = 1920;
 export const DEFAULT_RDP_HEIGHT = 1080;
 export const DEFAULT_RDP_COLOR_DEPTH: RdpColorDepth = 32;
 export const DEFAULT_RDP_RESOLUTION_MODE: RdpResolutionMode = 'dynamic';
+export const DEFAULT_RDP_HIGH_DPI = true;
 export const DEFAULT_RDP_SECURITY_MODE: RdpSecurityMode = 'auto';
 
 // Editor drafts stay separate from the sanitized config until they are valid.
@@ -1004,7 +1005,7 @@ export function computeMonitorLayoutEntries(
   mode: RdpMultiMonitorMode,
   options: ComputeMonitorLayoutOptions,
 ): MonitorLayoutSpec[] {
-  const highDpi = Boolean(options.highDpi);
+  const highDpi = options.highDpi ?? DEFAULT_RDP_HIGH_DPI;
   const effectiveDpr = highDpi ? Math.min(2, Math.max(1, options.dpr || 1)) : 1;
   const scaleFactor = normalizeScaleFactorPercent(options.dpr, highDpi);
   const maxMonitors = Math.max(
@@ -1255,8 +1256,8 @@ export function resolveRemoteDesktopDisconnectHint(
   message: string | null,
   isMac: boolean,
 ): 'macLocalNetwork' | 'otherUser' | null {
-  if (protocol !== 'rdp' || !isMac || !message) return null;
-  if (/\bRDCleanPath error:\s*target unreachable \(code 103\)/i.test(message)) {
+  if (protocol !== 'rdp' || !message) return null;
+  if (isMac && /\bRDCleanPath error:\s*target unreachable \(code 103\)/i.test(message)) {
     return 'macLocalNetwork';
   }
   if (/\bAnother user connected to the server, forcing the disconnection of the current connection\b/i.test(message)) {

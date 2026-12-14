@@ -23,9 +23,10 @@ test("Cursor check button stays enabled without a custom path", () => {
   );
 
   assert.equal(firstButton(markup).includes("disabled=\"\""), false);
+  assert.doesNotMatch(markup, /install-copilot-cli/);
 });
 
-test("Copilot check button still requires a custom path", () => {
+test("Copilot offers installation help and a fresh PATH check when missing", () => {
   const markup = renderToStaticMarkup(
     <CopilotCliCard
       pathInfo={{ path: null, version: null, available: false }}
@@ -33,10 +34,27 @@ test("Copilot check button still requires a custom path", () => {
       customPath=""
       onCustomPathChange={() => {}}
       onRecheckPath={() => {}}
+      allowEmptyCheck
     />,
   );
 
-  assert.equal(firstButton(markup).includes("disabled=\"\""), true);
+  assert.equal(firstButton(markup).includes("disabled=\"\""), false);
+  assert.match(markup, /href="https:\/\/docs\.github\.com\/[^"]+install-copilot-cli"/);
+});
+
+test("Copilot hides the install guide after discovery", () => {
+  const markup = renderToStaticMarkup(
+    <CopilotCliCard
+      pathInfo={{ path: "C:\\Tools\\copilot.exe", version: "1.0", available: true }}
+      isResolvingPath={false}
+      customPath=""
+      onCustomPathChange={() => {}}
+      onRecheckPath={() => {}}
+      allowEmptyCheck
+    />,
+  );
+  assert.doesNotMatch(markup, /install-copilot-cli/);
+  assert.match(markup, /copilot\.exe/);
 });
 
 test("Grok card surfaces ACP runtime toggle when detected", () => {

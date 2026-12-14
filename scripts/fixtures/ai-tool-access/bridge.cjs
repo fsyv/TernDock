@@ -1,5 +1,5 @@
 // Test-only IPC replacement. Inject BEFORE loading the real settings renderer.
-// This function is self-contained so Playwright and an isolated Electron preload
+// This function is self-contained so Playwright and a desktop renderer fixture
 // can both serialize it. Every service mutation is synthetic and recorded.
 function installAiToolAccessFixture(options = {}) {
   if (location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') throw new Error('QA fixture requires a loopback origin');

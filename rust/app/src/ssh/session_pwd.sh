@@ -1,4 +1,4 @@
-# Ported from electron/bridges/sshBridge/sessionOps.cjs.
+# Ported from test-support/bridges/sshBridge/sessionOps.cjs.
 SELF=$$
 TARGET_LOGIN=$1
 ALLOW_HOME_FALLBACK=$2

@@ -9,8 +9,8 @@ mod ai_cli_discovery {
     mod process;
     pub(crate) use process::run_mcp_setup;
 }
-mod ai_provider;
 mod ai_privacy;
+mod ai_provider;
 mod ai_skills;
 mod chat_files;
 mod clipboard;
@@ -38,6 +38,7 @@ mod external_mcp;
 #[cfg(any(windows, target_os = "macos"))]
 mod ai_capabilities;
 mod external_links;
+mod fonts;
 #[cfg(windows)]
 mod remote_editor;
 mod global_shortcut;
@@ -101,12 +102,10 @@ async fn ai_cli_request(
     }
     window.state::<app_lock::AppLock>().require_unlocked()?;
     let catalog = window.path().app_data_dir().ok().map(|path| path.join("sdk-model-catalog.json"));
-    let copilot = window.path().resource_dir().ok().map(|path| path.join("copilot/copilot.exe"));
     ai_cli_discovery::request_with_catalog(
         request,
         &window.app_handle().package_info().version.to_string(),
         catalog.as_deref(),
-        copilot.as_deref(),
     ).await
 }
 
@@ -123,6 +122,10 @@ fn window_action(window: WebviewWindow, action: &str, title: Option<String>) -> 
         "renderer-ready" if !desktop_tray::show_when_renderer_ready(&window) => Ok(()),
         "renderer-ready" => window.show(),
         "minimize" => window.minimize(),
+        #[cfg(windows)]
+        "enter-pane-fullscreen" => window.set_fullscreen(true),
+        #[cfg(windows)]
+        "exit-pane-fullscreen" => window.set_fullscreen(false),
         "maximize" if window.is_maximized().unwrap_or(false) => window.unmaximize(),
         "maximize" => window.maximize(),
         "close" => window.close(),
@@ -157,6 +160,15 @@ fn window_state(window: WebviewWindow, kind: &str) -> Result<bool, String> {
     let result = match kind {
         "maximized" => window.is_maximized(),
         "fullscreen" => window.is_fullscreen(),
+        #[cfg(windows)]
+        "pane-top-edge" => {
+            if !window.is_fullscreen().unwrap_or(false) {
+                return Ok(false);
+            }
+            let hwnd = window.hwnd().map_err(|error| error.to_string())?;
+            let scale = window.scale_factor().map_err(|error| error.to_string())?;
+            Ok(netcatty_windows_webview::appearance::pointer_at_top(hwnd.0 as isize, scale))
+        }
         _ => return Err("Unknown window state".into()),
     };
     result.map_err(|error| error.to_string())
@@ -185,21 +197,11 @@ async fn clipboard_text(
     window: WebviewWindow,
     text: Option<String>,
 ) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        window.state::<app_lock::AppLock>().require_unlocked()?;
-        let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
-        match text {
-            Some(text) => clipboard.set_text(text).map(|_| None),
-            None => match clipboard.get_text() {
-                Ok(text) => Ok(Some(text)),
-                Err(arboard::Error::ContentNotAvailable) => Ok(Some(String::new())),
-                Err(error) => Err(error),
-            },
-        }
-        .map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    let lock = window.state::<app_lock::AppLock>();
+    lock.require_unlocked()?;
+    let result = clipboard::text(text).await?;
+    lock.require_unlocked()?;
+    Ok(result)
 }
 
 // IronRDP coalesces dirty rectangles with a 16 ms timer. The same renderer
@@ -262,6 +264,15 @@ fn desktop_window<'a>(
     };
     builder
         .disable_drag_drop_handler()
+        // Local UI uses native fonts, notifications, file dialogs and clipboard.
+        // Never silently grant a browser permission to an embedded frame.
+        .on_permission_request(|_, kind| {
+            use tauri::webview::{PermissionKind, PermissionResponse};
+            match kind {
+                PermissionKind::Autoplay | PermissionKind::PointerLock => PermissionResponse::Default,
+                _ => PermissionResponse::Deny,
+            }
+        })
         .on_navigation(|url| {
             (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
                 || (matches!(url.scheme(), "https" | "http")
@@ -293,9 +304,8 @@ fn desktop_window<'a>(
 async fn settings_window(app: tauri::AppHandle, open: bool) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("settings") {
         if open {
-            #[cfg(target_os = "macos")]
-            {
-                app.state::<app_lock::AppLock>().require_unlocked()?;
+            app.state::<app_lock::AppLock>().require_unlocked()?;
+            if window.is_minimized().map_err(|error| error.to_string())? {
                 window.unminimize().map_err(|error| error.to_string())?;
             }
             window.show().and_then(|_| window.set_focus())
@@ -325,6 +335,9 @@ fn release_window_services(app: &tauri::AppHandle, label: &str) {
     }
     #[cfg(any(windows, target_os = "macos"))]
     {
+        if label.starts_with("session-window-") {
+            external_mcp::remove_peer(app, label);
+        }
         if let Some(scopes) = app.try_state::<ai_capabilities::ChatScopes>() {
             scopes.clear_window(label);
         }
@@ -358,6 +371,10 @@ fn desktop_context() -> tauri::Context<tauri::Wry> {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(code) = clipboard::bootstrap_reader() {
+        std::process::exit(code);
+    }
     #[cfg(any(windows, target_os = "macos"))]
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     #[cfg(any(windows, target_os = "macos"))]
@@ -589,6 +606,8 @@ fn main() {
                 ai_skills::ai_skills,
                 chat_files::ai_sessions_backup,
                 chat_files::ai_chat_save_text_file,
+                fonts::system_font_families,
+                fonts::terminal_ligature_font,
                 clipboard::clipboard_data,
                 clipboard::clipboard_image_png,
                 ssh::auth::totp::preview_totp,

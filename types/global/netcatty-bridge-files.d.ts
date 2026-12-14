@@ -170,6 +170,8 @@ declare global {
     setExternalMcpApprovalAlertMode?(payload: {
       mode: 'off' | 'unfocused' | 'always';
     }): Promise<{ mode: 'off' | 'unfocused' | 'always' }>;
+    listSystemFonts?(): Promise<string[]>;
+    readLigatureFont?(family: string): Promise<ArrayBuffer | null>;
     readClipboardText?(): Promise<string>;
     writeClipboardText?(text: string): Promise<boolean>;
     readClipboardFiles?(): Promise<Array<{ path: string; name: string; isDirectory: boolean; size?: number }>>;

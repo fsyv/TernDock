@@ -70,7 +70,7 @@ import { resolveTerminalFontFamilyId } from "../../../infrastructure/config/font
 import { logger } from "../../../lib/logger";
 import { isMacPlatform } from "../../../lib/utils";
 import { netcattyBridge } from "../../../infrastructure/services/netcattyBridge";
-import { writeTerminalClipboardText } from "../../../infrastructure/services/terminalClipboard";
+import { readTerminalClipboardText, writeTerminalClipboardText } from "../../../infrastructure/services/terminalClipboard";
 import {
   clearTerminalViewportAndSyncPty,
   installEraseInDisplayHandlers,
@@ -3586,14 +3586,6 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
         }
         const sessionId = ctx.sessionRef.current;
         if (!sessionId) return true;
-        // Use Electron bridge as primary, fall back to navigator.clipboard
-        const readClipboard = async (): Promise<string> => {
-          try {
-            const bridge = netcattyBridge.get();
-            if (bridge?.readClipboardText) return await bridge.readClipboardText();
-          } catch { /* fall through to navigator.clipboard */ }
-          return navigator.clipboard.readText();
-        };
         const doRead = async () => {
           // In prompt mode, ask user first
           if (mode === 'prompt') {
@@ -3603,7 +3595,9 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
               return;
             }
           }
-          const text = await readClipboard();
+          if (ctx.sessionRef.current !== sessionId) return;
+          const text = await readTerminalClipboardText();
+          if (ctx.sessionRef.current !== sessionId) return;
           // Chunked base64 encoding to avoid stack overflow on large payloads
           const bytes = new TextEncoder().encode(text);
           let binary = '';
@@ -3627,11 +3621,14 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
         return true;
       }
 
+      // A native write does not enforce the WebView's document focus check.
+      const owner = term.element?.ownerDocument;
+      if (!owner || owner.hidden || !owner.hasFocus()) return true;
       // Write: payload is base64-encoded UTF-8 text
       const binary = atob(payload);
       const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
       const text = new TextDecoder().decode(bytes);
-      navigator.clipboard.writeText(text).catch((err) => {
+      writeTerminalClipboardText(text).catch((err) => {
         logger.warn('[XTerm] OSC 52 clipboard write failed:', err);
       });
       logger.debug('[XTerm] OSC 52 clipboard write', { length: text.length });

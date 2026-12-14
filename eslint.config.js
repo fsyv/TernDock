@@ -14,13 +14,14 @@ export default [
     files: ["plugins/*/scripts/**/*.{js,mjs,cjs}"],
     languageOptions: { globals: globals.node },
   },
-  // The recommended preset has no file scope of its own, so scope it off all of
-  // electron/ — that main-process tree is historically unlinted. The bridges
-  // get a focused rule set in the dedicated block at the end of this config;
-  // every other electron/ file matches no config and stays unlinted as before.
-  { ...js.configs.recommended, ignores: ["electron/**"] },
+  // The CommonJS hosts use the focused rules below.
+  { ...js.configs.recommended, ignores: ["runtime/**", "test-support/**"] },
   {
     ignores: ["node_modules/**", "**/dist/**", "scripts/**", "public/monaco/**", "packages/netcatty-ironrdp-wasm/**", ".github/**", ".claude/**", "release/**", "release-build/**", ".worktrees/**", "rust/**/target/**", "rust/vendor/**"],
+  },
+  {
+    files: ["application/app/__fixtures__/*.cjs", "application/app/*.test.cjs"],
+    languageOptions: { globals: globals.node },
   },
   {
     files: ["rust/*.mjs", "rust/command-path-rs/*.cjs"],
@@ -203,12 +204,8 @@ export default [
     },
   },
   {
-    // Electron main-process bridges are CommonJS and were historically excluded
-    // from linting. Lint them for undefined references only — the cheap,
-    // high-value guard against e.g. a removed variable still referenced
-    // elsewhere. (The TS config disables no-undef because the type-checker
-    // already covers it there; these .cjs files have no such safety net.)
-    files: ["electron/bridges/**/*.cjs"],
+    // Keep the existing undefined-reference check for the CommonJS bridges.
+    files: ["runtime/bridges/**/*.cjs", "test-support/bridges/**/*.cjs", "test-support/ipc/*.cjs"],
     languageOptions: {
       ecmaVersion: "latest",
       sourceType: "commonjs",

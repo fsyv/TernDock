@@ -66,7 +66,7 @@ sensitive-input bypass, circuit breaking, and the 4 ms interceptor budget.
 
 ## Privileged terminal data pipeline
 
-PR 6 implements the two declared raw kinds without exposing xterm, Electron
+The two raw providers do not expose xterm, desktop
 IPC, backend streams, or the general plugin control plane. Only an advanced
 utility runtime with `provider.terminal` and the matching
 `terminal.intercept.input` or `terminal.intercept.output` grant can be attached.

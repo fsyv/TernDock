@@ -4,7 +4,10 @@ import { setTimeout as delay } from "node:timers/promises";
 
 // Only used in a fresh debug WebView with the xrdp fixture already connected.
 export async function checkSunshinePairTab(evaluate, rdpId, profile) {
-  const server = await sunshineLoopback(profile);
+  const dropPairReceipt = process.argv.includes("--sunshine-drop-pair-receipt");
+  const refuseFirstConfirmation = process.argv.includes("--sunshine-refuse-first-confirmation");
+  const expected = refuseFirstConfirmation ? 2 : 1;
+  const server = await sunshineLoopback(profile, { dropPairReceipt, refuseFirstConfirmation });
   const until = async (probe, label) => {
     for (let i = 0; i < 100; i++) {
       if (await probe()) return;
@@ -13,7 +16,7 @@ export async function checkSunshinePairTab(evaluate, rdpId, profile) {
     const diagnostics = await evaluate(`({state:document.querySelector('[data-sunshine-state]')?.dataset.sunshineState,
       tab:!!document.querySelector('[data-tab-id="vault"]'),
       host:!!document.querySelector('[data-host-id="test-sunshine"]')})`);
-    assert.fail(label + " " + JSON.stringify({ challenges:server.challenges, diagnostics }));
+    assert.fail(label + " " + JSON.stringify({ challenges:server.challenges, signatures:server.signatures, diagnostics }));
   };
   const port = server.port;
   const host = { id:"test-sunshine", label:"Sunshine Test", hostname:"127.0.0.1", protocol:"sunshine",
@@ -34,6 +37,26 @@ export async function checkSunshinePairTab(evaluate, rdpId, profile) {
     const section = '[data-section="sunshine-pair"]';
     const pin = `document.querySelector('${section} .font-mono')?.textContent`;
     await until(async () => server.challenges === 1 && await evaluate(`/^\\d{4}$/.test(${pin})`), "inline PIN");
+    const requestName = `document.querySelector('${section} [data-testid="sunshine-pair-request"]')?.textContent`;
+    assert.match(server.requestName, /^TernDock-[0-9A-F]{8}$/);
+    assert.equal(await evaluate(requestName), server.requestName);
+    const pairing = action => evaluate(`window.__TAURI__.core.invoke('sunshine', {
+      action:${JSON.stringify(action)}, input:{hostId:'test-sunshine'} })`);
+    if (refuseFirstConfirmation) {
+      const first = server.requestName;
+      server.approve(await evaluate(pin));
+      await until(() => evaluate(`!!document.querySelector('${section} [role="alert"]')`), "explicit denial shown");
+      assert.equal(server.challenges, 1);
+      assert.equal(server.signatures, 1);
+      assert.equal(await pairing("hasPairing"), false);
+      assert.equal(server.appRequests, 0);
+      assert.equal(await evaluate(pin), undefined);
+      await evaluate(`document.querySelector('${section} button:last-child').click()`);
+      await until(async () => server.challenges === 2 && await evaluate(`/^\\d{4}$/.test(${pin})`), "new request after denial");
+      assert.notEqual(server.requestName, first);
+      assert.equal(await evaluate(requestName), server.requestName);
+      console.log("An unpaired TLS status stored nothing. Manual retry created a distinct pending request.");
+    }
     await evaluate(`window.testPairCode = ${pin}; void 0`);
     assert.equal(await evaluate(`!!document.querySelector('${section}')?.closest('[role="dialog"]')`), false);
     const sunId = await evaluate(`document.querySelector('[data-sunshine-state="pairing"]').dataset.sessionId`);
@@ -44,19 +67,20 @@ export async function checkSunshinePairTab(evaluate, rdpId, profile) {
       await until(() => evaluate(`!document.querySelector('${section}')`), "RDP tab unobstructed");
       await clickTab(sunId);
       await until(() => evaluate(`window.testPairCode === ${pin}`), "original PIN on return");
+      assert.equal(await evaluate(requestName), server.requestName);
     }
-    assert.equal(server.challenges, 1);
+    assert.equal(server.challenges, expected);
     await clickTab(rdpId);
     await until(() => evaluate(`!document.querySelector('${section}')`), "RDP active while pairing");
     server.approve(await evaluate("window.testPairCode"));
     await evaluate("delete window.testPairCode");
-    const pairing = action => evaluate(`window.__TAURI__.core.invoke('sunshine', {
-      action:${JSON.stringify(action)}, input:{hostId:'test-sunshine'} })`);
     await until(() => pairing("hasPairing"), "verified paired host saved in the test profile");
+    assert.equal(server.signatures, expected, "never repeat the client signature");
     assert.equal(server.appRequests, 0);
     await clickTab(sunId);
     await until(() => server.appRequests === 1, "resume desktop negotiation on return");
-    assert.equal(server.challenges, 1);
+    assert.equal(server.challenges, expected);
+    if (dropPairReceipt) console.log("Recovered an absent HTTP receipt via pinned TLS without replaying the signature.");
     await pairing("forget");
     assert.equal(await pairing("hasPairing"), false);
     await clickTab(rdpId);

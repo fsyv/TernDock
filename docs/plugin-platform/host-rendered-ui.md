@@ -33,7 +33,7 @@ The root SDK may be bundled or resolved by the runtime's SDK mapping. For plain
 JavaScript, `registerHostDomView(views, id, (root, stateScope) => cleanup, css)`
 accepts ordinary DOM authoring. The root exists in the isolated runtime;
 Netcatty receives validated data and creates the visible elements itself.
-Never hand a function, live DOM node, or Electron object to the host.
+Never hand a function, live DOM node, or native object to the host.
 
 There is no required component catalogue. Use Grid/Flex, container queries,
 custom colors, typography, borders, gradients, transforms and animation.
@@ -139,41 +139,3 @@ starter, scratchpads and assistants, use the same host renderer.
 - `npm run test:plugin-host-drawn`: tree/style policy, ownership, state retention,
   resource checks and real Vault/sidebar navigation components.
 - `npm run test:plugin-runtime`: runtime, permissions, package and host services.
-- `NETCATTY_PLUGIN_DEV=1 npm run test:plugin-runtime:electron`: browser and advanced
-  runtime smoke tests, including local HTTP/UDP isolation probes.
-- Start Vite on port 5182, then run `npm run test:plugin-host-drawn:electron` and
-  `electron electron/plugins/helloWorldV2.live.test.cjs`: installed examples and
-  actual host DOM interactions. These use dedicated disposable profiles.
-- `npm run pack:dir`: verify runtime dependencies and production resources.
-
-The custom-page fixture exercises the shared rendering implementation;
-Vault/sidebar component tests exercise their actual routing and split logic.
-This is not a claim that every manual navigation flow, third-party component
-library or malicious plugin has been exhaustively verified.
-
-## Verification record (2026-10-29)
-
-- Installed and enabled the locally built `hello-react-host.ncpkg` through the
-  actual development application's Settings UI. Vault showed the shared rounded
-  surface; reset, greeting, image and theme rendering worked.
-- In a local terminal, opened the contributed sidebar, filled its controls,
-  closed the whole sidebar, then reopened it through the built-in shortcut.
-  The tool entry and previously entered values remained. The custom menu action
-  updated the greeting and closed the menu.
-- The real Electron rendering fixture passed the then-seven view declarations (settings is now host-owned),
-  controls and Chinese composition, package images, Escape dismissal, retained
-  state after unmount/remount, trusted-dialog dismissal and a host-only input
-  canary that was never forwarded. The DOM-example fixture passed 12 views.
-- Runtime suite: 752 passed, 6 environment-specific tests skipped; focused
-  host-rendered UI suite: 23 passed. Public-contract suite: 91 passed, generated
-  contract check passed. Additional assistant command/adapter checks and the
-  global-agent layout fixture passed. The real sandbox suite passed its HTTP
-  and UDP probes.
-- `npm run lint`: zero errors and eight existing warnings. `npm run pack:dir`
-  passed; the produced archive contains the new host, validators and CSS parser,
-  and excludes the removed native plugin view host.
-- Whole-project `tsc --noEmit` still fails on existing unrelated errors. In the
-  changed production files, the remaining reported error is the unchanged SFTP
-  context assignment in `TerminalLayerSidePanelSection.tsx`; the newly added
-  host-rendering modules have no reported errors. This does not turn the whole
-  project check into a passing check.

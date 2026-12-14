@@ -12,8 +12,8 @@ import { createBridgeFetchForSDK } from '../sdk/providers';
 import type { ProviderConfig } from '../types';
 
 const require = createRequire(import.meta.url);
-const { ModelInvocationBroker } = require('../../../electron/plugins/ai/modelInvocationBroker.cjs');
-const { SelectedContextAuthority } = require('../../../electron/plugins/context/selectedContextAuthority.cjs');
+const { ModelInvocationBroker } = require('../../../test-support/plugins/ai/modelInvocationBroker.cjs');
+const { SelectedContextAuthority } = require('../../../test-support/plugins/context/selectedContextAuthority.cjs');
 
 
 // Local deterministic OpenAI-compatible fixture. No model inference, credentials,
@@ -22,7 +22,7 @@ test('broker -> existing model factory -> existing host HTTP transport -> loopba
   const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'netcatty-ai-fixture-'));
   const priorTmp = process.env.TMPDIR;
   process.env.TMPDIR = fixtureRoot;
-  const aiBridge = require('../../../electron/bridges/aiBridge.cjs');
+  const aiBridge = require('../../../test-support/bridges/aiBridge.cjs');
   t.after(() => {
     if (priorTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = priorTmp;
     fs.rmSync(fixtureRoot, { recursive: true, force: true });

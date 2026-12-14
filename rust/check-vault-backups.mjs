@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join, basename } from "node:path";
 import { gzipSync } from "node:zlib";
-import reference from "../electron/bridges/vaultBackupBridge.cjs";
+import reference from "../test-support/bridges/vaultBackupBridge.cjs";
 import ssh2 from "ssh2";
 
 const encode = JSON.stringify;

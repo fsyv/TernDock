@@ -12,7 +12,7 @@ const MAX_FORM_BYTES: usize = 65_536;
 const FORM_TIMEOUT: Duration = Duration::from_secs(120);
 const ORIGINAL_QUESTIONS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../electron/bridges/aiBridge/sdk/structuredQuestion.cjs"
+    "/../../runtime/bridges/aiBridge/sdk/structuredQuestion.cjs"
 ));
 
 #[derive(Default)]

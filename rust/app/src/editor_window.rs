@@ -179,18 +179,8 @@ impl EditorWindows {
         mut payload: Value,
         wait: Duration,
     ) -> Result<Value, String> {
-        let request = Uuid::new_v4();
+        let (request, result) = self.register_request(target, kind);
         payload["requestId"] = json!(request);
-        let (reply, result) = oneshot::channel();
-        self.state.lock().unwrap().requests.insert(
-            request,
-            Request {
-                target: target.into(),
-                kind,
-                reported_pending: false,
-                reply,
-            },
-        );
         let emitted = app
             .get_webview_window(target)
             .ok_or_else(|| "Target window is gone".to_owned())
@@ -203,17 +193,68 @@ impl EditorWindows {
             self.state.lock().unwrap().requests.remove(&request);
             return Err(error);
         }
+        self.wait_for_reply(request, result, wait).await
+    }
+
+    fn register_request(&self, target: &str, kind: ReplyKind) -> (Uuid, oneshot::Receiver<Value>) {
+        let request = Uuid::new_v4();
+        let (reply, result) = oneshot::channel();
+        self.state.lock().unwrap().requests.insert(
+            request,
+            Request {
+                target: target.into(),
+                kind,
+                reported_pending: false,
+                reply,
+            },
+        );
+        (request, result)
+    }
+
+    async fn wait_for_reply(
+        &self,
+        request: Uuid,
+        result: oneshot::Receiver<Value>,
+        wait: Duration,
+    ) -> Result<Value, String> {
         match tokio::time::timeout(wait, result).await {
             Ok(Ok(reply)) => Ok(reply),
             Ok(Err(_)) => Err("Target window is gone".into()),
             Err(_) => {
                 let pending = self.state.lock().unwrap().requests.remove(&request);
-                if kind == ReplyKind::Dirty && !pending.is_some_and(|entry| entry.reported_pending)
+                // Only a silent dirty check may fail open. A transfer in
+                // progress, a lost target or a late reply must never authorize close.
+                if pending
+                    .is_some_and(|entry| entry.kind == ReplyKind::Dirty && !entry.reported_pending)
                 {
                     return Ok(json!({"hasDirty": false}));
                 }
                 Err("Timed out waiting for editor window".into())
             }
+        }
+    }
+
+    fn accept_reply(&self, label: &str, kind: ReplyKind, payload: Value) {
+        let Some(request) = payload["requestId"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+        else {
+            return;
+        };
+        let mut state = self.state.lock().unwrap();
+        let Some(entry) = state
+            .requests
+            .get_mut(&request)
+            .filter(|entry| entry.target == label && entry.kind == kind)
+        else {
+            return;
+        };
+        if kind == ReplyKind::Dirty && payload["pending"].as_bool() == Some(true) {
+            entry.reported_pending = true;
+            return;
+        }
+        if let Some(entry) = state.requests.remove(&request) {
+            let _ = entry.reply.send(payload);
         }
     }
 
@@ -677,28 +718,9 @@ pub fn editor_window_ready(window: WebviewWindow) {
 
 #[tauri::command]
 pub fn editor_window_reply(window: WebviewWindow, kind: ReplyKind, payload: Value) {
-    let Some(request) = payload["requestId"]
-        .as_str()
-        .and_then(|id| Uuid::parse_str(id).ok())
-    else {
-        return;
-    };
-    let registry = window.state::<EditorWindows>();
-    let mut state = registry.state.lock().unwrap();
-    let Some(entry) = state
-        .requests
-        .get_mut(&request)
-        .filter(|entry| entry.target == window.label() && entry.kind == kind)
-    else {
-        return;
-    };
-    if kind == ReplyKind::Dirty && payload["pending"].as_bool() == Some(true) {
-        entry.reported_pending = true;
-        return;
-    }
-    if let Some(entry) = state.requests.remove(&request) {
-        let _ = entry.reply.send(payload);
-    }
+    window
+        .state::<EditorWindows>()
+        .accept_reply(window.label(), kind, payload);
 }
 
 #[tauri::command]
@@ -844,5 +866,89 @@ pub fn editor_window_remap(window: WebviewWindow, remap: Remap) {
         && let Some(editor) = registry.editor(window.app_handle())
     {
         let _ = editor.emit_to(editor.label(), "netcatty:editor-remap", &remap);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn transfer_acknowledgement_blocks_close_and_late_response_cannot_authorize_retry() {
+        let windows = EditorWindows::default();
+        let (first, reply) = windows.register_request("main", ReplyKind::Dirty);
+        windows.accept_reply(
+            "main",
+            ReplyKind::Dirty,
+            json!({
+                "requestId":first, "pending":true, "hasDirty":true, "reason":"transfers"
+            }),
+        );
+        assert!(
+            windows
+                .wait_for_reply(first, reply, Duration::ZERO)
+                .await
+                .is_err()
+        );
+        assert!(windows.state.lock().unwrap().requests.is_empty());
+
+        let (next, mut result) = windows.register_request("main", ReplyKind::Dirty);
+        for (label, kind, id) in [
+            ("main", ReplyKind::Dirty, first),
+            ("settings", ReplyKind::Dirty, next),
+            ("main", ReplyKind::Save, next),
+        ] {
+            windows.accept_reply(label, kind, json!({"requestId":id, "hasDirty":false}));
+            assert_eq!(result.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        }
+        windows.accept_reply(
+            "main",
+            ReplyKind::Dirty,
+            json!({"requestId":next,"hasDirty":true}),
+        );
+        assert_eq!(
+            windows
+                .wait_for_reply(next, result, DIRTY_TIMEOUT)
+                .await
+                .unwrap()["hasDirty"],
+            true
+        );
+    }
+
+    #[tokio::test]
+    async fn only_silent_dirty_checks_use_the_upstream_timeout_fallback() {
+        let windows = EditorWindows::default();
+        assert_eq!(DIRTY_TIMEOUT, Duration::from_secs(5));
+        let (id, rx) = windows.register_request("main", ReplyKind::Dirty);
+        assert_eq!(
+            windows
+                .wait_for_reply(id, rx, Duration::ZERO)
+                .await
+                .unwrap()["hasDirty"],
+            false
+        );
+        let (id, rx) = windows.register_request("main", ReplyKind::Save);
+        assert!(
+            windows
+                .wait_for_reply(id, rx, Duration::ZERO)
+                .await
+                .is_err()
+        );
+        let (id, rx) = windows.register_request("session-window-2", ReplyKind::Dirty);
+        windows.accept_reply(
+            "session-window-2",
+            ReplyKind::Dirty,
+            json!({"requestId":id,"pending":true,"hasDirty":true}),
+        );
+        windows.accept_reply(
+            "session-window-2",
+            ReplyKind::Dirty,
+            json!({"requestId":id,"hasDirty":false}),
+        );
+        assert_eq!(
+            windows.wait_for_reply(id, rx, DIRTY_TIMEOUT).await.unwrap()["hasDirty"],
+            false
+        );
+        assert!(windows.state.lock().unwrap().requests.is_empty());
     }
 }

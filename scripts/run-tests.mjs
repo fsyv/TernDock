@@ -14,7 +14,7 @@ const UNIT_ROOT_DIRS = [
   "application",
   "components",
   "domain",
-  "electron",
+  "test-support",
   "infrastructure",
   "lib",
   "packages",
@@ -29,7 +29,7 @@ const DESKTOP_TEST_GROUPS = [
   /remoteDesktop|sunshine|vnc|(?:^|[/.])rdp/i,
   /sessionRestore|sessionSnapshot|closedTabHistory|pluginConnection|useExternalMcp|ExternalMcpCard/,
   /\/(workspace|terminalSelection|sftpColumnVisibility|localeParityLocales)\.test\./,
-  /\/(ExternalEditorSettingsSection|sessionLogClose\.integration|prepare-rust-windows-resources|windows-release)\.test\./,
+  /\/(ExternalEditorSettingsSection|sessionLog(?:Close|Quit)\.integration|tauriFullscreen|useAppStartupEffects\.transferQuit|prepare-rust-windows-resources|windows-release)\.test\./,
   /\.macos\.test\.|\/(ProtocolSelectDialog|package-macos|prepare-rust-macos-resources)\.test\./,
 ];
 
@@ -86,17 +86,16 @@ function parseArgs(argv) {
 }
 
 function discoverFiles(suite) {
-  // The Windows WebView client shares the renderer with Electron. Exercise
-  // its own session/desktop boundaries without depending on a Unix shell.
+  // Exercise the renderer on each desktop OS without the Node reference hosts.
   if (suite === "desktop") {
     return discoverFiles("unit").filter(file => {
       const normalized = file.split(path.sep).join("/");
-      return !normalized.startsWith("electron/") && DESKTOP_TEST_GROUPS.some(group => group.test(normalized));
+      return !normalized.startsWith("test-support/") && DESKTOP_TEST_GROUPS.some(group => group.test(normalized));
     });
   }
   const files = [];
   if (suite === "unit") {
-    const excludeDirs = new Set([path.join("electron", "plugins")]);
+    const excludeDirs = new Set([path.join("test-support", "plugins")]);
     for (const root of UNIT_ROOT_DIRS) {
       walkTests(root, files, excludeDirs);
     }
@@ -104,7 +103,7 @@ function discoverFiles(suite) {
       if (fs.existsSync(file)) files.push(file);
     }
   } else if (suite === "plugin-runtime") {
-    walkTests(path.join("electron", "plugins"), files);
+    walkTests(path.join("test-support", "plugins"), files);
     for (const file of PLUGIN_RUNTIME_DOMAIN_TESTS) {
       if (fs.existsSync(file)) files.push(file);
     }

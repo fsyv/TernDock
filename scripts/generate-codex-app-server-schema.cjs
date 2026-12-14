@@ -9,7 +9,7 @@ const cacheDir = path.join(root, "node_modules", ".cache", "netcatty", "codex-ap
 const sourceFile = path.join(cacheDir, "codex_app_server_protocol.schemas.json");
 const targetFile = path.join(
   root,
-  "electron",
+  "runtime",
   "bridges",
   "aiBridge",
   "codexAppServer",

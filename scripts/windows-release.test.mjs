@@ -12,6 +12,14 @@ import { NtExecutable, NtExecutableResource, Resource } from "resedit";
 import { releaseVersion, windowsInstallerName, windowsPackageVersion, windowsRelease } from "./windows-release.mjs";
 import { windowsExecutable, windowsInstallerScripts } from "./windows-version-resources.mjs";
 
+test("Copilot CLI remains an optional external tool on Windows", () => {
+  for (const config of ["tauri.conf.json", "tauri.windows.conf.json", "tauri.release.windows.json"]) {
+    const path = new URL("../rust/app/" + config, import.meta.url);
+    const { resources, externalBin } = JSON.parse(readFileSync(path, "utf8")).bundle;
+    assert.doesNotMatch(JSON.stringify([resources, externalBin]), /copilot/i);
+  }
+});
+
 test("Windows revisions keep all three upstream components and use numeric Tauri metadata", () => {
   const release = windowsRelease("v1.2.3.1");
   assert.deepEqual(release, { upstreamTag: "v1.2.3", version: "1.2.3.1", tauriVersion: "1.2.3+1" });
@@ -54,12 +62,14 @@ test("Windows resource staging preserves the native revision and rejects stale a
 test("both silent upgrades and interactive reinstall compare all Windows fields", () => {
   const compare = 'nsis_tauri_utils::SemverCompare "${VERSION}" $ExistingVersion\r\n  Pop $VersionCompareResult';
   const template = [
+    'SetCompressor /SOLID "lzma"',
     '!define VERSION "1.2.3+10"', '!define VERSIONWITHBUILD "1.2.3.10"',
     '!define MAINBINARYSRCPATH "C:\\app\\terndock.exe"', '!include "pages\\reinstall.nsh"', compare,
   ].join("\n");
   const release = windowsRelease("v1.2.3.10");
   const { script, page } = windowsInstallerScripts(template, compare, release);
   assert.ok(script.includes('!define VERSION "1.2.3.10"'));
+  assert.match(script, /SetCompressor \/SOLID "lzma"\s+SetCompressorDictSize 64/);
   assert.ok(script.includes('!define MAINBINARYSRCPATH "terndock.exe"'));
   assert.ok(script.includes('!include "td-reinstall.nsh"'));
   for (const text of [script, page]) {

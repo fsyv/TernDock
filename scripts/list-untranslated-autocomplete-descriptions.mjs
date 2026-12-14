@@ -5,8 +5,8 @@
  *
  * Usage: node scripts/list-untranslated-autocomplete-descriptions.mjs
  *
- * Local specs in electron/specs win over the bundled Fig file, matching
- * electron/main/registerBridges.cjs. `docker compose` descriptions come from
+ * Local specs in runtime/specs win over the bundled Fig file, matching
+ * runtime/autocomplete/figSpecs.cjs. `docker compose` descriptions come from
  * the docker spec; docker-compose.js covers the standalone command.
  */
 import fs from "node:fs";
@@ -127,7 +127,7 @@ function collectDescriptions(node, out, seen) {
 }
 
 function resolveSpecFile(commandName) {
-  const localFile = path.join(rootDir, "electron/specs", `${commandName}.js`);
+  const localFile = path.join(rootDir, "runtime/specs", `${commandName}.js`);
   if (fs.existsSync(localFile)) return localFile;
   const figFile = path.join(
     rootDir,

@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import originalDocker from "../electron/bridges/systemManager/dockerOps.cjs";
+import originalDocker from "../test-support/bridges/systemManager/dockerOps.cjs";
 import originalContainers from "../domain/systemManager/containerRuntime.shared.cjs";
 
 const run = promisify(execFile);

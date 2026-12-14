@@ -52,17 +52,6 @@ node packages/plugin-cli/dist/cli.js pack examples/plugins/database-host/.packag
 测试只使用临时 SSH 服务及 Docker 中的独立 MariaDB，不读取用户 Vault 或连接真实服务器：
 
 ```sh
-node --test electron/plugins/hostByteStreamTransport.test.cjs
+node --test test-support/plugins/hostByteStreamTransport.test.cjs
 NETCATTY_HOST_STREAM_DATABASE_TEST=1 node --test examples/plugins/database-host/integration.live.test.cjs
-# 在另一个终端启动 npx vite --port 5182 --strictPort 后：
-npx electron electron/plugins/hostByteStreamUi.live.test.cjs
 ```
-
-## 本次验证（2026-10-30）
-
-- 插件运行时回归：761 项通过，7 项按运行环境跳过。
-- 真实 Electron 运行时：通过（`NETCATTY_PLUGIN_DEV=1 npm run test:plugin-runtime:electron`；开关仅用于该测试中的 Node 插件样本，数据库示例不需要）。
-- 独立 MariaDB 和 SSH 实测：连接、增删改查、只读账号拒绝写入、取消连接、锁定后断开、日志不含密码和查询内容均通过。
-- 真实插件页面：选择服务器、确认目标地址、增删改查、清空密码、断开及侧栏宽度检查通过。
-- `npm run lint` 无错误；`npm run pack:dir` 通过；示例安装包通过校验。
-- 全项目类型检查仍有 771 项既有诊断；将修改前后的源文件逐项对照后，诊断没有新增或变化，不能将全项目类型检查标为通过。

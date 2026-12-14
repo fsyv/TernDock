@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-const backend = require("../../../electron/bridges/terminalReportSequence.cjs");
+const backend = require("../../../test-support/bridges/terminalReportSequence.cjs");
 
 import { isTerminalReportSequence } from "./terminalReportSequence";
 

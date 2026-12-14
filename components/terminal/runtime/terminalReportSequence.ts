@@ -1,6 +1,6 @@
 /* eslint-disable no-control-regex -- classification is intentionally byte-level */
 
-// Renderer-side twin of electron/bridges/terminalReportSequence.cjs. Keep the
+// Renderer-side twin of test-support/bridges/terminalReportSequence.cjs. Keep the
 // two classifiers in sync: terminal-originated automatic replies (DA1, CPR,
 // DSR, mode reports, ...) travel through xterm's public onData event alongside
 // real user input, and callers must not treat them as user keystrokes.

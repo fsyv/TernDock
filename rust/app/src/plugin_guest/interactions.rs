@@ -871,24 +871,10 @@ impl Plugins {
         } else {
             None
         };
-        let result = tauri::async_runtime::spawn_blocking(move || {
-            let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
-            if let Some(text) = text {
-                clipboard
-                    .set_text(text)
-                    .map_err(|error| error.to_string())?;
-                Ok::<_, String>(json!(true))
-            } else {
-                let text = match clipboard.get_text() {
-                    Ok(text) => text,
-                    Err(arboard::Error::ContentNotAvailable) => String::new(),
-                    Err(error) => return Err(error.to_string()),
-                };
-                Ok(json!(bounded_clipboard(&text)?))
-            }
-        })
-        .await
-        .map_err(|error| error.to_string())??;
+        let result = match crate::clipboard::text(text).await? {
+            Some(text) => json!(bounded_clipboard(&text)?),
+            None => json!(true),
+        };
         active()?;
         Ok(result)
     }

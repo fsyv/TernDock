@@ -1,11 +1,13 @@
 import React from "react";
-import { RefreshCw, RotateCcw } from "lucide-react";
+import { ExternalLink, RefreshCw, RotateCcw } from "lucide-react";
 import { useI18n } from "../../../../application/i18n/I18nProvider";
 import { Button } from "../../../ui/button";
 import { Switch } from "../../../ui/switch";
 import { cn } from "../../../../lib/utils";
 import type { GrokRuntime } from "../../../../infrastructure/ai/types";
-import type { AgentPathInfo } from "./types";
+import { getBridge, type AgentPathInfo } from "./types";
+
+const copilotInstallGuide = "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli";
 
 export const CopilotCliCard: React.FC<{
   pathInfo: AgentPathInfo | null;
@@ -78,6 +80,24 @@ export const CopilotCliCard: React.FC<{
           {!found && (
             <p className="text-xs text-amber-500">
               {t(`${i18nPrefix}.notFoundHint`)}
+              {i18nPrefix === "ai.copilot" && (
+                <a
+                  className="ml-1 inline-flex items-center gap-1 text-primary hover:underline"
+                  href={copilotInstallGuide}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(event) => {
+                    const bridge = getBridge();
+                    if (bridge?.openExternal) {
+                      event.preventDefault();
+                      void bridge.openExternal(copilotInstallGuide);
+                    }
+                  }}
+                >
+                  {t("ai.copilot.installGuide")}
+                  <ExternalLink size={12} aria-hidden="true" />
+                </a>
+              )}
             </p>
           )}
           <div className={cn("flex items-center gap-2", showCustomPathInput ? "" : "justify-end")}>

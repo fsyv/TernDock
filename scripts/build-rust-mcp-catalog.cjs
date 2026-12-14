@@ -1,8 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { z } = require('zod');
-const { listMcpTools, listCattyToolSpecs } = require('../electron/capabilities/codegen/toolSurfaces.cjs');
-const { buildZodSchema } = require('../electron/capabilities/codegen/mcpToolRegistry.cjs');
+const { listMcpTools, listCattyToolSpecs } = require('../runtime/capabilities/codegen/toolSurfaces.cjs');
+const { buildZodSchema } = require('../runtime/capabilities/codegen/mcpToolRegistry.cjs');
 const globalTools = require('../infrastructure/ai/harness/generated/globalAgentToolSpecs.json');
 
 const vaultReads = {

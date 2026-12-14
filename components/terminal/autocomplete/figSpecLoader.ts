@@ -183,7 +183,7 @@ export async function hasSpec(commandName: string, hostOs?: FigHostOs): Promise<
 
 /**
  * Common shell commands preloaded when autocomplete is enabled.
- * Includes local overrides under electron/specs/ (e.g. yum, dnf, awk).
+ * Includes local overrides under runtime/specs/ (e.g. yum, dnf, awk).
  */
 export const COMMON_FIG_SPECS = [
   "git", "docker", "kubectl", "npm", "yarn", "pnpm",

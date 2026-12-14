@@ -22,19 +22,8 @@ pub(super) async fn run(
         .await
         .map_err(|_| "Could not determine the GitHub Copilot environment")?
         .for_catalog(request.agent_env.as_ref(), "copilot");
-    let bundled = window
-        .path()
-        .resource_dir()
-        .ok()
-        .map(|p| p.join("copilot/copilot.exe"));
-    let (binary, script) = copilot_catalog::launch(
-        &env,
-        request.agent_command.as_deref(),
-        bundled.as_deref(),
-    )
-    .ok_or(
-        "Copilot CLI not found. Install with `npm i -g @github/copilot` and run `gh auth login`.",
-    )?;
+    let (binary, script) = copilot_catalog::launch(&env, request.agent_command.as_deref())
+        .ok_or("GitHub Copilot CLI not found. Open Settings → AI → GitHub Copilot CLI to install it or select its path.")?;
     let cli = script.as_ref().unwrap_or(&binary);
     let protected = private_session(window, &request.chat_session_id).await?;
     let profile = serde_json::to_vec(&(

@@ -26,7 +26,7 @@ import { buildCattyToolApproval } from './cattyToolApproval';
 import { reserveSessionSlot } from '../shared/sessionExecutionQueue';
 
 const require = createRequire(import.meta.url);
-const { createAiPrivacyService } = require('../../../electron/shared/aiPrivacyService.cjs');
+const { createAiPrivacyService } = require('../../../runtime/shared/aiPrivacyService.cjs');
 const ADDRESS = '203.0.113.19';
 const usage = {
   inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },

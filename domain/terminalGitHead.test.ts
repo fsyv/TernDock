@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { getTempFilePath } from '../electron/bridges/tempDirBridge.cjs';
+import { getTempFilePath } from '../test-support/bridges/tempDirBridge.cjs';
 import { gitDeleteBranchCommand, gitSwitchCommand, scopeGitBranchDraft } from './terminalGitHead';
 
 test('the branch command stays inside the selected worktree with another repository in the shell environment', {

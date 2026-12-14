@@ -56,10 +56,10 @@ test('RemoteDesktopToolbar fullscreen wrapper leaves top edge completely unblock
   const html = renderToolbar({ isFullscreen: true });
   assert.match(
     html,
-    /^<div data-testid="remote-desktop-fullscreen-toolbar-wrapper" class="([^"]+)"><div data-testid="remote-desktop-fullscreen-toolbar-pill" data-revealed="false" class="([^"]+)">/,
+    /^<div data-testid="remote-desktop-fullscreen-toolbar-wrapper" class="([^"]+)"><div data-testid="remote-desktop-fullscreen-toolbar-pill" data-revealed="false" inert="" class="([^"]+)">/,
   );
   const layers = html.match(
-    /^<div data-testid="remote-desktop-fullscreen-toolbar-wrapper" class="([^"]+)"><div data-testid="remote-desktop-fullscreen-toolbar-pill" data-revealed="false" class="([^"]+)">/,
+    /^<div data-testid="remote-desktop-fullscreen-toolbar-wrapper" class="([^"]+)"><div data-testid="remote-desktop-fullscreen-toolbar-pill" data-revealed="false" inert="" class="([^"]+)">/,
   );
   assert.ok(layers, 'fullscreen wrapper should render only the hidden pill without a top-edge trigger strip');
   const [, wrapperClass, pillClass] = layers;

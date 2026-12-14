@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import { createTestLink } from "./__testLink";
 import path from "node:path";
 import test from "node:test";
 import React from "react";
@@ -9,14 +10,15 @@ import { createEmptyPane } from "./types";
 import { sftpTransferCenterStore } from "../sftpTransferCenterStore";
 
 for (const action of ["merge", "replace", "duplicate"] as const) {
-  test(`same-directory ${action} preserves source links through the real transfer hook`, async () => {
+  test(`same-directory ${action} preserves source links through the real transfer hook`, async (t) => {
     const dir = await fs.mkdtemp(path.join(process.cwd(), ".same-directory-copy-"));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const targets = new Map<string, string>();
     const ownerId = `self-copy-${action}-${crypto.randomUUID()}`;
     const previousWindow = globalThis.window;
     const previousStorage = globalThis.localStorage;
     const globals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
     const previousAct = globals.IS_REACT_ACT_ENVIRONMENT;
-    globals.IS_REACT_ACT_ENVIRONMENT = true;
     let writes = 0;
     let listings = 0;
     let renderer: ReactTestRenderer | undefined;
@@ -25,8 +27,10 @@ for (const action of ["merge", "replace", "duplicate"] as const) {
     for (const name of names) {
       await fs.mkdir(path.join(dir, name));
       await fs.writeFile(path.join(dir, name, "file"), "original data");
-      await fs.symlink("file", path.join(dir, name, "link"));
+      const link = await createTestLink(path.join(dir, name, "link"), "file");
+      targets.set(name, link.target);
     }
+    globals.IS_REACT_ACT_ENVIRONMENT = true;
     const pane = createEmptyPane("self-copy-pane");
     pane.connection = { id: ownerId, isLocal: true, currentPath: dir, status: "connected" } as NonNullable<typeof pane.connection>;
     const statPath = async (value: string) => {
@@ -40,7 +44,8 @@ for (const action of ["merge", "replace", "duplicate"] as const) {
       renameLocalFile: async (source: string, target: string) => { writes++; await fs.rename(source, target); },
       startStreamTransfer: async (options: { sourcePath: string; targetPath: string; transferId: string }) => {
         writes++;
-        await fs.copyFile(options.sourcePath, options.targetPath);
+        // The Windows junction fallback resolves to a directory.
+        await fs.cp(options.sourcePath, options.targetPath, { dereference: true, recursive: true });
         sftpTransferCenterStore.ingestBackgroundEvent({ type: "completed", transferId: options.transferId, transferred: 13, totalBytes: 13, lifecycleEpoch: 0 });
         return {};
       },
@@ -79,7 +84,7 @@ for (const action of ["merge", "replace", "duplicate"] as const) {
         }
       });
       for (const name of names) {
-        assert.equal(await fs.readlink(path.join(dir, name, "link")), "file");
+        assert.equal(await fs.readlink(path.join(dir, name, "link")), targets.get(name));
         assert.equal(await fs.readFile(path.join(dir, name, "file"), "utf8"), "original data");
       }
       const roots = sftpTransferCenterStore.getOwnerTasks(ownerId).filter(row => !row.parentTaskId);
@@ -99,7 +104,6 @@ for (const action of ["merge", "replace", "duplicate"] as const) {
       (globalThis as { window?: unknown }).window = previousWindow;
       (globalThis as { localStorage?: unknown }).localStorage = previousStorage;
       globals.IS_REACT_ACT_ENVIRONMENT = previousAct;
-      await fs.rm(dir, { recursive: true, force: true });
     }
   });
 }

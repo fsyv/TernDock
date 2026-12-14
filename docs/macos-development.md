@@ -2,7 +2,7 @@
 
 日常开发使用同一份 TernDock 源码。Windows 上可以修改界面、桥接和 Rust 平台代码，执行共享测试，检查 Intel 和 Apple 芯片的依赖及可执行文件。AppKit、WKWebView 和 macOS 应用包的最终验证需要带 Apple SDK 的 Mac。当前构建基线为 macOS 13，通用包同时包含 arm64 和 x86_64。
 
-本指南覆盖源码审查、原生构建与安装。配对流程及编解码限制见 [Sunshine](features/sunshine-macos.md)，后台控制和授权流程见 [外部 MCP](features/macos-mcp.md)。本次机器与实测范围见 [安装验收记录](macos-acceptance.md)。
+本指南覆盖源码审查、原生构建与安装。配对流程及编解码限制见 [Sunshine](features/sunshine-macos.md)，后台控制和授权流程见 [外部 MCP](features/macos-mcp.md)。
 
 ## 跨平台检查
 

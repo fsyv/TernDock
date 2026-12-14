@@ -15,12 +15,12 @@ const aes = (key, input, encrypt) => {
   return Buffer.concat([cipher.update(input), cipher.final()]);
 };
 
-export async function sunshineLoopback(profile) {
+export async function sunshineLoopback(profile, { dropPairReceipt = false, refuseFirstConfirmation = false } = {}) {
   const tls = await selfSignedLoopbackCertificate(profile, 'sunshine');
   const serverCert = new X509Certificate(tls.cert);
   const secret = randomBytes(16), challenge = randomBytes(16);
-  let pending, client, key, clientHash, verified = false;
-  let challenges = 0, applicationRequests = 0;
+  let pending, client, key, clientHash, requestName, verified = false;
+  let challenges = 0, signatures = 0, applicationRequests = 0;
   const info = authorized => xml('<appversion>7.1.1.0</appversion><uniqueid>test-office</uniqueid>' +
     '<hostname>Sunshine Test</hostname><HttpsPort>' + secure.address().port + '</HttpsPort>' +
     '<PairStatus>' + Number(authorized) + '</PairStatus><state>SUNSHINE_SERVER_FREE</state>');
@@ -30,7 +30,7 @@ export async function sunshineLoopback(profile) {
       return;
     }
     const path = new URL(req.url, 'https://127.0.0.1').pathname;
-    if (path === '/serverinfo') res.end(info(true));
+    if (path === '/serverinfo') res.end(info(!(refuseFirstConfirmation && challenges === 1)));
     else if (path === '/pair') res.end(paired());
     else if (path === '/displays') res.end(JSON.stringify({status_code:200,displays:[]}));
     else if (path === '/applist') {
@@ -46,7 +46,9 @@ export async function sunshineLoopback(profile) {
       if (pathname === '/serverinfo') res.end(info(false));
       else if (pathname !== '/pair') res.writeHead(404).end();
       else if (q.get('phrase') === 'getservercert') {
+        verified = false;
         ++challenges;
+        requestName = q.get('clientname');
         client = new X509Certificate(bytes('clientcert'));
         pending = pin => {
           key = hash(bytes('salt'), Buffer.from(pin)).subarray(0,16);
@@ -60,9 +62,12 @@ export async function sunshineLoopback(profile) {
         clientHash = aes(key, bytes('serverchallengeresp'), false);
         res.end(paired('pairingsecret',Buffer.concat([secret, sign('sha256', secret, tls.key)])));
       } else if (q.has('clientpairingsecret')) {
+        ++signatures;
         const answer = bytes('clientpairingsecret'), value = answer.subarray(0,16);
         verified = clientHash.equals(hash(challenge, client.raw.subarray(-256), value))
           && verify('sha256',value,client.publicKey,answer.subarray(16));
+        // The host has committed the certificate but the last HTTP reply is lost.
+        if (verified && dropPairReceipt) return res.destroy();
         res.end(verified ? paired() : xml('<paired>0</paired>'));
       } else res.writeHead(404).end();
     } catch {
@@ -81,6 +86,8 @@ export async function sunshineLoopback(profile) {
   return {
     port:server.address().port, approve:pin => pending(pin),
     get challenges() { return challenges; },
+    get signatures() { return signatures; },
+    get requestName() { return requestName; },
     get appRequests() { return applicationRequests; },
     close() {
       for (const listener of [server,secure]) {

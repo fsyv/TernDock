@@ -334,32 +334,11 @@ impl Host<'_> {
     }
 }
 
-fn electron_entry(index: usize, arg: &str, args: &[String]) -> bool {
-    index == 1
-        && args.first().is_some_and(|binary| {
-            matches!(
-                binary
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase()
-                    .as_str(),
-                "electron" | "electron.exe"
-            )
-        })
-        && arg.rsplit_once('.').is_some_and(|(_, ext)| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "js" | "cjs" | "mjs" | "asar"
-            )
-        })
-}
-
-fn noise(index: usize, arg: &str, args: &[String]) -> bool {
+fn noise(index: usize, arg: &str) -> bool {
     index == 0
         || arg == "."
         || arg.starts_with("--")
-        || (!arg.contains('@') && (arg.contains(['/', '\\']) || electron_entry(index, arg, args)))
+        || (!arg.contains('@') && arg.contains(['/', '\\']))
 }
 
 fn option_operands(args: &[String], is_option: impl Fn(&str) -> bool) -> HashSet<usize> {
@@ -389,7 +368,7 @@ fn parse_putty(args: &[String]) -> Option<Intent> {
     let mut targets = Vec::new();
     let mut tokens = args.iter().enumerate();
     while let Some((index, arg)) = tokens.next() {
-        if arg.is_empty() || noise(index, arg, args) || PUTTY_SWITCHES.contains(&arg.as_str()) {
+        if arg.is_empty() || noise(index, arg) || PUTTY_SWITCHES.contains(&arg.as_str()) {
             continue;
         }
         match arg.as_str() {
@@ -513,13 +492,13 @@ fn parse_secure_target(args: &[String], flags: &[String]) -> Option<(Intent, Vec
                 consumed.push(operand);
             }
             _ => {
-                if index > 0 && arg.starts_with('/') && !electron_entry(index, arg, args) {
+                if index > 0 && arg.starts_with('/') {
                     return None;
                 }
                 if is_url(arg) {
                     continue;
                 }
-                if !noise(index, arg, args) {
+                if !noise(index, arg) {
                     if arg.starts_with('-') {
                         return None;
                     }

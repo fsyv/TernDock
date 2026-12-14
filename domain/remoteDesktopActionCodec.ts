@@ -970,6 +970,8 @@ const KNOWN_SECRET_PATTERNS: readonly RegExp[] = [
 export function looksLikeRemoteDesktopSecret(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
+  // Numeric login and pairing codes do not meet the entropy threshold.
+  if (/^\d{4,12}$/.test(trimmed)) return true;
   for (const pattern of KNOWN_SECRET_PATTERNS) {
     if (pattern.test(trimmed)) return true;
   }
@@ -994,14 +996,23 @@ export function looksLikeRemoteDesktopSecret(text: string): boolean {
   return false;
 }
 
+// A PIN or password can be entered one key per request. Keep shortcut
+// names for review, but never require a whole sequence to detect typing.
+function isTypedKey(key: string): boolean {
+  return /^(?:Shift\+)?(?:[!-~]|Space|Digit\d|Key[A-Z]|Numpad\d)$/i.test(key);
+}
+
 /**
- * Return a copy of actions with sensitive `type` text replaced by `[REDACTED]`
+ * Return a copy of actions with sensitive text and printable keys replaced by `[REDACTED]`
  * for safe persistence in local audit logs.
  */
 export function sanitizeRemoteDesktopActionsForAudit(
   actions: readonly RemoteDesktopAction[],
 ): RemoteDesktopAction[] {
   return actions.map((action) => {
+    if (action.type === 'key' && isTypedKey(action.key)) {
+      return { type: 'key', key: '[REDACTED]' };
+    }
     if (action.type === 'type' && looksLikeRemoteDesktopSecret(action.text)) {
       return { type: 'type', text: '[REDACTED]' };
     }
@@ -1048,7 +1059,7 @@ function summarizeSingleAction(
       return `Type "${truncated}"`;
     }
     case 'key':
-      return `Press ${action.key}`;
+      return redactSecrets && isTypedKey(action.key) ? 'Press [REDACTED]' : `Press ${action.key}`;
     case 'wait':
       return `Wait ${action.ms}ms`;
   }

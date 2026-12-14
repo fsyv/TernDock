@@ -42,7 +42,8 @@ External SDK turns normalize file changes, web searches, plan updates, recoverab
 ### Codex App Server (experimental)
 
 Codex can opt into a persistent `codex app-server --stdio` runtime under
-`electron/bridges/aiBridge/codexAppServer/`; the existing TypeScript SDK remains
+`rust/app/src/ai_cli_discovery/codex_app_server/`. Its schema lives in
+`runtime/bridges/aiBridge/codexAppServer/`. The existing TypeScript SDK remains
 the default. The main process owns JSONL RPC correlation, thread/turn routing,
 native approvals, `request_user_input`, model discovery, and process cleanup.
 
@@ -74,7 +75,7 @@ Compaction remains **`prepareTurnContext` / `compactCattyMessages`** (pre-turn +
 
 ### Capability exposure (Round 2 + gap fill)
 
-Single source of truth: `electron/capabilities/catalog/` + `electron/capabilities/codegen/toolSurfaces.cjs`.
+Single source of truth: `runtime/capabilities/catalog/` + `runtime/capabilities/codegen/toolSurfaces.cjs`.
 
 **Agent kinds** (where an in-app agent runs — orthogonal to MCP/CLI/RPC surfaces):
 
@@ -94,10 +95,10 @@ Placement rules (`resolveAgentKinds` in `toolSurfaces.cjs`):
 |---------|-------------------|--------|
 | Catty (sidebar) tools | `npm run generate:capability-tools` → `infrastructure/ai/harness/generated/cattyToolSpecs.json` | Sidebar agent tool set. CI verifies JSON drift. |
 | Global agent tools | same script → `globalAgentToolSpecs.json` | Prepared for future global agent runtime; shared RPC tools only today. |
-| MCP stdio | `electron/capabilities/codegen/mcpToolRegistry.cjs` → `electron/mcp/netcatty-mcp-server.cjs` | Registry-driven; external agents. Only `harness.terminal.read_context` is also on MCP. |
-| CLI | `electron/cli/netcatty-tool-cli.cjs` + `electron/capabilities/adapters/cliAdapter.cjs` | **30** catalog commands; exec/sftp/session remain special-case; vault/portforward/snippets use catalog fallback dispatch |
-| RPC dispatch | `electron/bridges/mcpServerBridge.cjs` + `capabilityRpcDispatch.cjs` | `netcatty/*` builtin handlers via `buildBuiltinRpcHandlerRegistry` (catalog-aligned); `public/*`, `vault/*`, `portforward/*` → services |
-| Vault bridge | `electron/bridges/aiBridge/vaultAgentBridge.cjs` + `infrastructure/ai/vaultAgentBridgeClient.ts` | Renderer vault state; **never** returns password/privateKey |
+| MCP stdio | `runtime/capabilities/codegen/mcpToolRegistry.cjs` → `rust/app/src/external_mcp/` | Registry-driven; external agents. Only `harness.terminal.read_context` is also on MCP. |
+| CLI | `runtime/cli/netcatty-tool-cli.cjs` + `runtime/capabilities/adapters/cliAdapter.cjs` | **30** catalog commands; exec/sftp/session remain special-case; vault/portforward/snippets use catalog fallback dispatch |
+| RPC dispatch | `rust/app/src/external_mcp/` and `rust/app/src/ai_capabilities/` | Native MCP sessions and capability handlers |
+| Vault bridge | `rust/app/src/bridge.js` + `infrastructure/ai/vaultAgentBridgeClient.ts` | Renderer vault state; **never** returns password/privateKey |
 | AI context | `buildAITerminalSessionInfo` + `useTerminalAiContexts` | Per-session `hostChain` + `activePortForwards`; mirrored in `getContext` and Catty system prompt |
 
 **Policy:** SFTP writes/transfers, `portforward_start`, and `host_notes_set` require confirm-mode approval. Observer mode blocks writes. `terminal_execute_bulk` (2–20 sessions, loaded via the `terminal_bulk` toolset) is all-or-nothing before sending and sets `policy.requiresFreshApproval`: remembered grants and external-client session approval never satisfy it. See `docs/features/terminal-execute-bulk.md`. `terminal_start_bulk` (same toolset) applies the same rules to background jobs and returns a `bulkId` for `terminal_poll_bulk` / `terminal_stop_bulk`; stop needs no approval. See `docs/features/terminal-bulk-jobs.md`.
@@ -108,7 +109,7 @@ Placement rules (`resolveAgentKinds` in `toolSurfaces.cjs`):
 
 ## Plugin host runtime
 
-The plugin host under `electron/plugins/` exposes browser-only packages in normal
+The plugin host under `rust/app/src/plugin_guest/` exposes browser-only packages in normal
 Settings. `NETCATTY_PLUGIN_DEV=1` admits advanced development packages, without
 granting their permissions. Admission and default placement share
 `domain/pluginRuntimePolicy.cjs`; permission explanations shared with native
@@ -135,9 +136,10 @@ second private RPC shape when extending the host.
 - App quit goes through `runPluginShutdown()` after the dirty-editor guard; do
   not add another independent quit interception path.
 
-Run `npm run test:plugin-runtime` for main-process boundaries and
-`npm run test:plugin-runtime:electron` for real BrowserWindow/utilityProcess
-smoke coverage. Packaged-resource changes must also pass `npm run pack:dir`.
+Run `npm run test:plugin-runtime` for reference-host coverage and
+`npm run check:desktop-boundaries` for runtime dependencies. Validate packaged
+resources on their target OS with `npm run pack:rust:windows` or
+`npm run pack:rust:macos`.
 
 ## Extending the System
 1) **New domain logic**: Add pure functions/types under `domain/`; avoid side effects.  
@@ -180,7 +182,7 @@ Use the TernDock issue and pull request templates.
 Full contributor guidance (setup, commits, PR process): [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## Review Boundaries
-- Treat `electron/cli/*`, `netcatty-tool-cli`, the CLI discovery file, and the local TCP bridge as internal Netcatty integration surfaces unless a task explicitly says otherwise.
+- Treat `runtime/cli/*`, `netcatty-tool-cli`, the CLI discovery file, and the local TCP bridge as internal Netcatty integration surfaces unless a task explicitly says otherwise.
 - Do not review those surfaces as public APIs by default, and do not assume they must support third-party callers, manual launches, or non-Netcatty agents.
 - On supported first-party paths, assume Netcatty's own launcher provides required integration environment such as `NETCATTY_TOOL_CLI_DISCOVERY_FILE`.
 - If a review concern depends on external exposure, third-party compatibility, or public API stability, call it out as out of scope unless the task explicitly includes that contract.

@@ -1,10 +1,10 @@
 "use strict";
 
-const { buildWrappedCommand, normalizePtyOutput } = require("../../../../electron/bridges/ai/ptyExecHelpers.cjs");
-const { classifyShellReadiness, SHELL_READINESS_UNKNOWN_MESSAGE } = require("../../../../electron/bridges/ai/shellReadinessState.cjs");
-const { getVisibleIdlePrompt, isDefaultPowerShellPromptLine, isDefaultCmdPromptLine } = require("../../../../electron/bridges/ai/shellUtils.cjs");
-const { checkBlocklistForShell } = require("../../../../electron/bridges/ai/commandSafety.cjs");
-const { formatTerminalExecuteMcpResponse } = require("../../../../electron/capabilities/codegen/mcpToolRegistry.cjs");
+const { buildWrappedCommand, normalizePtyOutput } = require("../../../../runtime/bridges/ai/ptyExecHelpers.cjs");
+const { classifyShellReadiness, SHELL_READINESS_UNKNOWN_MESSAGE } = require("../../../../runtime/bridges/ai/shellReadinessState.cjs");
+const { getVisibleIdlePrompt, isDefaultPowerShellPromptLine, isDefaultCmdPromptLine } = require("../../../../runtime/bridges/ai/shellUtils.cjs");
+const { checkBlocklistForShell } = require("../../../../runtime/bridges/ai/commandSafety.cjs");
+const { formatTerminalExecuteMcpResponse } = require("../../../../runtime/capabilities/codegen/mcpToolRegistry.cjs");
 
 module.exports = function pty(operation, inputJson) {
   const input = JSON.parse(inputJson);

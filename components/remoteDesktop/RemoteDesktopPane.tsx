@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, KeyRound, Loader2, Plug, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { bindFullscreenExit } from './fullscreenExit';
+import { ownsPaneFullscreen, setPaneFullscreen } from '../../application/state/useWindowControls';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { useClipboardBackend } from '../../application/state/useClipboardBackend';
 import type { VncOfficePicker } from '../../application/state/useVncOffice';
@@ -24,6 +26,7 @@ import {
   mergeRemoteDesktopSessionMetadata,
 } from '../../domain/remoteDesktopRecording';
 import {
+  DEFAULT_RDP_HIGH_DPI,
   computeMonitorLayoutEntries,
   formatStandardRdpSecurityBadge,
   initialRemoteDesktopAction,
@@ -283,7 +286,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     }
     return spec.vncConfig?.scalingMode ?? 'fit';
   });
-  const [highDpi, setHighDpi] = useState<boolean>(true);
+  const [highDpi, setHighDpi] = useState<boolean>(DEFAULT_RDP_HIGH_DPI);
   const [mapCmdToCtrl, setMapCmdToCtrl] = useState<boolean>(isMac);
   const [showRemoteCursor, setShowRemoteCursor] = useState<boolean>(() => Boolean(spec.vncConfig?.showRemoteCursor ?? true));
   const [supportsDynamicResize, setSupportsDynamicResize] = useState<boolean>(isRdp);
@@ -510,7 +513,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     [isRdp, onStatusChange, sessionId],
   );
 
-  // Sync Keyboard Grab state with Electron main process (per-window)
+  // Sync keyboard capture with the native window.
   const applyKeyboardGrab = useCallback((active: boolean) => {
     setKeyboardGrabActive(active);
     void getRemoteDesktopBridge()?.setKeyboardGrab(active).catch(() => {});
@@ -869,10 +872,14 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   }, [sessionId]);
 
   const exitFullscreenIfActive = useCallback(async () => {
-    if (isFullscreen || (typeof document !== 'undefined' && document.fullscreenElement)) {
-      await document.exitFullscreen?.().catch(() => {});
+    const root = paneRootRef.current;
+    if (!root || !ownsPaneFullscreen(root)) return;
+    try {
+      await setPaneFullscreen(root, false);
+    } catch (error) {
+      toast.error(String(error));
     }
-  }, [isFullscreen]);
+  }, []);
 
   const handleAskAiFull = useCallback(async () => {
     if (!onAskAi || status !== 'connected') return;
@@ -968,15 +975,36 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     [sessionId],
   );
 
-  // Fullscreen listener
+  useEffect(() => bindFullscreenExit(
+    window,
+    () => !!paneRootRef.current && ownsPaneFullscreen(paneRootRef.current),
+    () => isSnipping || isRemoteDesktopAiControlling(sessionId) || !!document.querySelector(
+      '[data-app-lock-overlay], [role="dialog"][data-state="open"], [role="alertdialog"], [data-radix-popper-content-wrapper] [data-state="open"]',
+    ),
+    () => void exitFullscreenIfActive(),
+  ), [exitFullscreenIfActive, isSnipping, sessionId]);
+
   useEffect(() => {
+    if (!isVisible) void exitFullscreenIfActive();
+  }, [isVisible, isFullscreen, exitFullscreenIfActive]);
+
+  useEffect(() => {
+    let owned = false;
     const handleFsChange = () => {
       const root = paneRootRef.current;
-      setIsFullscreen(Boolean(root && document.fullscreenElement === root));
+      const active = Boolean(root && ownsPaneFullscreen(root));
+      if (owned && !active) releaseKeyboardGrab();
+      owned = active;
+      setIsFullscreen(active);
     };
+    handleFsChange();
     document.addEventListener('fullscreenchange', handleFsChange);
-    return () => document.removeEventListener('fullscreenchange', handleFsChange);
-  }, []);
+    document.addEventListener('terndock-pane-fullscreenchange', handleFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFsChange);
+      document.removeEventListener('terndock-pane-fullscreenchange', handleFsChange);
+    };
+  }, [releaseKeyboardGrab]);
 
   // Listen for backend status + TOFU certificate verification events for this session
   useEffect(() => {
@@ -1226,19 +1254,22 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     }
   }, [chainHosts, credentials, host, identities, keys, knownHosts, protocol]);
 
+  useEffect(() => {
+    const root = portalContainer;
+    return () => {
+      if (root && ownsPaneFullscreen(root)) void setPaneFullscreen(root, false).catch(() => {});
+    };
+  }, [portalContainer]);
+
   const handleToggleFullscreen = useCallback(() => {
     const root = paneRootRef.current;
     if (!root) return;
-    if (document.fullscreenElement === root) {
-      void document.exitFullscreen().catch((err) => {
-        console.warn('[RemoteDesktop] Failed to exit fullscreen:', err);
-      });
-    } else {
-      void root.requestFullscreen().catch((err) => {
-        console.warn('[RemoteDesktop] Failed to enter fullscreen:', err);
-      });
+    if (ownsPaneFullscreen(root)) {
+      void exitFullscreenIfActive();
+    } else if (!document.fullscreenElement) {
+      void setPaneFullscreen(root, true).catch((err) => toast.error(String(err)));
     }
-  }, []);
+  }, [exitFullscreenIfActive]);
 
   const handleTypeClipboard = useCallback(async () => {
     try {
@@ -1802,7 +1833,8 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     <div
       ref={setPaneRoot}
       className={cn(
-        'relative flex h-full w-full flex-col overflow-hidden bg-black text-foreground select-none',
+        'flex h-full w-full flex-col overflow-hidden bg-black text-foreground select-none',
+        isFullscreen ? 'fixed inset-0 m-0 max-h-none max-w-none border-0 p-0' : 'relative',
         keyboardGrabActive && 'ring-2 ring-inset ring-primary/80',
       )}
       data-section="remote-desktop-pane"
@@ -2281,12 +2313,12 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
                     <div className="flex items-start gap-2 text-destructive">
                       <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-destructive" />
                       <div className="min-w-0 break-words">
-                        <span>{displayError}</span>
-                        {hint && (
+                        <span title={hint === 'otherUser' ? displayError : undefined}>
+                          {hint === 'otherUser' ? t('remoteDesktop.disconnected.otherUser') : displayError}
+                        </span>
+                        {hint === 'macLocalNetwork' && (
                           <p className="mt-1.5 text-muted-foreground">
-                            {hint === 'macLocalNetwork'
-                              ? t('remoteDesktop.disconnected.macLocalNetwork')
-                              : t('remoteDesktop.disconnected.otherUser')}
+                            {t('remoteDesktop.disconnected.macLocalNetwork')}
                           </p>
                         )}
                       </div>

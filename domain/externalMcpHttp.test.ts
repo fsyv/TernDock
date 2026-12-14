@@ -14,7 +14,7 @@ import {
 } from "./externalMcpHttp.ts";
 
 const require = createRequire(import.meta.url);
-const security = require("../electron/bridges/externalMcp/httpSecurity.cjs");
+const security = require("../test-support/bridges/externalMcp/httpSecurity.cjs");
 
 test("HTTP IP validation accepts valid literals and agrees with the runtime", () => {
   const valid = [

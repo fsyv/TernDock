@@ -6,6 +6,17 @@ use objc2::runtime::AnyClass;
 use objc2_foundation::{NSAppleEventManager, NSBundle};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
+pub fn font_families() -> Vec<String> {
+    use objc2_core_foundation::{CFArray, CFRetained, CFString};
+    use objc2_core_text::CTFontManagerCopyAvailableFontFamilyNames;
+
+    // Core Text returns a retained immutable array of CFString family names.
+    let names = unsafe {
+        CFRetained::cast_unchecked::<CFArray<CFString>>(CTFontManagerCopyAvailableFontFamilyNames())
+    };
+    names.iter().map(|name| name.to_string()).collect()
+}
+
 pub fn supported() -> bool {
     AnyClass::get(c"SMAppService").is_some() && NSBundle::mainBundle().bundleIdentifier().is_some()
 }

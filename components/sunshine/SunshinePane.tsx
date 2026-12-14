@@ -2,6 +2,7 @@ import { LoaderCircle, MonitorOff, Sun } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSunshineSession, type SunshineSessionStatus } from '../../application/state/useSunshineSession';
+import { subscribeWindowFullscreenChanged } from '../../application/state/useWindowControls';
 import { useSunshineDesktop } from '../../application/state/useSunshineDesktop';
 import type { Host } from '../../domain/models';
 import { sunshine, type SunshineEvent } from '../../infrastructure/sunshine/bridge';
@@ -92,13 +93,19 @@ function StreamingPane(props: SunshinePaneProps) {
     notify, reveal, onFocus,
   });
 
-  const changeFullscreen = useCallback(async (enabled: boolean) => {
+  const changeFullscreen = useCallback(async (enabled: boolean, fromWindow = false) => {
     if (nativeFullscreen.current === enabled) return;
     nativeFullscreen.current = enabled;
     setPanel(null);
     setHovering(false);
     setFullscreen(enabled);
     if (enabled) reveal();
+    else if (playing && !config.viewOnly && (config.lockMouse || config.remoteKeys)) {
+      // The native video child can retain mouse confinement after the WebView
+      // switches back to tab layout. Release it before returning to the tab.
+      void sunshine.command(sessionId, 'release').catch(error => notify(String(error)));
+    }
+    if (fromWindow) return;
     try {
       await sunshine.fullscreen(sessionId, enabled);
     } catch (error) {
@@ -108,7 +115,18 @@ function StreamingPane(props: SunshinePaneProps) {
         notify(String(error));
       }
     }
-  }, [sessionId, notify, reveal]);
+  }, [sessionId, notify, reveal, playing, config.viewOnly, config.lockMouse, config.remoteKeys]);
+
+  useEffect(() => {
+    if (!fullscreen) return;
+    // Ignore the initial windowed sample while the OS is entering fullscreen.
+    // Once confirmed, also follow exits initiated by the OS or the tray.
+    let confirmed = false;
+    return subscribeWindowFullscreenChanged(active => {
+      if (active) confirmed = true;
+      else if (confirmed) void changeFullscreen(false, true);
+    });
+  }, [fullscreen, changeFullscreen]);
 
   function handleNativeAction(event: SunshineEvent) {
     switch (event.type) {
@@ -128,7 +146,7 @@ function StreamingPane(props: SunshinePaneProps) {
         void changeFullscreen(!nativeFullscreen.current);
         break;
       case 'reveal':
-        if (config.viewOnly || !config.lockMouse) reveal();
+        if (nativeFullscreen.current) reveal();
         break;
     }
   }
@@ -161,7 +179,7 @@ function StreamingPane(props: SunshinePaneProps) {
   }, [sessionId, notify]);
 
   useEffect(() => {
-    if (!isVisible || !isFocused) return;
+    if (!isVisible || (!isFocused && !fullscreen)) return;
     const keydown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing
         || document.querySelector('[data-app-lock-overlay], [role="dialog"][data-state="open"], [role="alertdialog"], [data-sunshine-select][role="listbox"], [data-sunshine-display-menu][data-state="open"]')) return;

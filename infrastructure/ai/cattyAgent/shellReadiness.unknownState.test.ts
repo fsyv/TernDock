@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createToolExecutor, type NetcattyBridge, type ExecutorContext } from './executor';
 
 // Mirrors SHELL_READINESS_UNKNOWN_MESSAGE from
-// electron/bridges/ai/shellReadinessState.cjs (kept inline to avoid a
+// runtime/bridges/ai/shellReadinessState.cjs (kept inline to avoid a
 // renderer -> electron import in this harness test).
 const UNKNOWN_HINT = [
   'Shell readiness unknown (SHELL_READINESS_UNKNOWN): the terminal connection is',

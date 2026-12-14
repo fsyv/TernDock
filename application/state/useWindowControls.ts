@@ -1,6 +1,39 @@
 import { useCallback } from "react";
 import { netcattyBridge } from "../../infrastructure/services/netcattyBridge";
 
+export function ownsPaneFullscreen(root: HTMLElement): boolean {
+  return document.fullscreenElement === root || root.hasAttribute("data-pane-fullscreen");
+}
+
+export async function setPaneFullscreen(root: HTMLElement, enabled: boolean): Promise<void> {
+  const native = netcattyBridge.get()?.windowSetPaneFullscreen;
+  if (native && typeof root.showPopover === "function") return native(root, enabled);
+  if (enabled) await root.requestFullscreen();
+  else if (document.fullscreenElement === root) await document.exitFullscreen();
+}
+
+// The browser can miss the final movement if Windows owns the top border.
+// Require two consecutive samples and never overlap IPC or reuse a late reply.
+export function watchPaneTopEdge(onDwell: () => void, dwellMs: number): () => void {
+  const atTop = netcattyBridge.get()?.windowPointerAtPaneTop;
+  if (!atTop) return () => {};
+  let timer: ReturnType<typeof setTimeout>;
+  let stopped = false;
+  let samples = 0;
+  const sample = async () => {
+    const hit = !document.hidden && await atTop().catch(() => false);
+    if (stopped) return;
+    samples = hit ? samples + 1 : 0;
+    if (samples === 2) onDwell();
+    timer = setTimeout(sample, dwellMs);
+  };
+  timer = setTimeout(sample, dwellMs);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}
+
 export function subscribeWindowFullscreenChanged(
   cb: (isFullscreen: boolean) => void,
 ): () => void {
@@ -27,7 +60,13 @@ export const useWindowControls = () => {
 
   const openSettingsWindow = useCallback(async () => {
     const bridge = netcattyBridge.get();
-    return bridge?.openSettingsWindow?.();
+    if (!bridge?.openSettingsWindow) return false;
+    try {
+      return await bridge.openSettingsWindow();
+    } catch (error) {
+      console.warn("Failed to open settings window", error);
+      return false;
+    }
   }, []);
 
   const minimize = useCallback(async () => {

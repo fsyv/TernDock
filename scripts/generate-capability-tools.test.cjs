@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { AGENT_KINDS, listAgentToolSpecs, listCattyToolSpecs } = require("../electron/capabilities/codegen/toolSurfaces.cjs");
+const { AGENT_KINDS, listAgentToolSpecs, listCattyToolSpecs } = require("../runtime/capabilities/codegen/toolSurfaces.cjs");
 
 const GENERATED_DIR = path.join(
   __dirname,

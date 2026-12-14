@@ -18,8 +18,8 @@ test('manual SSH cd refreshes through the real session cwd probe with no OSC or 
 }, async t => {
   const { Client, Server } = require('ssh2') as typeof import('ssh2');
   const pty = require('node-pty') as typeof import('node-pty');
-  const tempDirBridge = require('../../electron/bridges/tempDirBridge.cjs');
-  const { createSessionOpsApi } = require('../../electron/bridges/sshBridge/sessionOps.cjs');
+  const tempDirBridge = require('../../test-support/bridges/tempDirBridge.cjs');
+  const { createSessionOpsApi } = require('../../test-support/bridges/sshBridge/sessionOps.cjs');
   tempDirBridge.ensureTempDir();
   const fixture = fs.mkdtempSync(tempDirBridge.getTempFilePath('ssh-directory-cd-'));
   const first = path.join(fixture, 'first'); const second = path.join(fixture, 'second');

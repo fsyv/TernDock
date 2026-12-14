@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
-import originalSystem from "../electron/bridges/systemManagerBridge.cjs";
-import originalPorts from "../electron/bridges/systemManager/portOps.cjs";
-import originalServices from "../electron/bridges/systemManager/serviceOps.cjs";
+import originalSystem from "../test-support/bridges/systemManagerBridge.cjs";
+import originalPorts from "../test-support/bridges/systemManager/portOps.cjs";
+import originalServices from "../test-support/bridges/systemManager/serviceOps.cjs";
 
 const processes = [
   "100 1 runner Ss 1.3 2.4 1200 2422 12:45 /usr/bin/system-fixture --名称",

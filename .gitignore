@@ -29,7 +29,6 @@
 !README.md
 !README.zh-CN.md
 !README.zh-TW.md
-!electron-builder.config.cjs
 !eslint.config.js
 !flake.lock
 !flake.nix
@@ -61,8 +60,10 @@
 !docs/**
 !domain/
 !domain/**
-!electron/
-!electron/**
+!runtime/
+!runtime/**
+!test-support/
+!test-support/**
 !examples/
 !examples/**
 !infrastructure/
@@ -114,10 +115,6 @@ coverage
 /build/*
 !/build/icons
 !/build/icon.ico
-!/build/installer.nsh
-/electron/native/**/build
-/electron/bridges/windowsHelloHelper/build/
-/electron/preload.bundle.cjs
 /release
 /out
 /public/monaco
@@ -145,9 +142,6 @@ coverage
 
 # AI / Superpowers generated docs (local only)
 /docs/superpowers/
-
-# Dev-only electron-updater test config (not for production)
-/dev-app-update.yml
 
 # Test suite (local only, not committed)
 /tests/

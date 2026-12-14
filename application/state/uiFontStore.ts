@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { getAllSystemFontFamilyNames } from '../../lib/localFonts';
 import { UI_FONTS, withUiCjkFallback, type UIFont } from '../../infrastructure/config/uiFonts';
 
 /**
@@ -12,13 +13,6 @@ interface UIFontStoreState {
   isLoading: boolean;
   isLoaded: boolean;
   error: string | null;
-}
-
-/**
- * Type definition for Local Font Access API
- */
-interface LocalFontData {
-  family: string;
 }
 
 class UIFontStore {
@@ -93,32 +87,12 @@ class UIFontStore {
   };
 
   private async getLocalFonts(): Promise<UIFont[]> {
-    if (typeof window === 'undefined' || !('queryLocalFonts' in window)) {
-      return [];
-    }
-
-    try {
-      const queryLocalFonts = (window as unknown as { queryLocalFonts: () => Promise<LocalFontData[]> }).queryLocalFonts;
-      const fonts = await queryLocalFonts();
-
-      // Deduplicate by family name
-      const uniqueFamilies = new Set<string>();
-      const dedupedFonts = fonts.filter(f => {
-        if (uniqueFamilies.has(f.family)) return false;
-        uniqueFamilies.add(f.family);
-        return true;
-      });
-
-      // Map to UIFont structure
-      return dedupedFonts.map(f => ({
-        id: f.family.toLowerCase().replace(/\s+/g, '-'),
-        name: f.family,
-        family: withUiCjkFallback(`"${f.family}", system-ui`),
-      }));
-    } catch (error) {
-      console.warn('Failed to query local fonts:', error);
-      return [];
-    }
+    const names = await getAllSystemFontFamilyNames();
+    return (names ?? []).map(name => ({
+      id: name.toLowerCase().replace(/\s+/g, '-'),
+      name,
+      family: withUiCjkFallback(`"${name.replace(/["\\]/g, "\\$&")}", system-ui`),
+    }));
   }
 
   getFontById = (fontId: string): UIFont => {

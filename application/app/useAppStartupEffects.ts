@@ -355,7 +355,7 @@ export function useAppStartupEffects(ctx: StartupEffectsContext) {
   const transferQuitPendingRef = useRef<{ deadline: number; resumeTaskIds: Set<string> } | null>(null);
 
   // Quit guard: block app exit while any editor tab has unsaved changes.
-  // Main process sends "app:query-dirty-editors"; we respond with the result.
+  // Reply to the native window close request after checking all editors.
   useEffect(() => {
     const bridge = netcattyBridge.get();
     if (!bridge?.onCheckDirtyEditors) return;
