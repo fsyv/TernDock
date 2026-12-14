@@ -140,7 +140,7 @@ export const ruCoreMessages: Messages = {
   'placeholder.workspaceName': 'Имя рабочего пространства',
   'placeholder.sessionName': 'Имя сессии',
   'placeholder.searchHosts': 'Поиск хостов или тегов...',
-  'toast.settingsUnavailable': 'Окно настроек недоступно на этой платформе.',
+  'toast.settingsUnavailable': 'Не удалось открыть окно настроек. Повторите попытку.',
   'credentials.protectionUnavailable.title': 'Защита учётных данных недоступна',
   'credentials.protectionUnavailable.message': 'Сохранённые пароли и ключи не могут быть автоматически расшифрованы на этом устройстве. Перед подключением введите учётные данные заново.',
   'credentials.protectionUnavailable.action': 'Открыть настройки',

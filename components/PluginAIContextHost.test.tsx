@@ -38,11 +38,11 @@ test('cold plugin host reaches the local fixture through the actual main provide
   const { registerAppAppLockRuntime, getAppAppLockRuntime } = await import('../application/state/appRuntimeBridge');
   const { STORAGE_KEY_AI_PROVIDERS, STORAGE_KEY_AI_ACTIVE_PROVIDER, STORAGE_KEY_AI_ACTIVE_MODEL } = await import('../infrastructure/config/storageKeys');
   const { createAssistantProviderFixture } = await import('../scripts/plugin-assistant-provider-fixture.mjs');
-  const { createPluginHostService } = require('../electron/plugins/hostService.cjs');
-  const { inProcessBrowserRuntime } = require('../electron/plugins/fixtures/inProcessBrowserRuntime.cjs');
-  const { createPreloadApi } = require('../electron/preload/api.cjs');
-  const aiBridge = require('../electron/bridges/aiBridge.cjs');
-  const { registerProviderHandlers } = require('../electron/bridges/aiBridge/providerHandlers.cjs');
+  const { createPluginHostService } = require('../test-support/plugins/hostService.cjs');
+  const { inProcessBrowserRuntime } = require('../test-support/plugins/fixtures/inProcessBrowserRuntime.cjs');
+  const { createRendererFixture } = require('../test-support/ipc/rendererApi.cjs');
+  const aiBridge = require('../test-support/bridges/aiBridge.cjs');
+  const { registerProviderHandlers } = require('../test-support/bridges/aiBridge/providerHandlers.cjs');
   const { server, counts } = createAssistantProviderFixture({ delayMs: 25 });
   const oldNotes = getNotesSnapshot(); const oldLock = getAppAppLockRuntime();
   let service: ReturnType<typeof createPluginHostService> | undefined;
@@ -122,7 +122,7 @@ test('cold plugin host reaches the local fixture through the actual main provide
       }
       return result;
     };
-    const api = createPreloadApi({ ipcRenderer, webUtils: {} });
+    const api = createRendererFixture({ ipcRenderer, webUtils: {} });
     Object.defineProperty(dom.window, 'netcatty', { value: api });
     const syntheticNote = { id: 'synthetic-note', title: 'Synthetic retry plan', content: 'Synthetic retry plan: add a retry button.', createdAt: 1, updatedAt: 1 };
     publishNotesSnapshot({ notes: [syntheticNote], noteGroups: [] });

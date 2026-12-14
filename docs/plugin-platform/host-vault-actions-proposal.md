@@ -124,5 +124,5 @@ unmanaged saves, and catalog changes use synthetic source records; no SSH config
 files are read or written.
 
 Native screenshots and video run on the parent's existing cloud GUI. This branch
-does not change Electron sandbox or helper permissions. Tests use synthetic hosts
+does not change sandbox or helper permissions. Tests use synthetic hosts
 and credentials. No real host connection or credential access is authorized.

@@ -1,0 +1,84 @@
+diff --git a/crates/ironrdp-web/src/image.rs b/crates/ironrdp-web/src/image.rs
+index 2df63ef..bb2b675 100644
+--- a/crates/ironrdp-web/src/image.rs
++++ b/crates/ironrdp-web/src/image.rs
+@@ -10,12 +10,21 @@ pub(crate) fn extract_partial_image(
+     image: &DecodedImage,
+     region: InclusiveRectangle,
+     buffer: &mut WriteBuf,
+-) -> InclusiveRectangle {
++) -> Option<InclusiveRectangle> {
++    // A display-control resize can deliver damage for the next desktop before
++    // reactivation replaces the current framebuffer. Clip before computing
++    // strides, including the small-rectangle path, or skip an empty update.
++    let region = region.intersect(&InclusiveRectangle {
++        left: 0,
++        top: 0,
++        right: image.width().checked_sub(1)?,
++        bottom: image.height().checked_sub(1)?,
++    })?;
+     // PERF: needs actual benchmark to find a better heuristic
+     if region.height() > 64 || region.width() > 512 {
+-        extract_whole_rows(image, region, buffer)
++        Some(extract_whole_rows(image, region, buffer))
+     } else {
+-        extract_smallest_rectangle(image, region, buffer)
++        Some(extract_smallest_rectangle(image, region, buffer))
+     }
+ }
+ 
+@@ -84,3 +93,38 @@ fn extract_whole_rows(image: &DecodedImage, region: InclusiveRectangle, buffer:
+         bottom: region.bottom,
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use ironrdp::graphics::image_processing::PixelFormat;
++
++    use super::*;
++
++    #[test]
++    fn clips_new_desktop_damage_before_reactivation() {
++        let image = DecodedImage::new(PixelFormat::RgbA32, 2100, 1242);
++        let mut buffer = WriteBuf::new();
++        let damage = InclusiveRectangle { left: 0, top: 0, right: 2559, bottom: 1599 };
++        let rect = extract_partial_image(&image, damage, &mut buffer).expect("overlapping rows");
++        assert_eq!((rect.right, rect.bottom), (2099, 1241));
++        assert_eq!(buffer.filled().len(), 2100 * 1242 * 4);
++    }
++
++    #[test]
++    fn clips_the_last_pixel_and_ignores_offscreen_damage() {
++        let image = DecodedImage::new(PixelFormat::RgbA32, 4, 3);
++        let mut buffer = WriteBuf::new();
++        let damage = InclusiveRectangle { left: 3, top: 2, right: 6, bottom: 4 };
++        let rect = extract_partial_image(&image, damage.clone(), &mut buffer).expect("one pixel");
++        assert_eq!((rect.left, rect.top, rect.right, rect.bottom), (3, 2, 3, 2));
++        assert_eq!(buffer.filled().len(), 4);
++        buffer.clear();
++        for outside in [
++            InclusiveRectangle { left: 4, ..damage.clone() },
++            InclusiveRectangle { top: 3, ..damage },
++        ] {
++            assert!(extract_partial_image(&image, outside, &mut buffer).is_none());
++            assert!(buffer.filled().is_empty());
++        }
++    }
++}
+diff --git a/crates/ironrdp-web/src/session.rs b/crates/ironrdp-web/src/session.rs
+index f562fcb..abedf37 100644
+--- a/crates/ironrdp-web/src/session.rs
++++ b/crates/ironrdp-web/src/session.rs
+@@ -1409,8 +1409,9 @@ impl iron_remote_desktop::Session for Session {
+ 
+         macro_rules! flush_pending_draw {
+             () => {
+-                if let Some(region) = pending_dirty.take() {
+-                    let region = extract_partial_image(&image, region, &mut draw_buffer);
++                if let Some(region) = pending_dirty.take().and_then(|dirty| {
++                    extract_partial_image(&image, dirty, &mut draw_buffer)
++                }) {
+                     gui.draw(draw_buffer.filled_mut(), region)
+                         .context("draw updated region")?;
+                     draw_buffer.clear();

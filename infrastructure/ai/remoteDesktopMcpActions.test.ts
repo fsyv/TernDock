@@ -91,6 +91,20 @@ describe('external MCP remote desktop renderer', () => {
     assert.equal((await handle(act, params)).code, 'APPROVAL_REQUIRED');
   });
 
+  it('keeps individual printable keys out of the audit even across batches', async () => {
+    const params = request({ type: 'key', key: 'Digit8' }, { type: 'key', key: 'Shift+w' });
+    const checked = await handle(prepare, params);
+    await handle(act, params);
+    await handle(act, request({ type: 'key', key: 'Ctrl+a' }));
+    assert.deepEqual(performed, [
+      { type: 'key', key: '8' }, { type: 'key', key: 'Shift+W' }, { type: 'key', key: 'Ctrl+A' },
+    ]);
+    const log = listRemoteDesktopAuditEntries(sessionId);
+    assert.doesNotMatch(String(checked.summary), /Press 8|Shift\+W/);
+    assert.doesNotMatch(JSON.stringify(log), /Press 8|"key":"8"|Shift\+W/);
+    assert.match(JSON.stringify(log), /Ctrl\+A/);
+  });
+
   it('sends text only to the controller, removing it from summaries, responses, errors and audit records', async () => {
     state.protocol = 'vnc';
     const text = 'private words 输入';

@@ -1,5 +1,5 @@
 /**
- * Shared Monaco paste helpers for Electron, where Monaco's built-in
+ * Shared Monaco paste helpers for the desktop editors, where Monaco's built-in
  * clipboardPasteAction often cannot read the OS clipboard.
  */
 
@@ -36,28 +36,10 @@ export function buildMonacoPasteEdits(
   }));
 }
 
-export type ClipboardTextReaders = {
-  readNavigator?: () => Promise<string>;
-  readBridge: () => Promise<string>;
-};
-
-/**
- * Prefer navigator.clipboard, then Electron bridge.
- * Returns null when both paths fail so callers can fall back to Monaco native paste.
- */
-export async function readClipboardTextWithFallbacks(
-  readers: ClipboardTextReaders,
-): Promise<string | null> {
-  if (readers.readNavigator) {
-    try {
-      return await readers.readNavigator();
-    } catch {
-      // Fall through to Electron bridge
-    }
-  }
-
+/** Use the shared desktop reader. Native refusal must not trigger a browser prompt. */
+export async function readEditorClipboardText(read: () => Promise<string>): Promise<string | null> {
   try {
-    return await readers.readBridge();
+    return await read();
   } catch {
     return null;
   }
@@ -159,7 +141,7 @@ export function isStillFocusedFindPasteTarget(
 
 /**
  * When focus is in Monaco's find widget, paste there; otherwise call body paste.
- * Used by Electron Ctrl/Cmd+V command handlers that override native paste.
+ * Used by desktop Ctrl/Cmd+V command handlers that override native paste.
  */
 export async function pasteForMonacoEditorCommand(options: {
   activeElement: ClosableElement | null | undefined;

@@ -80,9 +80,9 @@ test('partial revocation failure refreshes actual manager and engine state witho
   const { createRoot } = await import('react-dom/client');
   const { I18nProvider } = await import('../../../application/i18n/I18nProvider');
   const { PluginPermissionPanel } = await import('./PluginPermissionPanel');
-  const { PluginManager } = await import('../../../electron/plugins/pluginManager.cjs');
-  const { PluginPermissionEngine } = await import('../../../electron/plugins/permissionEngine.cjs');
-  const { defaultSecurityPrincipal, normalizePermissionDeclarations, permissionDeclarationHash } = await import('../../../electron/plugins/permissionResources.cjs');
+  const { PluginManager } = await import('../../../test-support/plugins/pluginManager.cjs');
+  const { PluginPermissionEngine } = await import('../../../test-support/plugins/permissionEngine.cjs');
+  const { defaultSecurityPrincipal, normalizePermissionDeclarations, permissionDeclarationHash } = await import('../../../test-support/plugins/permissionResources.cjs');
   const manifest = { id: 'com.example.synthetic', publisher: 'example', permissions: { optional: ['storage'] } };
   const principal = defaultSecurityPrincipal(manifest);
   const grant = { pluginId: manifest.id, permission: 'storage', resource: '*', resourceKind: 'exact', grantedAt: 1,

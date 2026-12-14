@@ -3,10 +3,10 @@
 // The original privacy service runs in a Rust-owned JavaScript context. It has
 // access only to byte counts, IP address checks and operating-system randomness.
 globalThis.Buffer = Object.freeze({ byteLength: __privacyByteLength });
-const { createAiPrivacyService } = require('../../../../electron/shared/aiPrivacyService.cjs');
-const { createRedactionSession, normalizeRedactionConfig } = require('../../../../electron/mcp/externalMcpRedaction.cjs');
-const { evaluatePermissionWithGrants } = require('../../../../electron/capabilities/policy.cjs');
-const { sanitizePermissionGrants } = require('../../../../electron/shared/permissionGrants.cjs');
+const { createAiPrivacyService } = require('../../../../runtime/shared/aiPrivacyService.cjs');
+const { createRedactionSession, normalizeRedactionConfig } = require('../../../../runtime/mcp/externalMcpRedaction.cjs');
+const { evaluatePermissionWithGrants } = require('../../../../runtime/capabilities/policy.cjs');
+const { sanitizePermissionGrants } = require('../../../../runtime/shared/permissionGrants.cjs');
 const privacy = createAiPrivacyService({ initialized: false });
 let externalPolicy;
 let noteGrants = [];

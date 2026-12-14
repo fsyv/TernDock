@@ -1,0 +1,39 @@
+diff --git a/crates/ironrdp-web/src/session.rs b/crates/ironrdp-web/src/session.rs
+index 306c6fc..6f53be3 100644
+--- a/crates/ironrdp-web/src/session.rs
++++ b/crates/ironrdp-web/src/session.rs
+@@ -2652,10 +2652,14 @@ fn build_config(
+             clippy::arithmetic_side_effects,
+             reason = "fine unless we end up with an insanely big version"
+         )]
++        // The web crate is versioned 0.0.0. xrdp 0.9 treats builds <= 419
++        // as incapable of dynamic resize, skipping desktop reactivation.
++        // Keep the real build whenever it exceeds this compatibility floor.
+         client_build: semver::Version::parse(env!("CARGO_PKG_VERSION"))
+             .map_or(0, |version| version.major * 100 + version.minor * 10 + version.patch)
+             .pipe(u32::try_from)
+-            .expect("fine until major ~42949672"),
++            .expect("fine until major ~42949672")
++            .max(420),
+         client_name,
+         // NOTE: hardcode this value like in freerdp
+         // https://github.com/FreeRDP/FreeRDP/blob/4e24b966c86fdf494a782f0dfcfc43a057a2ea60/libfreerdp/core/settings.c#LL49C34-L49C70
+@@ -3595,6 +3599,18 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn web_build_supports_xrdp_dynamic_resize() {
++        let config = connector_config(
++            false,
++            SecurityConfig {
++                enable_credssp: true,
++                enable_standard_rdp_security: false,
++            },
++        );
++        assert!(config.client_build > 419);
++    }
++
+     #[test]
+     fn graphics_config_tracks_legacy_graphics() {
+         // The expected values pin the contract agreed for this change: legacy_graphics keeps

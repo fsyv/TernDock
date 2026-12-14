@@ -2260,7 +2260,7 @@ test(`large-history replace recovery retransfers retained completed children int
     configurable: true, value: { getItem: () => "2", setItem: () => {}, removeItem: () => {} },
   });
   const { createRequire } = await import("node:module");
-  const tempDirBridge = createRequire(import.meta.url)("../../../electron/bridges/tempDirBridge.cjs");
+  const tempDirBridge = createRequire(import.meta.url)("../../../test-support/bridges/tempDirBridge.cjs");
   const root = await fs.promises.mkdtemp(`${tempDirBridge.getTempFilePath("folder-rebuild-test")}-`);
   const finalPath = path.join(root, "final");
   const stage = `${finalPath}.netcatty-retained-replace.part`;

@@ -90,7 +90,6 @@ pub(super) struct CatalogOptions<'a> {
     pub(super) force: bool,
     pub(super) cache_only: bool,
     pub(super) persisted: Option<&'a Path>,
-    pub(super) bundled_copilot: Option<&'a Path>,
 }
 
 pub(super) async fn catalog(
@@ -101,7 +100,7 @@ pub(super) async fn catalog(
     version: &str,
     options: CatalogOptions<'_>,
 ) -> Value {
-    let CatalogOptions { force, cache_only, persisted, bundled_copilot } = options;
+    let CatalogOptions { force, cache_only, persisted } = options;
     let env = env.for_catalog(settings, backend);
     let cursor_configured = settings
         .and_then(|settings| settings.get("NETCATTY_CURSOR_CLI_BIN"))
@@ -129,7 +128,7 @@ pub(super) async fn catalog(
             .ok_or_else(|| "MiMo Code CLI was not found".into()),
         "opencode" => opencode_catalog::binary(&env, command).map(|path| (path, None))
             .ok_or_else(|| "OpenCode CLI not found or not runnable".into()),
-        "copilot" => copilot_catalog::launch(&env, command, bundled_copilot)
+        "copilot" => copilot_catalog::launch(&env, command)
             .ok_or_else(|| "GitHub Copilot CLI was not found".into()),
         _ => resolve_selected(&env, backend, command).map(|path| (path, None))
             .ok_or_else(|| "Agent CLI was not found".into()),

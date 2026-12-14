@@ -12,7 +12,9 @@ $ffmpeg = Join-Path $sdk 'bin\ffmpeg.exe'
 $fixtures = Join-Path $project 'target\video-color-fixtures-generated'
 New-Item -ItemType Directory -Path $fixtures -Force | Out-Null
 $env:DESKFERRY_OPENSSL_ROOT = $OpenSslRoot
-$env:PATH = (Join-Path $sdk 'bin') + ';' + (Join-Path $OpenSslRoot 'bin') + ';' + $env:PATH
+$runtime = $env:TERNDOCK_FFMPEG_RUNTIME
+if (!$runtime) { $runtime = $sdk }
+$env:PATH = (Join-Path $runtime 'bin') + ';' + (Join-Path $OpenSslRoot 'bin') + ';' + $env:PATH
 
 function Write-VideoFixture(
     [string]$Variable,

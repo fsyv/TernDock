@@ -115,6 +115,24 @@ impl SftpSessions {
             .ok_or_else(|| "SFTP session not found".into())
     }
 
+    fn release_lease(
+        &self,
+        owner: &str,
+        id: &str,
+        lease: &str,
+    ) -> Result<Option<Arc<SftpConnection>>, String> {
+        let mut connections = self.connections.lock().map_err(message)?;
+        let entry = connections
+            .get_mut(id)
+            .filter(|entry| entry.connection.owner == owner)
+            .ok_or("SFTP session not found")?;
+        if entry.leases.remove(lease) && entry.closing && entry.leases.is_empty() {
+            Ok(connections.remove(id).map(|entry| entry.connection))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn remove_window(&self, label: &str) {
         let mut openings = self.openings.lock().unwrap();
         if let Some(token) = openings.remove(label) {
@@ -406,21 +424,10 @@ pub async fn release_sftp_transfer_session(
     sftp_id: String,
     lease_id: String,
 ) -> Result<Value, String> {
-    let connection = {
-        let list = window.state::<SftpSessions>();
-        let mut connections = list.connections.lock().map_err(message)?;
-        let Some(entry) = connections
-            .get_mut(&sftp_id)
-            .filter(|entry| entry.connection.owner == window.label())
-        else {
-            return Ok(json!({ "success": false, "reason": "SFTP session not found" }));
-        };
-        entry.leases.remove(&lease_id);
-        if entry.closing && entry.leases.is_empty() {
-            connections.remove(&sftp_id).map(|entry| entry.connection)
-        } else {
-            None
-        }
+    let list = window.state::<SftpSessions>();
+    let connection = match list.release_lease(window.label(), &sftp_id, &lease_id) {
+        Ok(connection) => connection,
+        Err(reason) => return Ok(json!({ "success": false, "reason": reason })),
     };
     if let Some(connection) = connection.and_then(|connection| Arc::try_unwrap(connection).ok()) {
         connection.close().await;

@@ -141,7 +141,7 @@ export const enCoreMessages: Messages = {
   'placeholder.workspaceName': 'Workspace name',
   'placeholder.sessionName': 'Session name',
   'placeholder.searchHosts': 'Search hosts or tags...',
-  'toast.settingsUnavailable': 'Settings window is unavailable on this platform.',
+  'toast.settingsUnavailable': 'Could not open the settings window. Please try again.',
   'credentials.protectionUnavailable.title': 'Credential Protection Unavailable',
   'credentials.protectionUnavailable.message': 'Saved passwords and keys cannot be auto-decrypted on this device. Re-enter credentials before connecting.',
   'credentials.protectionUnavailable.action': 'Open Settings',

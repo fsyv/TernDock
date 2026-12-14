@@ -12,12 +12,12 @@ const { execFileSync, execFile, spawn } = require("node:child_process");
 const execFileAsync = require("node:util").promisify(execFile);
 const { once } = require("node:events");
 const { Client } = require("ssh2");
-const { generateFidoSshKeyPair } = require("../electron/bridges/fidoSshKeygen.cjs");
-const { enhanceAuthOptionsForFido, prepareSystemSshAgentForAuth } = require("../electron/bridges/sshAuthHelper.cjs");
-const { shutdownFidoAgentSubsystem } = require("../electron/bridges/fidoAgentManager.cjs");
-const prompts = require("../electron/bridges/fidoPromptHandler.cjs");
-const askpass = require("../electron/bridges/fidoAskpass.cjs");
-const tempDirBridge = require("../electron/bridges/tempDirBridge.cjs");
+const { generateFidoSshKeyPair } = require("../test-support/bridges/fidoSshKeygen.cjs");
+const { enhanceAuthOptionsForFido, prepareSystemSshAgentForAuth } = require("../test-support/bridges/sshAuthHelper.cjs");
+const { shutdownFidoAgentSubsystem } = require("../test-support/bridges/fidoAgentManager.cjs");
+const prompts = require("../test-support/bridges/fidoPromptHandler.cjs");
+const askpass = require("../test-support/bridges/fidoAskpass.cjs");
+const tempDirBridge = require("../test-support/bridges/tempDirBridge.cjs");
 
 async function freePort() {
   const server = net.createServer();
@@ -196,9 +196,9 @@ test("software FIDO authenticator authenticates against real OpenSSH", {
             const extraAgent = await prepareSystemSshAgentForAuth({
               ...options, privateKey: generated.privateKey, identityFilePaths: [], certificate: extraCertificate,
             }, "[ExtraFidoCertificate]");
-            const sharedSocket = require("../electron/bridges/fidoAgentManager.cjs").getActiveFidoAgentSocket();
+            const sharedSocket = require("../test-support/bridges/fidoAgentManager.cjs").getActiveFidoAgentSocket();
             extraAgent._releaseNetcattyFidoAgent();
-            await require("../electron/bridges/systemSshAgent.cjs").withAgentIdentityLock(sharedSocket, async () => {});
+            await require("../test-support/bridges/systemSshAgent.cjs").withAgentIdentityLock(sharedSocket, async () => {});
             const remaining = (await execFileAsync("ssh-add", ["-L"], {
               env: { ...process.env, SSH_AUTH_SOCK: sharedSocket },
             })).stdout;

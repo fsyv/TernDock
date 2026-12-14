@@ -47,6 +47,9 @@ export function windowsInstallerScripts(script, page, { version, tauriVersion })
   script = replaceOnce(script, /!define VERSIONWITHBUILD "[^"]+"/g, '!define VERSIONWITHBUILD "' + version + '"');
   script = replaceOnce(script, /!define MAINBINARYSRCPATH "[^"]+"/g, '!define MAINBINARYSRCPATH "terndock.exe"');
   script = replaceOnce(script, /!include "pages\\reinstall\.nsh"/g, '!include "td-reinstall.nsh"');
+  // Larger history improves the two large executables without changing their bytes.
+  script = replaceOnce(script, /SetCompressor \/SOLID "lzma"/g,
+    'SetCompressor /SOLID "lzma"\n  SetCompressorDictSize 64');
   return { script: numericComparison(script), page: numericComparison(page) };
 }
 

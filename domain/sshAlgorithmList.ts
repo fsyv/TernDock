@@ -116,7 +116,7 @@ export const SSH_ALGORITHM_CATEGORIES: readonly SSHAlgorithmCategory[] = [
   "compress",
 ];
 
-// Mirror of what `electron/bridges/sshAlgorithms.cjs#buildAlgorithms(false)`
+// Mirror of what `runtime/bridges/sshAlgorithms.cjs#buildAlgorithms(false)`
 // actually emits in non-legacy mode. Used by the UI to seed a category's
 // first customization with the *current effective default* rather than the
 // full SUPPORTED list — otherwise unchecking a single modern algorithm
@@ -175,7 +175,7 @@ const MODERN_DEFAULT_ALGORITHMS: Readonly<Record<SSHAlgorithmCategory, readonly 
 
 // Additions appended when legacy mode is on — matches
 // `applyLegacyAlgorithms` + `applyLegacyHmacAlgorithms` in
-// `electron/bridges/sshAlgorithms.cjs`. `hmac-md5` is conditional on
+// `runtime/bridges/sshAlgorithms.cjs`. `hmac-md5` is conditional on
 // runtime support there but we seed it unconditionally; ssh2 will surface
 // "Unsupported algorithm" at connect time on FIPS Node builds, which is
 // acceptable as a UI hint that the user picked something the runtime

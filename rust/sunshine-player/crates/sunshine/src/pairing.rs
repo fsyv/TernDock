@@ -18,7 +18,9 @@ use zeroize::Zeroizing;
 use crate::transport::{Endpoint, Transport};
 use crate::{Error, Host, REQUEST_TIMEOUT, Result, field, xml_document};
 
-const USER_PIN_TIMEOUT: Duration = Duration::from_secs(120);
+// Foundation keeps a PIN request pending for five minutes. Allow its
+// explicit 408 response to arrive before the local transport times out.
+const USER_PIN_TIMEOUT: Duration = Duration::from_secs(305);
 const SECRET_BYTES: usize = 16;
 
 /// Persistent GameStream client credentials. Store the private key using the
@@ -135,6 +137,28 @@ impl Host {
     /// key possession and PIN response before returning a usable TLS pin.
     /// Call on a worker thread while displaying the PIN.
     pub fn pair(&self, identity: &Identity, pin: &str) -> Result<Vec<u8>> {
+        self.pair_while(identity, pin, || true)
+    }
+
+    /// A cancelled tab can still receive the pending HTTP response. Never
+    /// continue its challenge exchange or register a new client afterwards.
+    pub fn pair_while(
+        &self,
+        identity: &Identity,
+        pin: &str,
+        active: impl Fn() -> bool,
+    ) -> Result<Vec<u8>> {
+        self.pair_named_while(identity, pin, crate::transport::CLIENT_NAME, active)
+    }
+
+    /// Label only the pending request. Never derive this name from the PIN.
+    pub fn pair_named_while(
+        &self,
+        identity: &Identity,
+        pin: &str,
+        request_name: &str,
+        active: impl Fn() -> bool,
+    ) -> Result<Vec<u8>> {
         if pin.len() != 4 || !pin.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(Error::InvalidPin);
         }
@@ -167,12 +191,13 @@ impl Host {
         let mut aes_key = [0; 16];
         aes_key.copy_from_slice(&derived[..16]);
 
+        check_active(&active)?;
         let server_cert = transport.get(
             &endpoint,
             "pair",
             identity.unique_id(),
             &[
-                ("devicename", crate::transport::CLIENT_NAME),
+                ("devicename", request_name),
                 ("updateState", "1"),
                 ("phrase", "getservercert"),
                 ("salt", &hex::encode(salt)),
@@ -180,7 +205,8 @@ impl Host {
             ],
             USER_PIN_TIMEOUT,
         )?;
-        let received = pair_bytes(&server_cert, "plaincert", "获取主机证书")?;
+        check_active(&active)?;
+        let received = pair_bytes(&server_cert, "plaincert", "等待主机确认 PIN")?;
         let verified = (|| {
             let (_, pem) = parse_x509_pem(&received)
                 .map_err(|_| Error::Certificate("无法读取主机证书 PEM"))?;
@@ -252,21 +278,39 @@ impl Host {
                 .map_err(|_| Error::Certificate("客户端配对签名失败"))?;
             let mut secret = client_secret.to_vec();
             secret.extend(signature);
-            let response = stage("clientpairingsecret", &hex::encode(secret), REQUEST_TIMEOUT)?;
-            check_pair(&response, "提交本机签名")?;
+            check_active(&active)?;
+            // Foundation commits the certificate before sending this receipt.
+            // A lost reply is ambiguous. Never resubmit the signature. Only
+            // the pinned TLS challenge AND matching paired serverinfo below
+            // can establish success. Explicit denials remain terminal.
+            check_signature_receipt(stage(
+                "clientpairingsecret",
+                &hex::encode(secret),
+                REQUEST_TIMEOUT,
+            ))?;
+            check_active(&active)?;
 
             let paired = self.paired(identity, &certificate_der)?;
-            let response = paired.get(
-                "pair",
-                &[
-                    ("devicename", crate::transport::CLIENT_NAME),
-                    ("updateState", "1"),
-                    ("phrase", "pairchallenge"),
-                ],
-                REQUEST_TIMEOUT,
-            )?;
-            check_pair(&response, "校验加密连接")?;
-            if paired.info()?.id != self.info.id {
+            // These final two requests are read-only on Foundation. Never
+            // replay the PIN request, challenges, client signature or launch.
+            confirm_with_retry(&active, || {
+                let response = paired.get(
+                    "pair",
+                    &[
+                        ("devicename", crate::transport::CLIENT_NAME),
+                        ("updateState", "1"),
+                        ("phrase", "pairchallenge"),
+                    ],
+                    REQUEST_TIMEOUT,
+                )?;
+                check_pair(&response, "校验加密连接")?;
+                Ok(())
+            })?;
+            let info = confirm_with_retry(&active, || paired.info())?;
+            if !info.paired {
+                return Err(Error::Pair("验证主机配对状态"));
+            }
+            if info.id != self.info.id {
                 return Err(Error::Certificate("配对后的主机标识与发现结果不同"));
             }
             Ok(certificate_der)
@@ -281,6 +325,47 @@ impl Host {
             );
         }
         verified
+    }
+}
+
+fn check_signature_receipt(receipt: Result<String>) -> Result<()> {
+    match receipt {
+        Ok(body) => check_pair(&body, "提交本机签名").map(|_| ()),
+        Err(Error::Network { .. } | Error::Timeout(_)) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn check_active(active: &impl Fn() -> bool) -> Result<()> {
+    if active() {
+        Ok(())
+    } else {
+        Err(Error::Pair("配对已取消"))
+    }
+}
+
+fn confirm_with_retry<T>(
+    active: &impl Fn() -> bool,
+    mut request: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    let mut delays = [250, 750].into_iter();
+    loop {
+        check_active(active)?;
+        match request() {
+            Err(
+                err @ (Error::Network { .. }
+                | Error::Timeout(_)
+                | Error::Host {
+                    status: 502..=504, ..
+                }),
+            ) => {
+                let Some(delay) = delays.next() else {
+                    return Err(err);
+                };
+                std::thread::sleep(Duration::from_millis(delay));
+            }
+            other => return other,
+        }
     }
 }
 
@@ -343,6 +428,49 @@ fn pair_bytes(body: &str, name: &str, label: &'static str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_signature_reply_allows_confirmation_but_denial_stops_pairing() {
+        assert!(check_signature_receipt(Err(Error::Timeout("提交本机签名"))).is_ok());
+        assert!(
+            check_signature_receipt(Ok(
+                r#"<root status_code="200"><paired>0</paired></root>"#.into()
+            ))
+            .is_err()
+        );
+        assert!(check_signature_receipt(Ok("not xml".into())).is_err());
+        assert!(
+            check_signature_receipt(Err(Error::Host {
+                stage: "提交本机签名",
+                status: 403,
+                message: String::new(),
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn confirmation_retries_a_transient_failure_but_not_a_rejection() {
+        let mut calls = 0;
+        let result = confirm_with_retry(&|| true, || {
+            calls += 1;
+            if calls == 1 {
+                Err(Error::Timeout("serverinfo"))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.is_ok());
+        assert_eq!(calls, 2);
+        let result: Result<()> = confirm_with_retry(&|| true, || {
+            calls += 1;
+            Err(Error::Pair("rejected"))
+        });
+        assert!(matches!(result, Err(Error::Pair("rejected"))));
+        assert_eq!(calls, 3);
+        let cancelled: Result<()> = confirm_with_retry(&|| false, || panic!("cancelled"));
+        assert!(cancelled.is_err());
+    }
 
     #[test]
     fn game_stream_cipher_matches_unpadded_aes_reference_vector() {

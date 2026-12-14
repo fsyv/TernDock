@@ -526,9 +526,7 @@ export const TerminalComposeBar: React.FC<TerminalComposeBarProps> = ({
     const canEdit = () => textareaRef.current === textarea && getBranchDraft() === draft && !textarea.readOnly;
     try {
       if (action === 'paste') {
-        let text: string | undefined;
-        try { text = await readClipboardText(); } catch { /* Use browser clipboard. */ }
-        if (typeof text !== 'string') text = await navigator.clipboard.readText();
+        const text = await readClipboardText();
         if (!text || !canEdit()) return;
         textarea.setSelectionRange(start, end);
         if (!document.execCommand('insertText', false, text)) {
@@ -540,11 +538,7 @@ export const TerminalComposeBar: React.FC<TerminalComposeBarProps> = ({
       }
       if (start === end) return;
       const selectedText = textarea.value.slice(start, end);
-      let wroteToBridge = false;
-      try { wroteToBridge = await writeClipboardText(selectedText); } catch { /* Use browser clipboard. */ }
-      if (!wroteToBridge) {
-        await navigator.clipboard.writeText(selectedText);
-      }
+      if (!await writeClipboardText(selectedText)) return;
       if (action === 'cut' && canEdit()) {
         textarea.setSelectionRange(start, end);
         if (!document.execCommand('delete')) {

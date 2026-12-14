@@ -27,10 +27,10 @@ test('registered selected-summary Ask is one host chooser; Allow still selects a
   const { PluginPermissionHost } = await import('./plugins/PluginPermissionHost');
   const { publishNotesSnapshot, getNotesSnapshot } = await import('../application/state/notesStore');
   const { registerAppAppLockRuntime, getAppAppLockRuntime } = await import('../application/state/appRuntimeBridge');
-  const { createPluginHostService } = require('../electron/plugins/hostService.cjs');
-  const { inProcessBrowserRuntime } = require('../electron/plugins/fixtures/inProcessBrowserRuntime.cjs');
-  const { registerPluginBridge } = require('../electron/plugins/pluginBridge.cjs');
-  const { createPreloadApi } = require('../electron/preload/api.cjs');
+  const { createPluginHostService } = require('../test-support/plugins/hostService.cjs');
+  const { inProcessBrowserRuntime } = require('../test-support/plugins/fixtures/inProcessBrowserRuntime.cjs');
+  const { registerPluginBridge } = require('../test-support/plugins/pluginBridge.cjs');
+  const { createRendererFixture } = require('../test-support/ipc/rendererApi.cjs');
   const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'netcatty-selected-policy-'));
   const oldNotes = getNotesSnapshot(); const oldLock = getAppAppLockRuntime();
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
@@ -47,7 +47,7 @@ test('registered selected-summary Ask is one host chooser; Allow still selects a
     electron: { ipcMain }, env: {}, getInteractionWindow: () => owner, isAppLocked: () => false });
   service.runtimeSupervisor.runtimeFactories.browser = inProcessBrowserRuntime;
   registerPluginBridge(ipcMain, { ...service, isTrustedSender: (event: { sender: unknown }) => event.sender === sender });
-  Object.assign(dom.window, { netcatty: createPreloadApi({ ipcRenderer, webUtils: {} }) });
+  Object.assign(dom.window, { netcatty: createRendererFixture({ ipcRenderer, webUtils: {} }) });
   const note = { id: 'synthetic-selected-note', title: 'Synthetic selection', content: 'BODY MUST NOT BE SHARED', createdAt: 1, updatedAt: 1 };
   publishNotesSnapshot({ notes: [note], noteGroups: [] }); registerAppAppLockRuntime({ locked: false } as never);
   const root = createRoot(document.getElementById('root')!);

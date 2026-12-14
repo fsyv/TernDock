@@ -1,7 +1,7 @@
 "use strict";
 
 const { scanUserSkills, buildUserSkillsContext, toPublicUserSkillsStatus } =
-  require('../../../../electron/bridges/ai/userSkills.cjs');
+  require('../../../../runtime/bridges/ai/userSkills.cjs');
 
 module.exports = async function request(profile, operation, payloadJson) {
   const app = { getPath: () => profile };

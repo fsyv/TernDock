@@ -8,7 +8,15 @@ permissions:
   contents: read
 
 jobs:
+  decoders:
+    if: >-
+      github.repository == 'fsyv/TernDock' &&
+      github.ref == 'refs/heads/codex/windows' &&
+      contains(github.event.head_commit.message, '[windows-install v')
+    uses: ./.github/workflows/windows-decoders.yml
+
   windows-install:
+    needs: decoders
     if: >-
       github.repository == 'fsyv/TernDock' &&
       github.ref == 'refs/heads/codex/windows' &&
@@ -44,8 +52,14 @@ jobs:
 
       - run: npm ci --ignore-scripts --no-audit
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-decoders
+          path: decoders
+
       - name: Build a local unsigned NSIS installer
         env:
+          TERNDOCK_FFMPEG_RUNTIME: ${{ github.workspace }}/decoders
           GH_TOKEN: ${{ github.token }}
         run: npm run pack:rust:windows -- "v$env:TEST_VERSION"
 

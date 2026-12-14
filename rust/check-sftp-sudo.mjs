@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:net";
 
-async function withOpenSsh(evaluate, container, check) {
+async function fixtureRelay(container, endpoint) {
   assert.match(container, /^netcatty-rust-linux-[a-f0-9]{8}$/);
   const sockets = new Set();
+  let connections = 0;
   const server = createServer(socket => {
+    connections++;
     sockets.add(socket);
-    const relay = spawn("docker", ["exec", "-i", container, "socat", "STDIO", "TCP4:127.0.0.1:6022"], {
+    const relay = spawn("docker", ["exec", "-i", container, "socat", "STDIO", endpoint], {
       windowsHide: true,
       stdio: ["pipe", "pipe", "ignore"],
     });
@@ -25,9 +29,21 @@ async function withOpenSsh(evaluate, container, check) {
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
+  return {
+    port: server.address().port,
+    get connections() { return connections; },
+    async close() {
+      for (const socket of sockets) socket.destroy();
+      await new Promise(resolve => server.close(resolve));
+    },
+  };
+}
+
+async function withOpenSsh(evaluate, container, check) {
+  const relay = await fixtureRelay(container, "TCP4:127.0.0.1:6022");
   const options = {
     hostname: "127.0.0.1",
-    port: server.address().port,
+    port: relay.port,
     username: "nc-sftp-fixture",
     password: "NetcattyFixtureOnly0846",
     authMethod: "password",
@@ -43,9 +59,29 @@ async function withOpenSsh(evaluate, container, check) {
   try {
     return await check(call, options, evaluate);
   } finally {
-    for (const socket of sockets) socket.destroy();
-    await new Promise(resolve => server.close(resolve));
+    await relay.close();
   }
+}
+
+// Only the disposable VNC fixture's Unix socket is exposed to the loopback
+// adapter. Neither the native X server nor the SSH daemon listens on the LAN.
+async function x11Fixture(container) {
+  const probe = 'import ctypes as c;x=c.CDLL("libX11.so.6");x.XOpenDisplay.restype=c.c_void_p;' +
+    'd=c.c_void_p(x.XOpenDisplay(None));assert d.value;print("TD_X_%d_%d"%(x.XDisplayWidth(d,0),x.XDisplayHeight(d,0)));x.XCloseDisplay(d)';
+  const expected = execFileSync("docker", ["exec", "-e", "DISPLAY=:97", container, "python3", "-c", probe],
+    { windowsHide: true, timeout: 5000, encoding: "utf8" }).trim();
+  assert.match(expected, /^TD_X_\d+_\d+$/);
+  const display = await fixtureRelay(container, "UNIX-CONNECT:/tmp/.X11-unix/X97");
+  return {
+    config: { x11Forwarding: true, x11Display: "127.0.0.1:" + display.port },
+    async verify(input, expect) {
+      await input("python3 -c '" + probe + "'\r");
+      await expect(expected + "\n");
+      assert.equal(display.connections, 1);
+      console.log("The SSH X11 channel reached the isolated TigerVNC display and matched its Xlib dimensions.");
+    },
+    close: display.close,
+  };
 }
 
 export async function checkSshUbuntu(evaluate, container, ui, whileConnected) {
@@ -55,8 +91,9 @@ export async function checkSshUbuntu(evaluate, container, ui, whileConnected) {
     const contents = "来自 TD 的中文\n第二行 🎧\n";
     let sftp;
     let removed = false;
+    const display = process.argv.includes("--ssh-x11") ? await x11Fixture(container) : null;
     try {
-      await call("startSSHSession", { ...options, sessionId: id, cols: 80, rows: 24 });
+      await call("startSSHSession", { ...options, ...display?.config, sessionId: id, cols: 80, rows: 24 });
       await evaluate(`(() => {
         const api = window.netcatty, id = ${JSON.stringify(id)};
         const state = window.tdSshUbuntu = { output: "", exit: null };
@@ -89,6 +126,7 @@ export async function checkSshUbuntu(evaluate, container, ui, whileConnected) {
       await input("\x03");
       await input("printf 'TD_%s\\n' RESUMED\r");
       await expect("TD_RESUMED\n");
+      await display?.verify(input, expect);
       console.log("Ubuntu OpenSSH shell verified Linux output, UTF-8, PTY resize to 113x37, Ctrl+C and input recovery.");
       sftp = await call("openSftpForSession", id, { reuseExactSessionOnly: true, fileProtocol: "sftp" });
       await call("writeSftp", sftp, file, contents);
@@ -116,10 +154,100 @@ export async function checkSshUbuntu(evaluate, container, ui, whileConnected) {
       }
       await evaluate("window.tdSshUbuntuCleanup?.()").catch(() => {});
       await call("closeSession", id).catch(() => {});
+      await display?.close();
     }
     if (!ui) return;
     const { checkUbuntuUi } = await import("./check-ssh-ubuntu-ui.mjs");
     await checkUbuntuUi({ ...ui, evaluate, container, options });
+  });
+}
+
+// No renderer lease is taken here. A queued transfer has to survive closing
+// its SFTP pane on its own, even while a preceding transfer is being cancelled.
+export function checkQueuedSftp(evaluate, container, profile, eventually) {
+  return withOpenSsh(evaluate, container, async (call, options) => {
+    const prefix = "td-queue-" + randomUUID();
+    const remote = "/home/nc-sftp-fixture/" + prefix;
+    const source = path.join(profile, prefix + ".bin");
+    const next = path.join(profile, prefix + ".txt");
+    const expected = "queued 中文 👋\n".repeat(1800);
+    const bytes = 16 * 1024 * 1024;
+    await writeFile(source, Buffer.alloc(bytes, 0x73));
+    await writeFile(next, expected);
+    const reader = await call("openSftp", options);
+    const session = await call("openSftp", options);
+    const active = prefix + "-active", queued = prefix + "-queued", skipped = prefix + "-skipped";
+    let finished = false;
+    const upload = (transferId, sourcePath, name) => ({
+      transferId, sourcePath, sourceType: "local", targetType: "sftp", targetSftpId: session,
+      targetPath: remote + "/" + name, resumable: true, globalConcurrency: 1,
+    });
+    const original = "keep this version";
+    await call("mkdirSftp", reader, remote, "utf-8");
+    try {
+      await call("writeSftp", reader, remote + "/original", original, "utf-8");
+      await evaluate(`(() => {
+        const api = window.netcatty;
+        const state = window.tdQueue = { events: [] };
+        state.off = api.onGlobalSftpTransferEvent(e => {
+          if (e.transferId === ${JSON.stringify(active)} && e.type === "progress" && e.checkpointBytes > 0) {
+            state.pause ??= api.pauseTransfer(e.transferId);
+          }
+          state.events.push([e.transferId, e.type]);
+        });
+        state.active = api.startStreamTransfer(${JSON.stringify(upload(active, source, "original"))});
+      })()`);
+      await eventually(() => evaluate("!!tdQueue.pause"), Boolean, "OpenSSH upload checkpoint");
+      const paused = await evaluate("tdQueue.pause");
+      assert.equal(paused.success, true);
+      assert(paused.checkpointBytes > 0 && paused.checkpointBytes < bytes);
+      await evaluate(`void (tdQueue.next = netcatty.startStreamTransfer(${JSON.stringify(upload(queued, next, "next"))}))`);
+      await eventually(() => evaluate("tdQueue.events"), events => events.some(([id, kind]) =>
+        id === queued && kind === "queued"), "second upload queued");
+      await evaluate(`void (tdQueue.skipped = netcatty.startStreamTransfer(${JSON.stringify(upload(skipped, next, "skipped"))}))`);
+      await eventually(() => evaluate("tdQueue.events"), events => events.some(([id, kind]) =>
+        id === skipped && kind === "queued"), "third upload queued");
+      const closed = await call("closeSftp", session);
+      assert.equal((await call("cancelTransfer", skipped)).success, true);
+      assert.equal((await evaluate("tdQueue.skipped")).cancelled, true);
+      assert.equal((await call("cancelTransfer", active)).success, true);
+      const result = await evaluate("Promise.all([tdQueue.active, tdQueue.next])");
+      finished = true;
+      assert.equal(result[0].cancelled, true);
+      assert.deepEqual(result[1], { transferId: queued, totalBytes: Buffer.byteLength(expected) });
+      assert.equal(closed.deferred, true);
+      assert.equal(closed.leaseCount, 3);
+      const events = await eventually(() => evaluate("tdQueue.events"), rows =>
+        [active, queued, skipped].every(id => rows.some(([key, kind]) =>
+          key === id && ["completed", "cancelled", "failed"].includes(kind))), "one terminal event per transfer");
+      for (const [id, expectedEnd] of [[active, "cancelled"], [skipped, "cancelled"], [queued, "completed"]]) {
+        assert.deepEqual(events.filter(([key, kind]) => key === id && ["cancelled", "completed", "failed"].includes(kind)),
+          [[id, expectedEnd]]);
+      }
+      assert(!events.some(([id, kind]) => id === skipped && kind === "started"));
+      assert.equal(await call("readSftp", reader, remote + "/original", "utf-8"), original);
+      assert.equal(await call("readSftp", reader, remote + "/next", "utf-8"), expected);
+      assert.deepEqual((await call("listSftp", reader, remote, "utf-8")).map(f => f.name).sort(), ["next", "original"]);
+      await assert.rejects(call("listSftp", session, remote, "utf-8"), /session not found/i);
+      console.log("OpenSSH: closed the SFTP pane during a paused upload, cancelled it and verified queued data, original contents, staging cleanup and final session release.");
+    } finally {
+      if (!finished) {
+        await Promise.all([skipped, queued, active].map(id => call("cancelTransfer", id).catch(() => {})));
+        await evaluate("Promise.allSettled([window.tdQueue?.active, window.tdQueue?.skipped, window.tdQueue?.next])").catch(() => {});
+      }
+      await evaluate("window.tdQueue?.off?.()");
+      await call("setGlobalTransferConcurrency", 2);
+      await call("closeSftp", session);
+      try {
+        for (const name of ["original", "next", "skipped"]) {
+          const file = remote + "/" + name;
+          if (await call("lstatSftp", reader, file, "utf-8")) await call("deleteSftp", reader, file, "utf-8", "file");
+        }
+        await call("deleteSftp", reader, remote, "utf-8", "directory");
+      } finally {
+        await call("closeSftp", reader);
+      }
+    }
   });
 }
 
@@ -145,6 +273,21 @@ async function checkSudo(call, options, evaluate) {
     assert.deepEqual(copied, [...Buffer.from([1, 0, 255]), ...Buffer.from("fixture")]);
     assert.deepEqual(await call("listSftp", plain, target + "/empty folder", "utf-8"), []);
     assert.deepEqual(await call("sameHostCopyDirectory", plain, directory + "/copy source", target, "utf-8"), { success: false });
+
+    // The shell optimization must address the exact path that SFTP checked.
+    // A backslash is part of a filename on this POSIX host.
+    const literal = target + "/empty folder\\child";
+    const distinct = target + "/empty folder/child";
+    await call("mkdirSftp", plain, distinct, "utf-8");
+    try {
+      assert.deepEqual(await call("sameHostCopyDirectory", plain, directory + "/copy source/empty folder",
+        literal, "utf-8", randomUUID()), { success: true });
+      assert.deepEqual(await call("listSftp", plain, literal, "utf-8"), []);
+      assert.deepEqual(await call("listSftp", plain, distinct, "utf-8"), []);
+    } finally {
+      if (await call("lstatSftp", plain, literal, "utf-8")) await call("deleteSftp", plain, literal, "utf-8", "directory");
+      await call("deleteSftp", plain, distinct, "utf-8", "directory");
+    }
 
     const fresh = await call("openSftp", { ...options, sudo: true });
     sessions.push(fresh);

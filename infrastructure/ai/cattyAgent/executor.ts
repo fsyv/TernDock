@@ -15,7 +15,7 @@ import { fitTerminalExecuteResultForModel } from '../harness/terminalCompression
 
 /**
  * Bridge interface for Catty Agent to interact with the Electron main process.
- * This mirrors the AI-related subset of window.netcatty from electron/preload.cjs.
+ * This mirrors the AI-related subset of window.netcatty from rust/app/src/bridge.js.
  */
 export interface NetcattyBridge {
   aiExec(

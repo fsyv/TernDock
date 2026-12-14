@@ -80,18 +80,6 @@ impl Settings {
         }
     }
 
-    fn electron_config(&self) -> Value {
-        match self.effective_mode() {
-            Mode::System => json!({ "mode": "system" }),
-            Mode::Direct => json!({ "mode": "direct" }),
-            Mode::Custom => json!({
-                "mode": "fixed_servers",
-                "proxyRules": self.url,
-                "proxyBypassRules": self.bypass,
-            }),
-        }
-    }
-
     fn routing(&self) -> Result<Routing, String> {
         match self.effective_mode() {
             Mode::System => Ok(Routing::System),
@@ -470,5 +458,5 @@ pub fn set_http_network_proxy(proxy: State<'_, NetworkProxy>, settings: Value) -
         state.settings = settings;
         state.clients.clear();
     }
-    json!({ "success": true, "settings": state.settings, "electronConfig": state.settings.electron_config() })
+    json!({ "success": true, "settings": state.settings })
 }

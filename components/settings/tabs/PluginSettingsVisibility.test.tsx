@@ -22,7 +22,7 @@ test('real Settings logging and Ask dialogs open, nest and dismiss correctly', a
   const { I18nProvider } = await import('../../../application/i18n/I18nProvider');
   const { PluginSettingsLanding } = await import('./PluginSettingsLanding');
   const { PluginPermissionHost } = await import('../../plugins/PluginPermissionHost');
-  const { PluginPermissionDecisionHost } = require('../../../electron/plugins/permissionDecisionHost.cjs');
+  const { PluginPermissionDecisionHost } = require('../../../test-support/plugins/permissionDecisionHost.cjs');
   type Prompt = NetcattyPluginPermissionPrompt | { requestId: string; closed: true };
   const listeners = new Set<(event: Prompt) => void>();
   const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false, send: (_channel: string, event: Prompt) => { for (const listener of listeners) listener(event); } });

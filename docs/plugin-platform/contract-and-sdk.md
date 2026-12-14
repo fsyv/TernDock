@@ -3,11 +3,7 @@
 Status: internal preview (`0.1.0-internal.1`; legacy `0.1.0-internal` remains offered)
 Tracking issue: [#2269](https://github.com/binaricat/Netcatty/issues/2269)
 
-Phases 2 and 3 consume this contract in the isolated host runtime and secure
-capability boundary. See
-[isolated-runtime.md](./isolated-runtime.md) for installation transactions,
-runtime placement, RPC routing, lifecycle and crash quarantine, and
-[security-and-permissions.md](./security-and-permissions.md) for grants,
+See [security-and-permissions.md](./security-and-permissions.md) for grants,
 credentials and host-mediated capabilities.
 
 This document describes the canonical contract first delivered by phase 1 and
@@ -36,11 +32,11 @@ public protocol. It uses JSON Schema 2020-12 and defines:
 file:
 
 1. TypeScript types exported by `@netcatty/plugin-contract`;
-2. a self-contained schema bundle under `electron/plugins/generated/` for the
-   future host runtime.
+2. a self-contained schema bundle under `runtime/plugins/generated/` for the
+   host runtime.
 
 `npm run check:plugin-contract` compares both outputs byte-for-byte. CI can
-therefore reject a schema edit whose SDK or Electron representation was not
+therefore reject a schema edit whose SDK or runtime representation was not
 regenerated.
 
 The contract is intentionally marked internal. Compatibility is not promised
@@ -207,7 +203,7 @@ absolute percentage or an incremental percentage, never both.
 Numeric RPC IDs and progress tokens are restricted to non-negative JavaScript
 safe integers. Peers that need a larger opaque identifier use the string form;
 this prevents distinct JSON numbers from collapsing onto one correlation key
-when Electron or Node parses them.
+when the host or Node parses them.
 
 One JSON-RPC control message is limited to 1 MiB. The generated
 `PLUGIN_RPC_MAX_JSON_BYTES` constant exposes that boundary; payloads above it
@@ -561,7 +557,7 @@ The following rules are fixed for this internal pre-release contract:
 3. Runtime control envelopes are JSON values. Binary stream data crosses a
    MessagePort only through the declared `ArrayBuffer` envelope property and
    the matching structured-clone transfer list; native objects,
-   functions, Electron handles, DOM nodes, and cyclic values remain forbidden.
+   functions, native handles, DOM nodes, and cyclic values remain forbidden.
 4. Permission declarations do not grant access. They only make a future user
    grant possible.
 5. Required and optional permission sets cannot overlap.

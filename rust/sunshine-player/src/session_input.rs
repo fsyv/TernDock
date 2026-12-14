@@ -564,13 +564,14 @@ impl Session {
                 }
                 self.forward_all(movement);
                 self.update_cursor();
-                if !self.locked
+                // After releasing input, lock_mouse is still configured but
+                // the pointer is free. Let either end of the top edge reveal
+                // the controls, including on wide and high-DPI displays.
+                if (!self.locked || self.released)
                     && let Some(window) = &self.window
                 {
-                    let mid = f64::from(window.inner_size().width) * 0.5;
                     let scale = window.scale_factor();
-                    if (mid - position.x).abs() < 160.0 * scale
-                        && position.y <= 18.0 * scale
+                    if position.y <= 10.0 * scale
                         && self
                             .last_reveal
                             .is_none_or(|at| at.elapsed() >= Duration::from_millis(500))

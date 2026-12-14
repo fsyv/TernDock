@@ -1,3 +1,4 @@
+import { checkDesktopFullscreen } from "./check-desktop-fullscreen.mjs";
 import { createHash } from "node:crypto";
 import ssh2 from "ssh2";
 import { generateFixtureIdentity } from "./fixture-ssh-identity.mjs";
@@ -27,7 +28,7 @@ const fill = (x, y, w, h, color) => Buffer.concat([u16(x, y, w, h), i32(7), Buff
 // loopback listener. No VNC software, OS display changes or credentials needed.
 async function fixture() {
   const sockets = new Set();
-  const state = { sessions: 0, regions: [], pointers: [], resizes: 0, error: null };
+  const state = { sessions: 0, regions: [], pointers: [], keys: [], resizes: 0, error: null };
   const server = createServer(socket => {
     sockets.add(socket);
     socket.setNoDelay();
@@ -100,6 +101,8 @@ async function fixture() {
           }
           if (state.patch) tiles.push(fill(half - 100, 500, 200, 50, white));
           state.send(...tiles);
+        } else if (type === 4) {
+          state.keys.push([msg[1], msg.readUInt32BE(4)]);
         } else if (type === 5) {
           state.pointers.push([msg[1], msg.readUInt16BE(2), msg.readUInt16BE(4)]);
         } else if (type === 251) {
@@ -138,7 +141,8 @@ export async function checkVncMulti({ evaluate, request, serveFixtureFiles }) {
     const deadline = Date.now() + 20000;
     do {
       if (peer.error) throw peer.error;
-      if (await check()) return;
+      const result = await check();
+      if (result) return result;
       await delay(90);
     } while (Date.now() < deadline);
     const status = await evaluate(`({
@@ -194,15 +198,22 @@ export async function checkVncMulti({ evaluate, request, serveFixtureFiles }) {
       });
     })()`), "visible screen " + expected);
   };
-  const drag = async (origin, w, h = height) => {
-    const bounds = await evaluate(`document.querySelector('${canvas}').getBoundingClientRect().toJSON()`);
-    const first = peer.pointers.length;
-    const matches = (mask, fraction) => peer.pointers.slice(first).some(([b, x, y]) =>
+  const drag = async (origin, w, h = height, shiftCanvas = false) => {
+    // A WebView can finish its native resize between pointer samples. Aim at
+    // the current canvas on every step, keeping the remote targets fixed.
+    const matches = (first, mask, fraction) => peer.pointers.slice(first).some(([b, x, y]) =>
       b === mask && Math.abs(x - origin - fraction * w) <= 12 && Math.abs(y - fraction * h) <= 12);
     for (const [type, fraction, buttons] of [["mousePressed", 0.25, 1], ["mouseMoved", 0.5, 1], ["mouseReleased", 0.75, 0]]) {
+      // Reproduce a position-only layout change on the second screen. No
+      // ResizeObserver notification is guaranteed when dimensions stay fixed.
+      if (shiftCanvas && type === "mouseMoved") {
+        await evaluate(`document.querySelector('${canvas}').style.translate = "36px 12px"`);
+      }
+      const bounds = await evaluate(`document.querySelector('${canvas}').getBoundingClientRect().toJSON()`);
+      const first = peer.pointers.length;
       await request("Input.dispatchMouseEvent", { type, button: "left", buttons, clickCount: 1,
         x: bounds.left + bounds.width * fraction, y: bounds.top + bounds.height * fraction });
-      await wait(() => matches(buttons, fraction), "global VNC coordinates for " + type);
+      await wait(() => matches(first, buttons, fraction), "global VNC coordinates for " + type);
     }
   };
   try {
@@ -214,10 +225,36 @@ export async function checkVncMulti({ evaluate, request, serveFixtureFiles }) {
     })()`);
     await open();
     await expectView(0, 0, half, [[200, 100, ...magenta], [3800, 2000, ...magenta]]);
+    if (process.argv.includes("--vnc-fullscreen")) {
+      await checkDesktopFullscreen({ evaluate, request, until: wait,
+        checkFrame: () => expectView(0, 0, half, [[200, 100, ...magenta], [3800, 2000, ...magenta]]) });
+      // Verify at the RFB peer, not just in the WebView. A local menu key
+      // must not reach the remote host, even as a lone key-up after closing.
+      const point = await evaluate(`(() => {
+        const box = document.querySelector('${canvas}').getBoundingClientRect();
+        return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      })()`);
+      for (const type of ["mousePressed", "mouseReleased"]) {
+        await request("Input.dispatchMouseEvent", { type, ...point, button: "left",
+          buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
+      }
+      for (const type of ["rawKeyDown", "keyUp"]) {
+        await request("Input.dispatchKeyEvent", { type, key: "ArrowRight", code: "ArrowRight",
+          windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 });
+      }
+      await wait(() => peer.keys.some(([down, code]) => !down && code === 0xff53), "VNC keyboard after fullscreen");
+      assert.deepEqual(peer.keys, [[1, 0xff53], [0, 0xff53]], "only the remote arrow key should reach VNC");
+      console.log("VNC fullscreen cycles preserved the selected display, remote pixels and local shortcut ownership.");
+    }
     await drag(0, half);
     await select(1);
     await expectView(1, half, half, [[200, 100, ...green], [3800, 2000, ...green]]);
-    await drag(half, half);
+    const translate = await evaluate(`document.querySelector('${canvas}').style.translate`);
+    try {
+      await drag(half, half, height, true);
+    } finally {
+      await evaluate(`document.querySelector('${canvas}').style.translate = ${JSON.stringify(translate)}`);
+    }
     // The visible canvas is also the source for screenshots. Verify its
     // exported size rather than merely checking the CSS viewport.
     assert.deepEqual(await evaluate(`(async () => {
@@ -357,16 +394,21 @@ export async function checkVncMulti({ evaluate, request, serveFixtureFiles }) {
       await request("Input.dispatchKeyEvent", {type:"keyUp", key:"Escape", code:"Escape", windowsVirtualKeyCode:27});
       await wait(() => evaluate(`!document.querySelector('[data-vnc-layout]')`), "layout menu closed");
       const sizeBar = async width => {
-        await evaluate(`${tool("terminal")}.parentElement.style.width = "${width}px"`);
+        await evaluate(`${tool("terminal")}.parentElement.parentElement.style.width = "${width}px"`);
         await delay(250);
-        return evaluate(`(() => {const b=${tool("terminal")}.parentElement;return [b.clientWidth,b.scrollWidth]})()`);
+        return evaluate(`(() => {
+          const row = ${tool("terminal")}.parentElement;
+          const bar = row.parentElement;
+          return [bar.clientWidth, bar.scrollWidth, row.clientWidth, row.scrollWidth];
+        })()`);
       };
       for (const width of [1400, 1180, 1080, 1000, 800, 650, 1180, 1400]) {
-        const [client, content] = await sizeBar(width);
+        const [client, content, row, tools] = await sizeBar(width);
+        assert(tools <= row + 1, "VNC office tools overflow at width " + width + ": " + tools + " > " + row);
         assert.equal(client, width);
         assert(content <= client + 1, 'VNC controls must fit at width ' + width + ', got ' + content);
       }
-      await evaluate(`${tool("terminal")}.parentElement.style.width = ""`);
+      await evaluate(`${tool("terminal")}.parentElement.parentElement.style.width = ""`);
       await evaluate(`${tool("files")}.click()`);
       await wait(() => evaluate(`document.querySelector('[data-section="terminal-sftp-panel"]')?.textContent.includes("office.txt")`), "integrated file list");
       await evaluate(`${tool("terminal")}.click()`);

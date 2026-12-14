@@ -38,7 +38,9 @@
       "0007-queue-synchronize-lock-keys.patch",
       "0008-preserve-connect-leftover-and-early-fastpath.patch",
       "0009-preserve-non-io-channel-pdus-during-activation.patch",
-      "0010-accept-unlocked-xrdp-clipboard-requests.patch"
+      "0010-accept-unlocked-xrdp-clipboard-requests.patch",
+      "0011-clip-resize-damage-to-current-framebuffer.patch",
+      "0012-advertise-dynamic-resize-capable-build.patch"
     ]
   }
 }

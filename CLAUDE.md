@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # Install dependencies
 npm install
 
-# Start dev server (runs lint first, then Vite + Electron concurrently)
+# Prepare assets and launch the Tauri desktop app
 npm run dev
 
 # Lint
@@ -24,24 +24,20 @@ node --test --import tsx path/to/file.test.ts
 # Build renderer
 npm run build
 
-# Package for current platform
-npm run pack
-
-# Package for specific platforms
-npm run pack:mac
-npm run pack:win
-npm run pack:linux
+# Package on the target OS
+npm run pack:rust:macos
+npm run pack:rust:windows
 ```
 
 ## Architecture
 
-Netcatty is an Electron + React desktop app (SSH manager, terminal, SFTP browser). It has two runtimes:
+TernDock uses Tauri, Rust and a React WebView.
 
-### Electron Main Process (`electron/`)
-- **`main.cjs`** — entry point; wires crash logging, process error guards, and delegates to `main/registerBridges.cjs`
-- **`bridges/`** — one `.cjs` file per capability domain (sshBridge, sftpBridge, terminalBridge, portForwardingBridge, aiBridge, etc.). Each bridge exposes IPC handlers via `ipcMain`. Tests live alongside the bridge file (`*.test.cjs`).
-- **`preload.cjs`** — exposes a typed `window.netcatty` API to the renderer via `contextBridge`. Uses `preload/api.cjs` for the generated API surface.
-- **`cli/`** — `netcatty-tool-cli.cjs` is a separate internal binary for tool/MCP integration; treat as internal surface only.
+### Desktop host
+- `rust/app/src/main.rs` starts the application and registers commands.
+- `rust/app/src/bridge.js` exposes the typed `window.netcatty` API to the local renderer.
+- `runtime/` contains shared modules and assets used by the Tauri packaging scripts, plugins, AI tools and internal CLI.
+- `test-support/` contains reference implementations and test fixtures. Production code must not import it.
 
 ### Renderer Process (React + Vite)
 Three-layer architecture (see `AGENTS.md` for full detail):
@@ -52,13 +48,13 @@ Three-layer architecture (see `AGENTS.md` for full detail):
 - **`components/`** — presentation only. `App.tsx` wires hooks to components; no business logic in components.
 
 ### IPC Pattern
-UI calls `window.netcatty.*` (via `infrastructure/services/netcattyBridge.ts`) → IPC → bridge handler in main process. Never call `ipcRenderer` directly from components.
+UI calls `window.netcatty.*` (via `infrastructure/services/netcattyBridge.ts`) → Tauri IPC → Rust command. Keep native calls behind the typed bridge.
 
 ### Key Conventions
 - All storage reads/writes go through `localStorageAdapter`; storage keys are in `infrastructure/config/storageKeys.ts`.
 - Temporary files must use `tempDirBridge.getTempFilePath(fileName)` — never `os.tmpdir()` directly.
 - Aside panels (VaultView subpages) use the shared design system in `components/ui/aside-panel.tsx` — see `AGENTS.md` for usage patterns.
-- Renderer code is TypeScript/ESM; Electron main/bridges are CommonJS (`.cjs`).
+- Renderer code is TypeScript/ESM. Native desktop commands are Rust.
 - Path alias `@/` resolves to the repo root (configured in `vite.config.ts` and `tsconfig.json`).
 
 ## Reporting Issues & PRs

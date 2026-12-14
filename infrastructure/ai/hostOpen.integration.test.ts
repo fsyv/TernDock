@@ -10,10 +10,10 @@ import { useHostOpenSessionReuse } from '../../application/state/useHostOpenSess
 import { handleVaultAgentOp, type VaultAgentApiDeps } from './vaultAgentBridgeClient';
 
 const require = createRequire(import.meta.url);
-const { isolateCliDiscoveryFile } = require('../../electron/bridges/cliDiscoveryTestIsolation.cjs');
+const { isolateCliDiscoveryFile } = require('../../test-support/bridges/cliDiscoveryTestIsolation.cjs');
 isolateCliDiscoveryFile();
-const bridge = require('../../electron/bridges/mcpServerBridge.cjs');
-const { registerMcpTools } = require('../../electron/capabilities/codegen/mcpToolRegistry.cjs');
+const bridge = require('../../test-support/bridges/mcpServerBridge.cjs');
+const { registerMcpTools } = require('../../runtime/capabilities/codegen/mcpToolRegistry.cjs');
 
 test('MCP host_open forwards the schema input through RPC and vault service to the real renderer handler', async (t) => {
   bridge.init({ sessions: new Map(), electronModule: null });

@@ -11,12 +11,12 @@ import { buildSelectedPluginSources, type SelectedSnapshot } from './selectedSou
 import { createTrustedPluginAIHostRuntime } from './trustedHostRuntime';
 
 const require = createRequire(import.meta.url);
-const { PluginDatabase } = require('../../../electron/plugins/database.cjs');
-const { PluginPermissionEngine } = require('../../../electron/plugins/permissionEngine.cjs');
-const { PluginAIContextService } = require('../../../electron/plugins/ai/aiContextService.cjs');
-const { PluginAITrustedHostAdapter, PLUGIN_AI_HOST_CHANNELS: CHANNELS } = require('../../../electron/plugins/ai/trustedHostAdapter.cjs');
-const { PluginHostRpcRegistry } = require('../../../electron/plugins/hostRpcRegistry.cjs');
-const { RPC_ERRORS } = require('../../../electron/plugins/rpcRouter.cjs');
+const { PluginDatabase } = require('../../../test-support/plugins/database.cjs');
+const { PluginPermissionEngine } = require('../../../test-support/plugins/permissionEngine.cjs');
+const { PluginAIContextService } = require('../../../test-support/plugins/ai/aiContextService.cjs');
+const { PluginAITrustedHostAdapter, PLUGIN_AI_HOST_CHANNELS: CHANNELS } = require('../../../test-support/plugins/ai/trustedHostAdapter.cjs');
+const { PluginHostRpcRegistry } = require('../../../test-support/plugins/hostRpcRegistry.cjs');
+const { RPC_ERRORS } = require('../../../test-support/plugins/rpcRouter.cjs');
 const staleContextError = { code: RPC_ERRORS.permissionDenied, message: /^Selected context (changed|is unavailable)$/ };
 
 function fixture(t: TestContext) {

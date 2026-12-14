@@ -5,8 +5,8 @@ import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import ssh2 from "ssh2";
-import originalEnv from "../electron/bridges/systemManager/tmuxEnv.cjs";
-import originalTmux from "../electron/bridges/systemManager/tmuxOps.cjs";
+import originalEnv from "../test-support/bridges/systemManager/tmuxEnv.cjs";
+import originalTmux from "../test-support/bridges/systemManager/tmuxOps.cjs";
 import { listen } from "./check-ssh-route.mjs";
 
 const run = promisify(execFile);

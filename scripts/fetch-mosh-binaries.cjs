@@ -2,7 +2,7 @@
 /* eslint-disable no-console */
 //
 // Download platform-specific mosh-client binaries from binaricat/MoshCatty
-// releases into resources/mosh/, so electron-builder can bundle them via
+// releases into resources/mosh/, so Tauri can bundle them via
 // extraResources.
 //
 // Layout (MoshCatty only — pure single binary per platform, no Cygwin DLLs,

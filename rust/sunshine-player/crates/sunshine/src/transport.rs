@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use rand::{RngCore, rngs::OsRng};
 use reqwest::blocking::{Client, RequestBuilder};
-use reqwest::header::CONTENT_TYPE;
+use reqwest::header::{CONNECTION, CONTENT_TYPE};
 use reqwest::redirect::Policy;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature};
@@ -49,10 +49,18 @@ impl Endpoint {
     ) -> Url {
         let mut url = self.0.clone();
         url.set_path(endpoint);
+        // Foundation prefers clientname over devicename in its pending list.
+        let client_name = if endpoint == "pair" {
+            args.iter()
+                .find_map(|&(key, value)| (key == "devicename").then_some(value))
+                .unwrap_or(CLIENT_NAME)
+        } else {
+            CLIENT_NAME
+        };
         url.query_pairs_mut()
             .append_pair("uniqueid", id)
             .append_pair("uuid", request_id)
-            .append_pair("clientname", CLIENT_NAME)
+            .append_pair("clientname", client_name)
             .extend_pairs(args.iter().copied());
         url
     }
@@ -89,7 +97,12 @@ impl Transport {
                 .map_err(|_| Error::Certificate("无法初始化 TLS"))?
                 .with_root_certificates(RootCertStore::empty())
                 .with_no_client_auth();
+        // The plain HTTP transport is only used for discovery and pairing.
+        // Foundation can close its socket immediately after sending a reply,
+        // without a Connection header. Never reuse that socket for the next
+        // challenge, even if the FIN has not arrived yet.
         Self::builder()
+            .pool_max_idle_per_host(0)
             .tls_backend_preconfigured(tls)
             .build()
             .map(|client| Self(client, None))
@@ -158,7 +171,16 @@ impl Transport {
             .try_fill_bytes(&mut nonce)
             .map_err(|_| Error::Random)?;
         let url = endpoint.request_url(stage, id, &hex::encode(nonce), args);
-        let bytes = request_bytes(self.0.get(url).timeout(timeout), stage, BODY_LIMIT)?;
+        let mut request = self.0.get(url).timeout(timeout);
+        let stage = if stage == "pair" {
+            // This includes the final HTTPS challenge. Keep credentials and
+            // query values out of errors, but identify the failing round trip.
+            request = request.header(CONNECTION, "close");
+            pairing_stage(args)
+        } else {
+            stage
+        };
+        let bytes = request_bytes(request, stage, BODY_LIMIT)?;
         let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
         std::str::from_utf8(bytes)
             .map(str::to_owned)
@@ -229,6 +251,20 @@ impl Transport {
             limit as u64,
         )
     }
+}
+
+fn pairing_stage(args: &[(&str, &str)]) -> &'static str {
+    for &(key, value) in args {
+        match (key, value) {
+            ("phrase", "getservercert") => return "等待主机确认 PIN",
+            ("clientchallenge", _) => return "校验主机挑战",
+            ("serverchallengeresp", _) => return "验证主机密钥",
+            ("clientpairingsecret", _) => return "提交本机签名",
+            ("phrase", "pairchallenge") => return "校验加密连接",
+            _ => {}
+        }
+    }
+    "pair"
 }
 
 fn request_bytes(request: RequestBuilder, stage: &'static str, limit: u64) -> Result<Vec<u8>> {
@@ -360,6 +396,44 @@ mod tests {
             request.push('\n');
         }
         Ok(request)
+    }
+
+    #[test]
+    fn pairing_does_not_reuse_a_connection_waiting_for_the_hosts_fin() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint =
+            Endpoint::new("127.0.0.1", listener.local_addr().unwrap().port(), false).unwrap();
+        let server = thread::spawn(move || {
+            for field in [
+                "clientchallenge",
+                "serverchallengeresp",
+                "clientpairingsecret",
+            ] {
+                let mut socket = accept(&listener);
+                let request = read_headers(&mut BufReader::new(&mut socket)).unwrap();
+                assert!(request.starts_with("GET /pair?"));
+                assert!(request.contains(field));
+                assert!(
+                    request
+                        .lines()
+                        .any(|line| line.eq_ignore_ascii_case("connection: close"))
+                );
+                // Do not advertise closure in the reply. Delay the FIN until
+                // the peer closes, so the test doesn't depend on scheduling.
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
+                assert_eq!(socket.read(&mut [0; 1]).unwrap(), 0);
+            }
+        });
+        let transport = Transport::http().unwrap();
+        for field in [
+            "clientchallenge",
+            "serverchallengeresp",
+            "clientpairingsecret",
+        ] {
+            let reply = transport.get(&endpoint, "pair", "test", &[(field, "test")], CONNECT);
+            assert_eq!(reply.unwrap(), "ok");
+        }
+        server.join().unwrap();
     }
 
     #[test]

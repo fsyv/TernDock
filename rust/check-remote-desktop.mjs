@@ -1,3 +1,4 @@
+import { checkDesktopFullscreen } from "./check-desktop-fullscreen.mjs";
 import { generateFixtureIdentity } from "./fixture-ssh-identity.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
@@ -10,9 +11,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import WebSocket from "ws";
 import ssh2 from "ssh2";
-import cleanPath from "../electron/bridges/rdpCleanPathProxy.cjs";
-import originalProbe from "../electron/bridges/remoteDesktopProbe.cjs";
-import originalCredentials from "../electron/bridges/windowsCredentialManager.cjs";
+import cleanPath from "../test-support/bridges/rdpCleanPathProxy.cjs";
+import originalProbe from "../test-support/bridges/remoteDesktopProbe.cjs";
+import originalCredentials from "../test-support/bridges/windowsCredentialManager.cjs";
 import { checkLiveRecording, checkRecordingLogView } from "./check-recordings.mjs";
 import { checkPresentedRdpChain } from "./check-rdp-certificate-chain.mjs";
 
@@ -142,6 +143,45 @@ async function type(view, text, protocol = "RDP") {
 // Select text through the WebView's normal mouse path. The isolated xrdp
 // desktop starts a 100x34 navy xterm. Read X11 PRIMARY in the container to
 // prove the drag reached the remote application without using the host clipboard.
+// Compare actual WebView2 output to the IronRDP bitmap, including text
+// edges. Bounding boxes alone miss subpixel interpolation at fractional DPI.
+async function checkRdpCompositor(view) {
+  const { data } = await view.request("Page.captureScreenshot", { format: "png", fromSurface: true });
+  const stats = await view.evaluate(`(async () => {
+    const canvas = document.querySelector('textarea[aria-label="RDP keyboard input"]').parentElement.querySelector("canvas");
+    const rect = canvas.getBoundingClientRect();
+    const image = new Image();
+    image.src = "data:image/png;base64," + ${json(data)};
+    await image.decode();
+    const dpr = devicePixelRatio;
+    const x = Math.round(rect.left * dpr), y = Math.round(rect.top * dpr);
+    const sample = document.createElement('canvas');
+    sample.width = canvas.width;
+    sample.height = canvas.height;
+    const ctx = sample.getContext('2d', { willReadFrequently: true });
+    const read = source => {
+      ctx.drawImage(source, source === image ? -x : 0, source === image ? -y : 0);
+      return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    };
+    const raw = read(canvas);
+    const screen = read(image);
+    let edges = 0, matched = 0;
+    for (let row = 4; row < canvas.height - 4; row++) {
+      for (let col = 4; col < canvas.width - 4; col++) {
+        const i = 4 * (row * canvas.width + col) + 1;
+        if (Math.max(Math.abs(raw[i] - raw[i + 4]), Math.abs(raw[i] - raw[i + 4 * canvas.width])) < 65) continue;
+        edges++;
+        if (Math.abs(raw[i] - screen[i]) <= 3) matched++;
+      }
+    }
+    return { edges, matched, origin: [x,y], frame: [canvas.width,canvas.height], capture: [image.width,image.height],
+      dpr, rendering: getComputedStyle(canvas).imageRendering };
+  })()`);
+  console.log("RDP compositor", stats);
+  assert(stats.edges > 150 && stats.matched / stats.edges > 0.97,
+    "RDP edge pixels changed between the decoded frame and the WebView compositor");
+}
+
 async function checkRdpDrag(view, container) {
   const marker = "tddrag" + randomBytes(8).toString("hex");
   await until(() => view.evaluate(`(() => {
@@ -150,7 +190,7 @@ async function checkRdpDrag(view, container) {
     const rect = canvas.getBoundingClientRect();
     return rect.width > 300 && rect.height > 150 && rect.left >= 0 && rect.right <= innerWidth + 1;
   })()`), "RDP tab back inside the viewport");
-  const box = await view.evaluate(`(() => {
+  const measure = () => view.evaluate(`(() => {
     const canvas = document.querySelector('textarea[aria-label="RDP keyboard input"]').parentElement.querySelector("canvas");
     const {width, height} = canvas;
     const test = document.createElement("canvas");
@@ -171,6 +211,7 @@ async function checkRdpDrag(view, container) {
     return { x: rect.left + x1 * rect.width / width, y: rect.top + y1 * rect.height / height,
       w: (x2 + 1 - x1) * rect.width / width, h: (y2 + 1 - y1) * rect.height / height };
   })()`);
+  const box = await measure();
   assert.ok(box.w > 100 && box.h > 100, "expected the visible xterm");
   // Xterm uses 6x13 cells and a two-pixel border. Measure from the bottom
   // to avoid matching navy pixels from the icon in the window title.
@@ -183,6 +224,8 @@ async function checkRdpDrag(view, container) {
   await type(view, "clear");
   await type(view, "echo " + marker);
   await delay(400);
+  const currentBox = await measure();
+  assert.deepEqual(currentBox, box, "xterm position changed before drag");
   await mouse("mousePressed", 0.4, 1);
   try {
     for (let col = 2; col < 30; col += 3) await mouse("mouseMoved", col, 1);
@@ -316,6 +359,12 @@ export async function checkRemoteDesktop(view, container, { saveFixture, drivePr
     await evaluate("(() => { const key = 'netcatty_hosts_v1'; const previous = localStorage.getItem(key); window.rdpFixtureHostStorage = previous;"
       + " const value = JSON.stringify([...(JSON.parse(previous || '[]')), " + json(host) + "]); localStorage.setItem(key, value);"
       + " window.dispatchEvent(new StorageEvent('storage', { key, oldValue: previous, newValue: value, storageArea: localStorage })); })()");
+    // With xrdp Policy=UBD a second connection at the same initial size
+    // reconnects to the first desktop, kicking its client out. Give the
+    // source a different viewport before it negotiates the initial size.
+    if (openPeer) await view.request("Emulation.setDeviceMetricsOverride", {
+      width: 1060, height: 680, deviceScaleFactor: 1, mobile: false,
+    });
     await until(() => evaluate("(() => { const card = document.querySelector('[data-host-id=rdp-ui-fixture]'); card?.click(); return Boolean(card); })()"), "original saved RDP host");
     const pixels = (color, inspect = evaluate) => inspect("(() => { const input = document.querySelector('textarea[aria-label=\"RDP keyboard input\"]');"
       + " const canvas = input?.parentElement?.querySelector('canvas'); if (!canvas || canvas.width < 600) return null;"
@@ -333,16 +382,95 @@ export async function checkRemoteDesktop(view, container, { saveFixture, drivePr
       return dimensions;
     }
     const dimensions = await login();
+    let checkRestoredFrame;
+    if (process.argv.includes("--rdp-fullscreen")) {
+      const readFrame = () => evaluate(`(() => {
+        const canvas = document.querySelector('textarea[aria-label="RDP keyboard input"]')?.parentElement?.querySelector("canvas");
+        if (!canvas) return { unavailable: document.querySelector('[data-section="remote-desktop-pane"]')?.innerText?.slice(-360) || "pane missing" };
+        const rect = canvas.parentElement.getBoundingClientRect();
+        const scale = Math.min(devicePixelRatio, 3840 / rect.width, 2160 / rect.height);
+        const even = n => Math.round(n * scale) & ~1;
+        const rendered = canvas.getBoundingClientRect();
+        const displayed = [rendered.width, rendered.height].map(n => Math.round(n * devicePixelRatio));
+        return { size: [canvas.width, canvas.height], target: [even(rect.width), even(rect.height)],
+          displayed, nativeScale: scale === devicePixelRatio, dpr: devicePixelRatio };
+      })()`);
+      const readDesktop = async () => {
+        const desktop = await run("docker", ["exec", "-u", "netcatty-rdp-fixture", container, "sh", "-c",
+          'pid=$(pgrep -u netcatty-rdp-fixture -x xterm | tail -1); '
+          + 'export DISPLAY=$(tr "\\0" "\\n" </proc/$pid/environ | sed -n "s/^DISPLAY=//p"); '
+          + 'python3 -c "$1"', "sh", [
+            "import ctypes as c",
+            "x = c.CDLL('libX11.so.6')",
+            "x.XOpenDisplay.restype = c.c_void_p",
+            "d = c.c_void_p(x.XOpenDisplay(None))",
+            "assert d.value",
+            "print(x.XDisplayWidth(d,0), x.XDisplayHeight(d,0))",
+            "x.XCloseDisplay(d)",
+          ].join("\n")], { windowsHide: true, timeout: 5000 });
+        return desktop.stdout.trim().split(/\s+/).map(Number);
+      };
+      const checkFrame = async enter => {
+        // Both sides can agree on a stale fullscreen size. Require the new
+        // viewport target as well, after the display-control debounce.
+        const mode = enter ? "Fullscreen" : "Windowed";
+        const deadline = Date.now() + 8000;
+        let frame, remote;
+        do {
+          await delay(350);
+          remote = await readDesktop();
+          frame = await readFrame();
+          if (remote.length === 2 && frame.target?.every((n, i) =>
+            n > 0 && Math.abs(n - frame.size[i]) <= 2 && frame.size[i] === remote[i]
+            // At the 4K cap fitting is expected. Below it, do not stretch the bitmap.
+            && (!frame.nativeScale || frame.displayed[i] === remote[i]))) {
+            console.log(mode, { ...frame, remote });
+            return;
+          }
+        } while (Date.now() < deadline);
+        assert.fail(mode + " RDP dynamic resolution mismatch: " + JSON.stringify({ ...frame, remote }));
+      };
+      checkRestoredFrame = () => checkFrame(false);
+      await checkRestoredFrame();
+      if (process.argv.includes("--rdp-pixel-check")) {
+        await checkRdpCompositor(view);
+        // An odd physical pixel left over on each axis is common at 150%.
+        const pane = 'document.querySelector(\'[data-section="remote-desktop-pane"]\')';
+        const previous = await evaluate(pane + ".style.cssText");
+        try {
+          await evaluate(`(() => {
+            const pane = ${pane};
+            const rect = pane.getBoundingClientRect();
+            const odd = n => ((Math.round(n * devicePixelRatio) & ~1) - 1) / devicePixelRatio + "px";
+            pane.style.maxWidth = odd(rect.width);
+            pane.style.maxHeight = odd(rect.height);
+          })()`);
+          await checkRestoredFrame();
+          await checkRdpCompositor(view);
+        } finally {
+          await evaluate(pane + ".style.cssText = " + json(previous));
+        }
+        await checkRestoredFrame();
+      }
+      await checkDesktopFullscreen({ evaluate, request: (...args) => view.request(...args), until, checkFrame });
+      await until(() => pixels("frame[i+2] > frame[i] + 50 && frame[i+2] > frame[i+1] + 50"), "desktop after fullscreen");
+      console.log("Two RDP fullscreen cycles restored both WebView and native window, with live desktop pixels.");
+    }
     await type(view, "touch " + marker);
     await until(async () => run("docker", ["exec", container, "test", "-f", marker], { timeout: 5000, windowsHide: true })
       .then(() => true, () => false), "remote marker written through the original RDP keyboard input");
     if (drag) await checkRdpDrag(view, container);
-    if (drop) {
+    const reconnect = async whileDisconnected => {
       const tab = () => evaluate(`Array.from(document.querySelectorAll('[data-tab-type="session"]'))
         .find(item => item.textContent.includes('Netcatty RDP Fixture'))?.dataset.tabId`);
       const original = await tab();
       assert(original);
       real.dropClients();
+      if (whileDisconnected) {
+        await until(() => evaluate("!document.querySelector('textarea[aria-label=\"RDP keyboard input\"]')"),
+          "RDP transport disconnected", 15000);
+        await whileDisconnected();
+      }
       await until(() => evaluate(`(() => {
         if (document.querySelector('textarea[aria-label="RDP keyboard input"]')) return false;
         const button = Array.from(document.querySelectorAll('button')).find(el =>
@@ -352,14 +480,17 @@ export async function checkRemoteDesktop(view, container, { saveFixture, drivePr
       })()`), "disconnected RDP canvas removed and reconnect offered", 15000);
       await login();
       assert.equal(await tab(), original, "network drop should preserve the original tab");
+      await checkRestoredFrame?.();
       await checkRdpDrag(view, container);
       console.log("Dropped RDP transport, reconnected in the original tab and rechecked input.");
-    }
+    };
+    if (drop) await reconnect();
     if (inspectScope) {
       const sessionId = await evaluate(`Array.from(document.querySelectorAll('[data-tab-type="session"]'))
         .find(tab => tab.textContent.includes('Netcatty RDP Fixture'))?.dataset.tabId`);
       assert(sessionId, "the original RDP session tab");
-      await inspectScope(evaluate, sessionId);
+      await inspectScope(evaluate, sessionId, undefined, reconnect);
+      await checkRestoredFrame?.();
       if (drag) await checkRdpDrag(view, container);
     }
     if (driveFixture) await checkRemoteDrive(view, container, driveFixture);
@@ -372,6 +503,7 @@ export async function checkRemoteDesktop(view, container, { saveFixture, drivePr
     if (recordingId) await checkRecordingLogView(view, recordingId, recording);
     console.log("The original saved-host flow rendered a real xrdp desktop, accepted keystrokes that created a marker inside the fixture, and closed the RDP tab.");
   } finally {
+    if (openPeer) await view.request("Emulation.clearDeviceMetricsOverride", {}).catch(() => {});
     if (recordingId) {
       await evaluate(`window.netcatty.remoteDesktopRecordings.delete({recordingId: ${json(recordingId)}})`).catch(() => {});
     }
@@ -411,6 +543,12 @@ async function checkRdpPeer(view, openPeer, container, marker, password, pixels,
   })()`), "the original Copy Tab to New Window command");
   const peer = await openPeer();
   const peerMarker = marker + "peer";
+  let closing;
+  const close = () => closing ??= (async () => {
+    const closed = new Promise(resolve => peer.socket.addEventListener("close", resolve, { once: true }));
+    void peer.evaluate("window.netcatty.windowClose()").catch(() => {});
+    assert.equal(await Promise.race([closed.then(() => true), delay(7000).then(() => false)]), true);
+  })();
   try {
     await until(() => peer.evaluate(`(() => {
       const button = [...document.querySelectorAll('[role=dialog] button')].find(el => /^(Trust Once|Accept Once|信任一次|仅信任本次)$/.test(el.textContent.trim()));
@@ -427,17 +565,22 @@ async function checkRdpPeer(view, openPeer, container, marker, password, pixels,
     await type(peer, "touch " + peerMarker);
     await until(() => run("docker", ["exec", container, "test", "-f", peerMarker], { timeout: 5000, windowsHide: true })
       .then(() => true, () => false), "RDP keyboard input in the copied window");
+    assert(await pixels("frame[i+2] > frame[i] + 50 && frame[i+2] > frame[i+1] + 50"),
+      "original desktop lost its xterm during login to the copy. Check xrdp Policy=UBD");
     if (inspectScope) {
       const peerId = await peer.evaluate(`document.querySelector('[data-tab-type="session"]')?.dataset.tabId`);
       assert(peerId && peerId !== originalTab);
-      await inspectScope(view.evaluate, peerId);
+      await inspectScope(view.evaluate, peerId, { originalTab, close, checkColor: async red => {
+        const navy = "frame[i+2] > frame[i] + 50 && frame[i+2] > frame[i+1] + 50";
+        const color = red ? "frame[i] > frame[i+1] + 50 && frame[i] > frame[i+2] + 50" : navy;
+        await until(() => pixels(color, peer.evaluate), "MCP keyboard action reached the copied xterm");
+        assert(await pixels(navy), "MCP targeting the copy also changed the original xterm");
+      } });
     }
     assert.equal(await view.evaluate(`Boolean(document.querySelector('[data-tab-id=${json(originalTab)}]'))`), true);
   } finally {
-    const closed = new Promise(resolve => peer.socket.addEventListener("close", resolve, { once: true }));
-    void peer.evaluate("window.netcatty.windowClose()").catch(() => {});
     try {
-      assert.equal(await Promise.race([closed.then(() => true), delay(7000).then(() => false)]), true);
+      await close();
     } finally {
       peer.socket.close();
       await run("docker", ["exec", container, "rm", "-f", "--", peerMarker], { timeout: 5000, windowsHide: true }).catch(() => {});

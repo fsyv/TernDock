@@ -6,7 +6,7 @@ import type { Host, PortForwardingRule, TerminalSession } from '../../types';
 import { STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED } from '../../infrastructure/config/storageKeys';
 import { netcattyBridge } from '../../infrastructure/services/netcattyBridge';
 import { AI_STATE_CHANGED_EVENT } from './aiStateEvents';
-import { isExternalMcpSessionSyncEnabled } from './useExternalMcpToggleState';
+import { isExternalMcpSessionSyncEnabled, readExternalMcpStoredEnabled } from './useExternalMcpToggleState';
 import { windowRoute } from '../windowRoute';
 
 const EXTERNAL_MCP_CHAT_SESSION_ID = '__external_mcp__';
@@ -41,18 +41,25 @@ export function createLatestPayloadSync<T>(
         if (desired === target) break;
       }
     }
+    // Release in the same turn as the final comparison. A queued .finally()
+    // would leave a gap where a disconnect joins an already finished send.
+    inFlight = null;
   };
 
   return {
     push(payload: T, serialized = JSON.stringify(payload)): Promise<void> {
       if (cancelled) return Promise.resolve();
       desired = { payload, serialized };
-      if (!inFlight) {
-        inFlight = pump().finally(() => {
-          inFlight = null;
-        });
-      }
-      return inFlight;
+      if (inFlight) return inFlight;
+      if (serialized === acknowledged) return Promise.resolve();
+
+      // Publish the pending promise before send() can throw or synchronously
+      // trigger another update. All callers then wait for the same drain.
+      let finish!: () => void;
+      const pending = new Promise<void>(resolve => { finish = resolve; });
+      inFlight = pending;
+      void pump().then(finish);
+      return pending;
     },
     cancel(): void {
       cancelled = true;
@@ -80,11 +87,21 @@ export function useExternalMcpSessionSync({
   const [enabledTick, setEnabledTick] = useState(0);
   const enabled = useMemo(() => {
     void enabledTick;
-    return isExternalMcpSessionSyncEnabled();
+    // Only main runs the startup restore. Detached windows follow the
+    // current switch and may publish only desktops they actually own.
+    return windowRoute() === 'session-window' ? readExternalMcpStoredEnabled() : isExternalMcpSessionSyncEnabled();
   }, [enabledTick]);
 
   useEffect(() => {
-    const bump = () => setEnabledTick((value) => value + 1);
+    const bump = () => {
+      // Reset immediately on disable, even if React batches a quick off/on.
+      // A temporary/persistent change keeps the same live scope.
+      if (!readExternalMcpStoredEnabled()) {
+        externalSyncRef.current?.cancel();
+        externalSyncRef.current = null;
+      }
+      setEnabledTick((value) => value + 1);
+    };
     const handleStorage = (event: StorageEvent) => {
       if (event.key !== STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED) return;
       bump();
@@ -130,7 +147,8 @@ export function useExternalMcpSessionSync({
   }, [payload]);
 
   useEffect(() => {
-    if (!isMainAppWindow()) return;
+    const peer = windowRoute() === 'session-window';
+    if (!peer && !isMainAppWindow()) return;
     if (!enabled) {
       // Recreate the synchronizer after re-enabling because disabling can
       // clear the main-process scope even when the renderer payload is equal.
@@ -141,19 +159,13 @@ export function useExternalMcpSessionSync({
     const bridge = netcattyBridge.get();
     if (!bridge?.aiMcpUpdateSessions) return;
 
-    const serialized = JSON.stringify(payload);
-    const timeoutId = window.setTimeout(() => {
-      externalSyncRef.current ??= createLatestPayloadSync((nextPayload) => (
-        Promise.resolve(bridge.aiMcpUpdateSessions?.(
-          nextPayload,
-          EXTERNAL_MCP_CHAT_SESSION_ID,
-        ))
-      ));
-      void externalSyncRef.current.push(payload, serialized);
-    }, 250);
-
-    return () => {
-      window.clearTimeout(timeoutId);
-    };
-  }, [enabled, payload]);
+    // A continuously changing terminal list must not postpone the first
+    // publication indefinitely. The synchronizer already coalesces updates.
+    const current = peer ? payload.filter(s => s.connected && (s.protocol === 'rdp' || s.protocol === 'vnc')) : payload;
+    const serialized = JSON.stringify(current);
+    externalSyncRef.current ??= createLatestPayloadSync(nextPayload => (
+      Promise.resolve(bridge.aiMcpUpdateSessions?.(nextPayload, EXTERNAL_MCP_CHAT_SESSION_ID))
+    ));
+    void externalSyncRef.current.push(current, serialized);
+  }, [enabled, enabledTick, payload]);
 }

@@ -117,6 +117,7 @@ fn authorization_popup(
     #[cfg(windows)]
     let builder = builder.additional_browser_args(crate::DESKTOP_WEBVIEW_ARGS);
     builder
+        .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
         .title("TernDock Authorization")
         .inner_size(600.0, 700.0)
         .min_inner_size(420.0, 560.0)
@@ -195,6 +196,7 @@ fn create_browser(
     let (width, height, position) = browser_bounds(app);
     let (loaded, ready) = watch::channel(false);
     let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
+        .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
         .title(title)
         .visible(false)
         .inner_size(width, height)

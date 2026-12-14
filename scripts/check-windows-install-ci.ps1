@@ -38,6 +38,15 @@ function Test-TernDockFootprint {
 
 function Test-InstalledTernDock {
     & "$PSScriptRoot/check-windows-install.ps1" -Version $Version -InstallerOnly
+    if (Test-Path -LiteralPath (Join-Path $directory 'copilot')) {
+        throw 'The Windows installer must not bundle GitHub Copilot CLI.'
+    }
+    $metadata = Get-Content -Raw -LiteralPath (Join-Path $directory 'sunshine/DependencyVersions.json') | ConvertFrom-Json
+    $decoders = @($metadata.dlls | Where-Object component -eq 'ffmpeg')
+    $size = ($decoders | Measure-Object -Property bytes -Sum).Sum
+    if ($metadata.ffmpeg.distribution_version -ne '8.1.2-terndock' -or $decoders.Count -ne 4 -or $size -gt 16MB) {
+        throw "Unexpected Windows playback runtime: $($metadata.ffmpeg.distribution_version), $size bytes."
+    }
     node rust/check-desktop-stdio.mjs $executable
     if ($LASTEXITCODE) { throw 'Installed desktop MCP stdio test failed.' }
 }

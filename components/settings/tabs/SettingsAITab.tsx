@@ -1213,6 +1213,7 @@ const SettingsAITab: React.FC<SettingsAITabProps> = ({
           >
             <CopilotCliCard
               pathInfo={copilotPathInfo}
+              allowEmptyCheck
               isResolvingPath={isResolvingCopilot}
               customPath={copilotCustomPath}
               onCustomPathChange={setCopilotCustomPath}

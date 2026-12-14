@@ -21,11 +21,11 @@ test('host dialog drives choice/input/copy and a single scoped clipboard share u
   const { createRoot } = await import('react-dom/client');
   const { I18nProvider } = await import('../application/i18n/I18nProvider');
   const { PluginHostInteractionHost } = await import('./plugins/PluginHostInteractionHost');
-  const { PluginHostInteractionService, assertInteractionRequest } = await import('../electron/plugins/hostInteractionService.cjs');
+  const { PluginHostInteractionService, assertInteractionRequest } = await import('../test-support/plugins/hostInteractionService.cjs');
   const { getTerminalPaneRenderSnapshot, parseTerminalPaneRenderSnapshot, resolveTerminalPaneInputProps } = await import('./terminalPaneVisibility');
   const { createPluginTerminalSelectionSource } = await import('../application/state/usePluginTerminalSelection');
   const { registerTerminalSelectionSource } = await import('../infrastructure/plugins/terminalSelectionRegistry');
-  const { privateOwner, LOCAL_SOURCE } = await import('../electron/plugins/sourceIdentity.cjs');
+  const { privateOwner, LOCAL_SOURCE } = await import('../test-support/plugins/sourceIdentity.cjs');
   let selectionReads = 0;
   let selectionText = 'synthetic terminal selection\nsecond line';
   let listener: ((event: unknown) => void) | null = null;

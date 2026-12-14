@@ -1,6 +1,6 @@
 # Curated plugin catalog
 
-The catalog lives in `electron/plugins/catalog.json` in this repository. There
+The catalog lives in `runtime/plugins/catalog.json` in this repository. There
 is no new marketplace account service or external directory repository. It is
 shipped with the app; catalog changes become available with an app update.
 Normal Settings exposes browser-only management and catalog browsing. Advanced
@@ -66,7 +66,7 @@ untrusted author documentation; permissions come from the manifest.
 
 CI now runs canonical plugin contract drift checks and the runtime suite,
 including catalog validation and install-boundary regression tests.
-Run `node --test electron/plugins/catalogService.test.cjs` and the plugin
+Run `node --test test-support/plugins/catalogService.test.cjs` and the plugin
 contract/runtime tests for every entry change. Review actual package/source
 provenance and permission/resource differences manually on first submission and
 sensitive updates. Packaging validation includes traversal/integrity checks but

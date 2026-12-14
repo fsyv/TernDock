@@ -722,7 +722,7 @@ test('renderer model cache env hints cover every key the main-process catalog ca
   // Both caches must split on the same profile-affecting environment: a key that
   // only the main process knows lets the renderer serve one profile's catalog to another.
   const require = createRequire(import.meta.url);
-  const { SDK_MODEL_CACHE_ENV_KEYS } = require('../electron/bridges/aiBridge/sdk/sdkStreamHandlers.cjs') as {
+  const { SDK_MODEL_CACHE_ENV_KEYS } = require('../test-support/bridges/aiBridge/sdk/sdkStreamHandlers.cjs') as {
     SDK_MODEL_CACHE_ENV_KEYS: string[];
   };
   const hints = new Set<string>(MODEL_CACHE_ENV_HINTS);

@@ -5,7 +5,7 @@ import { useClipboardBackend } from '@/application/state/useClipboardBackend';
 import {
   buildMonacoPasteEdits,
   pasteForMonacoEditorCommand,
-  readClipboardTextWithFallbacks,
+  readEditorClipboardText,
 } from '@/infrastructure/monaco/monacoClipboardPaste';
 import { useNetcattyMonacoTheme } from '@/infrastructure/monaco/useNetcattyMonacoTheme';
 import { matchWorkbenchShortcut } from './shortcuts';
@@ -78,12 +78,7 @@ export default function PluginCodeEditorInner({
   const readClipboardRef = useRef<() => Promise<string | null>>(() => Promise.resolve(null));
 
   const readClipboardText = useCallback(async (): Promise<string | null> => (
-    readClipboardTextWithFallbacks({
-      readNavigator: navigator.clipboard?.readText
-        ? () => navigator.clipboard.readText()
-        : undefined,
-      readBridge: readClipboardTextFromBridge,
-    })
+    readEditorClipboardText(readClipboardTextFromBridge)
   ), [readClipboardTextFromBridge]);
   readClipboardRef.current = readClipboardText;
 
@@ -292,10 +287,6 @@ export default function PluginCodeEditorInner({
 
     const handlePaste = async () => {
       const text = await readClipboardRef.current();
-      if (text === null) {
-        editor.trigger('keyboard', 'editor.action.clipboardPasteAction', null);
-        return;
-      }
       if (!text) return;
       const selections = editor.getSelections();
       if (!selections || selections.length === 0) return;

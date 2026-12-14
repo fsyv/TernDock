@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Generate build/icons/* from public/icon-win.png for Linux packaging.
-# electron-builder installs these into /usr/share/icons/hicolor/<size>/apps/.
+# Desktop packages install these into /usr/share/icons/hicolor/<size>/apps/.
 #
 # Requires ImageMagick (`convert`). Run from repo root:
 #   ./scripts/generate-linux-icons.sh

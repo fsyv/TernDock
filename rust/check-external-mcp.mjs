@@ -15,7 +15,7 @@ const rpc = (id, method, params = {}) => ({ jsonrpc: "2.0", id, method, params }
 // WebView2's document.hidden does not prove that the native parent minimized.
 // Target just this debug fixture's random title. SW_SHOWNOACTIVATE restores the
 // window without stealing the operator's foreground window or sending input.
-async function checkMinimizedFixture(title, restore = false) {
+export async function checkMinimizedFixture(title, restore = false) {
   const script = `
     $ErrorActionPreference = 'Stop'
     Add-Type -TypeDefinition @'
@@ -154,7 +154,7 @@ async function checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act, e
   console.log("MCP typed in an inactive xrdp tab and returned both red and navy xterm frames while the Windows client stayed minimized.");
 }
 
-export async function checkExternalMcpDesktop(evaluate, sessionId, endurance) {
+export async function checkExternalMcpDesktop(evaluate, sessionId, endurance, verifyPeer, reconnect) {
   const invoke = (name, ...args) => evaluate(`window.netcatty.${name}(...${JSON.stringify(args)})`);
   const probe = createServer();
   probe.listen(0, "127.0.0.1");
@@ -187,11 +187,38 @@ export async function checkExternalMcpDesktop(evaluate, sessionId, endurance) {
     });
     return response.json();
   };
+  const live = process.argv.includes("--mcp-live-scope");
+  const preference = value => evaluate(`(() => {
+    const key = "netcatty_ai_external_mcp_enabled_v1";
+    localStorage.setItem(key, JSON.stringify(${value}));
+    window.dispatchEvent(new CustomEvent("netcatty:ai-state-changed", { detail: {key} }));
+  })()`);
   try {
-    const scope = [{ sessionId, protocol: "rdp", connected: true }, { sessionId: "other-tab", protocol: "local", connected: true }];
-    assert.equal((await invoke("aiMcpUpdateSessions", scope, "__external_mcp__")).ok, true);
+    if (live) {
+      // Use the renderer's real session list. Manually granting a session
+      // would hide missing registrations and stale detached tabs.
+      await preference(true);
+      const deadline = Date.now() + 6000;
+      let visible;
+      do {
+        const response = await tool({ desktopOnly: true }, "get_environment");
+        assert.equal(response.error, undefined, response.error?.message);
+        visible = JSON.parse(response.result.content[0].text).hosts;
+        if (visible.some(item => item.sessionId === sessionId && item.protocol === "rdp" && item.connected)
+          && (!verifyPeer || visible.some(item => item.sessionId === verifyPeer.originalTab && item.connected))) break;
+        await delay(150);
+      } while (Date.now() < deadline);
+      assert(visible.some(item => item.sessionId === sessionId && item.protocol === "rdp" && item.connected),
+        "renderer did not publish " + (verifyPeer ? "the copied desktop" : "the original desktop") +
+        " in get_environment, protocols: " + JSON.stringify(visible.map(item => item.protocol)));
+      if (verifyPeer) assert.deepEqual(visible.map(item => item.sessionId).sort(), [sessionId, verifyPeer.originalTab].sort());
+      console.log("MCP discovered the requested RDP session through the renderer with", visible.length, "visible desktop(s).");
+    } else {
+      const scope = [{ sessionId, protocol: "rdp", connected: true }, { sessionId: "other-tab", protocol: "local", connected: true }];
+      assert.equal((await invoke("aiMcpUpdateSessions", scope, "__external_mcp__")).ok, true);
+    }
     assert.match((await tool({ sessionId: "outside-desktop-scope" })).error.message, /remote desktop session in this scope/);
-    const result = await tool({ quality: "standard" });
+    const result = await tool({ quality: "standard", ...(live ? { sessionId } : {}) });
     assert.equal(result.error, undefined, result.error?.message);
     const [description, image] = result.result.content;
     assert.equal(description.type, "text");
@@ -226,10 +253,69 @@ export async function checkExternalMcpDesktop(evaluate, sessionId, endurance) {
     assert.equal(noImage.result.content.length, 1);
     assert.equal(JSON.parse(noImage.result.content[0].text).ok, true);
     console.log("Scoped RDP input rejected observer/out-of-scope calls and returned a post-action frame.");
-    if (process.argv.includes("--external-mcp-rdp-only")) {
+    if (verifyPeer) {
+      const paint = async red => {
+        const text = red ? "tput setab 1\nclear\n" : "tput sgr0\nclear\n";
+        const response = await act({ actions: JSON.stringify([{ type: "type", text }]), settleMs: 600 });
+        assert.equal(response.error, undefined, response.error?.message);
+        const result = JSON.parse(response.result.content[0].text);
+        assert.equal(result.ok, true, result.error);
+        assert.equal(result.sessionId, sessionId);
+        await verifyPeer.checkColor(red);
+      };
+      try {
+        await paint(true);
+      } finally {
+        await paint(false);
+      }
+      console.log("Only the copied RDP desktop changed color when MCP typed into its session.");
+      if (live) {
+        await verifyPeer.close();
+        const deadline = Date.now() + 6000;
+        let ids;
+        do {
+          const response = await tool({ desktopOnly: true }, "get_environment");
+          assert.equal(response.error, undefined, response.error?.message);
+          ids = JSON.parse(response.result.content[0].text).hosts.map(item => item.sessionId);
+          if (ids.length === 1 && ids[0] === verifyPeer.originalTab) break;
+          await delay(150);
+        } while (Date.now() < deadline);
+        assert.deepEqual(ids, [verifyPeer.originalTab], "closing the copy must leave only the original desktop in scope");
+        assert.match((await tool({ sessionId })).error.message, /remote desktop session in this scope/);
+        console.log("Closing the copied window revoked its MCP scope and retained the original.");
+      }
+    } else if (process.argv.includes("--external-mcp-rdp-only")) {
+      if (reconnect) {
+        const waitForScope = async connected => {
+          for (let i = 0; i < 40; i++) {
+            const response = await tool({ desktopOnly: true }, "get_environment");
+            assert.equal(response.error, undefined, response.error?.message);
+            const { hosts } = JSON.parse(response.result.content[0].text);
+            if (hosts.some(h => h.sessionId === sessionId && h.connected) === connected) return;
+            await delay(150);
+          }
+          assert.fail("MCP did not observe the RDP connection state " + connected);
+        };
+        assert(metadata.connectionId && metadata.captureId);
+        await reconnect(async () => {
+          await waitForScope(false);
+          const stale = await tool({ sessionId });
+          assert(stale.error || stale.result?.isError, "Disconnected RDP allowed stale capture");
+        });
+        await waitForScope(true);
+        const restored = await tool({ sessionId });
+        assert.equal(restored.error, undefined, restored.error?.message);
+        const current = JSON.parse(restored.result.content[0].text);
+        assert.equal(current.sessionId, sessionId);
+        assert.equal(restored.result.content[1]?.type, "image");
+        assert(current.connectionId && current.connectionId !== metadata.connectionId);
+        assert(current.captureId && current.captureId !== metadata.captureId);
+        console.log("MCP revoked the dropped desktop and captured the replacement connection in the same tab.");
+      }
       await checkBackgroundMcpRdp({ evaluate, invoke, sessionId, tool, act, endurance });
     }
   } finally {
+    if (live) await preference(false);
     await invoke("externalMcpSetEnabled", false);
     await invoke("aiMcpSetPermissionMode", "observer");
   }

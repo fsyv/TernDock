@@ -166,8 +166,8 @@ function createDeps(
 describe('handleVaultAgentOp vault notes', () => {
   it('bounds both Catty and MCP reads through the real service and forwards continuation/search parameters', async () => {
     const require = createRequire(import.meta.url);
-    const { createVaultService } = require('../../electron/capabilities/services/vaultService.cjs');
-    const { registerMcpTools } = require('../../electron/capabilities/codegen/mcpToolRegistry.cjs');
+    const { createVaultService } = require('../../test-support/capabilities/services/vaultService.cjs');
+    const { registerMcpTools } = require('../../runtime/capabilities/codegen/mcpToolRegistry.cjs');
     const content = Array.from({ length: 10_000 }, (_, i) => `line ${i}: example text\n`).join('');
     const deps = createDeps({ notes: [{ id: 'note-1', title: 'Long', content, createdAt: 1, updatedAt: 2 }] });
     const service = createVaultService({ invokeVaultAgent: (op: string, params: Record<string, unknown>) => handleVaultAgentOp(op, params, deps) });
@@ -692,7 +692,7 @@ describe('handleVaultAgentOp vault hosts', () => {
 
   it('host.open marks calls under the reserved external-MCP scope as an external MCP call', async () => {
     // The TCP bridge forces every authenticated external-MCP socket's
-    // chatSessionId to '__external_mcp__' (electron/bridges/mcpServerBridge.cjs),
+    // chatSessionId to '__external_mcp__' (test-support/bridges/mcpServerBridge.cjs),
     // so that reserved value — not a missing chatSessionId — is what identifies
     // a real external MCP client.
     const host: Host = {

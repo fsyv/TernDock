@@ -3,7 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
-import original from "../electron/scripts/scriptCodegen.cjs";
+import original from "../test-support/scripts/scriptCodegen.cjs";
 
 const encode = JSON.stringify;
 const psArg = value => "'" + value.replaceAll("'", "''") + "'";

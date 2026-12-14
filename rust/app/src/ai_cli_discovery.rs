@@ -140,14 +140,13 @@ const AGENTS: &[Agent] = &[
 
 #[cfg(test)]
 async fn request(request: Request, version: &str) -> Result<Value, String> {
-    request_with_catalog(request, version, None, None).await
+    request_with_catalog(request, version, None).await
 }
 
 pub(crate) async fn request_with_catalog(
     request: Request,
     version: &str,
     persisted_catalog: Option<&Path>,
-    bundled_copilot: Option<&Path>,
 ) -> Result<Value, String> {
     let env = tokio::task::spawn_blocking(Environment::read)
         .await
@@ -213,7 +212,6 @@ pub(crate) async fn request_with_catalog(
                         force: force == Some(true),
                         cache_only: cache_only == Some(true),
                         persisted: persisted_catalog,
-                        bundled_copilot,
                     },
                 )
                 .await
@@ -230,7 +228,7 @@ async fn discover(env: &Environment, cursor_key_present: bool) -> Value {
         let path = if agent.command == "cursor" {
             codex_app_server::cursor_binary(env, None)
         } else {
-            env.resolve(agent.command)
+            resolve_selected(env, agent.command, None)
         }?;
         seen_paths.insert(path.clone()).then_some((agent, path))
     });
@@ -289,6 +287,7 @@ fn resolve_selected(
 ) -> Option<PathBuf> {
     match custom_path.map(str::trim).filter(|path| !path.is_empty()) {
         Some(path) => environment::explicit_path(path),
+        None if command == "copilot" => copilot_catalog::selected_path(env),
         None => env.resolve(command),
     }
 }

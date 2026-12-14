@@ -56,6 +56,8 @@ declare global {
     windowClose?(): Promise<void>;
     windowIsMaximized?(): Promise<boolean>;
     windowIsFullscreen?(): Promise<boolean>;
+    windowPointerAtPaneTop?(): Promise<boolean>;
+    windowSetPaneFullscreen?(root: HTMLElement, enabled: boolean): Promise<void>;
     windowFocus?(): Promise<boolean>;
     setTerminalKeyboardFocus?(focused: boolean): void;
     setWindowTitle?(title: string): Promise<boolean>;

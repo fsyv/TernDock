@@ -35,11 +35,11 @@ const waitFor = async predicate => {
 
 for (const mode of ['paste', 'lineDelay']) {
   test(`broadcast ${mode} snippet preserves Telnet auto-login on source and peer`, async () => {
-    const backendFile = path.join(root, 'electron/bridges/terminalBridge.cjs');
+    const backendFile = path.join(root, 'test-support/bridges/terminalBridge.cjs');
     const backend = new Module(backendFile);
     backend.filename = backendFile;
     backend.paths = Module._nodeModulePaths(path.dirname(backendFile));
-    backend._compile(sourceAt('electron/bridges/terminalBridge.cjs'), backendFile);
+    backend._compile(sourceAt('test-support/bridges/terminalBridge.cjs'), backendFile);
     const bridge = backend.exports;
     const received = [], sockets = [], events = [], calls = [];
     const server = net.createServer(socket => {

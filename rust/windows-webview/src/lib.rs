@@ -2,6 +2,7 @@
 
 pub mod appearance;
 pub mod file_drag;
+pub mod fonts;
 pub mod host_browser;
 pub mod pdf;
 pub mod processes;

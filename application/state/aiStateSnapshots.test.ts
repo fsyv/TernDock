@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createAiPrivacyService } from '../../electron/shared/aiPrivacyService.cjs';
+import { createAiPrivacyService } from '../../runtime/shared/aiPrivacyService.cjs';
 import {
   hasReversibleModelPrivacy,
   setReversibleModelPrivacy,

@@ -2,7 +2,7 @@ import { generateFixtureIdentity } from "./fixture-ssh-identity.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, stat, utimes, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,16 +12,16 @@ import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import iconv from "iconv-lite";
 import ssh2 from "ssh2";
-import originalYmodem from "../electron/bridges/ymodemTransfer.cjs";
+import originalYmodem from "../test-support/bridges/ymodemTransfer.cjs";
 import logExport from "../domain/sessionLogExport.shared.cjs";
 import originalLogSanitizer from "../domain/terminalLogSanitizer.shared.cjs";
-import originalLocalFs from "../electron/bridges/localFsBridge.cjs";
-import originalArchiveCreate from "../electron/bridges/sftpBridge/archiveCreate.cjs";
-import originalArchiveExtract from "../electron/bridges/sftpBridge/archiveExtract.cjs";
-import originalCompressedUpload from "../electron/bridges/compressUploadBridge.cjs";
-import originalScpShell from "../electron/bridges/sftpBridge/scpShell.cjs";
+import originalLocalFs from "../test-support/bridges/localFsBridge.cjs";
+import originalArchiveCreate from "../test-support/bridges/sftpBridge/archiveCreate.cjs";
+import originalArchiveExtract from "../test-support/bridges/sftpBridge/archiveExtract.cjs";
+import originalCompressedUpload from "../test-support/bridges/compressUploadBridge.cjs";
+import originalScpShell from "../test-support/bridges/sftpBridge/scpShell.cjs";
 import originalTotp from "../domain/totp.shared.cjs";
-import originalFigSpecs from "../electron/main/registerBridges.cjs";
+import originalFigSpecs from "../runtime/autocomplete/figSpecs.cjs";
 import { checkSshAlgorithms, checkSshRoutes } from "./check-ssh-route.mjs";
 import { checkPortForwards } from "./check-port-forward.mjs";
 import { checkMonitor } from "./check-monitor.mjs";
@@ -347,6 +347,9 @@ const nativeSdkTools = process.argv.includes("--sdk-scoped-tools");
 const aiScopedReads = process.argv.includes("--ai-scoped-reads") ? await import("./check-ai-scoped-reads.mjs") : null;
 const externalMcp = process.argv.includes("--external-mcp");
 const desktopMcpOnly = process.argv.includes("--external-mcp-rdp-only");
+if (process.argv.includes("--mcp-live-scope")) assert(desktopMcpOnly, "Use the isolated desktop MCP fixture");
+if (process.argv.includes("--mcp-drop")) assert(process.argv.includes("--mcp-live-scope")
+  && !process.argv.some(arg => arg.startsWith("--protocol-soak=")), "Use --mcp-live-scope without --protocol-soak");
 const cycleArg = process.argv.find(arg => arg.startsWith("--protocol-cycles="));
 const protocolCycles = cycleArg ? Number(cycleArg.split("=")[1]) : 0;
 if (cycleArg) {
@@ -372,8 +375,16 @@ const codebuddyHome = externalMcpClients?.home ?? path.join(profile, "CodeBuddy 
 if (codebuddySettings) await codebuddySettings.prepareCodebuddySettings(codebuddyHome);
 const vaultRestore = process.argv.includes("--vault-restore");
 const cleanInstall = process.argv.includes("--clean-install");
+// Installed QA builds have a separate executable, Tauri identifier and profile.
+const qaId = process.env.TERNDOCK_TEST_INSTALL_ID;
+if (qaId) {
+  assert.match(qaId, /^[a-f0-9]{8}$/);
+  assert.equal(path.basename(binary), "terndock-qa-" + qaId + ".exe");
+  assert.equal(process.env.NETCATTY_TEST_PRODUCT_NAME, "TernDock QA " + qaId);
+  assert(process.env.NETCATTY_TEST_CLEAN_PROFILE_TOKEN);
+}
 const installedProfile = process.env.NETCATTY_TEST_CLEAN_PROFILE_TOKEN
-  ? path.join(process.env.APPDATA, "app.terndock.desktop")
+  ? path.join(process.env.APPDATA, qaId ? "app.terndock.qa" + qaId : "app.terndock.desktop")
   : null;
 if (installedProfile) {
   const token = process.env.NETCATTY_TEST_CLEAN_PROFILE_TOKEN;
@@ -429,10 +440,10 @@ if (externalMcpClients && remoteEditor) {
 }
 if (nativeData) appLaunch.env.NETCATTY_TEST_APP_DATA_DIR = nativeData;
 if (desktopMcpOnly || vncMultiOnly || sshUbuntuOnly) {
-  // Never exercise these fixtures in an installed profile.
-  assert.equal(path.basename(path.dirname(binary)), "debug");
+  // Never exercise these fixtures in a daily-use profile.
+  if (!qaId) assert.equal(path.basename(path.dirname(binary)), "debug");
   if (desktopMcpOnly) assert.match(process.env.NETCATTY_RDP_FIXTURE ?? "", /^netcatty-rust-linux-[0-9a-f]{8}$/);
-  appLaunch.env.NETCATTY_TEST_APP_DATA_DIR = path.join(profile, "native-data");
+  if (!qaId) appLaunch.env.NETCATTY_TEST_APP_DATA_DIR = path.join(profile, "native-data");
 }
 if (codebuddySettings) {
   appLaunch.env.HOME = codebuddyHome;
@@ -849,12 +860,29 @@ async function connectWebView(route = "", matchesTarget = (url) => /^https?:\/\/
   });
   let lastMessage = 0;
   const replies = new Map();
+  const missingCallbacks = [];
   socket.addEventListener("message", ({ data }) => {
     const { id, result, error, method, params } = JSON.parse(data);
     replies.get(id)?.(result, error);
+    if (method === "Runtime.consoleAPICalled" && params.type === "warning") {
+      const missing = params.args[0]?.value?.toString().match(/^\[TAURI\] Couldn't find callback id (\d+)/);
+      if (missing) missingCallbacks.push(missing[1]);
+      if (missing && process.argv.includes("--trace-callbacks")) {
+        for (const frame of (params.stackTrace?.callFrames ?? []).slice(-4)) {
+          void request("Debugger.getScriptSource", {scriptId:frame.scriptId}).then(({scriptSource}) => {
+            // Only log event names. Emitted scripts also contain their payload.
+            const event = scriptSource.length < 20000 && scriptSource.match(/netcatty:[a-zA-Z0-9:-]+/g);
+            console.log("Late callback", missing[1], frame.functionName, event?.[0] ?? "-", scriptSource.length);
+          }).catch(() => {});
+        }
+      }
+    }
     if (process.argv.includes("--inspect")) {
       if (method === "Runtime.consoleAPICalled" && ["warning", "error"].includes(params.type)) {
         console.error(params.args.map((arg) => arg.value ?? arg.description).join(" "));
+      }
+      if (method === "Log.entryAdded" && /full.?screen/i.test(params.entry.text)) {
+        console.error("WebView fullscreen:", params.entry.text);
       }
       if (method === "Runtime.exceptionThrown") {
         console.error(params.exceptionDetails.exception?.description || params.exceptionDetails.text);
@@ -866,9 +894,11 @@ async function connectWebView(route = "", matchesTarget = (url) => /^https?:\/\/
   });
   const request = (method, params) => new Promise((resolve, reject) => {
     const id = ++lastMessage;
+    const timeout = new Error("Timed out waiting for CDP " + method);
     const timer = setTimeout(() => {
       replies.delete(id);
-      reject(new Error("Timed out waiting for CDP " + method));
+      if (process.argv.includes("--inspect")) console.warn(timeout.stack);
+      reject(timeout);
     }, (plugins || pluginByteStreams) && method === "Runtime.evaluate" ? 60000 : 12000);
     replies.set(id, (result, error) => {
       clearTimeout(timer);
@@ -890,9 +920,13 @@ async function connectWebView(route = "", matchesTarget = (url) => /^https?:\/\/
     }
     return result.result.value;
   };
+  if (process.argv.includes("--trace-callbacks")) await request("Debugger.enable", {});
   await request("Runtime.enable", {});
-  if (process.argv.includes("--inspect")) await request("Network.enable", {});
-  return { socket, request, evaluate };
+  if (process.argv.includes("--inspect")) {
+    await request("Network.enable", {});
+    await request("Log.enable", {});
+  }
+  return { socket, request, evaluate, missingCallbacks };
 }
 
 async function interfaceReady(evaluate) {
@@ -917,7 +951,7 @@ let serialPeer;
 const sshClients = new Set();
 const archiveChildren = new Set();
 windowsChecks: try {
-  const { socket: webview, request, evaluate } = await connectWebView();
+  const { socket: webview, request, evaluate, missingCallbacks } = await connectWebView();
   socket = webview;
   assert.equal(await eventually(
     () => interfaceReady(evaluate),
@@ -953,14 +987,21 @@ windowsChecks: try {
   if (vncMultiOnly || sshUbuntuOnly) {
     if (vncMultiOnly) {
       const { checkVncMulti } = await import("./check-vnc-multi.mjs");
+      if (vncRecording || process.argv.includes("--vnc-fixture")) {
+        await checkVncDesktop({ request, evaluate }, process.env.NETCATTY_VNC_FIXTURE,
+          { recording: vncRecording ? { profile, acceptWindowsSaveDialog } : undefined });
+      }
       await checkVncMulti({ evaluate, request, serveFixtureFiles });
     }
     if (sshUbuntuOnly) {
-      const { checkSshUbuntu } = await import("./check-sftp-sudo.mjs");
-      await checkSshUbuntu(evaluate, process.env.NETCATTY_SFTP_FIXTURE, { profile, eventually, request });
+      if (process.argv.includes("--sftp-sudo")) await checkSftpSudo(evaluate, process.env.NETCATTY_SFTP_FIXTURE);
+      const { checkSshUbuntu, checkQueuedSftp } = await import("./check-sftp-sudo.mjs");
+      if (process.argv.includes("--sftp-queue")) await checkQueuedSftp(evaluate, process.env.NETCATTY_SFTP_FIXTURE, profile, eventually);
+      await checkSshUbuntu(evaluate, process.env.NETCATTY_SFTP_FIXTURE, { profile, nativeRoot: qaId ? installedProfile : undefined, eventually, request });
     }
     void evaluate("window.netcatty.setCloseToTray(false).then(() => window.netcatty.windowClose())").catch(() => {});
     assert.deepEqual(await Promise.race([ended, delay(8000).then(() => null)]), { code: 0, signal: null });
+    assert.deepEqual(missingCallbacks, [], "late callback after closing an office or SSH session");
     break windowsChecks;
   }
   if (desktopMcpOnly) {
@@ -978,29 +1019,53 @@ windowsChecks: try {
       for (let round = 1; round <= protocolCycles; round++) {
         await checkSshUbuntu(evaluate, process.env.NETCATTY_RDP_FIXTURE);
         await checkRemoteDesktop({ request, evaluate }, process.env.NETCATTY_RDP_FIXTURE, { drag: true, drop: round % 10 === 0 });
+        if (process.argv.includes("--cycle-resources")) {
+          // Compare the same idle state after each closed desktop. Explicit GC
+          // is opt-in so ordinary reconnect tests retain real timing.
+          const { stdout } = await runFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+            `$app = Get-Process -Id ${app.pid} -ErrorAction Stop
+            [pscustomobject]@{handles=$app.HandleCount;privateBytes=$app.PrivateMemorySize64;threads=$app.Threads.Count} | ConvertTo-Json -Compress`,
+          ], { timeout: 8000, windowsHide: true });
+          await request("HeapProfiler.collectGarbage");
+          const heap = await request("Runtime.getHeapUsage");
+          const dom = await request("Memory.getDOMCounters");
+          console.log("Closed desktop resources", JSON.stringify({ round, ...JSON.parse(stdout),
+            jsBytes: heap.usedSize, buffers: heap.backingStorageSize, ...dom }));
+        }
         console.log("Protocol cycle " + round + "/" + protocolCycles + " passed");
       }
     }
     const saveFixture = rdpClipboard ? { acceptSaveDialog: acceptWindowsSaveDialog, profile, transferFiles: true } : undefined;
     if (saveFixture) await checkNativeClipboardSaves({ evaluate }, saveFixture);
+    if (recordingBridge) await checkRecordingBridge({ evaluate }, installedProfile ?? nativeData);
     await checkRemoteDesktop({ request, evaluate }, process.env.NETCATTY_RDP_FIXTURE, {
       saveFixture,
+      recording: rdpRecording ? { profile, acceptWindowsSaveDialog } : undefined,
+      openPeer: process.argv.includes("--rdp-copy-window") ? () => connectWebView("#/session-window") : undefined,
       drag: process.argv.includes("--rdp-drag"),
       drop: process.argv.includes("--rdp-drop"),
       driveProfile: process.argv.includes("--rdp-drive-fixture") ? profile : undefined,
-      inspectScope: async (screen, id) => {
+      inspectScope: async (screen, id, verifyPeer, reconnect) => {
+        if (verifyPeer) {
+          // The main window is the MCP broker. It must target the copy even
+          // while the original desktop is present with the same host label.
+          await checkExternalMcpDesktop(screen, id, undefined, verifyPeer);
+          return;
+        }
         if (soakSeconds) {
           const { checkSshUbuntu } = await import("./check-sftp-sudo.mjs");
           await checkSshUbuntu(screen, process.env.NETCATTY_RDP_FIXTURE, undefined,
             checkSsh => checkExternalMcpDesktop(screen, id, { checkSsh, seconds: soakSeconds }));
         } else {
-          await checkExternalMcpDesktop(screen, id);
+          await checkExternalMcpDesktop(screen, id, undefined, undefined,
+            process.argv.includes("--mcp-drop") ? reconnect : undefined);
         }
         await checkSunshinePairTab(screen, id, profile);
       },
     });
     void evaluate("window.netcatty.setCloseToTray(false).then(() => window.netcatty.windowClose())").catch(() => {});
     assert.deepEqual(await Promise.race([ended, delay(8000).then(() => null)]), { code: 0, signal: null });
+    assert.deepEqual(missingCallbacks, [], "late callback after closing a remote desktop session");
     break windowsChecks;
   }
   if (remoteEditor) await checkRemoteEditor(evaluate, eventually, remoteEditor);
@@ -1010,7 +1075,7 @@ windowsChecks: try {
   }
   if (copilotModels) {
     const { checkCopilotModels } = await import("./check-copilot-models.mjs");
-    await checkCopilotModels(evaluate, profile, appLaunch.env, binary);
+    await checkCopilotModels(evaluate, profile, appLaunch.env);
   }
   if (copilotChat) {
     const { checkCopilotChat } = await import("./check-copilot-chat.mjs");
@@ -1096,6 +1161,9 @@ windowsChecks: try {
   if (pluginByteStreams) {
     const { checkWindowsByteStreams } = await import("./check-windows-byte-streams.mjs");
     await checkWindowsByteStreams(evaluate, eventually, profile, port);
+  }
+  if (plugins || pluginByteStreams) {
+    assert.deepEqual(missingCallbacks, [], "late Tauri callback during installed plugin lifecycle");
   }
   if (process.argv.includes("--mosh")) await checkMosh(evaluate);
   if (process.argv.includes("--et")) await checkEt(evaluate);
@@ -1864,10 +1932,10 @@ windowsChecks: try {
     await writeFile(path.join(directory, "ignore.txt"), "fixture");
     const local = await evaluate(`window.netcatty.listAutocompleteLocalDir(${JSON.stringify(directory)}, true, 'rEV', 1)`);
     assert.deepEqual(local, { success: true, entries: [{ name: "Rev Folder", type: "directory" }] });
-    const electronDir = fileURLToPath(new URL("../electron/", import.meta.url));
+    const runtimeDir = fileURLToPath(new URL("../runtime/", import.meta.url));
     for (const os of ["windows", "macos"]) {
-      assert.deepEqual(await evaluate(`window.netcatty.listFigSpecs('${os}')`), await originalFigSpecs.listFigSpecs(electronDir, os));
-      assert.deepEqual(await evaluate(`window.netcatty.loadFigSpec('date', '${os}')`), await originalFigSpecs.loadFigSpec(electronDir, "date", os));
+      assert.deepEqual(await evaluate(`window.netcatty.listFigSpecs('${os}')`), await originalFigSpecs.listFigSpecs(runtimeDir, os));
+      assert.deepEqual(await evaluate(`window.netcatty.loadFigSpec('date', '${os}')`), await originalFigSpecs.loadFigSpec(runtimeDir, "date", os));
     }
     assert.equal(await evaluate("window.netcatty.loadFigSpec('../git', 'windows')"), null);
 
@@ -2436,7 +2504,11 @@ windowsChecks: try {
   const transferContents = Buffer.alloc(190_123).map((_, offset) => offset % 251);
   await writeFile(source, transferContents);
   await utimes(source, sourceMtime + 0.75, sourceMtime + 0.75);
-  const tree = path.join(profile, "transfer-tree");
+  // Keep the directory used by the original file pane independent of the
+  // WebView cache and other fixtures. Virtualized rows outside the viewport
+  // are deliberately absent from the DOM.
+  const paneSource = path.join(profile, "sftp-pane-source");
+  const tree = path.join(paneSource, "transfer-tree");
   const largeTreeFile = path.join(tree, "blocker.bin");
   await mkdir(path.join(tree, "中文", "空目录"), { recursive: true });
   await writeFile(path.join(tree, "中文", "说明.txt"), "目录传输");
@@ -2626,9 +2698,9 @@ windowsChecks: try {
 
   const otherPaneTarget = path.join(profile, "sftp-pane-target");
   await mkdir(otherPaneTarget);
-  const editorFixturePath = path.join(profile, "editor-window.txt");
+  const editorFixturePath = path.join(paneSource, "editor-window.txt");
   if (process.argv.includes("--editor-window")) await writeFile(editorFixturePath, "original-editor-content");
-  await runFile("tar.exe", ["-czf", path.join(profile, "panel-fixture.tgz"), "-C", archiveFixture, "."], {
+  await runFile("tar.exe", ["-czf", path.join(paneSource, "panel-fixture.tgz"), "-C", archiveFixture, "."], {
     windowsHide: true,
   });
   if (process.argv.includes("--native-file-drag")) {
@@ -2642,12 +2714,15 @@ windowsChecks: try {
     tab?.click();
     return Boolean(tab);
   })()`), true);
-  for (const [side, directory] of [["left", profile], ["right", otherPaneTarget]]) {
+  for (const [side, directory] of [["left", paneSource], ["right", otherPaneTarget]]) {
     const pane = `[data-section="sftp-main-split"] > [data-sftp-pane-side="${side}"]`;
     await eventually(() => evaluate(`(() => {
       const visible = (element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
       const pane = document.querySelector(${JSON.stringify(pane)});
       if (Array.from(pane?.querySelectorAll('[data-section="terminal-sftp-path"]') ?? []).some(visible)) return true;
+      // The left pane opens automatically. Opening its picker here races the
+      // initial connection and can create a second local tab.
+      if (${JSON.stringify(side)} === "left") return false;
       const picker = Array.from(document.querySelectorAll('[data-host-picker-virtual="sftp"]')).find(visible);
       if (picker) {
         const label = Array.from(picker.querySelectorAll("span")).find((candidate) =>
@@ -2672,14 +2747,19 @@ windowsChecks: try {
     await eventually(() => evaluate(`(() => {
       const input = document.querySelector(${JSON.stringify(pathSelector + " input")});
       if (!input) return false;
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(directory)});
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      return true;
+      input.select();
+      return document.activeElement === input;
     })()`), Boolean, `SFTP ${side} editable path`);
+    await request("Input.insertText", { text: directory });
     await eventually(() => evaluate(`document.querySelector(${JSON.stringify(pathSelector + " input")})?.value === ${JSON.stringify(directory)}`), Boolean, `SFTP ${side} path input value`);
-    await evaluate(`document.querySelector(${JSON.stringify(pathSelector + " input")})?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }))`);
+    const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
+    await request("Input.dispatchKeyEvent", { type: "rawKeyDown", ...enter });
+    await request("Input.dispatchKeyEvent", { type: "keyUp", ...enter });
     await eventually(() => evaluate(`
-      document.querySelector(${JSON.stringify(pathSelector)})?.innerText.includes(${JSON.stringify(path.basename(directory))})
+      !document.querySelector(${JSON.stringify(pathSelector + " input")}) &&
+      document.querySelector(${JSON.stringify(pathSelector)})?.innerText.includes(${JSON.stringify(path.basename(directory))}) &&
+      !document.querySelector(${JSON.stringify(pane + " .animate-spin")}) &&
+      (${JSON.stringify(side)} === "right" || !!document.querySelector(${JSON.stringify(pane + ' [data-entry-name="transfer-tree"]')}))
     `), Boolean, `SFTP ${side} opened fixture directory`);
   }
   await eventually(() => evaluate(`(() => {
@@ -2728,7 +2808,7 @@ windowsChecks: try {
     action?.click();
     return Boolean(action);
   })()`), Boolean, "Extract here action");
-  const extractedFromPane = path.join(profile, "中文", "说明.txt");
+  const extractedFromPane = path.join(paneSource, "中文", "说明.txt");
   await eventually(async () => {
     try {
       return await readFile(extractedFromPane);
@@ -2737,7 +2817,7 @@ windowsChecks: try {
       throw error;
     }
   }, (value) => Boolean(value?.equals(archiveContents)), "file extracted through the original SFTP pane");
-  assert((await stat(path.join(profile, "中文", "空目录"))).isDirectory());
+  assert((await stat(path.join(paneSource, "中文", "空目录"))).isDirectory());
   console.log("The original file pane extracted a real archive using its context menu.");
   if (process.argv.includes("--editor-window")) {
     await checkEditorWindow({ evaluate, request }, connectWebView, {
@@ -3695,6 +3775,17 @@ windowsChecks: try {
   agentFixture?.close();
   socket?.close();
   restartedSocket?.close();
-  if (app.exitCode === null && app.signalCode === null) app.kill();
-  if (restartedApp && restartedApp.exitCode === null && restartedApp.signalCode === null) restartedApp.kill();
+  for (const child of [app, restartedApp]) {
+    if (!child?.pid || child.exitCode !== null || child.signalCode !== null) continue;
+    const stopped = new Promise(resolve => child.once("exit", () => resolve(true)));
+    child.kill();
+    assert(await Promise.race([stopped, delay(8000, false, { ref: false })]), "fixture did not exit");
+  }
+  // Only remove the fresh mkdtemp directory owned by this process, never
+  // NETCATTY_TEST_EXECUTABLE's installation or its persistent profile.
+  const root = await lstat(profile);
+  assert(root.isDirectory() && !root.isSymbolicLink());
+  assert.equal(path.dirname(path.resolve(profile)), path.resolve(tmpdir()));
+  assert.match(path.basename(profile), /^netcatty-rust-check-[A-Za-z0-9]{6}$/);
+  await rm(profile, { recursive: true, maxRetries: 10, retryDelay: 120 });
 }

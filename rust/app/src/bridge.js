@@ -569,6 +569,30 @@
     openFolder: () => recording("openFolder"),
     runGc: (options) => recording("runGc", options),
   };
+  // Native events can already be queued when a pane closes or a plugin
+  // restarts. Keep the native handler until this WebView closes and let
+  // components remove only their own JS subscriptions.
+  function sharedEvent(name, options) {
+    const subscribers = new Set();
+    let listening = false;
+    return (callback) => {
+      const receive = (payload) => deliver(callback, payload);
+      subscribers.add(receive);
+      if (!listening) {
+        listening = true;
+        void window.__TAURI__.event.listen(name, ({ payload }) => {
+          for (const subscriber of [...subscribers]) {
+            if (subscribers.has(subscriber)) subscriber(payload);
+          }
+        }, options?.()).catch((error) => {
+          listening = false;
+          report(error);
+        });
+      }
+      return () => { subscribers.delete(receive); };
+    };
+  }
+  const desktopEvent = name => sharedEvent(name, () => ownWindowEvent());
   const remoteDesktop = Object.freeze({
     start: (config) => desktopInvoke("start_remote_desktop", config),
     stop: (sessionId) => invoke("stop_remote_desktop", { sessionId }),
@@ -614,9 +638,9 @@
       };
     },
     getLocalDisplays: () => invoke("remote_desktop_displays"),
-    onCertVerify: (callback) => subscribe("netcatty:remote-desktop:cert-verify", callback),
-    onStatus: (callback) => subscribe("netcatty:remote-desktop:status", callback),
-    onStats: (callback) => subscribe("netcatty:remote-desktop:stats", callback),
+    onCertVerify: desktopEvent("netcatty:remote-desktop:cert-verify"),
+    onStatus: desktopEvent("netcatty:remote-desktop:status"),
+    onStats: desktopEvent("netcatty:remote-desktop:stats"),
   });
 
   const ownWindowEvent = () => ({ target: {
@@ -656,7 +680,71 @@
   })();
   const isWindows = navigator.userAgent.includes("Windows");
   const isMac = /Macintosh|Mac OS X/.test(navigator.userAgent) || /^Mac/.test(navigator.platform);
+  let windowSetPaneFullscreen;
   if (isWindows) {
+    // WebView2 can consume Escape before the page gets a keydown, including
+    // when a menu is open. Use a manual top-layer pane and let Tauri alone
+    // own the native fullscreen transition. The canvas stays mounted.
+    let pane = null;
+    let expanded = false;
+    let transitions = Promise.resolve();
+    const clearPane = () => {
+      const previous = pane;
+      if (!previous) return;
+      pane = null;
+      previous.removeAttribute("popover");
+      previous.removeAttribute("data-pane-fullscreen");
+      document.dispatchEvent(new Event("terndock-pane-fullscreenchange"));
+    };
+    windowSetPaneFullscreen = async (root, enabled) => {
+      if (enabled) {
+        if (pane === root) return;
+        if (pane || document.fullscreenElement || !root.isConnected ||
+            !root.matches('[data-section="remote-desktop-pane"]')) throw new Error("Remote desktop is not available");
+        root.setAttribute("popover", "manual");
+        try {
+          root.showPopover();
+        } catch (error) {
+          root.removeAttribute("popover");
+          throw error;
+        }
+        pane = root;
+        root.setAttribute("data-pane-fullscreen", "true");
+        document.dispatchEvent(new Event("terndock-pane-fullscreenchange"));
+      } else {
+        if (pane !== root) return;
+        clearPane();
+      }
+      const apply = transitions.then(async () => {
+        if (pane) {
+          if (expanded || await windowState("fullscreen") || !pane) return;
+          await windowAction("enter-pane-fullscreen");
+          expanded = true;
+        } else if (expanded) {
+          await windowAction("exit-pane-fullscreen");
+          expanded = false;
+        }
+      });
+      transitions = apply.catch(() => {});
+      try {
+        await apply;
+      } catch (error) {
+        if (enabled && pane === root) clearPane();
+        throw error;
+      }
+    };
+    window.addEventListener("resize", () => {
+      if (!expanded || !pane) return;
+      const owner = pane;
+      const pending = transitions;
+      void windowState("fullscreen").then(active => {
+        if (!active && expanded && pane === owner && pending === transitions) {
+          expanded = false;
+          clearPane();
+        }
+      }).catch(report);
+    });
+
     let zoom = Promise.resolve();
     window.addEventListener("keydown", (event) => {
       if (terminalKeyboardFocus || remoteKeyboardGrab || !event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
@@ -1546,6 +1634,10 @@
     windowClose: () => windowAction("close"),
     windowIsMaximized: () => windowState("maximized"),
     windowIsFullscreen: () => windowState("fullscreen"),
+    ...(isWindows ? {
+      windowSetPaneFullscreen,
+      windowPointerAtPaneTop: () => windowState("pane-top-edge"),
+    } : {}),
     windowFocus: () => windowAction("focus"),
     ...(isMac ? { setTheme: (theme) => invoke("set_window_theme", { theme }) } : {}),
     setTerminalKeyboardFocus: (focused) => { terminalKeyboardFocus = focused === true; },
@@ -1590,7 +1682,11 @@
       });
       return () => { active = false; unsubscribe(); };
     },
-    openSettingsWindow: () => invoke("settings_window", { open: true }),
+    async openSettingsWindow() {
+      // The native command resolves with unit. The renderer expects a success flag.
+      await invoke("settings_window", { open: true });
+      return true;
+    },
     closeSettingsWindow: () => invoke("settings_window", { open: false }),
     openTerminalPopup: (payload) => invoke("open_terminal_popup", { payload }),
     openSessionInNewWindow: (payload) => invoke("open_session_window", { payload }),
@@ -1693,6 +1789,13 @@
     setWindowTitle: (title) => windowAction("title", title),
     onWindowFullScreenChanged: (callback) => observeWindowState("fullscreen", callback),
     onWindowMaximizeChanged: (callback) => observeWindowState("maximized", callback),
+    listSystemFonts: () => invoke("system_font_families"),
+    // Only xterm's local shaping path needs more than family names.
+    async readLigatureFont(family) {
+      if (!netcattyWindowsBuild) return null;
+      const data = await invoke("terminal_ligature_font", { family });
+      return data.byteLength ? data : null;
+    },
     readClipboardText: () => invoke("clipboard_text", { text: null }),
     previewTotp: (payload) => invoke("preview_totp", { payload: payload ?? null }),
     readClipboardFiles: () => invoke("clipboard_data", { operation: "files" }),
@@ -1959,7 +2062,7 @@
       onPluginViewClosed: (callback) => subscribe("netcatty:plugins:view-closed", callback, undefined, ownWindowEvent()),
       listPluginViewBadges: () => plugins("viewBadges"),
       onPluginViewBadgesChanged: (callback) => subscribe("netcatty:plugins:view-badges-changed", callback),
-      onPluginContributionsChanged: (callback) => subscribe("netcatty:plugins:contributions-changed", callback),
+      onPluginContributionsChanged: sharedEvent("netcatty:plugins:contributions-changed"),
       getPluginThemes: () => plugins("themes"),
       applyPluginTheme: (request) => plugins("applyTheme", request),
       onPluginThemesChanged: (callback) => subscribe("netcatty:plugins:themes-changed", () => callback()),

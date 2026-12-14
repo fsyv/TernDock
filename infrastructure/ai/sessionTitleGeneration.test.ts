@@ -16,7 +16,7 @@ import {
 import type { ProviderConfig } from './types.ts';
 
 const require = createRequire(import.meta.url);
-const { createAiPrivacyService } = require('../../electron/shared/aiPrivacyService.cjs') as {
+const { createAiPrivacyService } = require('../../runtime/shared/aiPrivacyService.cjs') as {
   createAiPrivacyService: (opts?: { maxSessions?: number; initialized?: boolean }) => {
     configure: (input: Record<string, unknown>) => unknown;
     isEnabled: () => boolean;

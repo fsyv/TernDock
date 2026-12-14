@@ -90,7 +90,7 @@ const isAPasswordPrompt = (prompt: KeyboardInteractivePrompt) => {
   if (prompt.echo) return false;
   const lower = prompt.prompt.toLowerCase();
   if (!lower.includes("password") && !lower.includes("passwd")) return false;
-  // Keep aligned with electron/bridges/sshAuthHelper.cjs OTP_PROMPT_PATTERN so
+  // Keep aligned with test-support/bridges/sshAuthHelper.cjs OTP_PROMPT_PATTERN so
   // the modal never prefills the host login password into a second-factor field
   // (#2150). Backend also omits savedPassword for those challenges; this is
   // defense in depth if a caller still passes it.

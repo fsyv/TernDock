@@ -7,7 +7,7 @@ import {
   isStillFocusedFindPasteTarget,
   pasteForMonacoEditorCommand,
   pasteTextIntoFocusedInput,
-  readClipboardTextWithFallbacks,
+  readEditorClipboardText,
   type FocusedTextInput,
 } from './monacoClipboardPaste.ts';
 
@@ -75,36 +75,15 @@ test('buildMonacoPasteEdits returns empty when there are no selections', () => {
   assert.deepEqual(buildMonacoPasteEdits('text', []), []);
 });
 
-test('readClipboardTextWithFallbacks prefers navigator clipboard', async () => {
-  const text = await readClipboardTextWithFallbacks({
-    readNavigator: async () => 'from-navigator',
-    readBridge: async () => {
-      throw new Error('bridge should not run');
-    },
-  });
-  assert.equal(text, 'from-navigator');
-});
-
-test('readClipboardTextWithFallbacks uses bridge when navigator fails', async () => {
-  const text = await readClipboardTextWithFallbacks({
-    readNavigator: async () => {
-      throw new Error('denied');
-    },
-    readBridge: async () => 'from-bridge',
-  });
-  assert.equal(text, 'from-bridge');
-});
-
-test('readClipboardTextWithFallbacks returns null when both paths fail', async () => {
-  const text = await readClipboardTextWithFallbacks({
-    readNavigator: async () => {
-      throw new Error('denied');
-    },
-    readBridge: async () => {
-      throw new Error('unavailable');
-    },
-  });
-  assert.equal(text, null);
+test('editor paste uses the chosen reader once and preserves an empty clipboard', async () => {
+  assert.equal(await readEditorClipboardText(async () => 'from-bridge'), 'from-bridge');
+  assert.equal(await readEditorClipboardText(async () => ''), '');
+  let calls = 0;
+  assert.equal(await readEditorClipboardText(async () => {
+    calls++;
+    throw new Error('locked');
+  }), null);
+  assert.equal(calls, 1);
 });
 
 test('isMonacoFindWidgetFocused detects elements inside .find-widget', () => {

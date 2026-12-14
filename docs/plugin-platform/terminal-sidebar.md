@@ -50,5 +50,4 @@ See [host-rendered UI](./host-rendered-ui.md) for authoring, state limits and
 security boundaries. The `session-scratchpad`, `hello-world-v2` and
 `hello-react-host` examples use this placement. Component tests exercise the
 real split tree, toolbar ordering, portal relocation, session switching and
-withdrawal. The Electron examples exercise visible controls through the shared
-host surface. Neither registration nor state retention grants session access.
+withdrawal. Neither registration nor state retention grants session access.

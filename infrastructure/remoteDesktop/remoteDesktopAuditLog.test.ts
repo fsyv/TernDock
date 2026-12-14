@@ -86,6 +86,28 @@ describe('remoteDesktopAuditLog', () => {
     unsub();
   });
 
+  it('scrubs old key-by-key inputs from persisted summaries and exported actions', () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    let stored = JSON.stringify([{
+      id: 'old', timestamp: 1, sessionId: 'rdp', outcome: 'ok', actionCount: 3, completedActions: 3,
+      summary: 'Press 7 -> Press Enter -> Type "123456"',
+      actions: [{ type: 'key', key: '7' }, { type: 'key', key: 'Enter' }, { type: 'type', text: '123456' }],
+    }]);
+    try {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+        getItem: () => stored, setItem: (_key: string, value: string) => { stored = value; },
+      } });
+      const exported = exportRemoteDesktopAuditJson();
+      for (const value of [stored, exported]) {
+        assert.doesNotMatch(value, /Press 7|"key":"7"|123456/);
+        assert.match(value, /Press \[REDACTED\] -> Press Enter/);
+      }
+    } finally {
+      if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+      else Reflect.deleteProperty(globalThis, 'localStorage');
+    }
+  });
+
   it('enforces the 500-entry ring buffer cap by evicting oldest entries', () => {
     const total = MAX_REMOTE_DESKTOP_AUDIT_ENTRIES + 25;
     for (let i = 0; i < total; i += 1) {

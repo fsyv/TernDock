@@ -116,15 +116,3 @@ actual host React dialog events against service-signed actions, denial, cancel,
 quota before prompt, overlong text, duplicate/forged actions, wrong owners,
 stale runtime, revoke during an asynchronous guard, audit failure, deadline,
 lock, blur, document navigation, and renderer teardown.
-
-Parent native acceptance uses a separately approved temporary example-plugin
-session and synthetic clipboard text. It needs no real hosts, credentials,
-network destination, shell, or persistent grant. Check both complete workflows,
-cancel before reading, cancel after preview, cancel copy, and disable/revoke
-with a pending dialog. Record the exact SHA and restore the test clipboard.
-Unit tests are not evidence of native Electron acceptance.
-
-Progress/toast, selected context and terminal sharing/drafts remain later slices.
-Navigation uses the existing sandbox ViewHost and adds no content permission.
-ThemePack and SFTP remain separate stages. This layer alone does not finish the
-capability coverage matrix.

@@ -120,7 +120,7 @@ export interface OAuthTokens {
  * refresh token can no longer be used (expired / revoked / consent withdrawn).
  * Only an error's `message` survives the Electron IPC boundary, so the marker is
  * the stable signal that the OneDrive session must be re-authorized. It is added
- * in the bridge (electron/bridges/onedriveAuthBridge.cjs) and detected/cleaned
+ * in the bridge (test-support/bridges/onedriveAuthBridge.cjs) and detected/cleaned
  * here so the same logic is shared by infrastructure and UI layers.
  */
 export const ONEDRIVE_REAUTH_REQUIRED_MARKER = 'ONEDRIVE_REAUTH_REQUIRED';

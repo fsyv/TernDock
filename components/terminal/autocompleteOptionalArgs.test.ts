@@ -4,8 +4,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const dateSpec = (await import(pathToFileURL(path.join(ROOT, "electron/specs/date.js")).href)).default;
-const macosDateSpec = (await import(pathToFileURL(path.join(ROOT, "electron/specs/macos/date.js")).href)).default;
+const dateSpec = (await import(pathToFileURL(path.join(ROOT, "runtime/specs/date.js")).href)).default;
+const macosDateSpec = (await import(pathToFileURL(path.join(ROOT, "runtime/specs/macos/date.js")).href)).default;
 const loadRequests: Array<{ name: string; os?: string }> = [];
 const overlappingOptionsSpec = {
   name: "fixture",

@@ -338,7 +338,6 @@ pub fn main_destroyed(app: &AppHandle) {
     app.remove_tray_by_id(TRAY);
 }
 
-#[cfg(any(target_os = "macos", test))]
 pub(crate) fn is_session_window(label: &str) -> bool {
     label == "main" || label.starts_with("session-window-") || label.starts_with("terminal-popup-")
 }

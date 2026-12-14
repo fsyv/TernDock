@@ -11,12 +11,12 @@ import { usePluginAuthorIdentity } from '../../../application/state/usePluginAut
 import { checkPluginUpdates } from '../../../infrastructure/services/pluginUpdateCheck';
 
 const require = createRequire(import.meta.url);
-const { PluginDatabase } = require('../../../electron/plugins/database.cjs');
-const { MarketSourcesService } = require('../../../electron/plugins/marketSourcesService.cjs');
-const { OFFICIAL_SOURCE } = require('../../../electron/plugins/sourceIdentity.cjs');
-const { registerPluginBridge, CHANNELS } = require('../../../electron/plugins/pluginBridge.cjs');
-const { createPreloadApi } = require('../../../electron/preload/api.cjs');
-const { catalog, delivery, makeFiles, read, digest } = require('../../../electron/plugins/fixtures/staticDistributionFixture.cjs');
+const { PluginDatabase } = require('../../../test-support/plugins/database.cjs');
+const { MarketSourcesService } = require('../../../test-support/plugins/marketSourcesService.cjs');
+const { OFFICIAL_SOURCE } = require('../../../test-support/plugins/sourceIdentity.cjs');
+const { registerPluginBridge, CHANNELS } = require('../../../test-support/plugins/pluginBridge.cjs');
+const { createRendererFixture } = require('../../../test-support/ipc/rendererApi.cjs');
+const { catalog, delivery, makeFiles, read, digest } = require('../../../test-support/plugins/fixtures/staticDistributionFixture.cjs');
 
 test('mounted installed authors follow actual catalog/update/source entrypoints without changing package identity', async () => {
   const rootPath = mkdtempSync(join(tmpdir(), 'netcatty-author-refresh-'));
@@ -58,7 +58,7 @@ test('mounted installed authors follow actual catalog/update/source entrypoints 
   const events = new EventEmitter();
   registerPluginBridge(ipcMain, { manager, catalogService: service, isTrustedSender: () => true,
     broadcast: (channel: string, payload: unknown) => events.emit(channel, {}, payload) });
-  const api = createPreloadApi({ ipcRenderer: { on: events.on.bind(events), removeListener: events.removeListener.bind(events),
+  const api = createRendererFixture({ ipcRenderer: { on: events.on.bind(events), removeListener: events.removeListener.bind(events),
     invoke: (channel: string, payload: unknown) => ipcMain.handlers.get(channel)({}, payload) } });
   let authorCalls = 0;
   const original = api.getPluginAuthorPresentation;

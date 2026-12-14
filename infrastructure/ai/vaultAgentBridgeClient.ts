@@ -95,8 +95,8 @@ const SENSITIVE_HOST_KEYS = new Set([
 
 /**
  * Reserved chatSessionId the TCP bridge forces onto every authenticated
- * external-MCP socket (see electron/bridges/mcpServerBridge.cjs and
- * electron/cli/externalMcpDiscoveryPath.cjs). A missing chatSessionId is NOT
+ * external-MCP socket (see test-support/bridges/mcpServerBridge.cjs and
+ * runtime/cli/externalMcpDiscoveryPath.cjs). A missing chatSessionId is NOT
  * a reliable "external MCP" signal — the stdio server always sends one, and
  * the bridge overwrites it with this value for external-token sockets — so
  * callers must compare against this exact constant instead.

@@ -8,7 +8,7 @@ import { pasteTextWithMultilineConfirm } from "../terminalClipboardPaste";
 import * as userPaste from "./terminalUserPaste";
 
 const require = createRequire(import.meta.url);
-const bridge = require("../../../electron/bridges/terminalBridge.cjs");
+const bridge = require("../../../test-support/bridges/terminalBridge.cjs");
 const source = readFileSync(new URL("./createXTermRuntime.ts", import.meta.url), "utf8");
 // Exercise the production input handler without starting an Electron window,
 // following serialInputSequences.test.ts's runtime extraction harness.

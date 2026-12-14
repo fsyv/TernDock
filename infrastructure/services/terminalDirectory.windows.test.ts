@@ -23,9 +23,9 @@ for (const executable of shells) {
   let shell: string | null = null;
   try { shell = fs.existsSync(executable) ? executable : execFileSync('where.exe', [executable], { encoding: 'utf8' }).split(/\r?\n/)[0].trim(); } catch { /* Optional PS7 install. */ }
   test(`native ConPTY Directory Picker: ${executable}`, { skip: !shell, timeout: 60000 }, async t => {
-    const tempDir = require('../../electron/bridges/tempDirBridge.cjs');
-    const { preparePowerShellDirectoryIntegration } = require('../../electron/bridges/powerShellDirectoryIntegration.cjs');
-    const { readLocalSessionCwd } = require('../../electron/bridges/localSessionCwd.cjs');
+    const tempDir = require('../../test-support/bridges/tempDirBridge.cjs');
+    const { preparePowerShellDirectoryIntegration } = require('../../test-support/bridges/powerShellDirectoryIntegration.cjs');
+    const { readLocalSessionCwd } = require('../../test-support/bridges/localSessionCwd.cjs');
     const pty = require('node-pty') as typeof import('node-pty');
     tempDir.ensureTempDir();
     const fixture = fs.realpathSync.native(fs.mkdtempSync(tempDir.getTempFilePath('native-powershell-directory-')));
@@ -128,8 +128,8 @@ for (const executable of shells) {
   test(`execution policy blocks directory integration without bypass: ${executable}`, {
     skip: !shell, timeout: 20000,
   }, async t => {
-    const tempDir = require('../../electron/bridges/tempDirBridge.cjs');
-    const { preparePowerShellDirectoryIntegration } = require('../../electron/bridges/powerShellDirectoryIntegration.cjs');
+    const tempDir = require('../../test-support/bridges/tempDirBridge.cjs');
+    const { preparePowerShellDirectoryIntegration } = require('../../test-support/bridges/powerShellDirectoryIntegration.cjs');
     const pty = require('node-pty') as typeof import('node-pty');
     tempDir.ensureTempDir();
     const fixture = fs.realpathSync.native(fs.mkdtempSync(tempDir.getTempFilePath('restricted-powershell-directory-')));
@@ -166,9 +166,9 @@ for (const executable of shells) {
 test('real Windows terminal bridge strips reports and invalidates runspace cwd on submitted input', {
   skip: !enabled, timeout: 30000,
 }, async t => {
-  const bridge = require('../../electron/bridges/terminalBridge.cjs');
-  const tempDir = require('../../electron/bridges/tempDirBridge.cjs');
-  const { readLocalSessionCwd } = require('../../electron/bridges/localSessionCwd.cjs');
+  const bridge = require('../../test-support/bridges/terminalBridge.cjs');
+  const tempDir = require('../../test-support/bridges/tempDirBridge.cjs');
+  const { readLocalSessionCwd } = require('../../test-support/bridges/localSessionCwd.cjs');
   tempDir.ensureTempDir();
   const fixture = fs.realpathSync.native(fs.mkdtempSync(tempDir.getTempFilePath('bridge-powershell-directory-')));
   const sessions = new Map();
@@ -211,9 +211,9 @@ test('real Windows terminal bridge strips reports and invalidates runspace cwd o
 test('native CMD lists and changes directories through the original ConPTY session', {
   skip: !enabled, timeout: 60000,
 }, async t => {
-  const bridge = require('../../electron/bridges/terminalBridge.cjs');
-  const tempDir = require('../../electron/bridges/tempDirBridge.cjs');
-  const { readLocalSessionCwd } = require('../../electron/bridges/localSessionCwd.cjs');
+  const bridge = require('../../test-support/bridges/terminalBridge.cjs');
+  const tempDir = require('../../test-support/bridges/tempDirBridge.cjs');
+  const { readLocalSessionCwd } = require('../../test-support/bridges/localSessionCwd.cjs');
   tempDir.ensureTempDir();
   const fixture = fs.realpathSync.native(fs.mkdtempSync(tempDir.getTempFilePath('native-cmd-directory-')));
   const id = 'bridge-native-cmd';
@@ -295,11 +295,11 @@ test('native CMD lists and changes directories through the original ConPTY sessi
 });
 
 test('Git Bash ConPTY lists and changes directories in the original shell', { skip: !enabled, timeout: 60000 }, async t => {
-  const { discoverShells } = require('../../electron/bridges/shellDiscovery.cjs');
+  const { discoverShells } = require('../../test-support/bridges/shellDiscovery.cjs');
   const gitBash = discoverShells().find((shell: { id: string }) => shell.id === 'git-bash');
   if (!gitBash) return t.skip('Git for Windows is required');
-  const { prepareGitBashDirectoryIntegration } = require('../../electron/bridges/gitBashDirectoryIntegration.cjs');
-  const tempDir = require('../../electron/bridges/tempDirBridge.cjs');
+  const { prepareGitBashDirectoryIntegration } = require('../../test-support/bridges/gitBashDirectoryIntegration.cjs');
+  const tempDir = require('../../test-support/bridges/tempDirBridge.cjs');
   const pty = require('node-pty') as typeof import('node-pty');
   tempDir.ensureTempDir();
   const fixture = fs.realpathSync.native(fs.mkdtempSync(tempDir.getTempFilePath('git-bash-directory-')));
@@ -362,11 +362,11 @@ test('Git Bash ConPTY lists and changes directories in the original shell', { sk
 });
 
 test('Cygwin ConPTY browses POSIX paths and follows directory links in the original Bash', { skip: !enabled, timeout: 90000 }, async t => {
-  const { discoverShells } = require('../../electron/bridges/shellDiscovery.cjs');
+  const { discoverShells } = require('../../test-support/bridges/shellDiscovery.cjs');
   const cygwin = discoverShells().find((shell: { id: string }) => shell.id === 'cygwin');
   if (!cygwin) return t.skip('Cygwin is required');
-  const { prepareCygwinDirectoryIntegration } = require('../../electron/bridges/cygwinDirectoryIntegration.cjs');
-  const tempDir = require('../../electron/bridges/tempDirBridge.cjs');
+  const { prepareCygwinDirectoryIntegration } = require('../../test-support/bridges/cygwinDirectoryIntegration.cjs');
+  const tempDir = require('../../test-support/bridges/tempDirBridge.cjs');
   const pty = require('node-pty') as typeof import('node-pty');
   tempDir.ensureTempDir();
   const fixture = fs.mkdtempSync(tempDir.getTempFilePath('cygwin-directory-'));

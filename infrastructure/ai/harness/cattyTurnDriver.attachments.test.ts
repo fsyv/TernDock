@@ -9,7 +9,7 @@ import { SessionStateStore } from './sessionState';
 import { CattyTurnDriver } from './turnDrivers/cattyTurnDriver';
 import type { TurnDriverContext, TurnInput } from './turnDrivers/types';
 
-const mcpServerBridge = await import('../../../electron/bridges/mcpServerBridge.cjs');
+const mcpServerBridge = await import('../../../test-support/bridges/mcpServerBridge.cjs');
 
 /**
  * cleanup() deletes the CLI discovery file. Point it at a temp path so a test

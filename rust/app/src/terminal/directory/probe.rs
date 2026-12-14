@@ -17,9 +17,9 @@ use super::{BASE64, below_path_limit, nonce};
 
 const WSL_MARKER: &str = "NETCATTY_WSL_DIRECTORY_SESSION";
 const WSL_SCRIPT: &str =
-    include_str!("../../../../../electron/bridges/shellIntegration/directory-wsl.py");
+    include_str!("../../../../../runtime/terminal/directory-wsl.py");
 const CYGWIN_SCRIPT: &str =
-    include_str!("../../../../../electron/bridges/shellIntegration/directory-cygwin.sh");
+    include_str!("../../../../../runtime/terminal/directory-cygwin.sh");
 const INTERACTIVE_BASH_ARGS: &[&str] = &["--login", "-l", "-i", "--noprofile", "--norc"];
 
 pub(super) enum Probe {

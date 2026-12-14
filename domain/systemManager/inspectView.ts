@@ -1,6 +1,6 @@
 /**
  * View models for `docker inspect` payloads (the summarized objects produced
- * by electron/bridges/systemManager/dockerOps.cjs). All fields are optional —
+ * by test-support/bridges/systemManager/dockerOps.cjs). All fields are optional —
  * the raw payload shape varies across docker versions, so every accessor is
  * defensive.
  */

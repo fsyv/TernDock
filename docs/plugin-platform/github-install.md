@@ -103,29 +103,8 @@ supported permissions retain their existing default Allow/Ask/Deny behavior.
 ## Verification
 
 `domain/pluginGitHubRepository.test.cjs` checks the exact three input forms and
-identity equivalence. `electron/plugins/githubInstallService.test.cjs` exercises
+identity equivalence. `test-support/plugins/githubInstallService.test.cjs` exercises
 the real CLI-produced starter package and actual manager/store/database, plus
 controlled metadata/transfer failures. The renderer interaction test mounts the
 real Radix dialog. Existing package/manifest and runtime suites retain the
 archive abuse/companion/permission boundary checks.
-
-Run the existing Electron smoke harness with this checkout built, the local SSH
-fixture running, and:
-
-```sh
-NC_APP="$PWD" NC_OUT=/workspace/netcatty-smoke-shots/github-install/pass \
-NC_EXTRA="$PWD/scripts/plugin-github-install.smoke.mjs" \
-xvfb-run -a -s '-screen 0 1440x900x24' \
-node /workspace/netcatty-smoke-harness/smoke.mjs
-```
-
-The extra uses Playwright on the actual app, a real starter `.ncpkg` and real
-loopback HTTP downloads through a main-process-only injected transport. Production
-URL checks, resolver, validator, preview, IPC, permissions and installation all
-run unchanged. The repository name/commit in this fixture are explicitly
-synthetic, not a claim of a public release. It records an MP4 of the display and
-actual Electron screenshots, rejects invalid input and a missing release, reviews
-permissions, installs disabled, changes a permission mode and reopens the manager
-to verify persistence. It never enables or executes the fixture plugin, and
-requires no user credential. The generic harness SSH login is its disposable
-local test account.

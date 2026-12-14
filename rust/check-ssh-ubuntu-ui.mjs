@@ -7,12 +7,12 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 
 // Only use the temporary profile and the loopback relay to the Docker fixture.
 // No real SSH host, stored credentials or existing MCP discovery file is used.
-export async function checkUbuntuUi({ profile, eventually, evaluate, request, container, options }) {
+export async function checkUbuntuUi({ profile, nativeRoot = path.join(profile, "native-data"), eventually, evaluate, request, container, options }) {
   assert.match(container, /^netcatty-rust-linux-[a-f0-9]{8}$/);
   assert.equal(options.hostname, "127.0.0.1");
   const invoke = (name, ...args) => evaluate(`netcatty.${name}(...${JSON.stringify(args)})`);
   const before = await invoke("externalMcpGetStatus");
-  assert.ok(before.discoveryPath.startsWith(path.join(profile, "native-data") + path.sep));
+  assert.equal(before.discoveryPath, path.join(nativeRoot, "external-mcp", "discovery.json"));
   assert.equal(before.enabled, false);
   const publicKey = execFileSync("docker", ["exec", container, "cat", "/etc/ssh/ssh_host_ed25519_key.pub"],
     { windowsHide: true, encoding: "utf8" }).trim().split(" ");
@@ -34,8 +34,17 @@ export async function checkUbuntuUi({ profile, eventually, evaluate, request, co
     card?.click();
     return !!card;
   })()`), Boolean, "Ubuntu host card");
-  const sessionId = await eventually(() => evaluate(`document.querySelector('.xterm-helper-textarea')
-    ?.closest('[data-session-id]')?.dataset.sessionId`), Boolean, "Ubuntu terminal");
+  // A background VNC workspace may still own the first xterm and a '$'
+  // prompt. Bind both MCP and keyboard input to the foreground host.
+  const activeTerminal = `(() => {
+    const tab = document.querySelector('[data-tab-type="session"][data-state="active"]');
+    if (!tab?.textContent.includes(${JSON.stringify(host.label)})) return null;
+    return [...document.querySelectorAll('[data-section="terminal-split-pane"]:not([inert])')]
+      .find(pane => pane.dataset.sessionId === tab.dataset.tabId && pane.getBoundingClientRect().width > 0)
+      ?.querySelector('.xterm-helper-textarea');
+  })()`;
+  const sessionId = await eventually(() => evaluate(`${activeTerminal}?.closest('[data-session-id]')?.dataset.sessionId`),
+    Boolean, "active Ubuntu terminal matching its tab");
   const client = new Client({ name: "td-ssh-test", version: "1.0" }, { capabilities: {} });
   try {
     await invoke("externalMcpSetConfig", { httpEnabled: false, redaction: { enabled: true, redactPrivateIps: true, cidrs: [], patterns: [] } });
@@ -59,7 +68,12 @@ export async function checkUbuntuUi({ profile, eventually, evaluate, request, co
     assert.ok(env.hosts.some(s => s.connected && s.protocol === "ssh" && s.sessionId === sessionId));
     const context = () => call("terminal_read_context", { sessionId, range: "viewport", maxLines: 50 });
     await eventually(context, state => state.content?.includes("$"), "interactive Ubuntu prompt");
-    await evaluate("document.querySelector('.xterm-helper-textarea').focus()");
+    assert.equal(await evaluate(`(() => {
+      const input = ${activeTerminal};
+      if (!input || input.closest('[data-session-id]').dataset.sessionId !== ${JSON.stringify(sessionId)}) return false;
+      input.focus();
+      return document.activeElement === input;
+    })()`), true, "keyboard and MCP must target the same Ubuntu session");
     await request("Input.insertText", { text: "printf 'TD_UI_%s\\n' '中文回显'" });
     for (const type of ["keyDown", "keyUp"]) {
       await request("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter",

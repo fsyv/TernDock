@@ -24,7 +24,6 @@ const FRAME_LIMIT: usize = 4 * 1024 * 1024;
 pub(super) fn launch(
     env: &Environment,
     command: Option<&str>,
-    bundled: Option<&Path>,
 ) -> Option<(PathBuf, Option<PathBuf>)> {
     if let Some(configured) = command
         .map(str::trim)
@@ -32,18 +31,17 @@ pub(super) fn launch(
     {
         return launch_path(env, Path::new(configured));
     }
-    let selected = env.resolve("copilot").or_else(|| {
+    launch_path(env, &selected_path(env)?)
+}
+
+pub(super) fn selected_path(env: &Environment) -> Option<PathBuf> {
+    env.resolve("copilot").or_else(|| {
         env.get("COPILOT_CLI_PATH")
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
-    });
-    if let Some(path) = selected {
-        return launch_path(env, &path);
-    }
-    bundled
-        .filter(|path| path.is_file())
-        .map(|path| (path.to_owned(), None))
+            .filter(|path| path.is_absolute() && path.is_file())
+    })
 }
 
 fn launch_path(env: &Environment, path: &Path) -> Option<(PathBuf, Option<PathBuf>)> {

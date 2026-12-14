@@ -7,7 +7,7 @@ import { build } from "esbuild";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { canonicalizeStreamEndpoint, isLocalControlAddress } = require("../../../electron/plugins/byteStreamEndpoint.cjs");
+const { canonicalizeStreamEndpoint, isLocalControlAddress } = require("../../../runtime/plugins/byteStreamEndpoint.cjs");
 const { isIP } = require("node:net");
 const root = path.dirname(fileURLToPath(import.meta.url));
 

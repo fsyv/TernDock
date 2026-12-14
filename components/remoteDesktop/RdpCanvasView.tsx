@@ -13,6 +13,7 @@ import { useI18n } from '../../application/i18n/I18nProvider';
 import { useClipboardBackend } from '../../application/state/useClipboardBackend';
 import { buildRdpClipboardItemData, nextRdpClipboardGuardState, selectRdpClipboardData, shouldPushLocalClipboardToRdp } from '../../domain/rdpClipboard';
 import {
+  DEFAULT_RDP_HIGH_DPI,
   mapViewportToVirtualDesktopCoords,
   resolveEffectiveRdpSecurityMode,
   resolveNextRdpAutoFallback,
@@ -41,7 +42,7 @@ import {
 import { cn } from '../../lib/utils';
 import { toast } from '../ui/toast';
 import { RdpAudioPlayer, type RdpAudioMessage } from './rdpAudioPlayer';
-import { observeRdpDisplay, rdpDisplayScale, rdpInitialSize } from './rdpDisplay';
+import { observeRdpDisplay, rdpDisplayScale, rdpInitialSize, rdpNativeCanvasSize } from './rdpDisplay';
 import {
   createRdpLockKeySynchronizer,
   dispatchRdpKeyboardInput,
@@ -270,7 +271,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       isVisible,
       isFocused = true,
       displayMode,
-      highDpi = true,
+      highDpi = DEFAULT_RDP_HIGH_DPI,
       mapCmdToCtrl = false,
       viewOnly,
       clipboardSyncEnabled,
@@ -296,11 +297,15 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     ref,
   ) {
     const { t } = useI18n();
-    const { readClipboardImagePng, readClipboardTextForSync } = useClipboardBackend();
+    const { readClipboardImagePng, readClipboardTextForSync, writeClipboardText } = useClipboardBackend();
     const containerRef = useRef<HTMLDivElement | null>(null);
     const viewportRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
-    const [containerSize, setContainerSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+    const [containerSize, setContainerSize] = useState(() => ({
+      width: 0,
+      height: 0,
+      dpr: typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1,
+    }));
     const pendingPointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
     const pointerRafRef = useRef<number | null>(null);
     const lastSentPointerRef = useRef<{ x: number; y: number } | null>(null);
@@ -311,6 +316,13 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
     const sessionRef = useRef<IronSession | null>(null);
     const displayRef = useRef<ReturnType<typeof observeRdpDisplay> | null>(null);
+    // A clipboard read may finish after a newer copy, or after the user
+    // switches away and back to the same session. A focus check alone cannot
+    // distinguish either case.
+    const clipboardRevision = useRef(0);
+    useLayoutEffect(() => {
+      clipboardRevision.current++;
+    }, [sessionId, wsUrl, isVisible, isFocused, viewOnly, clipboardSyncEnabled]);
     const announcedClipboardSessions = useRef(new WeakSet<IronSession>());
     // A CLIPRDR reply can arrive after an automated Ctrl+C finishes. Keep the
     // local clipboard isolated until the user resumes input on this desktop.
@@ -495,6 +507,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     // Only the physical keyboard/pointer lose focus on a tab switch. Sending
     // releaseAllInputs for an unrelated blur breaks in-flight MCP drags/chords.
     const releaseLocalInputs = useCallback(() => {
+      clipboardRevision.current++;
       if (isLocalInputHeld()) {
         releaseAllInputs();
         return;
@@ -761,6 +774,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       const session = sessionRef.current;
       const mod = modRef.current;
       if (!session || !mod) return;
+      const revision = ++clipboardRevision.current;
       try {
         // A denied or unsupported read of one format must not block the other.
         const [textResult, pngResult] = await Promise.allSettled([
@@ -768,7 +782,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           readClipboardImagePng(),
         ]);
         // A file drop or session change can happen while clipboard reads are pending.
-        if (sessionRef.current !== session || !ownsClipboard(force) || !shouldPushLocalClipboardToRdp({
+        if (revision !== clipboardRevision.current || sessionRef.current !== session || !ownsClipboard(force) || !shouldPushLocalClipboardToRdp({
           ...propsRef.current,
           force,
           stagedLocalFileCount: uploadedFilesRef.current.length,
@@ -786,7 +800,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           if (pngBytes) data.addBinary('image/png', pngBytes);
           if (force) clearLocalClipboardFiles();
           await session.onClipboardPaste(data);
-          if (sessionRef.current !== session) return;
+          if (revision !== clipboardRevision.current || sessionRef.current !== session) return;
           announcedClipboardSessions.current.add(session);
           lastClipboardGuardStateRef.current = nextRdpClipboardGuardState({ text, pngBytes });
         } finally {
@@ -862,6 +876,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         if (!session || !mod) {
           throw new Error('RDP session is not connected.');
         }
+        clipboardRevision.current++;
         discardPointerMove();
         const generation = inputGeneration.current;
         const isCancelled = () => {
@@ -1271,7 +1286,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             new mod.Extension('display_control_caps_callback', (caps: RdpDisplayControlCaps) => {
               if (disposed) return;
               callbacksRef.current.onDisplayControlCaps?.(caps);
-              displayRef.current?.refresh();
+              displayRef.current?.controlReady();
             }),
           )
           .extension(new mod.Extension('desktop_scale_factor', initialScaleFactor))
@@ -1366,8 +1381,10 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
                 callbacksRef.current.onRemoteClipboardFilesChange?.([]);
               }
             }
-            const canWrite = () => !disposed && propsRef.current.clipboardSyncEnabled && ownsClipboard();
-            if (!canWrite()) return;
+            if (!propsRef.current.clipboardSyncEnabled || !ownsClipboard() || (plainText === null && !pngBytes)) return;
+            const revision = ++clipboardRevision.current;
+            const canWrite = () => !disposed && revision === clipboardRevision.current
+              && propsRef.current.clipboardSyncEnabled && ownsClipboard();
             lastClipboardGuardStateRef.current = nextRdpClipboardGuardState({ text: plainText, pngBytes });
             if (pngBytes && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
               const data = buildRdpClipboardItemData({ text: plainText, pngBytes });
@@ -1377,12 +1394,12 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
                   try {
                     await navigator.clipboard.write([new ClipboardItem({ 'image/png': data['image/png'] })]);
                   } catch {
-                    if (canWrite()) await navigator.clipboard?.writeText(plainText).catch(() => {});
+                    if (canWrite()) await writeClipboardText(plainText).catch(() => {});
                   }
                 }
               });
             } else if (plainText !== null) {
-              void navigator.clipboard?.writeText(plainText).catch(() => {});
+              void writeClipboardText(plainText).catch(() => {});
             }
           } catch {
             // Ignore clipboard errors
@@ -1810,6 +1827,10 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
               || current.fixedResolution || current.monitorLayout.length > 1) return null;
             return { highDpi: current.highDpi };
           },
+          onViewportChange: (next) => {
+            setContainerSize(prev => prev.width === next.width && prev.height === next.height && prev.dpr === next.dpr
+              ? prev : next);
+          },
           onDesktopResize: (confirmed) => {
             setRemoteSize(confirmed);
             callbacksRef.current.onDesktopResize(confirmed);
@@ -1906,36 +1927,12 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       }, 0);
       return dispose;
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [wsUrl, autoFallbackStage]);
+    }, [wsUrl, autoFallbackStage, writeClipboardText]);
 
     // Switching back to a tab need not change its bounding box or fire a resize.
     useEffect(() => {
       displayRef.current?.refresh();
     }, [displayMode, fixedResolution, highDpi, isVisible, monitorLayout.length]);
-
-    // The container size is only needed for a single slice of a multi-monitor desktop.
-    useEffect(() => {
-      const container = containerRef.current;
-      if (!container || !activeMonitorRect) return;
-      const refreshRect = () => {
-        const cRect = container.getBoundingClientRect();
-        if (cRect.width > 0 && cRect.height > 0) {
-          setContainerSize((prev) => (
-            Math.abs(prev.width - cRect.width) < 1 && Math.abs(prev.height - cRect.height) < 1
-              ? prev
-              : { width: cRect.width, height: cRect.height }
-          ));
-        }
-      };
-      refreshRect();
-      const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(refreshRect) : null;
-      observer?.observe(container);
-      window.addEventListener('resize', refreshRect, { passive: true });
-      return () => {
-        observer?.disconnect();
-        window.removeEventListener('resize', refreshRect);
-      };
-    }, [activeMonitorRect, displayMode, isVisible]);
 
     const mapPointerCoords = useCallback((clientX: number, clientY: number) => {
       const canvas = canvasRef.current;
@@ -2360,14 +2357,15 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       [rdpConfig.clipboardFilesEnabled, resetDragOverlay, t, uploadLocalClipboardFiles],
     );
 
+    const nativeSize = rdpNativeCanvasSize(displayMode, activeMonitorRect ?? remoteSize, containerSize);
     const viewportStyle: React.CSSProperties = (() => {
       // Center only when there is spare room. Centering an oversized flex item
       // would put its top/left outside the scrollable region.
       if (displayMode === 'actual') {
-        const size = activeMonitorRect ?? remoteSize;
+        const size = nativeSize ?? activeMonitorRect ?? remoteSize;
         return {
-          width: Math.round(size.width),
-          height: Math.round(size.height),
+          width: size.width,
+          height: size.height,
           flexShrink: 0,
           margin: 'auto',
           overflow: 'hidden',
@@ -2376,6 +2374,9 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       }
       if (!activeMonitorRect) {
         return { width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' };
+      }
+      if (nativeSize) {
+        return { ...nativeSize, flexShrink: 0, overflow: 'hidden', position: 'relative' };
       }
       if (displayMode === 'stretch') {
         return { width: '100%', height: '100%', overflow: 'hidden', position: 'relative' };
@@ -2396,8 +2397,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       const base: React.CSSProperties = {
         cursor: cursorCss,
         visibility: activeMonitorIndex !== 'all' && !activeMonitorRect ? 'hidden' : undefined,
-        imageRendering: displayMode === 'actual' ? 'pixelated' : 'auto',
-        transform: 'translateZ(0)',
+        imageRendering: nativeSize ? 'pixelated' : 'auto',
       };
       if (activeMonitorRect) {
         const widthPct = (remoteSize.width / activeMonitorRect.width) * 100;
@@ -2418,8 +2418,8 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       if (displayMode === 'stretch') {
         return { ...base, width: '100%', height: '100%' };
       }
-      if (displayMode === 'actual') {
-        return { ...base, width: `${remoteSize.width}px`, height: `${remoteSize.height}px` };
+      if (nativeSize) {
+        return { ...base, ...nativeSize, flexShrink: 0, maxWidth: 'none', maxHeight: 'none' };
       }
       return {
         ...base,

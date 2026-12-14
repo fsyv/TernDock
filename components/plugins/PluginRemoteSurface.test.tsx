@@ -873,7 +873,7 @@ test('PluginRemoteSurface forwards pointer gestures with capture/coalescing and 
   const { act } = await import('react');
   const { createRoot } = await import('react-dom/client');
   const { PluginRemoteSurface } = await import('./PluginRemoteSurface');
-  const { createDefinitionValidator } = await import('../../electron/plugins/contractValidator.cjs');
+  const { createDefinitionValidator } = await import('../../runtime/plugins/contractValidator.cjs');
   const validateEvent = createDefinitionValidator('HostDrawnViewEvent');
 
   const events: Array<Record<string, unknown>> = [];
@@ -1394,7 +1394,7 @@ test('PluginRemoteSurface + hostDom end-to-end round-trip supports node drag, in
   const { PluginRemoteSurface } = await import('./PluginRemoteSurface');
   const { createPluginRemoteTree } = await import('../../application/state/pluginRemoteTree');
   const { registerHostReactView } = await import('../../packages/plugin-sdk/src/hostReact');
-  const { createDefinitionValidator } = await import('../../electron/plugins/contractValidator.cjs');
+  const { createDefinitionValidator } = await import('../../runtime/plugins/contractValidator.cjs');
   const validateEvent = createDefinitionValidator('HostDrawnViewEvent');
 
   const remoteTree = createPluginRemoteTree();

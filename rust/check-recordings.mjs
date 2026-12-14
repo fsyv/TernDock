@@ -3,22 +3,21 @@ import { randomBytes } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import originalWebm from "../electron/bridges/webmDurationPatch.cjs";
 
-const { encodeVintSize, patchWebmDuration, readWebmDurationMs } = originalWebm;
 const json = JSON.stringify;
 
 export async function checkRecordingBridge({ evaluate }, nativeDataDir) {
   const call = (method, options = {}) => evaluate(`window.netcatty.remoteDesktopRecordings.${method}(${json(options)})`);
-  const entry = (id, data) => Buffer.concat([Buffer.from(id), encodeVintSize(data.length), data]);
-  const ebml = entry([0x1a, 0x45, 0xdf, 0xa3], entry([0x42, 0x82], Buffer.from("webm")));
-  const scale = entry([0x2a, 0xd7, 0xb1], Buffer.from([0x0f, 0x42, 0x40]));
-  const cluster = entry([0x1f, 0x43, 0xb6, 0x75], randomBytes(142330));
-  const info = entry([0x15, 0x49, 0xa9, 0x66], scale);
-  const segment = entry([0x18, 0x53, 0x80, 0x67], Buffer.concat([info, cluster]));
-  const sample = Buffer.concat([ebml, segment]);
+  // Known WebM headers from Netcatty e9d1ac164. Adding Duration grows
+  // both Info and Segment by eleven bytes, without touching the cluster.
+  const hex = value => Buffer.from(value, "hex");
+  const ebml = hex("1a45dfa3874282847765626d");
+  const scale = hex("2ad7b1830f4240"); // 1 ms ticks
+  const cluster = Buffer.concat([hex("1f43b675222bfa"), randomBytes(142330)]);
+  const sample = Buffer.concat([ebml, hex("18538067222c0d1549a96687"), scale, cluster]);
   const durationMs = 4356;
-  const expected = patchWebmDuration(sample, durationMs);
+  const header = Buffer.concat([ebml, hex("18538067222c181549a96692"), scale, hex("448988")]);
+  const expected = Buffer.concat([header, hex("40b1040000000000"), cluster]);
   const { recordingId } = await call("begin", { protocol: "rdp" });
   const initial = await call("getPlaybackUrl", { recordingId });
   assert.deepEqual(initial, { url: null, exists: false });
@@ -49,7 +48,7 @@ export async function checkRecordingBridge({ evaluate }, nativeDataDir) {
     if (nativeDataDir) {
       assert.deepEqual(await readFile(path.join(nativeDataDir, "recordings", `${recordingId}.webm`)), expected);
     }
-    assert.equal(readWebmDurationMs(actual), durationMs);
+    assert.equal(actual.readDoubleBE(header.length), durationMs);
     const partial = await evaluate(`(async () => {
       try {
         const response = await fetch(${json(url.href)}, { headers: { Range: "bytes=9-31" } });

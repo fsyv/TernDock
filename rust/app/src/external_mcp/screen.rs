@@ -317,6 +317,7 @@ pub(super) async fn external(
     let revision = scope.privacy_revision();
     let session = select(&scope.sessions.lock().unwrap(), params)?;
     let target = target_for(app, "main", session.id(), session.protocol())
+        .filter(|target| session.publisher == "main" || target.owner == session.publisher)
         .ok_or("The scoped remote desktop is disconnected")?;
     if let Some(expected) = params.get("connectionId")
         && expected != &json!(target.connection_id)
@@ -406,6 +407,26 @@ mod tests {
     fn session(id: &str, protocol: &str, connected: bool) -> Session {
         serde_json::from_value(json!({"sessionId":id,"protocol":protocol,"connected":connected}))
             .unwrap()
+    }
+
+    #[test]
+    fn publishing_one_window_does_not_erase_or_replace_another() {
+        use crate::external_mcp::publish_sessions;
+        let mut live = Vec::new();
+        let main = session("original", "rdp", true);
+        let copy = session("copy", "rdp", true);
+        publish_sessions(&mut live, "main", vec![main.clone()], false).unwrap();
+        publish_sessions(&mut live, "session-window-a", vec![copy.clone()], false).unwrap();
+        publish_sessions(&mut live, "main", vec![main.clone()], false).unwrap();
+        assert_eq!(live.len(), 2);
+        assert!(select(&live, &json!({})).is_err());
+        assert_eq!(select(&live, &json!({"sessionId":"copy"})).unwrap().publisher, "session-window-a");
+        assert!(publish_sessions(&mut live, "session-window-a", vec![main], false).is_err());
+        assert!(publish_sessions(&mut live, "main", vec![copy], true).is_err());
+        assert_eq!(live.len(), 2);
+        assert!(serde_json::to_value(&live[0]).unwrap().get("publisher").is_none());
+        publish_sessions(&mut live, "session-window-a", vec![], false).unwrap();
+        assert_eq!(select(&live, &json!({})).unwrap().id(), "original");
     }
 
     #[test]

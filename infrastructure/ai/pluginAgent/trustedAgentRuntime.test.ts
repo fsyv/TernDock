@@ -55,7 +55,7 @@ test('trusted runtime reuses actual AgentRuntime and projects bounded events wit
     // Real stream UI clears optional status fields with undefined. The trusted
     // IPC boundary accepts JSON values only, so each persisted snapshot must
     // normalize those omitted fields before it is submitted.
-    const { assertPluginJsonValue } = createRequire(import.meta.url)('../../../electron/plugins/jsonBoundary.cjs');
+    const { assertPluginJsonValue } = createRequire(import.meta.url)('../../../runtime/plugins/jsonBoundary.cjs');
     assert.doesNotThrow(() => assertPluginJsonValue(value, { maxBytes: 1_048_576 }));
     if (value.event.kind === 'end') break;
   }
@@ -66,8 +66,8 @@ test('trusted runtime reuses actual AgentRuntime and projects bounded events wit
 
 test('delegated Claude translated unnamed tool results retain their call capability and final answer', async (t) => {
   const require = createRequire(import.meta.url);
-  const { translateClaudeMessage } = require('../../../electron/bridges/aiBridge/sdk/claudeDriver.cjs');
-  const { createStreamEmitter } = require('../../../electron/bridges/aiBridge/sdk/emit.cjs');
+  const { translateClaudeMessage } = require('../../../test-support/bridges/aiBridge/sdk/claudeDriver.cjs');
+  const { createStreamEmitter } = require('../../../test-support/bridges/aiBridge/sdk/emit.cjs');
   let aborted = false;
   const f = fixture(t, { backend: 'external-sdk', run: async (input, context) => {
     assert.equal(input.backend, 'external-sdk');
@@ -117,7 +117,7 @@ for (const kind of ['orphan', 'unknown-tool', 'previous-turn'] as const) test(`d
 });
 
 test('plugin backend listing and current checks never invoke Claude native model discovery or repair', async (t) => {
-  const { getDriver } = createRequire(import.meta.url)('../../../electron/bridges/aiBridge/sdk/index.cjs');
+  const { getDriver } = createRequire(import.meta.url)('../../../test-support/bridges/aiBridge/sdk/index.cjs');
   let discoveryCalls = 0;
   t.mock.method(getDriver('claude'), 'listModels', async () => { discoveryCalls++; throw Error('Native discovery must not run'); });
   const backends = new ConfiguredPluginAgentBackends({ getModel: () => null,

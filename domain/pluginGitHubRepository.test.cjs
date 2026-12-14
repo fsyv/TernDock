@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { parsePluginGitHubRepository: parse } = require('./pluginGitHubRepository.cjs');
-const { githubSource, assertSource } = require('../electron/plugins/sourceIdentity.cjs');
+const { githubSource, assertSource } = require('../test-support/plugins/sourceIdentity.cjs');
 
 test('all Qi input forms, http, case and optional suffixes resolve to one repository and source identity', () => {
   const expected = { owner: 'owner', repo: 'repo', repository: 'owner/repo', origin: 'https://github.com/owner/repo' };

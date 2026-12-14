@@ -5,7 +5,7 @@ import { copyFile, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
-import original from "../electron/bridges/externalEditorBridge.cjs";
+import original from "../test-support/bridges/externalEditorBridge.cjs";
 
 export async function prepareRemoteEditor(profile) {
   const bin = path.join(profile, "远程编辑器 fixture");
@@ -296,12 +296,12 @@ export async function checkRemoteEditorBridge(evaluate, eventually, fixture, ssh
     await checkOpenSshForwards(eventually, fixture, sshArgs, processOptions);
 
     await assert.rejects(run("ssh.exe", ["-F", fixture.sshConfig, "unregistered.netcatty", "netcatty-editor-fixture"], processOptions),
-      failure => failure.stderr.includes("No authorized active Netcatty SSH connection"));
+      failure => failure.stderr.includes("No authorized active TernDock SSH connection"));
   } finally {
     await evaluate(`netcatty.closeSftp(${JSON.stringify(id)})`);
   }
   await assert.rejects(invoke(), /No active SSH connection/);
-  await assert.rejects(ssh(), failure => failure.stderr.includes("No authorized active Netcatty SSH connection"));
+  await assert.rejects(ssh(), failure => failure.stderr.includes("No authorized active TernDock SSH connection"));
   const reconnected = await evaluate(`netcatty.openSftp(${JSON.stringify(options)})`);
   try {
     assert.equal((await ssh()).stdout, "bridge stdout 中文\n");
@@ -312,7 +312,7 @@ export async function checkRemoteEditorBridge(evaluate, eventually, fixture, ssh
   assert.equal(removed.installed, false);
   assert.equal(await readFile(fixture.sshConfig, "utf8"), original.removeSshBridgeConfigContent(newConfig));
   fixture.discoveryPath = installed.discoveryPath;
-  console.log("Windows OpenSSH and SFTP reused the active Netcatty SSH connection, worked after reconnect, and preserved the existing SSH config.");
+  console.log("Windows OpenSSH and SFTP reused the active TernDock SSH connection, worked after reconnect, and preserved the existing SSH config.");
 }
 
 async function checkOpenSshForwards(eventually, fixture, sshArgs, options) {

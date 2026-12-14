@@ -123,7 +123,7 @@ run_host_tests() {
     # layout validation, load_balance_info, audio/printer/drive channel
     # attachment, RDCleanPath, file-transfer marshalling). Clipboard JS bridge
     # tests require wasm32 (`wasm-pack test --node --lib`).
-    cargo test -p ironrdp-web --lib --locked -- drive::tests session::tests
+    cargo test -p ironrdp-web --lib --locked -- drive::tests session::tests image::tests
   )
 }
 
@@ -228,7 +228,9 @@ package_output() {
       "0007-queue-synchronize-lock-keys.patch",
       "0008-preserve-connect-leftover-and-early-fastpath.patch",
       "0009-preserve-non-io-channel-pdus-during-activation.patch",
-      "0010-accept-unlocked-xrdp-clipboard-requests.patch"
+      "0010-accept-unlocked-xrdp-clipboard-requests.patch",
+      "0011-clip-resize-damage-to-current-framebuffer.patch",
+      "0012-advertise-dynamic-resize-capable-build.patch"
     ]
   }
 }
@@ -252,6 +254,8 @@ Self-contained WebAssembly build of [Devolutions/IronRDP](https://github.com/Dev
   8. \`0008-preserve-connect-leftover-and-early-fastpath.patch\` — Preserves buffered \`LocalFuturesFramed\` leftover bytes across the \`connect()\` to \`Session::run()\` handoff (preventing framing and stream-cipher desync when servers like xrdp pipeline initial frames behind Font Map) and decrypts/discards early Fast-Path frames during Standard RDP connection finalization.
   9. \`0009-preserve-non-io-channel-pdus-during-activation.patch\` — Buffers interleaved non-I/O-channel PDUs (negotiated static virtual channels such as \`rdpdr\`/\`drdynvc\` and message-channel PDUs such as \`Heartbeat\`) in FIFO order during initial activation and Deactivation-Reactivation instead of passing them to \`ShareControlHeader::decode\` (fixes JumpServer Razor / FreeRDP proxy \`invalid pdu_type at offset 6\`).
   10. \`0010-accept-unlocked-xrdp-clipboard-requests.patch\` — Accepts xrdp's zero clipboard data ID as an unlocked request when clipboard locking was not negotiated.
+  11. \`0011-clip-resize-damage-to-current-framebuffer.patch\` — Clips pending graphics updates to the active framebuffer during display changes, including the interval before RDP reactivation.
+  12. \`0012-advertise-dynamic-resize-capable-build.patch\` — Keeps the Web client above xrdp 0.9’s legacy build cutoff so it renegotiates the framebuffer on every display change.
 
 ## Rebuilding
 

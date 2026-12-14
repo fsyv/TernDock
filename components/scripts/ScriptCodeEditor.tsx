@@ -5,7 +5,7 @@ import { useClipboardBackend } from '@/application/state/useClipboardBackend';
 import {
   buildMonacoPasteEdits,
   pasteForMonacoEditorCommand,
-  readClipboardTextWithFallbacks,
+  readEditorClipboardText,
 } from '@/infrastructure/monaco/monacoClipboardPaste';
 import { useNetcattyMonacoTheme } from '@/infrastructure/monaco/useNetcattyMonacoTheme';
 import { registerNctMonacoCompletionProvider } from '@/infrastructure/scripts/nctMonacoCompletion.ts';
@@ -145,12 +145,7 @@ export const ScriptCodeEditor = React.forwardRef<ScriptCodeEditorHandle, ScriptC
   }, [active, fill, height]);
 
   const readClipboardText = useCallback(async (): Promise<string | null> => (
-    readClipboardTextWithFallbacks({
-      readNavigator: navigator.clipboard?.readText
-        ? () => navigator.clipboard.readText()
-        : undefined,
-      readBridge: readClipboardTextFromBridge,
-    })
+    readEditorClipboardText(readClipboardTextFromBridge)
   ), [readClipboardTextFromBridge]);
 
   useEffect(() => {
@@ -163,11 +158,6 @@ export const ScriptCodeEditor = React.forwardRef<ScriptCodeEditorHandle, ScriptC
 
     const text = await readClipboardText();
 
-    if (text === null) {
-      // Clipboard read unavailable; fall back to Monaco's native paste.
-      editor.trigger('keyboard', 'editor.action.clipboardPasteAction', null);
-      return;
-    }
     if (!text) return;
 
     const selections = editor.getSelections();
@@ -201,7 +191,7 @@ export const ScriptCodeEditor = React.forwardRef<ScriptCodeEditorHandle, ScriptC
         },
       });
     }
-    // Fallback paste path for Electron where Monaco clipboardPasteAction can fail.
+    // Use the native desktop clipboard for the editor and its find widget.
     // When focus is in the find/replace widget, paste into that input instead of the body.
     actions.push({
       id: 'netcatty.scriptEditor.paste',

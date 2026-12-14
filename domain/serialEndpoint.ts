@@ -1,4 +1,4 @@
-// Keep in sync with electron/bridges/serialNamedPipe.cjs.
+// Keep in sync with test-support/bridges/serialNamedPipe.cjs.
 export function isWindowsNamedPipePath(value: string): boolean {
   return /^\\\\[.?]\\pipe\\[^\r\n\0]+$/i.test(value);
 }

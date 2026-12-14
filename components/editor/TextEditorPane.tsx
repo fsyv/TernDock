@@ -29,7 +29,7 @@ import { useI18n } from '../../application/i18n/I18nProvider';
 import { useClipboardBackend } from '../../application/state/useClipboardBackend';
 import { isPrimaryModifierWBinding } from '../../application/state/windowCommandClose';
 import { HotkeyScheme, KeyBinding, matchesKeyBinding } from '../../domain/models';
-import { pasteForMonacoEditorCommand } from '../../infrastructure/monaco/monacoClipboardPaste';
+import { pasteForMonacoEditorCommand, readEditorClipboardText } from '../../infrastructure/monaco/monacoClipboardPaste';
 import { registerNginxLanguage } from '../../infrastructure/monaco/nginxLanguage';
 import { useNetcattyMonacoTheme } from '../../infrastructure/monaco/useNetcattyMonacoTheme';
 import { getLanguageName, getSupportedLanguages } from '../../lib/sftpFileUtils';
@@ -295,22 +295,9 @@ const TextEditorPaneInner: React.FC<TextEditorPaneProps> = ({
     handleCloseRef.current = onRequestClose ?? null;
   }, [onRequestClose]);
 
-  const readClipboardText = useCallback(async (): Promise<string | null> => {
-    try {
-      if (navigator.clipboard?.readText) {
-        return await navigator.clipboard.readText();
-      }
-    } catch {
-      // Fall through to Electron bridge
-    }
-
-    try {
-      return await readClipboardTextFromBridge();
-    } catch {
-      // Both clipboard APIs unavailable; signal failure so caller can fall back.
-      return null;
-    }
-  }, [readClipboardTextFromBridge]);
+  const readClipboardText = useCallback(() => (
+    readEditorClipboardText(readClipboardTextFromBridge)
+  ), [readClipboardTextFromBridge]);
 
   useEffect(() => {
     readClipboardTextRef.current = readClipboardText;
@@ -322,11 +309,6 @@ const TextEditorPaneInner: React.FC<TextEditorPaneProps> = ({
     if (!editor) return;
 
     const text = await readClipboardText();
-    if (text === null) {
-      // Clipboard read unavailable; fall back to Monaco's native paste.
-      editor.trigger('keyboard', 'editor.action.clipboardPasteAction', null);
-      return;
-    }
     if (!text) return;
 
     const selections = editor.getSelections();

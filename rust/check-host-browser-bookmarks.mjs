@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const require = createRequire(import.meta.url);
-const { createBookmarkStore, normalizeBookmark } = require("../electron/hostBrowser/bookmarkStore.cjs");
+const { createBookmarkStore, normalizeBookmark } = require("../test-support/hostBrowser/bookmarkStore.cjs");
 const appId = "app.terndock.dev";
 const rasterIcon = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLytQAAAABJRU5ErkJggg==";
 const seed = {

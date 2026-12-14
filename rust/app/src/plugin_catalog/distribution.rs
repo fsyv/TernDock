@@ -13,13 +13,13 @@ pub(super) const CATALOG_LIMIT: usize = 2 * 1024 * 1024;
 const POINTER_LIMIT: usize = 16 * 1024;
 const IMAGE_LIMIT: usize = 256 * 1024;
 const PACKAGE_LIMIT: usize = 16 * 1024 * 1024;
-const BUILTIN: &str = include_str!("../../../../electron/plugins/catalog.json");
+const BUILTIN: &str = include_str!("../../../../runtime/plugins/catalog.json");
 const INDEX_SCHEMA: &str =
-    include_str!("../../../../electron/plugins/distribution/index.schema.json");
+    include_str!("../../../../runtime/plugins/distribution/index.schema.json");
 const DELIVERY_V1_SCHEMA: &str =
-    include_str!("../../../../electron/plugins/distribution/delivery.schema.json");
+    include_str!("../../../../runtime/plugins/distribution/delivery.schema.json");
 const DELIVERY_V2_SCHEMA: &str =
-    include_str!("../../../../electron/plugins/distribution/delivery-v2.schema.json");
+    include_str!("../../../../runtime/plugins/distribution/delivery-v2.schema.json");
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -509,13 +509,13 @@ mod tests {
     use super::*;
 
     const POINTER: &[u8] =
-        include_bytes!("../../../../electron/plugins/fixtures/static-distribution/snapshot.json");
+        include_bytes!("../../../../test-support/plugins/fixtures/static-distribution/snapshot.json");
     const CATALOG: &[u8] =
-        include_bytes!("../../../../electron/plugins/fixtures/static-distribution/catalog.json");
+        include_bytes!("../../../../test-support/plugins/fixtures/static-distribution/catalog.json");
     const INDEX: &[u8] =
-        include_bytes!("../../../../electron/plugins/fixtures/static-distribution/index.json");
+        include_bytes!("../../../../test-support/plugins/fixtures/static-distribution/index.json");
     const DELIVERY: &[u8] =
-        include_bytes!("../../../../electron/plugins/fixtures/static-distribution/delivery.json");
+        include_bytes!("../../../../test-support/plugins/fixtures/static-distribution/delivery.json");
 
     #[test]
     fn verifies_the_pinned_publisher_snapshot_and_refuses_modified_bytes() {
@@ -533,7 +533,7 @@ mod tests {
         let snapshot = verified_snapshot(&source, &pointer, &catalog, &index, &delivery).unwrap();
         assert_eq!(snapshot.entries.len(), 2);
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../electron/plugins/fixtures/static-distribution");
+            .join("../../test-support/plugins/fixtures/static-distribution");
         for entry in &snapshot.entries {
             assert!(snapshot.selected(entry.id(), &entry.token).is_ok());
             let readme = entry.resource("readme").unwrap();

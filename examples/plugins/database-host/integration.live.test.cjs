@@ -11,9 +11,9 @@ const { randomBytes, randomUUID } = require("node:crypto");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { createPluginHostService } = require("../../../electron/plugins/hostService.cjs");
-const { inProcessBrowserRuntime } = require("../../../electron/plugins/fixtures/inProcessBrowserRuntime.cjs");
-const { sshForwardFixture } = require("../../../electron/plugins/fixtures/sshForwardFixture.cjs");
+const { createPluginHostService } = require("../../../test-support/plugins/hostService.cjs");
+const { inProcessBrowserRuntime } = require("../../../test-support/plugins/fixtures/inProcessBrowserRuntime.cjs");
+const { sshForwardFixture } = require("../../../test-support/plugins/fixtures/sshForwardFixture.cjs");
 const IMAGE = "mariadb:11.4@sha256:250e1609e93c0e6aecf64bfbab2d84d5e89d2481540fe77447ff6c855c3b1873";
 const docker = (args, input) => execFileSync("docker", args, { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], timeout: 60_000 }).trim();
 

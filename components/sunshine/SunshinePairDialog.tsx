@@ -21,7 +21,8 @@ interface SunshinePairDialogProps {
 export function SunshinePairDialog({ host, onPaired, onClose, inTab, visible = true }: SunshinePairDialogProps) {
   const text = useSunshineText();
   const [attempt, setAttempt] = useState(0);
-  const [pin, setPin] = useState("");
+  const [pending, setPending] = useState<{ code: string; name: string }>();
+  const pin = pending?.code;
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const [actionError, setActionError] = useState("");
@@ -48,16 +49,17 @@ export function SunshinePairDialog({ host, onPaired, onClose, inTab, visible = t
       setCopied(false);
       setActionError("");
       setError("");
-      setPin("");
+      setPending(undefined);
       try {
         const code = await sunshine.pin();
         if (stopped) return;
-        setPin(code);
+        // Match the pending device shown by Foundation without exposing the PIN.
+        setPending({ code, name: "TernDock-" + attemptId.slice(0, 8).toUpperCase() });
         active = true;
         await sunshine.pair(hostId, address, port, code, attemptId);
       } catch (cause) {
         if (!stopped) {
-          setPin("");
+          setPending(undefined);
           setError(cause instanceof Error ? cause.message : String(cause));
         }
         return;
@@ -65,7 +67,7 @@ export function SunshinePairDialog({ host, onPaired, onClose, inTab, visible = t
         active = false;
       }
       if (!stopped) {
-        setPin("");
+        setPending(undefined);
         setPaired(true);
       }
     }, 0);
@@ -73,7 +75,7 @@ export function SunshinePairDialog({ host, onPaired, onClose, inTab, visible = t
       if (!normalizeRuntimeAppLockState(state).locked) return;
       stopped = true;
       clearTimeout(timer);
-      setPin("");
+      setPending(undefined);
       setError("locked");
     });
     return () => {
@@ -93,16 +95,14 @@ export function SunshinePairDialog({ host, onPaired, onClose, inTab, visible = t
           {text("配对 Sunshine", "Pair with Sunshine")}
         </Title>
         <Description className="break-words text-sm text-muted-foreground">
-          {inTab
-            ? text("在浏览器或 RDP 中打开主机的 Sunshine，选择「连接设备」并输入 PIN。切换标签不会取消配对。", "Open Sunshine in your browser or RDP, choose Connect device and enter the PIN. You can switch tabs while pairing.")
-            : text("请在主机的 Sunshine 管理页面输入此 PIN 码，完成后会自动继续。", "Enter this PIN on the host’s Sunshine pairing page. This window will close once paired.")}
+          {pending && text("在 Sunshine「连接设备」中选择下方同名请求，输入 PIN。", "In Sunshine, open Connect device, choose the matching request and enter the PIN.")}
+          {pending && inTab && text("切换到 RDP 不会取消配对。", " Switching to RDP keeps this request active.")}
           <strong className="mt-1 block font-medium text-foreground">{address}</strong>
+          {pending && <span data-testid="sunshine-pair-request" className="mt-1 block select-text font-semibold text-foreground">{pending.name}</span>}
         </Description>
         {error ? (
           <p role="alert" className="break-words text-sm text-destructive">
             {error === "locked" ? text("锁定时配对已取消，请重新配对。", "Pairing was cancelled when the app locked. Try again.")
-              : /error sending request|超时|timed? ?out/i.test(error)
-              ? text("主机未完成配对。请检查 Sunshine 是否在线，然后重新配对并输入新的 PIN。", "Pairing did not finish. Check that Sunshine is online, retry and use the new PIN.")
               : error}
           </p>
         ) : (

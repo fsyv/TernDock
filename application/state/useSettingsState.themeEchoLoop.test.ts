@@ -117,7 +117,7 @@ const withTwoSettingsWindows = async (
     },
   });
 
-  // Simulated Electron IPC bridge: broadcasts to the OTHER window only (like windowManager.cjs).
+  // Simulate settings broadcasts to the other window only.
   dom.window.netcatty = {
     notifySettingsChanged: (payload: IpcPayload) => {
       const sender = activeWindow;

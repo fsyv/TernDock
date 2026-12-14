@@ -1,9 +1,9 @@
 "use strict";
 
-const { createExternalMcpCodexSetup } = require("../../../../electron/bridges/externalMcp/codexSetup.cjs");
-const { createExternalMcpClaudeSetup } = require("../../../../electron/bridges/externalMcp/claudeSetup.cjs");
-const { createExternalMcpGrokSetup } = require("../../../../electron/bridges/externalMcp/grokSetup.cjs");
-const { buildUniversalSetupPrompt } = require("../../../../electron/bridges/externalMcp/universalSetupPrompt.cjs");
+const { createExternalMcpCodexSetup } = require("../../../../runtime/bridges/externalMcp/codexSetup.cjs");
+const { createExternalMcpClaudeSetup } = require("../../../../runtime/bridges/externalMcp/claudeSetup.cjs");
+const { createExternalMcpGrokSetup } = require("../../../../runtime/bridges/externalMcp/grokSetup.cjs");
+const { buildUniversalSetupPrompt } = require("../../../../runtime/bridges/externalMcp/universalSetupPrompt.cjs");
 
 function host(operation, args = []) {
   const reply = JSON.parse(__netcattyMcpSetup(operation, JSON.stringify(args)));

@@ -36,5 +36,4 @@ Credentials are session-only and are not written to plugin settings, logs, or
 secrets. JavaScript does not guarantee memory zeroization. The plugin has no
 query editor, schema browser, or connection manager.
 
-Follow [the native handoff](../../../docs/plugin-platform/byte-stream-native-qa.md)
-for fixture prerequisites, screenshots, video, cancellation, and cleanup.
+See [host byte streams](../../../docs/plugin-platform/host-byte-streams.md) for connection permissions and lifecycle.

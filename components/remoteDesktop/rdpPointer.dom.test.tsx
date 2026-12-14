@@ -445,9 +445,28 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     assert.deepEqual(events, []);
     let finish!: (text: string) => void;
     readText = () => new Promise<string>(resolve => { finish = resolve; });
+    const firstRead = channel.update();
+    await Promise.resolve();
+    const finishFirst = finish;
+    const nextRead = channel.update();
+    await Promise.resolve();
+    finish('new local');
+    await nextRead;
+    finishFirst('stale local');
+    await firstRead;
+    assert.deepEqual(events, [['clipboard', 'new local']]);
+    events.length = 0;
+    const beforeCopy = channel.update();
+    await Promise.resolve();
+    channel.receive('new remote');
+    finish('before remote copy');
+    await beforeCopy;
+    assert.deepEqual(events, []);
+    assert.equal(writes.pop(), 'new remote');
     const lateRead = channel.update();
     await Promise.resolve();
     await render({ clipboardSyncEnabled: true, isVisible: false });
+    await render({ clipboardSyncEnabled: true });
     finish('late local');
     await lateRead;
     assert.deepEqual(events, []);
@@ -462,7 +481,7 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     await render();
   });
 
-  await t.test('macOS RDP focus and server clipboard requests avoid the WKWebView Paste menu', async (subtest) => {
+  await t.test('RDP clipboard sync uses the native bridge on macOS and Windows, including when locked', async (subtest) => {
     let platform = 'MacIntel';
     let locked = false;
     let nativeReads = 0;
@@ -471,7 +490,7 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
       readClipboardText: async () => {
         nativeReads++;
         if (locked) throw new Error('Locked');
-        return 'macOS 剪贴板';
+        return platform === 'MacIntel' ? 'macOS 剪贴板' : 'Windows 原生剪贴板';
       },
     };
     Object.defineProperty(env.window, 'netcatty', { configurable: true, value: bridge });
@@ -503,7 +522,19 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     assert.deepEqual(browserReads, []);
     platform = 'Win32';
     await channel.update();
-    assert.equal(nativeReads, 2);
+    assert.equal(nativeReads, 3);
+    assert.deepEqual(events, []);
+    assert.deepEqual(browserReads, []);
+    locked = false;
+    await channel.update();
+    assert.equal(nativeReads, 4);
+    assert.deepEqual(browserReads, []);
+    assert.deepEqual(events, [['clipboard', 'Windows 原生剪贴板']]);
+    events.length = 0;
+    // Standalone browser preview has no native bridge.
+    Reflect.deleteProperty(env.window, 'netcatty');
+    await channel.update();
+    assert.equal(nativeReads, 4);
     assert.deepEqual(browserReads.sort(), ['image', 'text']);
     assert.deepEqual(events, [['clipboard', 'Windows']]);
     await render();

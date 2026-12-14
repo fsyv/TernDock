@@ -457,6 +457,64 @@ fn failed(error: impl std::fmt::Display) -> TransferError {
     TransferError::Failed(message(error))
 }
 
+// The renderer's directory lease can end before an individual file gets a
+// queue slot. Pin both endpoints for the full lifetime of this transfer,
+// including cancellation and duplicate-ID errors.
+struct StreamLeases<'a> {
+    sessions: &'a SftpSessions,
+    owner: &'a str,
+    ids: Vec<String>,
+    token: String,
+    scp: bool,
+}
+
+impl<'a> StreamLeases<'a> {
+    fn acquire(
+        sessions: &'a SftpSessions,
+        owner: &'a str,
+        transfer: &Transfer,
+    ) -> Result<Self, String> {
+        let mut ids = Vec::new();
+        let mut scp = false;
+        let mut connections = sessions.connections.lock().map_err(message)?;
+        for (endpoint, id) in [
+            (&transfer.source_type, transfer.source_sftp_id.as_deref()),
+            (&transfer.target_type, transfer.target_sftp_id.as_deref()),
+        ] {
+            if *endpoint != Endpoint::Sftp {
+                continue;
+            }
+            let id = id.ok_or("Missing SFTP session")?;
+            let entry = connections
+                .get(id)
+                .filter(|entry| entry.connection.owner == owner)
+                .ok_or("SFTP session not found")?;
+            scp |= entry.connection.is_scp();
+            if !ids.iter().any(|item| item == id) {
+                ids.push(id.to_owned());
+            }
+        }
+        // Validate all endpoints before modifying any lease.
+        let token = format!("stream:{}", Uuid::new_v4());
+        for id in &ids {
+            connections.get_mut(id).unwrap().leases.insert(token.clone());
+        }
+        Ok(Self { sessions, owner, ids, token, scp })
+    }
+}
+
+impl Drop for StreamLeases<'_> {
+    fn drop(&mut self) {
+        for id in &self.ids {
+            if let Ok(Some(connection)) = self.sessions.release_lease(self.owner, id, &self.token)
+                && let Ok(connection) = Arc::try_unwrap(connection)
+            {
+                tauri::async_runtime::spawn(async move { connection.close().await });
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn start_transfer(
     window: WebviewWindow,
@@ -474,19 +532,8 @@ pub(super) async fn start_transfer_authorized(
         .state::<crate::app_lock::AppLock>()
         .require_unlocked()?;
     let sessions = window.state::<SftpSessions>();
-    transfer.scp = [
-        (&transfer.source_type, transfer.source_sftp_id.as_deref()),
-        (&transfer.target_type, transfer.target_sftp_id.as_deref()),
-    ]
-    .into_iter()
-    .any(|(endpoint, id)| {
-        *endpoint == Endpoint::Sftp
-            && id.is_some_and(|id| {
-                sessions
-                    .get(window.label(), id)
-                    .is_ok_and(|connection| connection.is_scp())
-            })
-    });
+    let leases = StreamLeases::acquire(&sessions, window.label(), &transfer);
+    transfer.scp = leases.as_ref().is_ok_and(|lease| lease.scp);
     if transfer.scp {
         transfer.resumable = false;
     }
@@ -560,6 +607,7 @@ pub(super) async fn start_transfer_authorized(
         if control.snapshot().phase.stopped() {
             return Err(control.stopped().await);
         }
+        leases.as_ref().map_err(failed)?;
         authorize().map_err(failed)?;
         let _ = window.emit(TRANSFER_EVENT, transfer.event("started", &control));
         run(&window, &transfer, &control).await

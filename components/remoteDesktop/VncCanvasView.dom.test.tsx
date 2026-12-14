@@ -106,7 +106,7 @@ async function mountVnc(t: TestContext) {
     value: () => ({ getTracks: () => [] }),
   });
   const render = (viewport: VncViewport | null, visible = true,
-    overrides?: Partial<Pick<VncCanvasViewProps, 'clipboardSyncEnabled' | 'viewOnly' | 'isFocused' | 'officeKeys'>>) => renderer.render(
+    overrides?: Partial<Pick<VncCanvasViewProps, 'clipboardSyncEnabled' | 'viewOnly' | 'isFocused' | 'officeKeys' | 'wsUrl'>>) => renderer.render(
     <VncCanvasView
       ref={handle} wsUrl="ws://127.0.0.1:9999/test" isVisible={visible} displayMode="fit" viewport={viewport}
       viewOnly={false} clipboardSyncEnabled={false} showRemoteCursor keyboardGrabActive={false}
@@ -214,11 +214,65 @@ test('macOS VNC reads only for the focused session and discards a pending sync w
   read = () => new Promise(resolve => { finish = resolve; });
   await focusWindow();
   assert.equal(nativeReads, 2);
+  const finishFirst = finish;
+  await focusWindow();
+  finish('new');
+  await new Promise(resolve => setImmediate(resolve));
+  finishFirst('old');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(clipboard(), ['local', 'new']);
+  await focusWindow();
   await render(null);
+  await render(null, true, enabled);
   finish('late');
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(clipboard(), ['local']);
+  assert.deepEqual(clipboard(), ['local', 'new']);
   assert.equal(browserReads, 0);
+});
+
+test('a late VNC copy after MCP input cannot overwrite the local clipboard', async t => {
+  const { env, sockets, render, canvas, handle } = await mountVnc(t);
+  const writes: string[] = [];
+  Object.defineProperty(env.window, 'netcatty', { value: {
+    readClipboardText: async () => '',
+    writeClipboardText: async (value: string) => { writes.push(value); return true; },
+  } });
+  Object.defineProperty(env.document, 'hidden', { value: false });
+  await render(null, true, { clipboardSyncEnabled: true });
+  await runWithAct(() => env.document.querySelector('textarea')!.focus());
+  const incoming = (text: string) => runWithAct(() => sockets[0].onmessage?.({
+    data: new Uint8Array([0x07, ...new TextEncoder().encode(text)]).buffer,
+  }));
+  await incoming('manual');
+  await handle.current!.performAiAction!({ type: 'key', key: 'Ctrl+C' });
+  await incoming('automation');
+  assert.deepEqual(writes, ['manual']);
+  await dispatchDomEvent(canvas, new env.window.MouseEvent('mousedown', { bubbles: true, buttons: 1 }));
+  await dispatchDomEvent(canvas, new env.window.MouseEvent('mouseup', { bubbles: true, buttons: 0 }));
+  await incoming('resumed');
+  assert.deepEqual(writes, ['manual', 'resumed']);
+});
+
+test('a VNC chord cannot release keys on a replacement socket', async t => {
+  const { env, sockets, sent, render, handle } = await mountVnc(t);
+  const original = env.window.setTimeout.bind(env.window);
+  let resume!: () => void;
+  const restore = Object.getOwnPropertyDescriptor(env.window, 'setTimeout')!;
+  Object.defineProperty(env.window, 'setTimeout', { configurable: true, value: (fn: () => void, ms: number) => {
+    if (ms !== 20) return original(fn, ms);
+    resume = fn;
+    return 123;
+  } });
+  const chord = handle.current!.performAiAction!({ type: 'key', key: 'Ctrl+C' });
+  Object.defineProperty(env.window, 'setTimeout', restore);
+  assert.equal(sent.filter(f => f[0] === 0x11).length, 2);
+  await render(null, true, { wsUrl: 'ws://127.0.0.1:9999/reconnected' });
+  await new Promise(resolve => env.window.setTimeout(resolve, 0));
+  assert.equal(sockets.length, 2);
+  sent.length = 0;
+  resume();
+  await chord;
+  assert.deepEqual(sent.filter(f => f[0] === 0x11), []);
 });
 
 test('VNC refresh coverage requires every pixel even across word boundaries and overlapped tiles', () => {
@@ -351,6 +405,46 @@ test('switching VNC screens projects input, cancels drags and keeps one connecti
   assert.equal(sent.at(-1)?.[0], 0x13);
   assert.equal(sockets.length, 1);
   assert.equal(sockets[0].readyState, WebSocket.OPEN);
+});
+
+test('VNC maps a drag against the restored window before ResizeObserver fires', async t => {
+  const { env, canvas, pointers, render } = await mountVnc(t);
+  await render(right);
+  const mouse = (type: string, x: number, y: number, buttons: number) =>
+    dispatchDomEvent(canvas, new env.window.MouseEvent(type, {
+      bubbles: true, cancelable: true, clientX: x, clientY: y, buttons,
+    }));
+  const frames = new Map<number, FrameRequestCallback>();
+  let frameId = 0;
+  env.window.requestAnimationFrame = callback => {
+    frames.set(++frameId, callback);
+    return frameId;
+  };
+  env.window.cancelAnimationFrame = id => { frames.delete(id); };
+  canvas.getBoundingClientRect = () => new env.window.DOMRect(0, 89.125, 1692, 951.75);
+  await mouse('mousedown', 423, 327, 1);
+  assert.deepEqual(pointers().at(-1), [4800, 540, 1]);
+  canvas.getBoundingClientRect = () => new env.window.DOMRect(0, 92.25, 1400, 787.5);
+  await mouse('mousemove', 700, 486, 1);
+  assert.equal(frames.size, 1);
+  frames.forEach(callback => callback(0));
+  frames.clear();
+  assert.deepEqual(pointers().at(-1), [5760, 1080, 1]);
+  await mouse('mouseup', 1050, 683, 0);
+  assert.deepEqual(pointers().at(-1), [6720, 1620, 0]);
+
+  // A release outside can arrive before the next animation frame.
+  await mouse('mousedown', 1050, 683, 1);
+  await mouse('mousemove', 700, 486, 1);
+  await dispatchDomEvent(env.window, new env.window.MouseEvent('mouseup', { button: 0, buttons: 0 }));
+  assert.deepEqual(pointers().at(-1), [5760, 1080, 0]);
+  assert.equal(frames.size, 0);
+  // Hover still sends only the latest position in the frame.
+  await mouse('mousemove', 700, 486, 0);
+  await mouse('mousemove', 1050, 683, 0);
+  assert.equal(frames.size, 1);
+  frames.forEach(callback => callback(0));
+  assert.deepEqual(pointers().at(-1), [6720, 1620, 0]);
 });
 
 test('VNC releases only the changed mouse button inside and outside the canvas', async t => {

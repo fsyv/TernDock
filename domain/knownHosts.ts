@@ -118,7 +118,7 @@ const base64Encode = (bytes: Uint8Array): string => {
 /**
  * Compute the SHA-256 base64 fingerprint (no padding, no SHA256: prefix) from
  * a stored `publicKey` field. Mirrors `fingerprintFromPublicKey` in
- * electron/bridges/hostKeyVerifier.cjs so renderer-side migration produces the
+ * test-support/bridges/hostKeyVerifier.cjs so renderer-side migration produces the
  * same value the verifier compares against at connect time.
  */
 export const fingerprintFromPublicKey = (publicKey: string | undefined | null): string => {

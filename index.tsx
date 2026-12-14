@@ -21,7 +21,7 @@ import { installRustSessionLogFormatter } from './rust/session-log-renderer';
 
 installRustSessionLogFormatter();
 
-// Startup timeline marks (see electron/perfTrace.cjs); visible in DevTools too.
+// Startup timeline marks; visible in DevTools too.
 performance.mark('netcatty:renderer:entry-evaluated');
 
 const LazyApp = lazy(() => import('./App'));

@@ -15,7 +15,7 @@ const preview = previews[0];
 const entry = { ...preview, manifest: { icon: preview.icon } } as unknown as NetcattyPluginCatalogEntry;
 test('reviewed catalog brand previews bind version, source and declaration, never arbitrary URLs', () => {
   assert.ok(resolveCatalogBrandIcon(entry));
-  const catalog = JSON.parse(readFileSync(new URL('../../../electron/plugins/catalog.json', import.meta.url), 'utf8')) as NetcattyPluginCatalogEntry[];
+  const catalog = JSON.parse(readFileSync(new URL('../../../runtime/plugins/catalog.json', import.meta.url), 'utf8')) as NetcattyPluginCatalogEntry[];
   assert.equal(previews.length, 2);
   assert.equal(catalog.length, 2);
   for (const item of previews) {

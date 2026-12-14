@@ -46,9 +46,9 @@ test('registered Ask uses one in-app dialog; policy controls apply Allow and Den
   const { I18nProvider } = await import('../application/i18n/I18nProvider');
   const { PluginPermissionHost } = await import('./plugins/PluginPermissionHost');
   const { PluginPermissionPanel } = await import('./settings/tabs/PluginPermissionPanel');
-  const { PluginPermissionDecisionHost } = require('../electron/plugins/permissionDecisionHost.cjs');
-  const { PluginPermissionEngine } = require('../electron/plugins/permissionEngine.cjs');
-  const { PluginHostRpcRegistry } = require('../electron/plugins/hostRpcRegistry.cjs');
+  const { PluginPermissionDecisionHost } = require('../test-support/plugins/permissionDecisionHost.cjs');
+  const { PluginPermissionEngine } = require('../test-support/plugins/permissionEngine.cjs');
+  const { PluginHostRpcRegistry } = require('../test-support/plugins/hostRpcRegistry.cjs');
   const listeners = new Set<(event: unknown) => void>();
   const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false, send: (_channel: string, event: unknown) => { for (const listener of listeners) listener(event); } });
   const owner = Object.assign(new EventEmitter(), { webContents: sender, isDestroyed: () => false, isFocused: () => true, isVisible: () => true });

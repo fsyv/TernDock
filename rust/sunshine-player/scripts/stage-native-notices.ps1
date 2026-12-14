@@ -116,11 +116,15 @@ try {
     $moonlightNotice.Dispose()
 }
 
+$distribution = "https://github.com/GyanD/codexffmpeg/releases/tag/$($ffmpegBuild['release'].Value)"
+if ($ffmpegBuild['build'].Value -eq '8.1.2-terndock') {
+    $distribution = 'https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz'
+}
 $report = [ordered]@{
     schema_version = 1
     ffmpeg = [ordered]@{
         distribution_version = $ffmpegBuild['build'].Value
-        distribution_url = "https://github.com/GyanD/codexffmpeg/releases/tag/$($ffmpegBuild['release'].Value)"
+        distribution_url = $distribution
         source_url = $ffmpegSource
         license_file = $ffmpegLicenseName
         license_sha256 = (Get-FileHash -LiteralPath $ffmpegLicense.FullName -Algorithm SHA256).Hash

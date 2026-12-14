@@ -35,8 +35,8 @@ test('installed sample entrypoint uses real SDK, source authority, signed host d
   const { handleConnectToHostImpl } = await import('../application/app/AppHandlers');
   const runtime = await import('../application/state/appRuntimeBridge');
   const { registerAppHandlers } = await import('../application/app/appHandlersBridge');
-  const { createPluginHostService } = require('../electron/plugins/hostService.cjs');
-  const { inProcessBrowserRuntime } = require('../electron/plugins/fixtures/inProcessBrowserRuntime.cjs');
+  const { createPluginHostService } = require('../test-support/plugins/hostService.cjs');
+  const { inProcessBrowserRuntime } = require('../test-support/plugins/fixtures/inProcessBrowserRuntime.cjs');
   const directory = await mkdtemp(path.join(tmpdir(), 'netcatty-host-entry-'));
   const listeners = new Set<(event: unknown) => void>();
   const prompts: HostInteractionPrompt[] = [];

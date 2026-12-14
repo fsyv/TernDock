@@ -56,11 +56,13 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
+import { watchPaneTopEdge } from '../../application/state/useWindowControls';
 import type { VncOfficePicker } from '../../application/state/useVncOffice';
 import type { VncDisplayControls } from '../../application/state/useVncDisplays';
 import { VncLayoutOptions, VncOfficeOptions, VncScreenSwitcher } from './VncDisplayControls';
 import type { RdpMultiMonitorMode } from '../../domain/models/connection';
 import {
+  DEFAULT_RDP_HIGH_DPI,
   classifyNetworkQualityTier,
   formatBandwidthBps,
   RDP_RESOLUTION_PRESETS,
@@ -658,7 +660,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
   displayMode,
   onChangeDisplayMode,
   supportsDynamicResize = true,
-  highDpi = true,
+  highDpi = DEFAULT_RDP_HIGH_DPI,
   onToggleHighDpi,
   mapCmdToCtrl = false,
   onToggleMapCmdToCtrl,
@@ -730,6 +732,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
   const [customWidthInput, setCustomWidthInput] = useState(() => String(fixedResolution?.width || resolution?.width || 1920));
   const [customHeightInput, setCustomHeightInput] = useState(() => String(fixedResolution?.height || resolution?.height || 1080));
   const fullscreenWrapperRef = useRef<HTMLDivElement | null>(null);
+  const toolsRef = useRef<HTMLDivElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
   const hoverRevealRef = useRef(hoverReveal);
@@ -768,7 +771,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
     }
   }, []);
 
-  const scheduleHoverHide = useCallback(() => {
+  const scheduleHoverHide = useCallback((delay = FULLSCREEN_TOOLBAR_HIDE_DELAY_MS) => {
     if (hoverHideTimerRef.current !== undefined) return;
     hoverHideTimerRef.current = setTimeout(() => {
       hoverHideTimerRef.current = undefined;
@@ -778,7 +781,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
       hasEnteredPillSinceRevealRef.current = false;
       hoverRevealRef.current = false;
       setHoverReveal(false);
-    }, FULLSCREEN_TOOLBAR_HIDE_DELAY_MS);
+    }, delay);
   }, []);
 
   const handlePillMouseEnter = useCallback(() => {
@@ -812,6 +815,18 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
     }
   }, [cancelHoverDwellTimer, cancelHoverHideTimer, pinnedFullscreen]);
 
+  // Leave the exit control visible briefly on an actual windowed → fullscreen
+  // transition. A toolbar already mounted in fullscreen keeps the edge clear.
+  const wasFullscreen = useRef(isFullscreen);
+  useEffect(() => {
+    const entering = isFullscreen && !wasFullscreen.current;
+    wasFullscreen.current = isFullscreen;
+    if (!entering || pinnedFullscreen) return;
+    hoverRevealRef.current = true;
+    setHoverReveal(true);
+    scheduleHoverHide(2400);
+  }, [isFullscreen, pinnedFullscreen, scheduleHoverHide]);
+
   // Passive top-edge dwell reveal in fullscreen mode: avoids placing any pointer-events-auto
   // strip over the top edge of the remote canvas so remote tabs/titlebars remain clickable
   // and keep the remote cursor until the pointer intentionally dwells at the very top edge.
@@ -836,7 +851,18 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
       return undefined;
     }
 
+    const revealToolbar = () => {
+      cancelHoverDwellTimer();
+      cancelHoverHideTimer();
+      if (hoverRevealRef.current) return;
+      hasEnteredPillSinceRevealRef.current = isPointerOverPillRef.current;
+      hoverRevealRef.current = true;
+      setHoverReveal(true);
+    };
+    const stopEdgeWatch = watchPaneTopEdge(revealToolbar, FULLSCREEN_TOOLBAR_REVEAL_DWELL_MS);
+
     const handleMouseMove = (event: MouseEvent) => {
+      if ('pointerType' in event && event.pointerType === 'touch') return;
       const wrapperRect = fullscreenWrapperRef.current?.getBoundingClientRect() ?? null;
       const action = evaluateFullscreenToolbarPointerMove(
         {
@@ -856,12 +882,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
 
       switch (action) {
         case 'start-dwell':
-          hoverDwellTimerRef.current = setTimeout(() => {
-            hoverDwellTimerRef.current = undefined;
-            hasEnteredPillSinceRevealRef.current = isPointerOverPillRef.current;
-            hoverRevealRef.current = true;
-            setHoverReveal(true);
-          }, FULLSCREEN_TOOLBAR_REVEAL_DWELL_MS);
+          hoverDwellTimerRef.current = setTimeout(revealToolbar, FULLSCREEN_TOOLBAR_REVEAL_DWELL_MS);
           break;
         case 'cancel-dwell':
           cancelHoverDwellTimer();
@@ -900,7 +921,14 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
       scheduleHoverHide();
     };
 
-    window.addEventListener('mousemove', handleMouseMove, { passive: true });
+    // WebView2 can deliver only an entry event when the pointer stops
+    // at the edge immediately after crossing from a neighbouring monitor.
+    document.addEventListener('mouseenter', handleMouseMove, { passive: true });
+    // The last sample at the screen edge can arrive without mousemove
+    // (pointer capture, precision touchpad or a scroll over the canvas).
+    window.addEventListener('pointermove', handleMouseMove, { capture: true, passive: true });
+    window.addEventListener('wheel', handleMouseMove, { capture: true, passive: true });
+    window.addEventListener('mousemove', handleMouseMove, { capture: true, passive: true });
     window.addEventListener('pointerdown', handlePointerInteraction, { capture: true, passive: true });
     window.addEventListener('mousedown', handlePointerInteraction, { capture: true, passive: true });
     window.addEventListener('blur', handleLeaveOrBlur);
@@ -909,7 +937,11 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
     return () => {
       cancelHoverDwellTimer();
       cancelHoverHideTimer();
-      window.removeEventListener('mousemove', handleMouseMove);
+      stopEdgeWatch();
+      document.removeEventListener('mouseenter', handleMouseMove);
+      window.removeEventListener('pointermove', handleMouseMove, true);
+      window.removeEventListener('wheel', handleMouseMove, true);
+      window.removeEventListener('mousemove', handleMouseMove, true);
       window.removeEventListener('pointerdown', handlePointerInteraction, { capture: true });
       window.removeEventListener('mousedown', handlePointerInteraction, { capture: true });
       window.removeEventListener('blur', handleLeaveOrBlur);
@@ -920,15 +952,15 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
   const hasVncScreens = !isRdp && (vncDisplays?.screens.length ?? 0) > 0;
   useEffect(() => {
     const el = isFullscreen ? fullscreenWrapperRef.current : barRef.current;
-    if (!el || (isFullscreen && isRdp) || typeof ResizeObserver === 'undefined') return undefined;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
     const applyWidth = (w: number) => {
       if (w > 0) {
         // Leave space for the screen strip without hiding the disconnect button.
         const next = resolveBarDensity(w, hasVncScreens);
         // A resize within the same density tier does not trigger a render.
         // In that case the layout effect below would never remeasure the bar.
-        const bar = barRef.current;
-        const overflowing = !isRdp && bar && bar.scrollWidth > bar.clientWidth + 1;
+        const bar = toolsRef.current;
+        const overflowing = bar && bar.scrollWidth > bar.clientWidth + 1;
         setBarDensity(prev => prev === next && overflowing
           ? (prev === 'wide' ? 'compact' : 'narrow')
           : next);
@@ -948,16 +980,17 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
   // needed. Tighten only when measured content would hide the right edge.
   // The resize observer above restores labels when the window grows.
   useLayoutEffect(() => {
-    const bar = barRef.current;
-    if (isRdp || !bar?.clientWidth || barDensity === 'narrow') return;
+    const bar = toolsRef.current;
+    if (!bar?.clientWidth || barDensity === 'narrow') return;
     if (bar.scrollWidth > bar.clientWidth + 1) {
       setBarDensity(barDensity === 'wide' ? 'compact' : 'narrow');
     }
-  });
+  }, [barDensity, isRdp, isFullscreen, t, vncDisplays, officePicker, displayMode, resolution,
+    status, isRecording, recordingElapsedLabel, aiAuditCount, clipboardTransfer, networkStats]);
 
   // Responsive container breakpoints (discretized into 3 tiers so drag-resizing causes 0 idle re-renders)
-  const compactLabels = (!isFullscreen || !isRdp) && barDensity !== 'wide';
-  const narrowMode = (!isFullscreen || !isRdp) && barDensity === 'narrow';
+  const compactLabels = barDensity !== 'wide';
+  const narrowMode = barDensity === 'narrow';
   const specialKeyItems = isRdp ? RDP_SPECIAL_KEY_ITEMS : VNC_SPECIAL_KEY_ITEMS;
 
   const statusDotClass =
@@ -974,17 +1007,35 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
     ? tr(t, activeDisplayOption.labelKey, activeDisplayOption.fallback)
     : tr(t, 'remoteDesktop.display.fit', 'Fit to Pane');
 
-  const barContent = (
-    <div
-      ref={barRef}
+  const fullscreenButton = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon"
       className={cn(
-        'flex items-center gap-1 text-xs select-none overflow-hidden',
-        !isRdp && 'overflow-x-auto [scrollbar-width:none]',
-        isFullscreen
-          ? 'h-9 rounded-full border border-border/70 bg-background/95 px-3 shadow-xl ring-1 ring-black/10 backdrop-blur-md'
-          : 'h-9 w-full min-w-0 shrink-0 border-b border-border/60 bg-background px-2',
+        'h-7 w-7 shrink-0 rounded-md text-muted-foreground hover:bg-muted/60 hover:text-foreground',
+        isFullscreen && 'sticky left-0 z-10 bg-background hover:bg-muted',
       )}
-      onMouseDown={(e) => e.stopPropagation()}
+      onClick={onToggleFullscreen}
+      aria-label={isFullscreen ? tr(t, 'remoteDesktop.toolbar.exitFullscreen', 'Exit Fullscreen') : tr(t, 'remoteDesktop.toolbar.fullscreen', 'Fullscreen')}
+      title={isFullscreen ? `${tr(t, 'remoteDesktop.toolbar.exitFullscreen', 'Exit Fullscreen')} (F11 / Esc)` : tr(t, 'remoteDesktop.toolbar.fullscreen', 'Fullscreen')}
+    >
+      {isFullscreen ? <Minimize size={13} /> : <Maximize size={13} />}
+    </Button>
+  );
+
+  // Keep fullscreen, reconnect and disconnect reachable even when multiple
+  // monitors, VNC office shortcuts or an active transfer fill the pane.
+  const tools = (
+    <div
+      ref={toolsRef}
+      className="flex min-w-0 flex-auto items-center gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none]"
+      onWheel={event => {
+        const row = event.currentTarget;
+        if (!event.ctrlKey && !event.deltaX && row.scrollWidth > row.clientWidth) {
+          row.scrollLeft += event.deltaY;
+        }
+      }}
     >
       {/* Status & Minimalist Host Identity */}
       <Tooltip>
@@ -1380,7 +1431,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
               <div className="my-2 h-px bg-border/60" />
               <div className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1">
                 <span className="text-xs font-medium">
-                  {tr(t, 'remoteDesktop.display.highDpi', 'Retina HiDPI')}
+                  {tr(t, 'remoteDesktop.display.highDpi', 'High DPI scaling')}
                 </span>
                 <Switch checked={highDpi} onCheckedChange={onToggleHighDpi} />
               </div>
@@ -1965,7 +2016,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
               <div className="flex items-center justify-between border-t border-border/60 pt-2">
                 <span className="inline-flex items-center gap-1.5 font-medium">
                   <Monitor size={13} className="text-sky-500" />
-                  {tr(t, 'remoteDesktop.display.highDpi', 'Retina HiDPI')}
+                  {tr(t, 'remoteDesktop.display.highDpi', 'High DPI scaling')}
                 </span>
                 <Switch checked={highDpi} onCheckedChange={onToggleHighDpi} />
               </div>
@@ -2289,7 +2340,24 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
             </TooltipContent>
           </Tooltip>
         )}
+      </div>
+    </div>
+  );
 
+  const barContent = (
+    <div
+      ref={barRef}
+      className={cn(
+        'flex items-center gap-1 text-xs select-none overflow-hidden',
+        isFullscreen
+          ? 'h-9 rounded-full border border-border/70 bg-background/95 px-3 shadow-xl ring-1 ring-black/10 backdrop-blur-md'
+          : 'h-9 w-full min-w-0 shrink-0 border-b border-border/60 bg-background px-2',
+      )}
+      onMouseDown={(e) => e.stopPropagation()}
+    >
+      {isFullscreen && fullscreenButton}
+      {tools}
+      <div className="flex shrink-0 items-center gap-0.5">
         {/* Narrow-Pane Responsive Overflow Menu */}
         {narrowMode && (
           <Popover>
@@ -2347,7 +2415,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                 <div className="flex items-center justify-between rounded-md px-2 py-1">
                   <span className="inline-flex items-center gap-2 font-medium">
                     <Monitor size={13} className="text-muted-foreground" />
-                    {tr(t, 'remoteDesktop.display.highDpi', 'Retina HiDPI')}
+                    {tr(t, 'remoteDesktop.display.highDpi', 'High DPI scaling')}
                   </span>
                   <Switch checked={highDpi} onCheckedChange={onToggleHighDpi} />
                 </div>
@@ -2519,18 +2587,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
 
         <div className="mx-0.5 h-3.5 w-px shrink-0 bg-border/50" />
 
-        {/* Fullscreen */}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="h-7 w-7 shrink-0 rounded-md text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-          onClick={onToggleFullscreen}
-          aria-label={isFullscreen ? tr(t, 'remoteDesktop.toolbar.exitFullscreen', 'Exit Fullscreen') : tr(t, 'remoteDesktop.toolbar.fullscreen', 'Fullscreen')}
-          title={isFullscreen ? tr(t, 'remoteDesktop.toolbar.exitFullscreen', 'Exit Fullscreen') : tr(t, 'remoteDesktop.toolbar.fullscreen', 'Fullscreen')}
-        >
-          {isFullscreen ? <Minimize size={13} /> : <Maximize size={13} />}
-        </Button>
+        {!isFullscreen && fullscreenButton}
 
         {/* Pin pill toggle (fullscreen only) */}
         {isFullscreen && (
@@ -2610,9 +2667,10 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
       <div
         data-testid="remote-desktop-fullscreen-toolbar-pill"
         data-revealed={pinnedFullscreen || hoverReveal ? 'true' : 'false'}
+        inert={!pinnedFullscreen && !hoverReveal}
         className={cn(
           'transition-all duration-150',
-          hasVncScreens && 'min-w-0 max-w-full',
+          'min-w-0 max-w-full',
           pinnedFullscreen || hoverReveal
             ? 'translate-y-0 opacity-100 pointer-events-auto'
             : '-translate-y-full opacity-0 pointer-events-none',

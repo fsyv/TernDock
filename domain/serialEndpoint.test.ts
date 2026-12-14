@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { isSerialEndpointPath, isWindowsNamedPipePath } from './serialEndpoint';
 const require = createRequire(import.meta.url);
-const backend = require('../electron/bridges/serialNamedPipe.cjs');
+const backend = require('../test-support/bridges/serialNamedPipe.cjs');
 
 test('serial endpoint validation keeps hardware ports and accepts local Windows pipes', () => {
   for (const value of ['/dev/ttyS0', '/dev/ttys001', 'COM1', String.raw`\\.\COM12`, String.raw`\\.\pipe\vm`, String.raw`\\?\pipe\vm`]) {

@@ -9,7 +9,7 @@ import type { FigSpec } from "./autocomplete/figSpecLoader.ts";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
 const FIG_SPEC_DIR = path.join(ROOT, "node_modules/@withfig/autocomplete/build");
-const LOCAL_SPEC_DIR = path.join(ROOT, "electron/specs");
+const LOCAL_SPEC_DIR = path.join(ROOT, "runtime/specs");
 
 function resolveSpecPath(name: string): string {
   const local = path.join(LOCAL_SPEC_DIR, `${name}.js`);

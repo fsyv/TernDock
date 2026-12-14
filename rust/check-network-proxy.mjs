@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { createServer as httpServer } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
 import { createConnection, createServer as tcpServer } from 'node:net';
-import original from '../electron/bridges/httpNetworkProxyBridge.cjs';
+import original from '../test-support/bridges/httpNetworkProxyBridge.cjs';
 import { selfSignedLoopbackCertificate } from './check-provider-fixture.mjs';
 
 async function listen(server) {
@@ -113,7 +113,7 @@ export async function checkNetworkProxy(evaluate, profile, applyViaSettings, pac
       { mode: 'custom', url: ' fixture:password@127.0.0.1: ', bypass: ' ' },
     ]) {
       const baseline = await original.applyHttpNetworkProxy(settings, { env: {} });
-      assert.deepEqual(await apply(settings), baseline);
+      assert.deepEqual(await apply(settings), { success: baseline.success, settings: baseline.settings });
       assert.deepEqual(await get(), { settings: baseline.settings });
     }
 

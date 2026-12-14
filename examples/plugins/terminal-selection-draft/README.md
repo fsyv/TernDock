@@ -17,15 +17,6 @@ sha256sum /tmp/terminal-selection-draft.ncpkg
 ```
 
 The two-file package is `com.netcatty.terminal-selection-draft@0.1.0`.
-Its SHA-256 is
-`4c9c2388b7f891156192a0b5ab7b23291beba3555e7ec8cf24fbe2dfe1242d5e`.
-Two independent builds match. Its content SHA-256 is
-`99797d8679f34b96580076f922cbec067e511adc0f4ccf396ed129206acb6c4c`.
-These are the unified acceptance candidate's hashes after rebuilding with its
-combined SDK. The owner-head `8e7c28fe` archive had a different hash; use the
-current [acceptance record](../../../docs/plugin-platform/acceptance-candidate.md)
-and exact candidate commit for native preparation. Package validation is not
-permission activation or native acceptance.
 
 Required permissions are `commands` and `menus`. Optional permissions are
 `terminal.selection.read` and `terminal.input.propose`, each limited to one
@@ -35,7 +26,7 @@ features are `terminal.selection-sharing`, `terminal.input-drafts`, and
 
 ## Try the workflow
 
-Use the parent-coordinated native acceptance slot and a disposable profile.
+Use a disposable profile.
 Import the package disabled, inspect its permissions, and enable it.
 Select a local disposable terminal containing only synthetic text. Select a
 small part of that terminal's text, then choose **Share selected terminal text**
@@ -54,5 +45,4 @@ command, reads history, or opens an Agent or MCP tool catalog. A plugin with oth
 separately granted capabilities can process shared text through those capabilities.
 Regex redaction cannot guarantee that shared text is safe.
 
-See [the native acceptance recipe](../../../docs/plugin-platform/terminal-sharing-native-qa.md)
-for cancellation, reconnect, attach, hidden-renderer, and input-mode checks.
+See [terminal sharing](../../../docs/plugin-platform/terminal-sharing.md) for permission scope and draft handling.

@@ -1,6 +1,6 @@
-export const FULLSCREEN_TOOLBAR_TOP_EDGE_PX = 4;
+export const FULLSCREEN_TOOLBAR_TOP_EDGE_PX = 10;
 export const FULLSCREEN_TOOLBAR_KEEP_OPEN_Y_PX = 56;
-export const FULLSCREEN_TOOLBAR_REVEAL_DWELL_MS = 320;
+export const FULLSCREEN_TOOLBAR_REVEAL_DWELL_MS = 160;
 export const FULLSCREEN_TOOLBAR_HIDE_DELAY_MS = 180;
 
 export interface FullscreenToolbarRect {
@@ -94,7 +94,10 @@ export function evaluateFullscreenToolbarPointerMove(
   const keepOpenYPx = options?.keepOpenYPx ?? FULLSCREEN_TOOLBAR_KEEP_OPEN_Y_PX;
 
   if (!state.revealed) {
-    if (isPointerInFullscreenTopEdge(pointer, containerRect, topEdgePx)) {
+    // Keep a pending dwell through small trackpad movements. This never
+    // broadens the initial trigger zone or intercepts a remote drag.
+    const threshold = state.dwellPending ? topEdgePx + 4 : topEdgePx;
+    if (isPointerInFullscreenTopEdge(pointer, containerRect, threshold)) {
       return state.dwellPending ? 'keep-dwell' : 'start-dwell';
     }
     return state.dwellPending ? 'cancel-dwell' : 'noop';

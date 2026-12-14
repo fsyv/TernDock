@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { sshForwardFixture } from "../electron/plugins/fixtures/sshForwardFixture.cjs";
+import { sshForwardFixture } from "../test-support/plugins/fixtures/sshForwardFixture.cjs";
 
 const cleanups = [];
 const after = (cleanup) => cleanups.unshift(cleanup);

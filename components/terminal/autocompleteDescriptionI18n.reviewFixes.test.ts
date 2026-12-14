@@ -16,12 +16,12 @@ async function loadFixture(relativePath: string): Promise<FigSpec> {
 
 const [su, linuxReadlink, macReadlink, linuxDate, macDate, bundledDate, linuxBase64, macBase64] = await Promise.all([
   loadFixture("node_modules/@withfig/autocomplete/build/su.js"),
-  loadFixture("electron/specs/readlink.js"),
-  loadFixture("electron/specs/macos/readlink.js"),
-  loadFixture("electron/specs/date.js"),
-  loadFixture("electron/specs/macos/date.js"),
+  loadFixture("runtime/specs/readlink.js"),
+  loadFixture("runtime/specs/macos/readlink.js"),
+  loadFixture("runtime/specs/date.js"),
+  loadFixture("runtime/specs/macos/date.js"),
   loadFixture("node_modules/@withfig/autocomplete/build/date.js"),
-  loadFixture("electron/specs/base64.js"),
+  loadFixture("runtime/specs/base64.js"),
   loadFixture("node_modules/@withfig/autocomplete/build/base64.js"),
 ]);
 
@@ -116,13 +116,13 @@ test("all descriptions in macOS date and base64 specs have both translations", (
 });
 
 test("macOS date falls back to the bundled spec and keeps its original option semantics", async () => {
-  const { loadFigSpec } = createRequire(import.meta.url)("../../electron/main/registerBridges.cjs") as {
-    loadFigSpec: (electronDir: string, name: string, os: string) => Promise<FigSpec | null>;
+  const { loadFigSpec } = createRequire(import.meta.url)("../../runtime/autocomplete/figSpecs.cjs") as {
+    loadFigSpec: (runtimeDir: string, name: string, os: string) => Promise<FigSpec | null>;
   };
   // This existing directory has no local specs but shares the real node_modules.
-  const electronDirWithoutOverrides = path.join(ROOT, "scripts");
-  assert.equal(fs.existsSync(path.join(electronDirWithoutOverrides, "specs/macos/date.js")), false);
-  const fallback = await loadFigSpec(electronDirWithoutOverrides, "date", "macos");
+  const runtimeDirWithoutOverrides = path.join(ROOT, "scripts");
+  assert.equal(fs.existsSync(path.join(runtimeDirWithoutOverrides, "specs/macos/date.js")), false);
+  const fallback = await loadFigSpec(runtimeDirWithoutOverrides, "date", "macos");
   assert.ok(fallback);
   const option = (name: string) => fallback.options?.find((item) =>
     (Array.isArray(item.name) ? item.name : [item.name]).includes(name));

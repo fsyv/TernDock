@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readTerminalClipboardText, writeTerminalClipboardText } from "./terminalClipboard";
 
-test("macOS terminal copy/paste uses the lock-aware bridge even after an async lookup", async (t) => {
+test("Desktop terminal copy/paste uses the lock-aware bridge even after an async lookup", async (t) => {
   const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   const savedWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   t.after(() => {
@@ -46,7 +46,14 @@ test("macOS terminal copy/paste uses the lock-aware bridge even after an async l
   assert.equal(browserText, "");
 
   nav.platform = "Win32";
+  await assert.rejects(readTerminalClipboardText(), /Locked/);
+  await assert.rejects(writeTerminalClipboardText("blocked"), /Clipboard write failed/);
+  locked = false;
   await writeTerminalClipboardText("Windows");
   assert.equal(await readTerminalClipboardText(), "Windows");
-  assert.equal(nativeText, text);
+  assert.equal(nativeText, "Windows");
+  assert.equal(browserText, "");
+  Reflect.deleteProperty(globalThis, "window");
+  await writeTerminalClipboardText("Preview");
+  assert.equal(await readTerminalClipboardText(), "Preview");
 });

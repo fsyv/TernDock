@@ -20,7 +20,7 @@ const BASE64_RE = /^[A-Za-z0-9+/]+=*$/;
  * blobs are at least header(3) + one AES block(16) = 19 bytes. Header-only
  * base64 such as `enc:v1:djEw` must not be treated as ciphertext.
  *
- * Keep the Chromium headers in sync with electron/bridges/credentialBridge.cjs.
+ * Recognize the Chromium headers used in legacy credential exports.
  *
  * References:
  * - components/os_crypt/sync/os_crypt_mac.mm (kObfuscationPrefixV10 = "v10")

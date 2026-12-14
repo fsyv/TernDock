@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
-import original from "../electron/bridges/aiBridge/sdk/codebuddyDriver.cjs";
+import original from "../test-support/bridges/aiBridge/sdk/codebuddyDriver.cjs";
 
 const require = createRequire(import.meta.url);
 

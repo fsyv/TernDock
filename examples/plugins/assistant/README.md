@@ -32,11 +32,6 @@ with Netcatty's plugin CLI. Build scripts are not included in the installed pack
 The plugin uses only the canonical `context.ai` and `context.selectedContext` SDK
 methods through its own declared view commands. No chat history is persisted.
 
-For isolated QA, use the deterministic loopback provider and synthetic Note recipe
-in `docs/plugin-platform/assistant-native-qa.md` in the Netcatty repository. Fixture
-QA performs no model inference or paid API call. Native acceptance and the remaining
-independent review are separate requirements.
-
 ## Current UI build
 
 The page now uses the host-rendered contract. Run `node build.mjs` in this

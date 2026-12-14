@@ -8,12 +8,12 @@ import {
 } from './localFonts';
 
 interface MockWindow {
-  queryLocalFonts: () => Promise<Array<{ family: string }>>;
+  netcatty: { listSystemFonts: () => Promise<string[]> };
 }
 
-function installMockWindow(impl: MockWindow['queryLocalFonts']): void {
+function installMockWindow(impl: () => Promise<Array<{ family: string }>>): void {
   (globalThis as unknown as { window: MockWindow }).window = {
-    queryLocalFonts: impl,
+    netcatty: { listSystemFonts: async () => (await impl()).map(font => font.family) },
   };
 }
 
@@ -21,7 +21,7 @@ function uninstallMockWindow(): void {
   delete (globalThis as unknown as { window?: MockWindow }).window;
 }
 
-describe('queryLocalFonts deduplication', () => {
+describe('listSystemFonts deduplication', () => {
   beforeEach(() => {
     __resetLocalFontsCacheForTesting();
   });
@@ -30,10 +30,10 @@ describe('queryLocalFonts deduplication', () => {
     __resetLocalFontsCacheForTesting();
   });
 
-  it('coalesces concurrent calls into a single Local Font Access API invocation', async () => {
+  it('coalesces concurrent calls into a single native font bridge invocation', async () => {
     // Regression guard for codex P2 review on PR #940: fontStore.initialize
     // calls getMonospaceFonts() and getAllSystemFontFamilies() in
-    // Promise.all; both must share one underlying queryLocalFonts() call,
+    // Promise.all; both must share one underlying listSystemFonts() call,
     // not race and fire two prompts / two requests.
     let callCount = 0;
     installMockWindow(async () => {
@@ -52,7 +52,7 @@ describe('queryLocalFonts deduplication', () => {
       getAllSystemFontFamilies(),
     ]);
 
-    assert.equal(callCount, 1, 'queryLocalFonts must be invoked exactly once');
+    assert.equal(callCount, 1, 'listSystemFonts must be invoked exactly once');
     assert.ok(allFamilies !== null);
     assert.equal(allFamilies?.has('menlo'), true);
     assert.equal(allFamilies?.has('pingfang sc'), true);
@@ -61,6 +61,16 @@ describe('queryLocalFonts deduplication', () => {
       monoFonts.some((f) => f.name === 'Fira Code'),
       true,
     );
+  });
+
+  it('does not ask the WebView for fonts even if the native bridge is missing', async () => {
+    let calls = 0;
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true, writable: true,
+      value: { queryLocalFonts: async () => { calls++; return []; } },
+    });
+    assert.equal(await getAllSystemFontFamilyNames(), null);
+    assert.equal(calls, 0);
   });
 
   it('recognizes Fixedsys Excelsior as a monospace terminal font (#3332)', async () => {
@@ -128,7 +138,7 @@ describe('queryLocalFonts deduplication', () => {
     ]);
   });
 
-  it('returns null authoritative set when Local Font Access API is unavailable', async () => {
+  it('returns null authoritative set when native font bridge is unavailable', async () => {
     // No window installed → API path skipped.
     const result = await getAllSystemFontFamilies();
     assert.equal(result, null);
@@ -147,13 +157,13 @@ describe('queryLocalFonts deduplication', () => {
   });
 
   it('retries on the next call after a transient failure (does not sticky-cache empty result)', async () => {
-    // Regression guard for codex P2 review on PR #940: queryLocalFonts
+    // Regression guard for codex P2 review on PR #940: listSystemFonts
     // failure should NOT poison the cache for the rest of the session.
     let callCount = 0;
     installMockWindow(async () => {
       callCount++;
       if (callCount === 1) {
-        throw new Error('transient failure (e.g. LFA permission not ready)');
+        throw new Error('transient native font error');
       }
       return [{ family: 'Menlo' }, { family: 'Fira Code' }];
     });
@@ -161,9 +171,9 @@ describe('queryLocalFonts deduplication', () => {
     const first = await getAllSystemFontFamilies();
     assert.equal(first, null, 'first failure returns null authoritative set');
 
-    // Same module, second invocation: must retry queryLocalFonts.
+    // Same module, second invocation: must retry listSystemFonts.
     const second = await getAllSystemFontFamilies();
-    assert.equal(callCount, 2, 'queryLocalFonts retried on next call');
+    assert.equal(callCount, 2, 'listSystemFonts retried on next call');
     assert.equal(second?.has('menlo'), true, 'second call sees the fonts');
   });
 });

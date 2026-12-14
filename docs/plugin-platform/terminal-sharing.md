@@ -53,11 +53,9 @@ ownership comes only from `database.privateOwner` and `database.publicPluginId`.
 A missing encoded owner fails closed. No database schema or source-storage API
 changes are needed.
 
-The separate [AI selected-context interface](selected-context-authority.md) remains
+The separate AI selected-context interface remains
 text-read-only. Its handles cannot become terminal targets or authorize proposals.
 This implementation consumes documented boundaries and does not review or extend
 AI business logic, SSH authentication, SFTP, or the tool catalogs.
 
-The [sample](../../examples/plugins/terminal-selection-draft/README.md) and
-[native recipe](terminal-sharing-native-qa.md) identify the exact package and
-remaining desktop acceptance work.
+The [sample](../../examples/plugins/terminal-selection-draft/README.md) demonstrates selection and draft review.

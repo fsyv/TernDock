@@ -9,13 +9,13 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { execFileSync, spawnSync } = require("node:child_process");
 const { Client } = require("ssh2");
-const { generateFidoSshKeyPair } = require("../electron/bridges/fidoSshKeygen.cjs");
-const { enhanceAuthOptionsForFido, prepareSystemSshAgentForAuth } = require("../electron/bridges/sshAuthHelper.cjs");
-const { shutdownFidoAgentSubsystem } = require("../electron/bridges/fidoAgentManager.cjs");
-const prompts = require("../electron/bridges/fidoPromptHandler.cjs");
-const askpass = require("../electron/bridges/fidoAskpass.cjs");
-const tempDirBridge = require("../electron/bridges/tempDirBridge.cjs");
-const { attachFidoAgentRelease } = require("../electron/bridges/attachFidoAgentRelease.cjs");
+const { generateFidoSshKeyPair } = require("../test-support/bridges/fidoSshKeygen.cjs");
+const { enhanceAuthOptionsForFido, prepareSystemSshAgentForAuth } = require("../test-support/bridges/sshAuthHelper.cjs");
+const { shutdownFidoAgentSubsystem } = require("../test-support/bridges/fidoAgentManager.cjs");
+const prompts = require("../test-support/bridges/fidoPromptHandler.cjs");
+const askpass = require("../test-support/bridges/fidoAskpass.cjs");
+const tempDirBridge = require("../test-support/bridges/tempDirBridge.cjs");
+const { attachFidoAgentRelease } = require("../test-support/bridges/attachFidoAgentRelease.cjs");
 
 async function until(check, description) {
   const deadline = Date.now() + 5000;
