@@ -33,6 +33,27 @@ const expiredTokens = (): OAuthTokens => ({
   tokenType: 'Bearer',
 });
 
+test('OneDrive uses the registered localhost callback with the bound port for both PKCE steps', async () => {
+  let exchanged: string | undefined;
+  const restore = setBridge({
+    onedriveExchangeCodeForTokens: async ({ redirectUri }: { redirectUri: string }) => {
+      exchanged = redirectUri;
+      return { accessToken: 'fixture' };
+    },
+    onedriveGetUserInfo: async () => ({ id: 'test' }),
+  });
+  try {
+    const adapter = new OneDriveAdapter();
+    const loopback = 'http://127.0.0.1:53127/oauth/callback';
+    const url = new URL(await adapter.startAuth(loopback));
+    assert.equal(url.searchParams.get('redirect_uri'), 'http://localhost:53127/oauth/callback');
+    await adapter.completeAuth('fixture', loopback);
+    assert.equal(exchanged, url.searchParams.get('redirect_uri'));
+  } finally {
+    restore();
+  }
+});
+
 test('isOneDriveReauthRequiredError detects the marker and the error class', () => {
   assert.equal(isOneDriveReauthRequiredError(new OneDriveReauthRequiredError()), true);
   assert.equal(
