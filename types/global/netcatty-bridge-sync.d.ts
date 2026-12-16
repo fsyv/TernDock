@@ -343,10 +343,20 @@ declare global {
     }>;
     githubPollDeviceFlowToken?(options: { clientId?: string; deviceCode: string; pollId?: string }): Promise<{
       access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
       token_type?: string;
       scope?: string;
       error?: string;
       error_description?: string;
+    }>;
+    githubRefreshDeviceFlowToken?(options: { clientId: string; refreshToken: string }): Promise<{
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      token_type?: string;
+      scope?: string;
+      error?: string;
     }>;
     githubCancelDeviceFlowPoll?(pollId: string): Promise<void>;
     githubDownloadGistRawContent?(options: { accessToken: string; rawUrl: string }): Promise<string>;

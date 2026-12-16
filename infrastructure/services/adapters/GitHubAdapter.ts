@@ -118,7 +118,6 @@ const delayWithSignal = (ms: number, signal?: AbortSignal): Promise<void> => {
  */
 export const startDeviceFlow = async (): Promise<DeviceFlowState> => {
   console.log('[GitHub] Starting device flow...');
-  console.log('[GitHub] Client ID:', SYNC_CONSTANTS.GITHUB_CLIENT_ID);
 
   const bridge = netcattyBridge.get();
   if (bridge?.githubStartDeviceFlow) {
@@ -230,11 +229,7 @@ export const pollForToken = async (
       throwIfAborted(signal);
 
       if (data.access_token) {
-        return {
-          accessToken: data.access_token,
-          tokenType: data.token_type || 'bearer',
-          scope: data.scope,
-        };
+        return deviceTokens(data);
       }
 
       if (data.error === 'authorization_pending') {
@@ -628,20 +623,65 @@ export const downloadGistRevision = async (
 // GitHub Adapter Class
 // ============================================================================
 
+function deviceTokens(data: {
+  access_token?: string; refresh_token?: string; expires_in?: number;
+  token_type?: string; scope?: string;
+}, prior?: OAuthTokens): OAuthTokens {
+  if (!data.access_token) throw new Error('GitHub authorization expired. Reconnect GitHub Gist.');
+  const refreshToken = data.refresh_token || prior?.refreshToken;
+  return {
+    accessToken: data.access_token,
+    tokenType: data.token_type || prior?.tokenType || 'bearer',
+    scope: data.scope ?? prior?.scope,
+    ...(refreshToken && { refreshToken }),
+    ...(data.expires_in && { expiresAt: Date.now() + data.expires_in * 1000 }),
+  };
+}
+
 export class GitHubAdapter {
-  private accessToken: string | null = null;
+  private tokens: OAuthTokens | null = null;
+  private refreshing: Promise<string> | null = null;
+  private onRefresh: ((tokens: OAuthTokens) => void) | null = null;
   private gistId: string | null = null;
   private account: ProviderAccount | null = null;
 
   constructor(tokens?: OAuthTokens, gistId?: string) {
-    if (tokens) {
-      this.accessToken = tokens.accessToken;
-    }
+    this.tokens = tokens ?? null;
     this.gistId = gistId || null;
   }
 
   get isAuthenticated(): boolean {
-    return !!this.accessToken;
+    return !!this.tokens?.accessToken;
+  }
+
+  setOnTokensRefreshed(callback: ((tokens: OAuthTokens) => void) | null): void {
+    this.onRefresh = callback;
+  }
+
+  private async currentToken(): Promise<string> {
+    const prior = this.tokens;
+    if (!prior?.accessToken) throw new Error('Not authenticated');
+    if (!prior.expiresAt || Date.now() < prior.expiresAt - 60_000) return prior.accessToken;
+    if (this.refreshing) return this.refreshing;
+    const refresh = netcattyBridge.get()?.githubRefreshDeviceFlowToken;
+    if (!prior.refreshToken || !refresh) throw new Error('GitHub authorization expired. Reconnect GitHub Gist.');
+    // GitHub rotates refresh tokens. Concurrent reads must share the exchange.
+    const pending = refresh({
+      clientId: SYNC_CONSTANTS.GITHUB_CLIENT_ID,
+      refreshToken: prior.refreshToken,
+    }).then(data => {
+      if (this.tokens !== prior) throw new Error('GitHub authorization changed');
+      const next = deviceTokens(data, prior);
+      this.tokens = next;
+      this.onRefresh?.(next);
+      return next.accessToken;
+    });
+    this.refreshing = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.refreshing === pending) this.refreshing = null;
+    }
   }
 
   get accountInfo(): ProviderAccount | null {
@@ -675,7 +715,8 @@ export class GitHubAdapter {
     }
 
     throwIfAborted(signal);
-    this.accessToken = tokens.accessToken;
+    this.tokens = tokens;
+    this.refreshing = null;
     this.account = await getUserInfo(tokens.accessToken, signal);
     throwIfAborted(signal);
 
@@ -686,10 +727,11 @@ export class GitHubAdapter {
    * Set tokens from storage
    */
   async setTokens(tokens: OAuthTokens): Promise<void> {
-    this.accessToken = tokens.accessToken;
-    
-    if (await validateToken(tokens.accessToken)) {
-      this.account = await getUserInfo(tokens.accessToken);
+    this.tokens = tokens;
+    this.refreshing = null;
+    const accessToken = await this.currentToken();
+    if (await validateToken(accessToken)) {
+      this.account = await getUserInfo(accessToken);
     } else {
       throw new Error('Token is invalid or expired');
     }
@@ -699,7 +741,9 @@ export class GitHubAdapter {
    * Sign out
    */
   signOut(): void {
-    this.accessToken = null;
+    this.tokens = null;
+    this.refreshing = null;
+    this.onRefresh = null;
     this.gistId = null;
     this.account = null;
   }
@@ -708,11 +752,7 @@ export class GitHubAdapter {
    * Initialize or find sync gist
    */
   async initializeSync(signal?: AbortSignal): Promise<string | null> {
-    if (!this.accessToken) {
-      throw new Error('Not authenticated');
-    }
-
-    this.gistId = await findSyncGist(this.accessToken, signal);
+    this.gistId = await findSyncGist(await this.currentToken(), signal);
     return this.gistId;
   }
 
@@ -720,15 +760,12 @@ export class GitHubAdapter {
    * Upload sync file
    */
   async upload(syncedFile: SyncedFile): Promise<string> {
-    if (!this.accessToken) {
-      throw new Error('Not authenticated');
-    }
-
+    const accessToken = await this.currentToken();
     if (this.gistId) {
-      await updateSyncGist(this.accessToken, this.gistId, syncedFile);
+      await updateSyncGist(accessToken, this.gistId, syncedFile);
       return this.gistId;
     } else {
-      this.gistId = await createSyncGist(this.accessToken, syncedFile);
+      this.gistId = await createSyncGist(accessToken, syncedFile);
       return this.gistId;
     }
   }
@@ -737,30 +774,28 @@ export class GitHubAdapter {
    * Download sync file
    */
   async download(): Promise<SyncedFile | null> {
-    if (!this.accessToken) {
-      throw new Error('Not authenticated');
-    }
+    const accessToken = await this.currentToken();
 
     if (!this.gistId) {
-      this.gistId = await findSyncGist(this.accessToken);
+      this.gistId = await findSyncGist(accessToken);
     }
 
     if (!this.gistId) {
       return null;
     }
 
-    return downloadSyncGist(this.accessToken, this.gistId);
+    return downloadSyncGist(accessToken, this.gistId);
   }
 
   /**
    * Delete sync data
    */
   async deleteSync(): Promise<void> {
-    if (!this.accessToken || !this.gistId) {
+    if (!this.tokens || !this.gistId) {
       return;
     }
 
-    await deleteSyncGist(this.accessToken, this.gistId);
+    await deleteSyncGist(await this.currentToken(), this.gistId);
     this.gistId = null;
   }
 
@@ -769,12 +804,13 @@ export class GitHubAdapter {
    * ID if it hasn't been resolved yet (same pattern as `download()`).
    */
   async getHistory(): Promise<Array<{ version: string; date: Date }>> {
-    if (!this.accessToken) return [];
+    if (!this.tokens) return [];
+    const accessToken = await this.currentToken();
     if (!this.gistId) {
-      this.gistId = await findSyncGist(this.accessToken);
+      this.gistId = await findSyncGist(accessToken);
     }
     if (!this.gistId) return [];
-    return getGistHistory(this.accessToken, this.gistId);
+    return getGistHistory(accessToken, this.gistId);
   }
 
   /**
@@ -783,23 +819,20 @@ export class GitHubAdapter {
    * gist ID if needed.
    */
   async downloadRevision(sha: string): Promise<SyncedFile | null> {
-    if (!this.accessToken) return null;
+    if (!this.tokens) return null;
+    const accessToken = await this.currentToken();
     if (!this.gistId) {
-      this.gistId = await findSyncGist(this.accessToken);
+      this.gistId = await findSyncGist(accessToken);
     }
     if (!this.gistId) return null;
-    return downloadGistRevision(this.accessToken, this.gistId, sha);
+    return downloadGistRevision(accessToken, this.gistId, sha);
   }
 
   /**
    * Get tokens for storage
    */
   getTokens(): OAuthTokens | null {
-    if (!this.accessToken) return null;
-    return {
-      accessToken: this.accessToken,
-      tokenType: 'bearer',
-    };
+    return this.tokens && { ...this.tokens };
   }
 }
 

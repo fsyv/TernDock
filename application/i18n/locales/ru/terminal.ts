@@ -383,6 +383,8 @@ export const ruTerminalMessages: Messages = {
   'cloudSync.passwordStrength.strong': 'Сильный',
   'cloudSync.passwordStrength.veryStrong': 'Очень сильный',
   'cloudSync.provider.notConnected': 'Не подключено',
+  'cloudSync.provider.oauthMissing': 'В этой сборке вход не настроен. Можно использовать WebDAV или S3.',
+  'cloudSync.provider.unavailable': 'Недоступно',
   'cloudSync.provider.sync': 'Синхронизация',
   'cloudSync.provider.connect': 'Подключить',
   'cloudSync.provider.connecting': 'Подключение...',

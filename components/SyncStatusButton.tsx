@@ -11,6 +11,7 @@
  */
 
 import React, { useState } from 'react';
+import { requestSyncSettings } from '../application/syncSettingsNavigation';
 import {
     Cloud,
     CloudOff,
@@ -128,6 +129,12 @@ export const SyncStatusButton: React.FC<SyncStatusButtonProps> = ({
     const [isOpen, setIsOpen] = useState(false);
     const [isSyncingManual, setIsSyncingManual] = useState(false);
     const sync = useCloudSync();
+    const openSyncSettings = () => {
+        setIsOpen(false);
+        if (!onOpenSettings) return;
+        requestSyncSettings();
+        onOpenSettings();
+    };
 
     // State is now automatically synced via useSyncExternalStore - no manual refresh needed
 
@@ -195,6 +202,7 @@ export const SyncStatusButton: React.FC<SyncStatusButtonProps> = ({
                         <Button
                             variant="ghost"
                             size="icon"
+                            aria-label={t('sync.cloudSync')}
                             className={cn(
                                 "h-7 w-7 relative app-no-drag top-tab-utility-btn",
                                 className
@@ -255,10 +263,7 @@ export const SyncStatusButton: React.FC<SyncStatusButtonProps> = ({
                             <Tooltip>
                                 <TooltipTrigger asChild>
                                     <button
-                                        onClick={() => {
-                                            setIsOpen(false);
-                                            onOpenSettings();
-                                        }}
+                                        onClick={openSyncSettings}
                                         className="p-1 rounded hover:bg-muted transition-colors"
                                     >
                                         <Settings size={14} className="text-muted-foreground" />
@@ -283,10 +288,7 @@ export const SyncStatusButton: React.FC<SyncStatusButtonProps> = ({
                             <Button
                                 size="sm"
                                 className="w-full"
-                                onClick={() => {
-                                    setIsOpen(false);
-                                    onOpenSettings?.();
-                                }}
+                                onClick={openSyncSettings}
                             >
                                 {t('sync.settings')}
                             </Button>
@@ -405,8 +407,7 @@ export const SyncStatusButton: React.FC<SyncStatusButtonProps> = ({
                                             setIsSyncingManual(false);
                                          }
                                     } else {
-                                        setIsOpen(false);
-                                        onOpenSettings?.();
+                                        openSyncSettings();
                                     }
                                 }}
                             >

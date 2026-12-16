@@ -1262,6 +1262,7 @@
     onedriveDeleteSyncFile: (options) => oneDrive("delete", options),
     githubStartDeviceFlow: (options) => gitHub("start", options),
     githubPollDeviceFlowToken: (options) => gitHub("poll", options),
+    githubRefreshDeviceFlowToken: (options) => gitHub("refresh", options),
     githubCancelDeviceFlowPoll: async (pollId) => { await gitHub("cancel", pollId); },
     githubDownloadGistRawContent: (options) => gitHub("downloadRaw", options),
     githubApiRequest: (options) => gitHub("api", options),

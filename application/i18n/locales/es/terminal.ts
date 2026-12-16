@@ -363,6 +363,8 @@ export const esTerminalMessages: Messages = {
   'cloudSync.passwordStrength.strong': 'Segura',
   'cloudSync.passwordStrength.veryStrong': 'Muy segura',
   'cloudSync.provider.notConnected': 'No conectado',
+  'cloudSync.provider.oauthMissing': 'Esta versión no tiene configurado el inicio de sesión. Puedes usar WebDAV o S3.',
+  'cloudSync.provider.unavailable': 'No disponible',
   'cloudSync.provider.sync': 'Sincronizar',
   'cloudSync.provider.connect': 'Conectar',
   'cloudSync.provider.connecting': 'Conectando...',

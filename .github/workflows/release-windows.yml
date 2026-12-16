@@ -18,6 +18,13 @@ on:
 permissions:
   contents: read
 
+# Only public, installed-app OAuth registrations belong here. Vite embeds these
+# in the distributed renderer. Never use a confidential web app credential.
+env:
+  VITE_SYNC_GITHUB_CLIENT_ID: ${{ vars.VITE_SYNC_GITHUB_CLIENT_ID }}
+  VITE_SYNC_GOOGLE_CLIENT_ID: ${{ vars.VITE_SYNC_GOOGLE_CLIENT_ID }}
+  VITE_SYNC_ONEDRIVE_CLIENT_ID: ${{ vars.VITE_SYNC_ONEDRIVE_CLIENT_ID }}
+
 concurrency:
   group: terndock-desktop-release
   cancel-in-progress: false
@@ -144,6 +151,7 @@ jobs:
       - name: Build Windows NSIS installer
         if: steps.installer-cache.outputs.cache-hit != 'true'
         env:
+          VITE_SYNC_GOOGLE_CLIENT_SECRET: ${{ secrets.VITE_SYNC_GOOGLE_DESKTOP_CLIENT_SECRET }}
           TERNDOCK_FFMPEG_RUNTIME: ${{ github.workspace }}/decoders
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -236,6 +244,7 @@ jobs:
           npm ci --ignore-scripts --no-audit
       - name: Build, mount and verify the disk image
         env:
+          VITE_SYNC_GOOGLE_CLIENT_SECRET: ${{ secrets.VITE_SYNC_GOOGLE_DESKTOP_CLIENT_SECRET }}
           GITHUB_TOKEN: ${{ github.token }}
         run: npm run pack:rust:macos -- "$RELEASE_TAG" "--arch=$ARCH"
       - name: Run the packaged MCP executable and checksum the verified image

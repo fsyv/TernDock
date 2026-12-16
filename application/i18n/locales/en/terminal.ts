@@ -363,6 +363,8 @@ export const enTerminalMessages: Messages = {
   'cloudSync.passwordStrength.strong': 'Strong',
   'cloudSync.passwordStrength.veryStrong': 'Very Strong',
   'cloudSync.provider.notConnected': 'Not connected',
+  'cloudSync.provider.oauthMissing': 'Sign-in is not configured in this build. You can use WebDAV or S3.',
+  'cloudSync.provider.unavailable': 'Unavailable',
   'cloudSync.provider.sync': 'Sync',
   'cloudSync.provider.connect': 'Connect',
   'cloudSync.provider.connecting': 'Connecting...',

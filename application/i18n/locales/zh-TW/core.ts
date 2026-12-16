@@ -677,7 +677,7 @@ Vaults 分頁維持扁平，不使用這塊背景。
   'sync.autoSync.inspectFailedMessage': '無法存取雲端以檢查變更。資料改動或下次啟動時會自動重試。',
   'sync.autoSync.syncedTitle': '已從雲端同步',
   'sync.autoSync.syncedMessage': '你的資料已從雲端更新。',
-  'sync.autoSync.noProvider': '未連線雲同步 provider。請開啟 設定 → Sync & Cloud 進行連線。',
+  'sync.autoSync.noProvider': '尚未連線雲端服務，請在「同步與雲」中設定。',
   'sync.autoSync.alreadySyncing': '同步正在進行中。',
   'sync.autoSync.restoreInProgress': '另一個視窗中的本機備份恢復正在進行中，請等待其完成。',
   'sync.autoSync.interruptedApplyTitle': '同步已暫停 — 上次恢復未完成',

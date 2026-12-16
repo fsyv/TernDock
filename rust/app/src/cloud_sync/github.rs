@@ -49,6 +49,7 @@ impl Drop for RequestRegistration<'_> {
 pub enum Operation {
     Start,
     Poll,
+    Refresh,
     Cancel,
     DownloadRaw,
     Api,
@@ -242,6 +243,26 @@ pub async fn github_sync(
     match operation {
         Operation::Start => device_code(client, &payload).await,
         Operation::Poll => poll(client, &requests, &payload).await,
+        Operation::Refresh => {
+            let refresh = text(&payload["refreshToken"]).ok_or("Missing GitHub refresh token")?;
+            let id = client_id(&payload);
+            if id.is_empty() {
+                return Err("Missing GitHub client ID".into());
+            }
+            token_form(
+                client,
+                TOKEN_URL,
+                &[
+                    ("client_id", id),
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", refresh),
+                ],
+                "GitHub token refresh",
+                "GitHub",
+                |status, _, _| format!("GitHub token refresh failed: {}", status.as_u16()),
+            )
+            .await
+        }
         Operation::DownloadRaw => download(client, &payload).await,
         Operation::Api => api(client, &requests, &payload).await,
         Operation::Cancel => unreachable!("cancellation handled before starting a request"),

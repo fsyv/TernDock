@@ -677,7 +677,7 @@ Vaults 标签保持扁平，不使用这块背景。
   'sync.autoSync.inspectFailedMessage': '无法访问云端以检查变更。数据改动或下次启动时会自动重试。',
   'sync.autoSync.syncedTitle': '已从云端同步',
   'sync.autoSync.syncedMessage': '你的数据已从云端更新。',
-  'sync.autoSync.noProvider': '未连接云同步 provider。请打开 设置 → Sync & Cloud 进行连接。',
+  'sync.autoSync.noProvider': '尚未连接云服务，请在「同步与云」中设置。',
   'sync.autoSync.alreadySyncing': '同步正在进行中。',
   'sync.autoSync.restoreInProgress': '另一个窗口中的本地备份恢复正在进行中，请等待其完成。',
   'sync.autoSync.interruptedApplyTitle': '同步已暂停 — 上次恢复未完成',

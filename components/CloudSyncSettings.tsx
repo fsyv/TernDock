@@ -23,6 +23,7 @@ import {
     stripSyncPayloadEncryptedCredentials,
 } from '../domain/credentials';
 import {
+    canStartCloudAuth,
     isProviderReadyForSync,
     type CloudProvider,
     type ConvergentMigrationPreview,
@@ -203,6 +204,11 @@ const SyncDashboard: React.FC<SyncDashboardProps> = ({
     };
 
     const beginPendingConnect = (provider: CloudProvider): boolean => {
+        // Reject an unconfigured login before cancelling or disconnecting any existing provider.
+        if (!canStartCloudAuth(provider)) {
+            toast.info(t('cloudSync.provider.oauthMissing'));
+            return false;
+        }
         if (pendingConnectProviderRef.current) {
             return false;
         }
