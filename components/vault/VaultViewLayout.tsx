@@ -3,6 +3,9 @@ import { isImeKey } from "../ui/imeKey";
 import { Combobox } from "../ui/combobox";
 import { Sun } from "lucide-react";
 import { useSunshineText } from "../sunshine/useSunshineText";
+import { AppWindow } from 'lucide-react';
+import { showApps } from '../../infrastructure/sunshine/applications';
+import { hasSunshine } from '../../domain/sunshine';
 import { isSunshineAvailable } from "../../infrastructure/sunshine/availability";
 import React, { useCallback, useRef } from "react";
 import { deleteVaultKey } from "../../application/defaultKeyPassphrases";
@@ -1082,11 +1085,17 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                   "flex items-center app-no-drag overflow-hidden transition-[max-width,opacity,margin] duration-200 ease-in-out",
                   isHostAsideOpen
                     ? "max-w-0 opacity-0 -ml-2 pointer-events-none"
-                    : "max-w-[260px] opacity-100",
+                    : "max-w-[360px] opacity-100",
                 )}
                 aria-hidden={isHostAsideOpen ? true : undefined}
                 inert={isHostAsideOpen ? true : undefined}
               >
+                {isSunshineAvailable() && hosts.some(hasSunshine) && (
+                  <Button size="sm" variant="ghost" className="mr-1 h-10 shrink-0" onClick={() => showApps()}
+                    title={sunshineText("远程应用", "Remote apps")} aria-label={sunshineText("远程应用", "Remote apps")}>
+                    <AppWindow size={16} /><span className="ml-2 hidden xl:inline">{sunshineText("远程应用", "Remote apps")}</span>
+                  </Button>
+                )}
                 <Dropdown>
                   <div className="flex items-center rounded-md bg-primary text-primary-foreground">
                     <Button

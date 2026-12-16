@@ -1,5 +1,5 @@
 import {
-  Activity, ArrowDownLeft, Camera, ClipboardPaste, Ellipsis, Gamepad2, Keyboard, Eye, History, OctagonX,
+  Activity, AppWindow, ArrowDownLeft, Camera, ClipboardPaste, Ellipsis, Gamepad2, Keyboard, Eye, History, OctagonX,
   ChevronLeft, ChevronRight, FolderOpen, LoaderCircle, Maximize, Minimize, MonitorUp, MonitorCog, Power, RefreshCw,
   Pin, PinOff, Shield, ShieldCheck, SlidersHorizontal, Usb, Video, Volume2, VolumeX, X,
 } from 'lucide-react';
@@ -23,6 +23,7 @@ import { SunshineWaitingBar, SunshineWindowControls } from './SunshineWindowCont
 export type SunshinePanel = 'settings' | 'sound' | 'clipboard' | 'displays' | 'folders' | 'usb' | SessionOptionsGroup | null;
 
 interface ToolbarProps {
+  application?: boolean;
   sessionId: string;
   hostLabel?: string;
   desktop: ReturnType<typeof useSunshineDesktop>;
@@ -44,6 +45,7 @@ interface ToolbarProps {
   onHover: (hovering: boolean) => void;
   onFullscreen: () => void;
   onMove: () => void;
+  onOpenApps?: () => void;
   onClose: () => void;
   onReconnect: () => void;
   onCommand: (command: 'ctrlAltDel' | 'screenshot' | 'paste' | 'release') => void;
@@ -105,8 +107,8 @@ function Action({ label, icon, shortcut, onClick, destructive, disabled, next }:
 }
 
 export function SunshineToolbar({
-  sessionId, hostLabel = 'Sunshine', desktop, onAudit, config, configure, displays, stats, playing, reconfiguring = false, fullscreen, detached, revealed, notice,
-  panel, setPanel, onHover, onFullscreen, onMove, onClose, onReconnect, onCommand,
+  sessionId, application, hostLabel = 'Sunshine', desktop, onAudit, config, configure, displays, stats, playing, reconfiguring = false, fullscreen, detached, revealed, notice,
+  panel, setPanel, onHover, onFullscreen, onMove, onOpenApps, onClose, onReconnect, onCommand,
   reconnectSeconds, onCancelReconnect = onClose,
 }: ToolbarProps) {
   const text = useSunshineText();
@@ -276,7 +278,7 @@ export function SunshineToolbar({
           </Button>}
           <div className={windowed ? 'hidden @min-[56rem]:contents' : 'contents'}>
             <div className="mx-0.5 hidden h-4 border-r border-border/70 @md:block" />
-            <SunshineSettings key={playing ? 'ready' : 'waiting'} config={config} onChange={configure}
+            <SunshineSettings application={application} key={playing ? 'ready' : 'waiting'} config={config} onChange={configure}
               disabled={!playing} inSession section="display" onDisplayMenuChange={menuChanged} />
           </div>
           <div className="mx-1 hidden h-4 border-r border-border/70 @md:block" />
@@ -442,7 +444,7 @@ export function SunshineToolbar({
           ) : panel !== 'settings' ? (
             <div inert={!playing} aria-busy={!playing} className={cn('p-3', !playing && 'opacity-60')}>
               {/* Portaled pickers sit outside the inert panel. Discard them on a stream transition. */}
-              <SunshineSettings key={playing ? 'ready' : 'waiting'} config={config} onChange={configure}
+              <SunshineSettings application={application} key={playing ? 'ready' : 'waiting'} config={config} onChange={configure}
                 inSession section="advanced" group={panel} displays={displays}
                 requestedBitrate={stats?.requestedBitrate} hostMaxBitrate={stats?.hostMaxBitrate} />
             </div>
@@ -454,6 +456,8 @@ export function SunshineToolbar({
               <div className="space-y-0.5 border-b border-border/60 p-2">
                 <Action disabled={!playing} icon={detached ? <ArrowDownLeft size={14} /> : <MonitorUp size={14} />}
                   label={detached ? text('合并到主窗口', 'Return to main window') : text('移动到独立窗口', 'Move to new window')} onClick={onMove} />
+                {onOpenApps && <Action disabled={!playing} icon={<AppWindow size={14} />}
+                  label={text('远程应用', 'Remote apps')} onClick={onOpenApps} />}
                 <Action disabled={!playing} icon={<MonitorCog size={14} />} label={titles.displays} next onClick={() => setPanel('displays')} />
                 <Action disabled={!playing} icon={<FolderOpen size={14} />} label={titles.folders} next onClick={() => setPanel('folders')} />
                 {!usesSunshineWebInput() && <Action disabled={!playing} icon={<Usb size={14} />} label={titles.usb} next onClick={() => setPanel('usb')} />}

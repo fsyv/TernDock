@@ -17,6 +17,8 @@ import { useSunshineWebInput } from './useSunshineWebInput';
 import { useSunshineLayout } from './useSunshineLayout';
 import { releaseShortcut, useSunshineText } from './useSunshineText';
 
+import {showApps} from '../../infrastructure/sunshine/applications';
+
 interface SunshinePaneProps {
   sessionId: string;
   host: Host;
@@ -60,6 +62,13 @@ function StreamingPane(props: SunshinePaneProps) {
   const autoHide = fullscreen ? !config.toolbarPinned : !!detached && !config.windowToolbarPinned;
   const desktop = useSunshineDesktop(sessionId, playing, host.label || host.hostname, host.hostname,
     stats?.width || config.width, stats?.height || config.height, Boolean(detached || props.resumeExisting), config.viewOnly);
+  const black = playing && !!stats?.blackDesktop && !host.sunshineApp && !config.viewOnly;
+  const [dismissed, setDismissed] = useState(false);
+  const [confirmRepair, setConfirmRepair] = useState(false);
+  useEffect(() => {
+    if (!black) setDismissed(false);
+    if (!black || !isVisible || panel) setConfirmRepair(false);
+  }, [black, isVisible, panel]);
   const [reconnectSeconds, setReconnectSeconds] = useState(0);
   // Keep one clock across transport retries, including time spent in a background tab.
   useEffect(() => {
@@ -77,7 +86,7 @@ function StreamingPane(props: SunshinePaneProps) {
   const surface = useSunshineLayout({
     sessionId,
     visible: isVisible && playing,
-    focused: isFocused && panel === null,
+    focused: isFocused && panel === null && !confirmRepair,
     fullscreen,
     onError: notify,
   });
@@ -186,7 +195,9 @@ function StreamingPane(props: SunshinePaneProps) {
     const keydown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229
         || document.querySelector('[data-app-lock-overlay], [role="dialog"][data-state="open"], [role="alertdialog"], [data-sunshine-select][role="listbox"], [data-sunshine-display-menu][data-state="open"]')) return;
-      if (event.key === 'Escape' && stopControl()) {
+      if (event.key === 'Escape' && confirmRepair) {
+        setConfirmRepair(false);
+      } else if (event.key === 'Escape' && stopControl()) {
         reveal();
       } else if (event.key === 'Escape' && panel) {
         setPanel(null);
@@ -200,7 +211,7 @@ function StreamingPane(props: SunshinePaneProps) {
     };
     window.addEventListener('keydown', keydown, true);
     return () => window.removeEventListener('keydown', keydown, true);
-  }, [isFocused, isVisible, playing, config.viewOnly, command, stopControl, fullscreen, panel, reveal]);
+  }, [isFocused, isVisible, playing, config.viewOnly, command, stopControl, fullscreen, panel, reveal, confirmRepair]);
 
   const move = async () => {
     setPanel(null);
@@ -227,13 +238,13 @@ function StreamingPane(props: SunshinePaneProps) {
       onPointerDownCapture={event => {
         if (!(event.target as Element).closest('[data-sunshine-stop-ai]')) stopControl();
       }}
-      data-remote-desktop-capture={playing && isVisible && isFocused && !config.viewOnly && config.remoteKeys && !panel ? 'true' : undefined}
+      data-remote-desktop-capture={playing && isVisible && isFocused && !config.viewOnly && config.remoteKeys && !panel && !confirmRepair ? 'true' : undefined}
       className={cn(
         '@container app-no-drag flex min-h-0 min-w-0 flex-col overflow-hidden bg-background text-foreground',
         fullscreen ? 'fixed inset-0 z-40' : 'relative h-full w-full flex-1',
       )}
     >
-      <SunshineToolbar
+      <SunshineToolbar application={!!host.sunshineApp}
         sessionId={sessionId}
         hostLabel={title}
         desktop={desktop}
@@ -248,6 +259,10 @@ function StreamingPane(props: SunshinePaneProps) {
         }}
         onFullscreen={() => void changeFullscreen(!fullscreen)}
         onMove={() => void move()}
+        onOpenApps={detached ? undefined : () => {
+          setPanel(null);
+          void changeFullscreen(false).then(() => showApps(host));
+        }}
         onClose={() => void close()}
         onReconnect={() => { setPanel(null); reconnect(); }}
         onCommand={command}
@@ -256,12 +271,53 @@ function StreamingPane(props: SunshinePaneProps) {
       <div
         ref={surface}
         data-section="sunshine-video"
-        className={cn('relative min-h-0 min-w-0 flex-1 overflow-hidden', playing ? 'bg-black' : 'bg-muted/20')}
+        className={cn('relative min-h-0 min-w-0 flex-1 overflow-hidden', playing || reconfiguring ? 'bg-black' : 'bg-muted/20')}
       >
-        {phase === 'pairing' ? (
+        {isVisible && black && !dismissed && !panel && !audit && (
+          <div data-sunshine-overlay className="absolute bottom-8 left-1/2 z-10 flex w-max max-w-[95%] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-xl border bg-popover px-3 py-2 text-sm text-popover-foreground">
+            <span role="status" className="max-w-sm">
+              {confirmRepair
+                ? text('重建会断开这台主机上的所有 Sunshine 串流，不会重启电脑。', 'Rebuilding disconnects all Sunshine streams on this host. The PC will stay on.')
+                : text('画面持续全黑。如果桌面没有响应，可以重建串流。', 'Still seeing a black screen? Rebuild the stream if the desktop is unresponsive.')}
+            </span>
+            <Button type="button" variant="ghost" size="sm" onClick={() => confirmRepair ? setConfirmRepair(false) : setDismissed(true)}>
+              {confirmRepair ? text('取消', 'Cancel') : text('忽略', 'Dismiss')}
+            </Button>
+            {confirmRepair
+              ? <Button key="confirm" type="button" size="sm" onClick={() => {
+                  setConfirmRepair(false);
+                  void sunshine.command(sessionId, 'rebuildDesktop').catch(error => notify(String(error)));
+                }}>{text('确认重建', 'Confirm rebuild')}</Button>
+              : <Button key="ask" type="button" size="sm" onClick={() => setConfirmRepair(true)}>
+                  {text('重建桌面串流', 'Rebuild desktop stream')}
+                </Button>}
+          </div>
+        )}
+        {reconfiguring ? (
+          <div className="absolute inset-0 grid place-items-center overflow-auto bg-neutral-950 p-4 text-neutral-200">
+            <div className="flex max-w-sm flex-col items-center gap-3 text-center">
+              <div role="status" className="flex items-center gap-2 text-sm">
+                <LoaderCircle className="animate-spin" size={16} />
+                {text('正在恢复画面…', 'Restoring video…')}
+              </div>
+              {reconnectSeconds >= 6 && <p className="text-xs text-neutral-400">
+                {text('解锁或切换 Windows 会话可能需要几秒钟，无需再次输入 PIN。',
+                  'Windows may take a moment to switch desktops. No need to enter your PIN again.')}
+              </p>}
+              {reconnectSeconds >= 15 && detail && <p className="text-xs text-neutral-400">{detail}</p>}
+              <Button type="button" variant="ghost" size="sm" onClick={() => void close()}>
+                {text('取消重连', 'Cancel reconnect')}
+              </Button>
+            </div>
+          </div>
+        ) : phase === 'pairing' ? (
           <div className="absolute inset-0 grid place-items-center overflow-auto p-5">
             <SunshinePairDialog key={JSON.stringify([host.id, host.hostname, config.port])} host={host}
-              inTab visible={isVisible} onPaired={reconnect} onClose={session.cancelPair} />
+              inTab tabId={detached ? undefined : sessionId} visible={isVisible}
+              onPaired={() => {
+                notify(text('配对成功，正在连接', 'Paired. Connecting…'));
+                reconnect();
+              }} onClose={session.cancelPair} />
           </div>
         ) : !playing && (
           <div className="absolute inset-0 grid place-items-center overflow-auto p-5">
@@ -270,17 +326,17 @@ function StreamingPane(props: SunshinePaneProps) {
                 {failed ? <MonitorOff size={24} className="text-muted-foreground" /> : <Sun size={24} className="text-amber-500" />}
               </div>
               <div>
-                <h2 className="break-words text-base font-medium">{reconfiguring
-                  ? text('正在恢复远程桌面', 'Restoring your desktop') : title}</h2>
-                {reconfiguring
-                  ? <span className="mt-1 block break-words text-xs text-muted-foreground">{title}</span>
-                  : host.hostname !== title && <span className="mt-1 block text-xs text-muted-foreground">{host.hostname}</span>}
+                <h2 className="break-words text-base font-medium">{title}</h2>
+                {host.hostname !== title && <span className="mt-1 block text-xs text-muted-foreground">{host.hostname}</span>}
               </div>
               {failed || waiting ? (
                 <>
                   {failed && (
                     <p role="alert" className="max-w-full break-words text-sm text-muted-foreground">
-                      {detail || text('连接中断', 'Connection interrupted')}
+                      {host.sunshineApp && session.startCode === 'START_UNCONFIRMED'
+                        ? text('主机未确认应用已启动。如果刚使用过 RDP，请在「远程应用」中打开 Desktop，解锁 Windows 后再切换到该应用。',
+                          'The host did not confirm the app started. After using RDP, open Desktop in Remote apps, unlock Windows, then switch to this app.')
+                        : detail || text('连接中断', 'Connection interrupted')}
                     </p>
                   )}
                   {session.offerVirtual && (
@@ -291,6 +347,7 @@ function StreamingPane(props: SunshinePaneProps) {
                   )}
                   <div className="flex flex-wrap justify-center gap-2">
                     <Button type="button" variant="outline" size="sm" onClick={() => void close()}>{text('关闭', 'Close')}</Button>
+                    {failed && !detached && <Button variant="outline" size="sm" onClick={()=>showApps(host)}>{text('远程应用','Remote apps')}</Button>}
                     {failed && !session.startCode && <Button type="button" variant="outline" size="sm" onClick={session.pair}>{text('重新配对', 'Pair again')}</Button>}
                     {session.offerVirtual && <Button type="button" variant="outline" size="sm" onClick={session.retryVirtual}>
                       {text('改用虚拟副屏', 'Try virtual display')}
@@ -304,15 +361,12 @@ function StreamingPane(props: SunshinePaneProps) {
                 <>
                   <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
                     <LoaderCircle className="shrink-0 animate-spin" size={15} />
-                    {detail || (reconfiguring ? text('正在等待主机恢复画面…', 'Waiting for the host to resume video…') : phase === 'probing'
+                    {detail || (phase === 'probing'
                       ? text('正在检查主机…', 'Checking host…')
-                      : text('正在连接远程桌面…', 'Connecting to desktop…'))}
+                      : host.sunshineApp ? text('正在连接应用…','Connecting to app…') : text('正在连接远程桌面…', 'Connecting to desktop…'))}
                   </div>
-                  {reconfiguring && <span role="timer" className="text-xs tabular-nums text-muted-foreground">
-                    {text(`已等待 ${reconnectSeconds} 秒`, `Waiting for ${reconnectSeconds} s`)}
-                  </span>}
                   <Button type="button" variant="ghost" size="sm" onClick={() => void close()}>
-                    {reconfiguring ? text('取消重连', 'Cancel reconnect') : text('取消', 'Cancel')}
+                    {text('取消', 'Cancel')}
                   </Button>
                 </>
               )}

@@ -2,6 +2,7 @@ import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { CheckCircle2, Loader2, Monitor, Radar, RefreshCw } from "lucide-react";
 import type { Host } from "../../types";
 import { getSunshinePort, normalizeSunshineConfig, type SunshineConfig } from "../../domain/sunshine";
+import { clearApplicationCache } from "../../infrastructure/sunshine/applications";
 import { sunshine } from "../../infrastructure/sunshine/bridge";
 import { Button } from "../ui/button";
 import { SunshinePairDialog } from "./SunshinePairDialog";
@@ -110,6 +111,7 @@ export function SunshineHostFields({ form, setForm, onPaired }: { form: Host; se
     setForgetting(true);
     try {
       await sunshine.forget(hostId);
+      void clearApplicationCache(hostId).catch(console.error);
       refresh();
     } catch (cause) {
       setResult({ endpoint, info, error: cause instanceof Error ? cause.message : String(cause) });
@@ -144,6 +146,10 @@ export function SunshineHostFields({ form, setForm, onPaired }: { form: Host; se
             </>}
           </div>
           {current?.error && <p className="break-words text-xs text-muted-foreground">{current.error}</p>}
+          {info && !info.paired && <p className="text-xs text-muted-foreground">
+            {text("需要通过 RDP 配对？先保存主机，再双击 Sunshine 连接。配对期间可以切换标签页。",
+              "Pairing via RDP? Save this host first, then open the Sunshine connection to pair while switching tabs.")}
+          </p>}
           {confirmForget && (info?.paired || current?.stored) && (
             <div className="space-y-2 border-t pt-2">
               <p className="text-xs">{text("立即移除本机的配对记录？下次连接需要重新配对。", "Remove this pairing now? You’ll need to pair again to connect.")}</p>

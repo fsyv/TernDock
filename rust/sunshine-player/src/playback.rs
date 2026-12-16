@@ -96,6 +96,34 @@ impl Retries {
     }
 }
 
+// Once per stats interval. Expensive GPU readback is rare on moving
+// pictures. A dark scene may legitimately be black: never cancel on a timer.
+#[derive(Default)]
+pub(super) struct BlackWatch {
+    samples: u8,
+    skip: u8,
+}
+
+impl BlackWatch {
+    pub(super) fn confirmed(&self) -> bool {
+        self.samples >= 6
+    }
+
+    fn sample(&mut self, moving: bool, probe: impl FnOnce() -> bool) -> bool {
+        if self.skip > 0 {
+            self.skip -= 1;
+            return false;
+        }
+        if !probe() {
+            self.samples = 0;
+            self.skip = if moving { 11 } else { 2 };
+            return false;
+        }
+        self.samples = self.samples.saturating_add(1);
+        self.samples == 2
+    }
+}
+
 pub(super) struct Opening {
     started: Instant,
     notified: bool,
@@ -180,7 +208,7 @@ impl Session {
         self.restart_stream(None);
     }
 
-    fn restart_stream(&mut self, retry: Option<stream::StartRetry>) {
+    pub(super) fn restart_stream(&mut self, retry: Option<stream::StartRetry>) {
         self.disconnect();
         self.capture_generation = self.capture_generation.wrapping_add(1);
         self.connect_cancel = Arc::new(AtomicBool::new(false));
@@ -199,7 +227,9 @@ impl Session {
         }
         self.last_frame = Instant::now();
         self.opening = Some(Opening::new(self.last_frame));
-        if self.retries.attempted > 0 {
+        if retry == Some(stream::StartRetry::RebuildDesktop) {
+            status("正在重新建立桌面串流…");
+        } else if self.retries.attempted > 0 {
             status(&format!(
                 "正在连接主机（第 {} / {} 次）…",
                 self.retries.attempted,
@@ -405,6 +435,34 @@ impl Session {
         self.close(events);
     }
 
+    // A positive rejection can use a gentler VDD activation. An unconfirmed
+    // capture may only attach to an already active screen, never create again.
+    fn recover_virtual(&mut self, retry: stream::StartRetry) -> bool {
+        if !self.settings.auto_reconnect
+            || self.settings.profile.display_id != deskferry_sunshine::VIRTUAL_SECONDARY_ID
+            || !self.recovery.matches_desktop(&self.settings.profile.display_id)
+            || self.switch_at.is_some()
+            || (retry == stream::StartRetry::ReuseVirtual && self.rollback.is_some())
+            || (retry == stream::StartRetry::VirtualActive && self.recovery.restoring_single_virtual())
+            || !self.start_budget.take_virtual(retry)
+        {
+            return false;
+        }
+        self.disconnect();
+        self.recovery.resume_after_interruption(&self.settings.profile);
+        self.start_retry = Some(retry);
+        // Capture verification already waited a full inventory cache cycle.
+        // Give Sunshine time to release the old stream before reading live paths.
+        let delay = if retry == stream::StartRetry::ReuseVirtual {
+            Duration::from_millis(1100)
+        } else {
+            deskferry_sunshine::DISPLAY_INVENTORY_CACHE + Duration::from_millis(100)
+        };
+        self.retry_at = Some(Instant::now() + delay);
+        status("正在重新确认虚拟屏状态…");
+        true
+    }
+
     fn connected(
         &mut self,
         events: &ActiveEventLoop,
@@ -427,6 +485,12 @@ impl Session {
                 self.close(events);
             }
             Err(stream::OpenError::Start(error)) => {
+                if matches!(error, deskferry_sunshine::Error::VirtualTopology { .. })
+                    && self.recover_virtual(stream::StartRetry::VirtualActive)
+                {
+                    crate::recovery_log::record("virtual-topology-rejected");
+                    return;
+                }
                 let code = match &error {
                     deskferry_sunshine::Error::DisplayDeferred { .. } => "DISPLAY_CONFIG_DEFERRED",
                     deskferry_sunshine::Error::NoActiveDisplay { .. } => "NO_ACTIVE_DISPLAY",
@@ -442,6 +506,13 @@ impl Session {
             }
             Err(stream::OpenError::Unavailable(error)) => {
                 self.start_failed(events, error, "DISPLAY_UNAVAILABLE", None);
+            }
+            Err(stream::OpenError::UnconfirmedVirtualCapture(error)) => {
+                if self.recover_virtual(stream::StartRetry::ReuseVirtual) {
+                    crate::recovery_log::record("virtual-awaiting-readback");
+                } else {
+                    self.start_failed(events, error, "DISPLAY_UNAVAILABLE", None);
+                }
             }
             Err(stream::OpenError::UnconfirmedAutomaticCapture(error)) => {
                 // Headless recovery may have skipped the initial 503. It has
@@ -730,6 +801,27 @@ impl Session {
         let bitrate = network
             .as_ref()
             .and_then(|n| n.video_mbps(previous_bytes, elapsed));
+        let watch_desktop = self.recovery.matches_desktop(&self.settings.profile.display_id)
+            && !self.settings.view_only;
+        if watch_desktop && frames > 0 {
+            let watch = &mut self.metrics.black;
+            let prompted = watch.confirmed();
+            if watch.sample(bitrate.is_some_and(|rate| rate > 3.0), || {
+                self.video.as_mut().is_some_and(Video::is_black)
+            }) {
+                crate::recovery_log::record("black-keyframe");
+                let _ = connection.request_keyframe();
+            }
+            if prompted != watch.confirmed() {
+                crate::recovery_log::record(if prompted {
+                    "picture-restored"
+                } else {
+                    "black-confirmed"
+                });
+            }
+        } else if !watch_desktop {
+            self.metrics.black = BlackWatch::default();
+        }
         let target =
             if self.settings.profile.auto_bitrate && self.abr.enabled && self.abr.current > 0 {
                 self.abr.current
@@ -751,6 +843,7 @@ impl Session {
         emit(
             json!({"type":"stats","fps":frames_per_second,"receivedFps":received_per_second,
             "latency":latency,"bitrate":bitrate,"decodeMs":render_ms,
+            "blackDesktop":self.metrics.black.confirmed(),
             "targetBitrate":f64::from(target) / 1000.0,
             "requestedBitrate":f64::from(self.recovery.bitrate_kbps) / 1000.0,
             "hostMaxBitrate":self.abr.host_max_kbps.map(|v| f64::from(v) / 1000.0),
@@ -1157,6 +1250,27 @@ impl ApplicationHandler<Event> for Session {
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
+
+    #[test]
+    fn black_video_requests_one_keyframe_then_offers_repair_only_while_black() {
+        let mut watch = BlackWatch::default();
+        let mut requests = 0;
+        for i in 1..=15 {
+            requests += usize::from(watch.sample(false, || true));
+            assert_eq!(watch.confirmed(), i >= 6);
+        }
+        assert_eq!(requests, 1);
+        watch.sample(true, || false);
+        assert!(!watch.confirmed());
+        for _ in 0..11 {
+            assert!(!watch.sample(true, || panic!("unexpected readback")));
+        }
+        for _ in 0..2 {
+            watch.sample(false, || true);
+        }
+        watch.sample(false, || false);
+        assert!(!watch.confirmed());
+    }
 
     #[test]
     fn restart_window_is_bounded_even_if_each_connection_produces_a_frame() {

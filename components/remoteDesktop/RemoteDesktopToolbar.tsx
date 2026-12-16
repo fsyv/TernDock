@@ -104,6 +104,7 @@ import {
   type RemoteDesktopStatsEvent,
 } from './remoteDesktopHelpers';
 import type { RemoteDesktopSpecialKeyId } from './vncKeymap';
+import { RdpPairingHint } from '../sunshine/RdpPairingHint';
 
 export interface RemoteDesktopToolbarProps {
   sessionId?: string;
@@ -1061,6 +1062,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
         }
       }}
     >
+      {isRdp && sessionId && status === 'connected' && <RdpPairingHint sessionId={sessionId} />}
       {/* Status & Minimalist Host Identity */}
       <Tooltip>
         <TooltipTrigger asChild>

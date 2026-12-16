@@ -13,6 +13,7 @@ import { useAIState } from '../../application/state/useAIState';
 import { useAISessionsStore } from '../../application/state/aiSessionsStore';
 import { useVncOffice } from '../../application/state/useVncOffice';
 import { useStoredBoolean } from '../../application/state/useStoredBoolean';
+import { selectedHost } from '../../infrastructure/sunshine/applications';
 import { isSavedVaultHost } from '../../domain/ephemeralHosts';
 import {
   buildAITerminalSessionInfo,
@@ -1484,6 +1485,9 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
   onEndSessionDrag,
   onDropWorkspacePane,
 }) => {
+  const savedHost = hostMap.get(session.hostId) ?? host;
+  const streamHost = useMemo(() => session.sunshineApp
+    ? selectedHost(savedHost, session.sunshineApp) : savedHost, [savedHost, session.sunshineApp]);
   const layoutSuppressActive = useTerminalLayoutSuppressActive();
   const deferPaneLayoutUpdate = isResizing || layoutSuppressActive;
 
@@ -1894,7 +1898,7 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
             <Suspense fallback={<div className="h-full w-full bg-black" aria-hidden="true" />}>
               <LazySunshinePane
                 sessionId={session.id}
-                host={hostMap.get(session.hostId) ?? host}
+                host={streamHost}
                 isVisible={isVisible && !isCoveredByMagnification}
                 isFocused={paneState.mode !== 'split' || isFocusedPane}
                 resumeExisting={session.status === 'connected'}

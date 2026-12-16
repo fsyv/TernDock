@@ -7,16 +7,19 @@ use deskferry_sunshine::{DisplayTopology, VIRTUAL_SECONDARY_ID};
 pub(super) struct DisplayRecovery {
     pub(super) return_display: Option<String>,
     pub(super) temporary_virtual: bool,
+    pub(super) single_virtual: bool,
     pub(super) resuming: bool,
 }
 
 impl DisplayRecovery {
     fn interrupt(&mut self, selected: &str, pinned: bool, target: &mut DisplayTarget) -> bool {
         if pinned || (!selected.is_empty() && selected != VIRTUAL_SECONDARY_ID) {
+            self.single_virtual = false;
             self.resuming = false;
             return false;
         }
         self.resuming = true;
+        self.single_virtual &= selected == VIRTUAL_SECONDARY_ID && *target == DisplayTarget::VirtualSecondary;
         self.temporary_virtual = false;
         self.return_display = None;
         *target = if selected == VIRTUAL_SECONDARY_ID {
@@ -29,6 +32,11 @@ impl DisplayRecovery {
 }
 
 impl Recovery {
+    pub(crate) fn restoring_single_virtual(&self) -> bool {
+        self.is_resuming() && self.display_state.single_virtual && !self.application
+            && self.options.display == DisplayTarget::VirtualSecondary
+    }
+
     pub(crate) fn resume_after_interruption(&mut self, profile: &Profile) -> bool {
         if !self.display_state.interrupt(
             &profile.display_id,
@@ -93,7 +101,7 @@ mod tests {
         let mut lines = BufReader::new(peer.stdout.take().unwrap()).lines();
         let (port, app, pairing): (u16, u32, Vec<u8>) =
             serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
-        let remote = Recovery::prepare(&format!("127.0.0.1:{port}"), app, &pairing).unwrap();
+        let remote = Recovery::prepare(&format!("127.0.0.1:{port}"), app, false, &pairing).unwrap();
         (peer, lines, remote)
     }
 
@@ -109,6 +117,7 @@ mod tests {
                 OpenPolicy {
                     quick_probe: true,
                     early_virtual: true,
+                    ..Default::default()
                 },
             );
             assert!(
@@ -171,12 +180,14 @@ mod tests {
         ] {
             let mut state = DisplayRecovery {
                 temporary_virtual: true,
+                single_virtual: true,
                 return_display: Some("previous-primary".into()),
                 resuming: false,
             };
             assert!(state.interrupt("", false, &mut target));
             assert!(state.resuming);
             assert!(!state.temporary_virtual);
+            assert!(!state.single_virtual);
             assert!(state.return_display.is_none());
             assert_eq!(target, DisplayTarget::Default);
         }
@@ -203,6 +214,21 @@ mod tests {
             assert!(!state.resuming);
             assert_eq!(state.return_display.as_deref(), Some("original"));
             assert_eq!(target, before);
+        }
+    }
+
+    #[test]
+    fn only_the_verified_solo_virtual_session_resumes_without_reordering_outputs() {
+        for (selected, prior, expected) in [
+            (VIRTUAL_SECONDARY_ID, DisplayTarget::VirtualSecondary, true),
+            (VIRTUAL_SECONDARY_ID, DisplayTarget::Default, false),
+            ("", DisplayTarget::VirtualSecondary, false),
+            ("pinned", DisplayTarget::VirtualSecondary, false),
+        ] {
+            let mut state = DisplayRecovery { single_virtual: true, ..Default::default() };
+            let mut target = prior;
+            state.interrupt(selected, false, &mut target);
+            assert_eq!(state.single_virtual, expected);
         }
     }
 

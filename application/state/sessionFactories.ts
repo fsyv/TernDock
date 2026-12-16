@@ -107,6 +107,7 @@ export const createHostTerminalSession = (
     return {
       id: sessionId, hostId: host.id, hostLabel: host.label || host.hostname,
       hostname: host.hostname, username: "", protocol: "sunshine", port, status: "connecting",
+      sunshineApp: host.sunshineApp,
       sunshineConfig: normalizeSunshineConfig({ ...host.sunshineConfig, port }),
     };
   }

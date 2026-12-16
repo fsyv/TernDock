@@ -237,6 +237,20 @@ impl Transport {
         self.get_bytes(endpoint, path, "下载剪贴板", limit, timeout)
     }
 
+    pub(crate) fn poster(&self, endpoint: &Endpoint, id: &str, app: u32) -> Result<Vec<u8>> {
+        let url = endpoint.request_url(
+            "appasset",
+            id,
+            &hex::encode(rand::random::<[u8; 16]>()),
+            &[("appid", &app.to_string()), ("type", "poster")],
+        );
+        request_bytes(
+            self.0.get(url).timeout(Duration::from_secs(6)),
+            "appasset",
+            2 * 1024 * 1024,
+        )
+    }
+
     pub(crate) fn get_bytes(
         &self,
         endpoint: &Endpoint,

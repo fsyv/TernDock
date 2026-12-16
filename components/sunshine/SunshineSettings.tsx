@@ -14,6 +14,7 @@ import { releaseShortcut, useSunshineText } from "./useSunshineText";
 export type SessionOptionsGroup = "input" | "video" | "audio" | "options";
 
 interface SettingsProps {
+  application?: boolean;
   config: SunshineConfig;
   onChange: (patch: SunshineConfig) => void;
   displays?: SunshineDisplay[];
@@ -181,7 +182,7 @@ function NumberField({ value, label, min, max, onCommit }: {
   );
 }
 
-function AdvancedSettings({ config, onChange, displays = [], inSession, vddState, fixedOutput, group: page, requestedBitrate, hostMaxBitrate }: SettingsProps) {
+function AdvancedSettings({ application, config, onChange, displays = [], inSession, vddState, fixedOutput, group: page, requestedBitrate, hostMaxBitrate }: SettingsProps) {
   const text = useSunshineText();
   const prefs = normalizeSunshineConfig(config);
   const suggestedRate = requestedBitrate || estimateSunshineBitrate(prefs);
@@ -239,7 +240,7 @@ function AdvancedSettings({ config, onChange, displays = [], inSession, vddState
     <div className="flex flex-col gap-4">
       {(!page || page === "options") && <section className={group}>
         <h4 className={heading}>{text("显示", "Display")}</h4>
-        {choice("openMode", inSession ? text("下次打开方式", "Open next time in") : text("打开方式", "Open in"), [
+        {!application && choice("openMode", inSession ? text("下次打开方式", "Open next time in") : text("打开方式", "Open in"), [
           ["tab", text("标签页", "Tab")], ["window", text("独立窗口", "Window")], ["fullscreen", text("全屏", "Full screen")],
         ])}
         <div className="flex items-center justify-between gap-2 text-sm">
@@ -248,7 +249,7 @@ function AdvancedSettings({ config, onChange, displays = [], inSession, vddState
         </div>
         {!inSession && displayOptions.size > 1 &&
           choice("displayId", text("远端屏幕", "Remote display"), [...displayOptions])}
-        {toggle("rememberWindow", text("记住窗口位置", "Remember window position"))}
+        {!application && toggle("rememberWindow", text("记住窗口位置", "Remember window position"))}
         {toggle("windowToolbarPinned", text("独立窗口固定工具栏", "Pin toolbar in detached window"))}
         {toggle("toolbarPinned", text("全屏时固定工具栏", "Pin toolbar in fullscreen"))}
         {(!prefs.toolbarPinned || !prefs.windowToolbarPinned) && <p className="text-xs text-muted-foreground">

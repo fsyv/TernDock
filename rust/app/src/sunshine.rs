@@ -309,7 +309,8 @@ impl Session {
         let prepared = hosts::prepare(&self.app, &input, &peers)?;
         // Only the Windows player's private stdin receives the encrypted identity.
         let mut request = json!({
-            "type":"start", "address":prepared.address, "appId":prepared.desktop,
+            "type":"start", "address":prepared.address, "appId":prepared.app_id,
+            "application":input.get("appId").is_some(),
             "config":input["config"], "pairing":prepared.encrypted,
         });
         request["monitorCenter"] = input["monitorCenter"].clone();
@@ -545,6 +546,13 @@ pub async fn sunshine(
     window.state::<AppLock>().require_unlocked()?;
     let app = window.app_handle().clone();
     match action.as_str() {
+        "applications" | "appPoster" | "quitApplication" => {
+            return tauri::async_runtime::spawn_blocking(move || {
+                hosts::applications(&app, &action, &input)
+            })
+            .await
+            .map_err(error)?;
+        }
         "pin" => return Ok(json!(deskferry_sunshine::generate_pin())),
         "pair" | "cancelPair" | "forget" | "hasPairing" | "discover" | "probe" | "openPairPage" => {
             return tauri::async_runtime::spawn_blocking(move || match action.as_str() {
@@ -686,6 +694,16 @@ pub async fn sunshine(
         }
         "sync" | "configure" => {
             configuration::apply(&session, &window, action == "configure", input).await?;
+        }
+        #[cfg(windows)]
+        "rebuildDesktop" => {
+            let view = session.view.lock().unwrap();
+            if view.owner != window.label() || !view.ready || view.stopped || view.input.get("appId").is_some() {
+                return Err("当前不是活动桌面串流。".into());
+            }
+            let generation = view.desktop_generation;
+            drop(view);
+            session.send(json!({"type":action, "generation":generation}))?;
         }
         "reconnect" | "screenshot" | "release" | "paste" | "ctrlAltDel" => {
             session.send(json!({"type":action}))?;

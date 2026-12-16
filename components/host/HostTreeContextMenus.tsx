@@ -1,5 +1,7 @@
 import { Copy, FileSymlink, Files, Folder, FolderOpen, Globe2, Monitor, Pencil, Plus, Server, Settings2, Shield, Sun, Terminal } from 'lucide-react';
 import React from 'react';
+import { AppWindow } from 'lucide-react';
+import { showApps } from '../../infrastructure/sunshine/applications';
 import { hasSunshine, sunshineConnection } from '../../domain/sunshine';
 import { isSunshineAvailable } from '../../infrastructure/sunshine/availability';
 import { useSunshineText } from '../sunshine/useSunshineText';
@@ -78,6 +80,11 @@ export const CompanionRemoteDesktopMenuItems: React.FC<{
       {showSunshine && isSunshineAvailable() && onConnect && (promptsOnConnect || defaultProto !== 'sunshine') && (
         <ContextMenuItem onClick={() => onConnect(sunshineConnection(host))}>
           <Sun size={15} className="mr-2 text-amber-500" /> {text("连接 Sunshine 桌面", "Connect to Sunshine desktop")}
+        </ContextMenuItem>
+      )}
+      {showSunshine && isSunshineAvailable() && (
+        <ContextMenuItem onClick={() => showApps(host)}>
+          <AppWindow size={15} className="mr-2" /> {text("远程应用", "Remote apps")}
         </ContextMenuItem>
       )}
       {showSunshine && onConnect && enabled.includes('telnet') && (promptsOnConnect || defaultProto !== 'telnet') && (

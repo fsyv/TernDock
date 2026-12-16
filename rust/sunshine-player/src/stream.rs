@@ -14,6 +14,7 @@ const HANDOFF_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
 struct OpenPolicy {
     quick_probe: bool,
     early_virtual: bool,
+    attach_only: bool,
 }
 
 pub(crate) enum OpenError {
@@ -22,12 +23,16 @@ pub(crate) enum OpenError {
     UnconfirmedStart,
     Display(String),
     UnconfirmedAutomaticCapture(String),
+    UnconfirmedVirtualCapture(String),
     Unavailable(String),
     Start(HostError),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StartRetry {
+    VirtualActive,
+    ReuseVirtual,
+    RebuildDesktop,
     Launch,
     ResumeAtHostMode,
     Relaunch,
@@ -41,11 +46,22 @@ pub(super) enum StartRetry {
 pub(super) enum StartBudget {
     #[default]
     Available,
+    Activated,
+    AttachOnly,
     Spent,
     DefaultAttempted,
 }
 
 impl StartBudget {
+    pub(super) fn take_virtual(&mut self, action: StartRetry) -> bool {
+        *self = match (&*self, action) {
+            (Self::Available, StartRetry::VirtualActive) => Self::Activated,
+            (Self::Available | Self::Activated, StartRetry::ReuseVirtual) => Self::AttachOnly,
+            _ => return false,
+        };
+        true
+    }
+
     pub(super) fn take(&mut self, display: &DisplayTarget) -> bool {
         if *self != Self::Available || *display == DisplayTarget::VirtualSecondary {
             return false;
@@ -84,11 +100,12 @@ impl StartRetry {
     fn allowed(&self, current_app: Option<u32>, state: &str, desktop: u32) -> bool {
         let free = current_app.is_none() && state.ends_with("_SERVER_FREE");
         match self {
-            Self::Launch | Self::Relaunch => free,
+            Self::Launch | Self::Relaunch | Self::RebuildDesktop => free,
             Self::ResumeAtHostMode => current_app == Some(desktop),
             Self::ContinueDefault => {
                 current_app == Some(desktop) && state.ends_with("_SERVER_BUSY")
             }
+            Self::VirtualActive | Self::ReuseVirtual => free || (current_app == Some(desktop) && state.ends_with("_SERVER_BUSY")),
             Self::NoFrame => free || current_app == Some(desktop),
         }
     }
@@ -107,6 +124,7 @@ pub(super) struct Recovery {
     address: String,
     displays: Vec<Display>,
     pub(super) fixed_display: Option<String>,
+    application: bool,
     display_state: DisplayRecovery,
     // Worker clones share one automatic VDD request per connection. Never
     // issue a second create when the first reply was lost during sign-in.
@@ -123,7 +141,12 @@ pub(super) struct Recovery {
 }
 
 impl Recovery {
-    pub(super) fn prepare(address: &str, app_id: u32, pairing: &[u8]) -> Result<Self, String> {
+    pub(super) fn prepare(
+        address: &str,
+        app_id: u32,
+        application: bool,
+        pairing: &[u8],
+    ) -> Result<Self, String> {
         let endpoint = settings::endpoint(address, pairing)?;
         let client = endpoint.client;
         let info = client.info().map_err(|e| e.to_string())?;
@@ -133,6 +156,7 @@ impl Recovery {
         let inventory = client.displays().ok();
         let mut recovery = Self {
             client,
+            application,
             server_id: endpoint.server_id,
             address: endpoint.address,
             displays: Vec::new(),
@@ -236,6 +260,42 @@ impl Recovery {
             || self.dynamic_range != next.dynamic_range
     }
 
+    pub(super) fn matches_desktop(&self, selected: &str) -> bool {
+        self.can_rebuild_desktop()
+            && if self.options.display == DisplayTarget::VirtualSecondary && !self.display_state.temporary_virtual {
+                selected == deskferry_sunshine::VIRTUAL_SECONDARY_ID
+            } else {
+                selected.is_empty()
+            }
+    }
+
+    fn can_rebuild_desktop(&self) -> bool {
+        !self.application
+            && self.fixed_display.is_none()
+            && matches!(self.options.display, DisplayTarget::Default | DisplayTarget::VirtualSecondary)
+    }
+
+    fn rebuild_desktop(&self, cancel: &AtomicBool) -> Result<(), OpenError> {
+        if !self.can_rebuild_desktop() {
+            return Err(OpenError::Display("请从主桌面连接重试。".into()));
+        }
+        let apps = self
+            .client
+            .apps()
+            .map_err(|e| OpenError::Display(e.to_string()))?;
+        let mut matches = apps.iter().filter(|a| a.is_desktop());
+        if matches.next().map(|a| a.id) != Some(self.options.app_id) || matches.next().is_some() {
+            return Err(OpenError::Display("主机桌面已变化，已取消重建。".into()));
+        }
+        self.client
+            .cancel_checked(&self.server_id, self.options.app_id, || {
+                cancel.load(Ordering::Acquire)
+            })
+            .map_err(OpenError::Display)?;
+        crate::recovery_log::record("desktop-rebuilt");
+        Ok(())
+    }
+
     fn open(
         &self,
         cancel: &AtomicBool,
@@ -257,13 +317,31 @@ impl Recovery {
                 "无法确认虚拟屏是唯一活动屏幕，已停止自动恢复。请检查主机显示器后重新连接。".into(),
             ));
         }
+        if retry == Some(StartRetry::RebuildDesktop) {
+            self.rebuild_desktop(cancel)?;
+        }
         let probing = Instant::now();
         let info = if policy.quick_probe {
-            self.client.info_with_timeout(HANDOFF_PROBE_TIMEOUT)
+            // Windows may accept TCP before the replacement HTTPS service is
+            // listening. Poll only serverinfo here, never replay launch/resume.
+            let mut result = self.client.info_with_timeout(HANDOFF_PROBE_TIMEOUT);
+            for _ in 0..3 {
+                if !matches!(&result, Err(HostError::Timeout(_)))
+                    && !matches!(&result, Err(HostError::Network {source,..}) if source.is_connect()) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                if cancel.load(Ordering::Acquire) { return Err(OpenError::Retry("已取消".into())); }
+                result = self.client.info_with_timeout(HANDOFF_PROBE_TIMEOUT);
+            }
+            result
         } else {
             self.client.info()
         }
         .map_err(|err| match err {
+            HostError::Network { ref source, .. } if policy.quick_probe && source.is_connect() => {
+                OpenError::ProbeTimeout(err.to_string(), probing.elapsed())
+            }
             HostError::Timeout(_) if policy.quick_probe => {
                 crate::recovery_log::record("serverinfo-timeout");
                 OpenError::ProbeTimeout(err.to_string(), probing.elapsed())
@@ -280,7 +358,21 @@ impl Recovery {
                 "该实例的固定采集输出已改变，请重新打开连接。".into(),
             ));
         }
-        if self.is_resuming() && retry != Some(StartRetry::ContinueDefault) {
+        if self.application
+            && self.is_resuming()
+            && info.current_app.is_none()
+            && info.state.ends_with("_SERVER_FREE")
+        {
+            return Err(OpenError::Display(
+                "应用已结束。请从远程应用中重新打开。".into(),
+            ));
+        }
+        if self.is_resuming()
+            && !matches!(
+                retry,
+                Some(StartRetry::ContinueDefault | StartRetry::RebuildDesktop)
+            )
+        {
             resume::check_desktop(info.current_app, &info.state, self.options.app_id)?;
         } else if retry.as_ref().is_some_and(|action| {
             !action.allowed(info.current_app, &info.state, self.options.app_id)
@@ -296,6 +388,11 @@ impl Recovery {
             crate::recovery_log::record("desktop-available");
         }
         let mut options = self.options.clone();
+        if matches!(retry, Some(StartRetry::VirtualActive | StartRetry::ReuseVirtual))
+            && (self.application || self.fixed_display.is_some() || options.display != DisplayTarget::VirtualSecondary)
+        {
+            return Err(OpenError::Display("已取消过期的虚拟屏恢复请求。".into()));
+        }
         let can_try_virtual = match retry {
             Some(action) => action.check_virtual(&options.display, self.fixed_display.is_some()),
             None => {
@@ -332,15 +429,31 @@ impl Recovery {
             CapturePlan::Managed {
                 before,
                 automatic: true,
+                restoring_single: false,
             }
         } else {
             CapturePlan::prepare(self, &mut options)?
         };
+        if (retry == Some(StartRetry::ReuseVirtual) || policy.attach_only)
+            && self.options.display == DisplayTarget::VirtualSecondary
+            && !matches!(plan, CapturePlan::ExistingVirtual(_))
+        {
+            return Err(OpenError::Display("未找到先前启用的虚拟屏，已停止重复创建。".into()));
+        }
+        if (retry == Some(StartRetry::VirtualActive) || self.restoring_single_virtual())
+            && options.display == DisplayTarget::VirtualSecondary
+            && self.options.display == DisplayTarget::VirtualSecondary
+        {
+            // A rejected layout or a previously verified single VDD doesn't need
+            // another attempt to reorder outputs. Verify the actual stream below.
+            crate::recovery_log::record("virtual-activate");
+            options.display = DisplayTarget::VirtualActive;
+        }
         if cancel.load(Ordering::Acquire) {
             return Err(OpenError::Retry("已取消".into()));
         }
         let launch = if info.current_app == Some(options.app_id)
-            && options.display != DisplayTarget::VirtualSecondary
+            && !matches!(options.display, DisplayTarget::VirtualSecondary | DisplayTarget::VirtualActive)
             && (self.follow_remote
                 || self.is_resuming()
                 || matches!(
@@ -358,6 +471,7 @@ impl Recovery {
         }
         .map_err(|err| match err {
             HostError::DisplayDeferred { .. }
+            | HostError::VirtualTopology { .. }
             | HostError::NoActiveDisplay { .. }
             | HostError::Host { .. }
             | HostError::NoAppToResume => OpenError::Start(err),
@@ -403,6 +517,9 @@ impl Session {
         let generation = self.capture_generation;
         let policy = OpenPolicy {
             quick_probe: self.recovery.is_resuming() && self.retries.quick_probe(),
+            attach_only: self.start_budget == StartBudget::AttachOnly,
+            // Respect disabled automatic recovery. A user-selected virtual
+            // screen still negotiates through CapturePlan::prepare.
             early_virtual: self.settings.auto_reconnect
                 && self.settings.profile.display_id.is_empty()
                 && self.rollback.is_none()
@@ -436,7 +553,8 @@ impl Session {
                             let verified = plan
                                 .verify(&recovery.client, &cancel, &sink.terminated)
                                 .map_err(|error| match error {
-                                    OpenError::Display(reason) if recovery.is_resuming() => {
+                                    OpenError::Display(reason) if recovery.is_resuming()
+                                        && !matches!(plan, CapturePlan::Managed { .. }) => {
                                         OpenError::Retry(reason)
                                     }
                                     other => other,
@@ -714,6 +832,19 @@ mod retry_tests {
         assert!(budget.take(&DisplayTarget::Default));
         assert!(!budget.take(&DisplayTarget::Default));
         assert!(!budget.take(&DisplayTarget::VirtualSecondary));
+    }
+
+    #[test]
+    fn virtual_repair_is_bounded_and_never_recreates_an_unconfirmed_output() {
+        let mut budget = StartBudget::default();
+        assert!(budget.take_virtual(StartRetry::VirtualActive));
+        assert!(!budget.take_virtual(StartRetry::VirtualActive));
+        assert!(budget.take_virtual(StartRetry::ReuseVirtual));
+        assert!(!budget.take_virtual(StartRetry::ReuseVirtual));
+        assert!(!budget.take_virtual(StartRetry::VirtualActive));
+        let mut budget = StartBudget::default();
+        assert!(budget.take_virtual(StartRetry::ReuseVirtual));
+        assert!(!budget.take_virtual(StartRetry::VirtualActive));
     }
 
     #[test]

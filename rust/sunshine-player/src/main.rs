@@ -4,8 +4,6 @@ mod audio;
 mod clipboard;
 mod desktop;
 mod embedded_input;
-#[path = "../../windows-system-keys.rs"]
-mod system_keys;
 mod gamepad;
 mod input;
 mod microphone;
@@ -15,6 +13,8 @@ mod recovery_log;
 mod session_input;
 mod settings;
 mod stream;
+#[path = "../../windows-system-keys.rs"]
+mod system_keys;
 mod video;
 mod video_mode;
 
@@ -101,6 +101,8 @@ enum Command {
         address: String,
         #[serde(rename = "appId")]
         app_id: u32,
+        #[serde(default)]
+        application: bool,
         pairing: Vec<u8>,
         #[serde(rename = "monitorCenter")]
         monitor_center: Option<[i32; 2]>,
@@ -119,6 +121,9 @@ enum Command {
     },
     Stop,
     Reconnect,
+    RebuildDesktop {
+        generation: u64,
+    },
     Screenshot,
     Release,
     Paste,
@@ -202,6 +207,7 @@ struct Metrics {
     received_at_sample_start: u64,
     render_time: Duration,
     previous_bytes: Option<u64>,
+    black: playback::BlackWatch,
 }
 
 impl Default for Metrics {
@@ -213,6 +219,7 @@ impl Default for Metrics {
             received_at_sample_start: 0,
             render_time: Duration::ZERO,
             previous_bytes: None,
+            black: Default::default(),
         }
     }
 }
@@ -325,6 +332,26 @@ impl Session {
             Command::DesktopRequest(request) => self.desktop_request(request),
             Command::Start { .. } => {}
             Command::Stop => self.close(events),
+            Command::RebuildDesktop { generation } => {
+                // A confirmation can arrive after the old stream has recovered.
+                if !self.ready
+                    || self.settings.view_only
+                    || !self.recovery.matches_desktop(&self.settings.profile.display_id)
+                    || self.capture_generation != generation
+                    || !self.metrics.black.confirmed()
+                    || self.switch_at.is_some()
+                    || self.resize_deadline.is_some()
+                    || !self.video.as_mut().is_some_and(Video::is_black)
+                {
+                    status("画面或会话已变化，已保留当前串流。");
+                    return;
+                }
+                self.retries = playback::Retries::default();
+                self.start_budget = stream::StartBudget::default();
+                self.recovery
+                    .resume_after_interruption(&self.settings.profile);
+                self.restart_stream(Some(stream::StartRetry::RebuildDesktop));
+            }
             Command::Reconnect => {
                 if self.opening.is_some() {
                     status("正在等待主机完成当前连接，请稍候…");
@@ -394,6 +421,7 @@ fn run() -> Result<(), String> {
     let Command::Start {
         address,
         app_id,
+        application,
         pairing,
         monitor_center,
         config,
@@ -419,7 +447,7 @@ fn run() -> Result<(), String> {
         let _ = proxy.send_event(Event::Command(Command::Stop));
     });
     status("正在验证基地版 Sunshine 主机…");
-    let recovery = Recovery::prepare(&address, app_id, &pairing)?;
+    let recovery = Recovery::prepare(&address, app_id, application, &pairing)?;
     let mut session = Session::new(events.create_proxy(), recovery, config, monitor_center);
     events.run_app(&mut session).map_err(|e| e.to_string())
 }

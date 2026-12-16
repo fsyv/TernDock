@@ -349,6 +349,8 @@ export interface Host {
   // Remote desktop configuration (standalone or companion on SSH hosts; never holds passwords)
   rdpConfig?: RdpConfig;
   vncConfig?: VncConfig;
+  /** Transient launch target, never written into a saved host. */
+  sunshineApp?: import('../remoteApplications').ApplicationTarget;
   sunshineConfig?: SunshineConfig;
   // SFTP specific configuration
   sftpSudo?: boolean; // Use sudo for SFTP operations (requires password)

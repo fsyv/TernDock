@@ -16,12 +16,12 @@ export default function SunshineWindow() {
   }, [sessionId]);
   useEffect(() => {
     document.getElementById('splash')?.remove();
-    void sunshine.popup().then(({ sessionId, hostId, label, address, port, preferences }) => {
+    void sunshine.popup().then(({ sessionId, hostId, label, address, port, preferences, appId, appName }) => {
       setState({
         sessionId,
         host: {
           id: hostId, label, hostname: address, username: '', protocol: 'sunshine', os: 'windows',
-          port, sunshineConfig: preferences, tags: [],
+          port, sunshineApp: appId && appName ? {id:appId,name:appName} : undefined, sunshineConfig: preferences, tags: [],
         },
       });
     }).catch(reason => setError(String(reason)));

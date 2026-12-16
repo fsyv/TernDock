@@ -215,13 +215,16 @@ impl Session {
                 }
                 Err(reason) => return Err(reason),
             };
+            if retries > 0 && input.get("appId").is_some() && prepared.info.current_app.is_none() {
+                return Err("应用已结束，请从远程应用中重新打开。".into());
+            }
             let id = (
                 prepared.info.id.clone(),
                 prepared.info.capture_output_id.clone(),
-                prepared.desktop,
+                prepared.app_id,
             );
             if identity.get_or_insert_with(|| id.clone()) != &id {
-                return Err("Sunshine 主机、固定输出或桌面入口已改变，请重新打开会话。".into());
+                return Err("Sunshine 主机、固定输出或应用入口已改变，请重新打开会话。".into());
             }
             let started = Instant::now();
             let result = self.play(
@@ -269,7 +272,7 @@ impl Session {
         recovery: &mut capture::Recovery,
     ) -> Result<Next, String> {
         let mut options = LaunchOptions {
-            app_id: host.desktop,
+            app_id: host.app_id,
             width: number(&config, "width", 320..=8192)?,
             height: number(&config, "height", 200..=8192)?,
             fps: number(&config, "fps", 1..=480)?,

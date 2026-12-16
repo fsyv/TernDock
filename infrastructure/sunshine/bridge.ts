@@ -21,7 +21,7 @@ export interface SunshineDisplays {
 }
 type Bounds = { x: number; y: number; width: number; height: number };
 type Layout = Bounds & { visible: boolean; focused: boolean; cutouts?: (Bounds & { radius?: number })[] };
-type Command = 'reconnect' | 'screenshot' | 'release' | 'paste' | 'ctrlAltDel' | 'stop';
+type Command = 'rebuildDesktop' | 'reconnect' | 'screenshot' | 'release' | 'paste' | 'ctrlAltDel' | 'stop';
 
 export interface SunshineEvent {
   sessionId: string;
@@ -39,6 +39,7 @@ export interface SunshineEvent {
   captureOutputId?: string | null;
   fps?: number;
   receivedFps?: number;
+  blackDesktop?: boolean;
   latency?: number;
   bitrate?: number | null;
   targetBitrate?: number;
@@ -144,7 +145,7 @@ export const sunshine = {
     await ensureListening();
     const port = getSunshinePort(host);
     const settings = options({ ...host.sunshineConfig, port });
-    await request('start', { sessionId, hostId: host.id, label: host.label || host.hostname, address: host.hostname, port, ...settings });
+    await request('start', { sessionId, ...(host.sunshineApp && {appId:host.sunshineApp.id,appName:host.sunshineApp.name}), hostId: host.id, label: host.label || host.hostname, address: host.hostname, port, ...settings });
   },
   layout: (sessionId: string, layout: Layout) => request('layout', { sessionId, layout }),
   command: (sessionId: string, action: Command) => request(action, { sessionId }),
@@ -156,7 +157,7 @@ export const sunshine = {
   detach: (sessionId: string) => request('detach', { sessionId }),
   reattach: (sessionId: string) => request('reattach', { sessionId }),
   activate: (sessionId: string) => request('activate', { sessionId }),
-  popup: () => request<{ sessionId: string; hostId: string; label: string; address: string; port: number; preferences: SunshineConfig }>('popup'),
+  popup: () => request<{ appId?: number; appName?: string; sessionId: string; hostId: string; label: string; address: string; port: number; preferences: SunshineConfig }>('popup'),
   subscribeAll,
   subscribe: (sessionId: string, handler: Handler) => subscribeAll(event => {
     if (event.sessionId === sessionId) handler(event);

@@ -34,10 +34,17 @@ impl Geometry {
     }
 }
 
+fn geometry_name(session: &Session) -> String {
+    match session.view.lock().unwrap().input["appId"].as_u64() {
+        Some(id) => format!("app-{id}-window.json"),
+        None => "window.json".into(),
+    }
+}
+
 fn restore_geometry(window: &WebviewWindow, session: &Session) -> Option<()> {
     let path = hosts::directory(&session.app, &session.host_id)
         .ok()?
-        .join("window.json");
+        .join(geometry_name(session));
     let mut saved: Geometry = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     let monitor = window
         .monitor_from_point(f64::from(saved.x) + 40.0, f64::from(saved.y) + 20.0)
@@ -91,7 +98,7 @@ fn save_geometry(window: &WebviewWindow, session: &Session) -> Option<()> {
     let geometry = session.view.lock().unwrap().window_geometry?;
     let path = hosts::directory(&session.app, &session.host_id)
         .ok()?
-        .join("window.json");
+        .join(geometry_name(session));
     hosts::write(&path, &serde_json::to_vec(&geometry).ok()?).ok()
 }
 

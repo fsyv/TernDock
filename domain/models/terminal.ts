@@ -735,6 +735,8 @@ export interface TerminalSession {
   // Remote desktop (VNC / RDP) session configuration & companion marker
   vncConfig?: VncConfig;
   rdpConfig?: RdpConfig;
+  /** Transient launch target, never written into a saved host. */
+  sunshineApp?: import('../remoteApplications').ApplicationTarget;
   sunshineConfig?: SunshineConfig;
   remoteDesktopCompanion?: boolean;
   localShell?: string;       // Shell command for local terminals (from discovery)

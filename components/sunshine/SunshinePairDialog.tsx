@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Copy, ExternalLink, Loader2, Sun } from "lucide-react";
 import type { Host } from "../../types";
 import { getSunshinePort } from "../../domain/sunshine";
 import { sunshine } from "../../infrastructure/sunshine/bridge";
 import { useAppLockBridge } from "../../application/state/useAppLockBridge";
+import { usePairingHandoff } from "../../application/state/sunshinePairing";
 import { normalizeRuntimeAppLockState } from "../../application/state/useAppLockRuntime";
 import { Button } from "../ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
@@ -15,10 +16,11 @@ interface SunshinePairDialogProps {
   onClose: () => void;
   /** Keep the pending request mounted while another tab is in the foreground. */
   inTab?: boolean;
+  tabId?: string;
   visible?: boolean;
 }
 
-export function SunshinePairDialog({ host, onPaired, onClose, inTab, visible = true }: SunshinePairDialogProps) {
+export function SunshinePairDialog({ host, onPaired, onClose, inTab, tabId, visible = true }: SunshinePairDialogProps) {
   const text = useSunshineText();
   const [attempt, setAttempt] = useState(0);
   const [pending, setPending] = useState<{ code: string; name: string }>();
@@ -32,6 +34,12 @@ export function SunshinePairDialog({ host, onPaired, onClose, inTab, visible = t
   const hostId = host.id;
   const address = host.hostname.trim();
   const port = getSunshinePort(host);
+  const retry = useCallback(() => {
+    setError("");
+    setAttempt(n => n + 1);
+  }, []);
+  const switchToRdp = usePairingHandoff(inTab && error !== 'locked' ? tabId : undefined,
+    address, pending, paired, error ? retry : undefined);
 
   useEffect(() => {
     pairedCallback.current = onPaired;
@@ -76,6 +84,11 @@ export function SunshinePairDialog({ host, onPaired, onClose, inTab, visible = t
       stopped = true;
       clearTimeout(timer);
       setPending(undefined);
+      setPaired(false);
+      if (active) {
+        active = false;
+        void sunshine.cancelPair(hostId, attemptId).catch(() => undefined);
+      }
       setError("locked");
     });
     return () => {
@@ -95,12 +108,13 @@ export function SunshinePairDialog({ host, onPaired, onClose, inTab, visible = t
           {text("配对 Sunshine", "Pair with Sunshine")}
         </Title>
         <Description className="break-words text-sm text-muted-foreground">
-          {pending && text("在 Sunshine「连接设备」中选择下方同名请求，输入 PIN。", "In Sunshine, open Connect device, choose the matching request and enter the PIN.")}
-          {pending && inTab && text("切换到 RDP 不会取消配对。", " Switching to RDP keeps this request active.")}
-          <strong className="mt-1 block font-medium text-foreground">{address}</strong>
-          {pending && <span data-testid="sunshine-pair-request" className="mt-1 block select-text font-semibold text-foreground">{pending.name}</span>}
+          <strong className="mb-2 block font-medium text-foreground">{host.label && host.label !== address ? host.label + ' · ' : ''}{address}</strong>
+          {pending && text("在远端打开 Sunshine → 连接设备，选择以下请求并输入配对码。", "On the host, open Sunshine → Connect device. Choose this request and enter the pairing PIN.")}
+          {pending && <span data-testid="sunshine-pair-request" className="mt-2 block select-text font-mono font-semibold text-foreground">{pending.name}</span>}
         </Description>
-        {error ? (
+        {paired ? (
+          <p role="status" className="text-sm text-emerald-600">{text("配对成功", "Paired")}</p>
+        ) : error ? (
           <p role="alert" className="break-words text-sm text-destructive">
             {error === "locked" ? text("锁定时配对已取消，请重新配对。", "Pairing was cancelled when the app locked. Try again.")
               : error}
@@ -127,18 +141,28 @@ export function SunshinePairDialog({ host, onPaired, onClose, inTab, visible = t
             <p role="status" className="flex items-center justify-center gap-2 text-xs text-muted-foreground">
               <Loader2 size={13} className="animate-spin" /> {text("等待主机确认", "Waiting for approval")}
             </p>
+            {inTab && pending && <p className="text-center text-xs leading-relaxed text-muted-foreground">
+              {switchToRdp
+                ? text("在 RDP 顶部可查看 PIN。如果登录时请求中断，可直接在那里重新配对。", "View the PIN in the RDP toolbar. If signing in interrupts the request, retry there.")
+                : text("切换标签页不会中断配对。此码仅用于 Sunshine 配对。", "Pairing stays active when you switch tabs. This PIN is only for Sunshine.")}
+            </p>}
+            {pending && switchToRdp && <Button type="button" size="sm" onClick={switchToRdp.open} className="min-w-0">
+              <span className="truncate">{switchToRdp.connected
+                ? text("切到 RDP 配对", "Pair via RDP")
+                : text("打开 RDP 配对", "Connect via RDP")} · {switchToRdp.label || address}</span>
+            </Button>}
             {actionError && <p role="alert" className="text-xs text-destructive">{actionError}</p>}
           </>
         )}
-        <div className="flex justify-end gap-2">
+        {!paired && <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" size="sm" onClick={onClose}>{text("取消", "Cancel")}</Button>
           {error
-            ? <Button type="button" size="sm" onClick={() => setAttempt(attempt + 1)}>{text("重新配对", "Try again")}</Button>
+            ? <Button type="button" size="sm" onClick={retry}>{text("重新配对", "Try again")}</Button>
             : <Button type="button" size="sm" className="gap-1.5" disabled={!pin}
                 onClick={() => void sunshine.openPairPage(address, port).catch((cause) => setActionError(String(cause)))}>
                 {text("打开配对页面", "Open pairing page")} <ExternalLink size={13} />
               </Button>}
-        </div>
+        </div>}
     </>
   );
   if (inTab) return visible ? (
