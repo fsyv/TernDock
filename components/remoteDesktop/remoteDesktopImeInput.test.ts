@@ -215,7 +215,7 @@ test('VncCanvasView and RdpCanvasView wire focusable canvas, grab-toggle focus s
     assert.match(src, /redirectRemoteDesktopFocus\(\{\s*source:\s*'canvas'/, `${name} must redirect canvas focus back to IME textarea when grab is inactive`);
     assert.match(src, /redirectRemoteDesktopFocus\(\{\s*source:\s*'ime'/, `${name} must redirect IME textarea focus to canvas when grab is active`);
     assert.match(src, /shouldSkipImeKeyDown\(/, `${name} must guard isComposing/Process via shouldSkipImeKeyDown`);
-    assert.match(src, /shouldIgnoreCompositionEnd\(/, `${name} must ignore compositionEnd while grab is active`);
+    assert.match(src, /remoteImeProps\(/, `${name} must ignore compositionEnd while grab is active`);
     assert.match(src, /readOnly=\{keyboardGrabActive\}/, `${name} must mark hidden textarea readOnly while grab is active`);
     assert.match(
       src,

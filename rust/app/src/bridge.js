@@ -509,18 +509,61 @@
   let remoteKeyboardGrab = false;
   let terminalKeyboardFocus = false;
   let keyboardGrabRequest = 0;
+  let shortcutTarget = null;
+  let shortcutQueue = Promise.resolve();
+  const shortcutCodes = {
+    9: "Tab", 13: "Enter", 27: "Escape", 32: "Space", 33: "PageUp", 34: "PageDown",
+    35: "End", 36: "Home", 37: "ArrowLeft", 38: "ArrowUp", 39: "ArrowRight", 40: "ArrowDown",
+    91: "MetaLeft", 92: "MetaRight", 115: "F4", 188: "Comma", 190: "Period",
+  };
+  const focusedRemoteCanvas = () => {
+    const el = document.activeElement;
+    return remoteKeyboardGrab && !document.hidden && document.hasFocus() &&
+      el?.matches?.('canvas[data-remote-keyboard]') &&
+      el.closest('[data-remote-desktop-capture="true"]') ? el : null;
+  };
+  const syncRemoteShortcuts = () => {
+    const target = focusedRemoteCanvas();
+    if (target === shortcutTarget) return shortcutQueue;
+    shortcutTarget = target;
+    const request = ++keyboardGrabRequest;
+    shortcutQueue = shortcutQueue.then(async () => {
+      if (request !== keyboardGrabRequest) return;
+      const shortcuts = new window.__TAURI__.core.Channel();
+      if (target) shortcuts.onmessage = ([vk, down, repeat, metaKey, altKey, ctrlKey]) => {
+        // A queued key must never follow focus to a different session or dialog.
+        if (request !== keyboardGrabRequest || target !== focusedRemoteCanvas()) return;
+        const code = shortcutCodes[vk] ??
+          (vk >= 65 && vk <= 90 ? "Key" + String.fromCharCode(vk) :
+            vk >= 48 && vk <= 57 ? "Digit" + String.fromCharCode(vk) : null);
+        if (!code) return;
+        const key = code.startsWith("Meta") ? "Meta" : code.startsWith("Key") ? code.slice(3).toLowerCase() :
+          code.startsWith("Digit") ? code.slice(5) : code === "Space" ? " " : code;
+        target.dispatchEvent(new KeyboardEvent(down ? "keydown" : "keyup", {
+          code, key, repeat, metaKey, altKey, ctrlKey, bubbles: true, cancelable: true,
+          location: vk === 91 ? 1 : vk === 92 ? 2 : 0,
+        }));
+      };
+      const result = await invoke("set_remote_desktop_keyboard_grab", { active: !!target, shortcuts });
+      if (request === keyboardGrabRequest && target && !result.active) releaseRemoteKeyboardGrab();
+    }).catch((error) => {
+      if (request === keyboardGrabRequest) releaseRemoteKeyboardGrab();
+      report(error);
+    });
+    return shortcutQueue;
+  };
   const releaseRemoteKeyboardGrab = () => {
-    keyboardGrabRequest++;
     if (!remoteKeyboardGrab) return;
     remoteKeyboardGrab = false;
+    if (isWindows) void syncRemoteShortcuts();
     for (const callback of keyboardGrabListeners) deliver(callback, { active: false });
   };
-  const resetRemoteKeyboardGrab = () => {
-    if (remoteKeyboardGrab && isWindows) {
-      send("set_remote_desktop_keyboard_grab", { active: false });
-    }
-    releaseRemoteKeyboardGrab();
+  const resetRemoteKeyboardGrab = releaseRemoteKeyboardGrab;
+  const refreshRemoteTarget = () => {
+    if (remoteKeyboardGrab && isWindows) queueMicrotask(syncRemoteShortcuts);
   };
+  document.addEventListener("focusin", refreshRemoteTarget);
+  document.addEventListener("focusout", refreshRemoteTarget);
   window.addEventListener("blur", resetRemoteKeyboardGrab);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) resetRemoteKeyboardGrab();
@@ -611,21 +654,9 @@
       return invoke("remote_desktop_certificate", { requestId, accepted });
     },
     async setKeyboardGrab(active) {
-      const request = ++keyboardGrabRequest;
-      const enabled = active === true;
-      if (!isWindows) {
-        remoteKeyboardGrab = enabled;
-        return { success: true, active: enabled };
-      }
-      remoteKeyboardGrab = enabled;
-      try {
-        const result = await invoke("set_remote_desktop_keyboard_grab", { active: enabled });
-        if (request === keyboardGrabRequest && !result.active) releaseRemoteKeyboardGrab();
-        return result;
-      } catch (error) {
-        if (request === keyboardGrabRequest) releaseRemoteKeyboardGrab();
-        throw error;
-      }
+      remoteKeyboardGrab = active === true;
+      if (isWindows) await syncRemoteShortcuts();
+      return { success: true, active: remoteKeyboardGrab };
     },
     onKeyboardGrabChanged(callback) {
       keyboardGrabListeners.add(callback);
@@ -1351,6 +1382,7 @@
     realpathSftp: (sftpId, path, encoding) => sftp(sftpId, { kind: "realpath", path }, encoding),
     getSftpHomeDir: (sftpId, encoding) => sftp(sftpId, { kind: "home" }, encoding),
     statSftp: (sftpId, path, encoding) => sftp(sftpId, { kind: "stat", path, follow: true }, encoding),
+    createEmptySftp: (sftpId, path, encoding) => sftp(sftpId, { kind: "createEmpty", path }, encoding),
     lstatSftp: (sftpId, path, encoding) => sftp(sftpId, { kind: "stat", path, follow: false }, encoding),
     readSftp: (sftpId, path, encoding) => sftp(sftpId, { kind: "read", path, binary: false }, encoding),
     async readSftpBinary(sftpId, path, encoding) {
@@ -1521,6 +1553,7 @@
     writeLocalFile: (path, content) =>
       localFiles({ kind: "write", path, content: Array.from(new Uint8Array(content)) }),
     statLocal: (path) => localFiles({ kind: "stat", path, follow: true }),
+    createEmptyLocal: (path) => localFiles({ kind: "createEmpty", path }),
     lstatLocal: (path) => localFiles({ kind: "stat", path, follow: false }),
     realpathLocal: (path) => localFiles({ kind: "realpath", path }),
     mkdirLocal: (path) => localFiles({ kind: "mkdir", path }),
@@ -1636,7 +1669,7 @@
     windowIsFullscreen: () => windowState("fullscreen"),
     ...(isWindows ? {
       windowSetPaneFullscreen,
-      windowPointerAtPaneTop: () => windowState("pane-top-edge"),
+      windowPointerAtPaneTop: (centerOnly) => windowState(centerOnly ? "pane-top-center" : "pane-top-edge"),
     } : {}),
     windowFocus: () => windowAction("focus"),
     ...(isMac ? { setTheme: (theme) => invoke("set_window_theme", { theme }) } : {}),

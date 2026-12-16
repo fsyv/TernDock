@@ -5,6 +5,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import <CoreImage/CoreImage.h>
+#include <math.h>
 
 @interface TDStream : NSObject {
 @public
@@ -15,6 +16,7 @@
     BOOL closing;
     BOOL hardware;
     int pendingAudio;
+    NSUInteger audioGeneration;
 }
 @property(nonatomic) AVSampleBufferDisplayLayer *display;
 @property(nonatomic) CALayer *viewport;
@@ -277,8 +279,16 @@ uint8_t *td_media_snapshot(void *ptr, size_t *size) {
 }
 
 bool td_media_audio_setup(void *ptr, uint32_t samples) {
-    @autoreleasepool {
+    @try { @autoreleasepool {
         TDStream *stream = (__bridge TDStream *)ptr;
+        @synchronized (stream) {
+            ++stream->audioGeneration;
+            stream->pendingAudio = 0;
+        }
+        [stream.player stop];
+        [stream.engine stop];
+        stream.player = nil;
+        stream.engine = nil;
         AudioStreamBasicDescription format = {.mSampleRate=48000, .mFormatID=kAudioFormatOpus,
             .mChannelsPerFrame=2, .mFramesPerPacket=samples};
         AVAudioFormat *opus = [[AVAudioFormat alloc] initWithStreamDescription:&format];
@@ -287,6 +297,7 @@ bool td_media_audio_setup(void *ptr, uint32_t samples) {
         stream.audio = [[AVAudioConverter alloc] initFromFormat:opus toFormat:pcm];
         if (!stream.audio) return false;
         stream.packet = [[AVAudioCompressedBuffer alloc] initWithFormat:opus packetCapacity:1 maximumPacketSize:4096];
+        if (!stream.packet) return false;
         stream.engine = [AVAudioEngine new];
         stream.player = [AVAudioPlayerNode new];
         [stream.engine attachNode:stream.player];
@@ -294,20 +305,27 @@ bool td_media_audio_setup(void *ptr, uint32_t samples) {
         if (![stream.engine startAndReturnError:nil]) return false;
         [stream.player play];
         return true;
+    }} @catch (NSException *exception) {
+        // The default output can disappear while AVAudioEngine is starting.
+        return false;
     }
 }
 
-bool td_media_audio(void *ptr, const uint8_t *bytes, size_t size, uint8_t volume) {
-    @autoreleasepool {
+// -1 output stopped, 0 malformed packet, 1 buffered, 2 silent PCM, 3 signal.
+int32_t td_media_audio(void *ptr, const uint8_t *bytes, size_t size, uint8_t volume) {
+    @try { @autoreleasepool {
         TDStream *stream = (__bridge TDStream *)ptr;
-        if (!stream.player.playing || !size || size > 4096) return false;
+        if (!stream.engine.running || !stream.player.playing) return -1;
+        if (!size || size > 4096) return 0;
         stream.player.volume = volume/100.0f;
         AVAudioCompressedBuffer *packet = stream.packet;
         memcpy(packet.data, bytes, size);
         packet.packetCount = 1;
         packet.byteLength = (uint32_t)size;
         uint32_t samples = packet.format.streamDescription->mFramesPerPacket;
-        packet.packetDescriptions[0] = (AudioStreamPacketDescription){0, samples, (uint32_t)size};
+        if (packet.packetDescriptions) {
+            packet.packetDescriptions[0] = (AudioStreamPacketDescription){0, samples, (uint32_t)size};
+        }
         AVAudioPCMBuffer *pcm = [[AVAudioPCMBuffer alloc] initWithPCMFormat:stream.audio.outputFormat frameCapacity:samples];
         __block BOOL sent = NO;
         AVAudioConverterOutputStatus status = [stream.audio convertToBuffer:pcm error:nil
@@ -317,16 +335,30 @@ bool td_media_audio(void *ptr, const uint8_t *bytes, size_t size, uint8_t volume
                 *state = AVAudioConverterInputStatus_HaveData;
                 return packet;
             }];
-        if (status == AVAudioConverterOutputStatus_Error) return false;
-        if (!pcm.frameLength) return true;
+        if (status == AVAudioConverterOutputStatus_Error) return 0;
+        if (!pcm.frameLength) return 1;
+        NSUInteger generation;
+        AVAudioFrameCount frames = pcm.frameLength;
         @synchronized (stream) {
             // Drop late audio rather than steadily drifting behind live video.
-            if (stream->pendingAudio >= 2400) return true;
-            stream->pendingAudio += pcm.frameLength;
+            if (stream->pendingAudio >= 2400) return 1;
+            stream->pendingAudio += frames;
+            generation = stream->audioGeneration;
         }
+        __weak TDStream *weakStream = stream;
         [stream.player scheduleBuffer:pcm completionHandler:^{
-            @synchronized (stream) { stream->pendingAudio -= pcm.frameLength; }
+            TDStream *owner = weakStream;
+            if (!owner) return;
+            @synchronized (owner) {
+                if (generation == owner->audioGeneration) owner->pendingAudio -= frames;
+            }
         }];
-        return true;
+        float *const *channels = pcm.floatChannelData;
+        if (channels) for (AVAudioFrameCount i = 0; i < frames; ++i) {
+            if (fabsf(channels[0][i]) > 0.0001f || fabsf(channels[1][i]) > 0.0001f) return 3;
+        }
+        return 2;
+    }} @catch (NSException *exception) {
+        return -1;
     }
 }

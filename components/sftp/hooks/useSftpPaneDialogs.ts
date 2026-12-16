@@ -1,8 +1,9 @@
 import { useCallback, useRef, useState } from "react";
 import type { SftpPaneCallbacks } from "../SftpContext";
 import type { SftpPane } from "../../../application/state/sftp/types";
-import { isSessionError, unwrapSftpIpcError } from "../../../application/state/sftp/errors";
+import { SftpNameConflict, isSessionError, unwrapSftpIpcError } from "../../../application/state/sftp/errors";
 import { getFileName, getParentPath } from "../../../application/state/sftp/utils";
+import { toast } from "../../ui/toast";
 import { logger } from "../../../lib/logger";
 
 const INVALID_FILENAME_CHARS = /[/\\:*?"<>|]/;
@@ -76,7 +77,7 @@ interface UseSftpPaneDialogsResult {
   setRenameName: (value: string) => void;
   setShowDeleteConfirm: (open: boolean) => void;
   handleCreateFolder: () => Promise<void>;
-  handleCreateFile: (forceOverwrite?: boolean) => Promise<void>;
+  handleCreateFile: () => Promise<void>;
   handleConfirmOverwrite: () => Promise<void>;
   handleRename: () => Promise<void>;
   handleDelete: () => Promise<void>;
@@ -108,6 +109,7 @@ export const useSftpPaneDialogs = ({
   const [createTargetPath, setCreateTargetPath] = useState<string | null>(null);
   const [fileNameError, setFileNameError] = useState<string | null>(null);
   const [showOverwriteConfirm, setShowOverwriteConfirm] = useState(false);
+  const pendingOverwrite = useRef<{ id: string; directory: string } | null>(null);
   const [overwriteTarget, setOverwriteTarget] = useState<string | null>(null);
   const [showRenameDialog, setShowRenameDialog] = useState(false);
   const [renameTarget, setRenameTarget] = useState<string | null>(null);
@@ -194,13 +196,13 @@ export const useSftpPaneDialogs = ({
       setCreateTargetPath(null);
       setNewFolderName("");
     } catch (err) {
-      logger.warn("Failed to create folder", err);
+      toast.error(unwrapSftpIpcError(err), t("sftp.newFolder"));
     } finally {
       setIsCreating(false);
     }
-  }, [isCreating, onCreateDirectory, onCreateDirectoryAtPath, onMutateSuccess]);
+  }, [isCreating, onCreateDirectory, onCreateDirectoryAtPath, onMutateSuccess, t]);
 
-  const handleCreateFile = useCallback(async (forceOverwrite = false) => {
+  const submitFile = useCallback(async (overwrite: boolean) => {
     const trimmedName = newFileNameRef.current.trim();
     if (!trimmedName || isCreatingFile) return;
 
@@ -210,25 +212,22 @@ export const useSftpPaneDialogs = ({
       return;
     }
 
-    const currentPane = paneRef.current;
-    if (!forceOverwrite && (!createTargetPathRef.current || createTargetPathRef.current === currentPane.connection?.currentPath)) {
-      const existingFile = currentPane.files.find(
-        (f) =>
-          f.name.toLowerCase() === trimmedName.toLowerCase() && f.type === "file",
-      );
-      if (existingFile) {
-        setOverwriteTarget(trimmedName);
-        setShowOverwriteConfirm(true);
-        return;
-      }
+    const connection = paneRef.current.connection;
+    const directory = createTargetPathRef.current ?? connection?.currentPath;
+    if (overwrite && (!showOverwriteConfirm || overwriteTarget !== trimmedName ||
+        !connection || !directory || pendingOverwrite.current?.id !== connection.id ||
+        pendingOverwrite.current.directory !== directory)) {
+      setShowOverwriteConfirm(false);
+      setFileNameError(t("sftp.conflict.desc"));
+      return;
     }
 
     setIsCreatingFile(true);
     try {
       if (createTargetPathRef.current) {
-        await onCreateFileAtPath(createTargetPathRef.current, trimmedName);
+        await onCreateFileAtPath(createTargetPathRef.current, trimmedName, overwrite);
       } else {
-        await onCreateFile(trimmedName);
+        await onCreateFile(trimmedName, overwrite);
       }
       const affectedPath = createTargetPathRef.current ?? paneRef.current.connection?.currentPath;
       onMutateSuccess?.(affectedPath ? [affectedPath] : undefined);
@@ -239,15 +238,22 @@ export const useSftpPaneDialogs = ({
       setNewFileName("");
       setFileNameError(null);
     } catch (err) {
-      logger.warn("Failed to create file", err);
+      if (!overwrite && err instanceof SftpNameConflict && err.kind === "file" && connection && directory) {
+        pendingOverwrite.current = { id: connection.id, directory };
+        setOverwriteTarget(trimmedName);
+        setShowOverwriteConfirm(true);
+      } else {
+        setShowOverwriteConfirm(false);
+        setFileNameError(err instanceof SftpNameConflict ? t("sftp.conflict.desc") : unwrapSftpIpcError(err));
+      }
     } finally {
       setIsCreatingFile(false);
     }
-  }, [isCreatingFile, validateFileName, onCreateFile, onCreateFileAtPath, onMutateSuccess]);
+  }, [isCreatingFile, validateFileName, onCreateFile, onCreateFileAtPath, onMutateSuccess, overwriteTarget, showOverwriteConfirm, t]);
 
-  const handleConfirmOverwrite = useCallback(async () => {
-    await handleCreateFile(true);
-  }, [handleCreateFile]);
+  // A React click event must never be interpreted as permission to replace a file.
+  const handleCreateFile = useCallback(() => submitFile(false), [submitFile]);
+  const handleConfirmOverwrite = useCallback(() => submitFile(true), [submitFile]);
 
   const handleRename = useCallback(async () => {
     if (!renameTargetRef.current || !renameNameRef.current.trim() || isRenaming) return;
@@ -260,11 +266,11 @@ export const useSftpPaneDialogs = ({
       setRenameTarget(null);
       setRenameName("");
     } catch (err) {
-      logger.warn("Failed to rename file", err);
+      toast.error(err instanceof SftpNameConflict ? t("sftp.conflict.desc") : unwrapSftpIpcError(err), t("sftp.rename.title"));
     } finally {
       setIsRenaming(false);
     }
-  }, [isRenaming, onRenameFileAtPath, onMutateSuccess]);
+  }, [isRenaming, onRenameFileAtPath, onMutateSuccess, t]);
 
   const handleDelete = useCallback(async () => {
     if (deleteTargetsRef.current.length === 0 || isDeleting) return;

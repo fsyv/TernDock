@@ -1,3 +1,4 @@
+import { isImeKey } from "../ui/imeKey";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Combobox } from "../ui/combobox";
 import { Sun } from "lucide-react";
@@ -1013,7 +1014,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                       <ChevronDown size={10} className="ml-0.5" />
                     </Button>
                   </DropdownTrigger>
-                  <DropdownContent className="w-32" align="end">
+                  <DropdownContent className="w-32" align="end" closeOnSelect>
                     <Button
                       variant={viewMode === "grid" ? "secondary" : "ghost"}
                       className="w-full justify-start gap-2 h-9"
@@ -1109,7 +1110,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                     </DropdownTrigger>
                   </div>
                   {/* Fixed w-44 flex-shrinks the shell icon when the label is longer than the siblings. */}
-                  <DropdownContent className="flex w-max min-w-44 flex-col" align="end" alignToParent>
+                  <DropdownContent className="flex w-max min-w-44 flex-col" align="end" alignToParent closeOnSelect>
                     {isSunshineAvailable() && <Button
                       variant="ghost"
                       className="group justify-start gap-2.5"
@@ -1398,6 +1399,12 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                 selectedGroupPaths,
                 selectedHostIds,
                 selectedTags,
+                handleNewHost,
+                clearHostFilters: () => {
+                  setSearch("");
+                  setSelectedTags([]);
+                  hostSearchInputRef.current?.focus();
+                },
                 sessionCount,
                 setDeleteTargetPath,
                 setDragOverDropTarget,
@@ -1650,7 +1657,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                   key={editingHost?.id ?? `new-${newHostProtocol || "ssh"}`}
                   initialData={editingHost}
                   initialProtocol={editingHost ? undefined : newHostProtocol}
-                  onConnectSunshine={handleHostConnect}
+                  onSaveAndConnect={handleHostConnect}
                   availableKeys={keys}
                   identities={identities}
                   onCreateIdentity={handleCreateIdentity}
@@ -1784,7 +1791,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
               onChange={(e) => setNewFolderName(e.target.value)}
               placeholder={t("vault.groups.placeholder.example")}
               autoFocus
-              onKeyDown={(e) => e.key === "Enter" && submitNewFolder()}
+              onKeyDown={(e) => e.key === "Enter" && !isImeKey(e) && submitNewFolder()}
             />
             {targetParentPath && (
               <p className="text-xs text-muted-foreground mt-2">
@@ -1830,7 +1837,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
               }}
               placeholder={t("vault.groups.placeholder.example")}
               autoFocus
-              onKeyDown={(e) => e.key === "Enter" && submitRenameGroup()}
+              onKeyDown={(e) => e.key === "Enter" && !isImeKey(e) && submitRenameGroup()}
             />
             {renameTargetPath && (
               <p className="text-xs text-muted-foreground">

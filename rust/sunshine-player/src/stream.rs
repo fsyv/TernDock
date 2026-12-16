@@ -645,7 +645,7 @@ impl Sink for StreamSink {
 
     fn audio(&self, packet: &[u8]) {
         if !self.awaiting_display.load(Ordering::Acquire) {
-            let _ = SOUND.submit(self.id, packet);
+            SOUND.submit(self.id, packet);
         }
     }
 

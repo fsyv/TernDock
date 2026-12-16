@@ -1,3 +1,4 @@
+import { isImeKey } from "./imeKey";
 import { Check, ChevronDown, Plus, X } from "lucide-react"
 import * as React from "react"
 import { cn } from "../../lib/utils"
@@ -455,6 +456,7 @@ export function Combobox({
     }
 
     const handleInputKeyDown = (e: React.KeyboardEvent) => {
+        if (isImeKey(e)) return
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault()
             if (!open) setOpen(true)
@@ -477,7 +479,9 @@ export function Combobox({
             } else if (filteredOptions.length === 1) {
                 handleSelect(filteredOptions[0].value)
             }
-        } else if (e.key === 'Escape') {
+        } else if (e.key === 'Escape' && open) {
+            e.preventDefault()
+            e.stopPropagation()
             handleOpenChange(false)
         }
     }
@@ -704,6 +708,7 @@ export function MultiCombobox({
     }
 
     const handleInputKeyDown = (e: React.KeyboardEvent) => {
+        if (isImeKey(e)) return
         if (e.key === 'Enter') {
             e.preventDefault()
             if (showCreateOption) {
@@ -712,7 +717,9 @@ export function MultiCombobox({
                 handleToggle(filteredOptions[0].value)
                 setInputValue("")
             }
-        } else if (e.key === 'Escape') {
+        } else if (e.key === 'Escape' && open) {
+            e.preventDefault()
+            e.stopPropagation()
             setOpen(false)
         } else if (e.key === 'Backspace' && !inputValue && values.length > 0) {
             // Remove last tag on backspace when input is empty

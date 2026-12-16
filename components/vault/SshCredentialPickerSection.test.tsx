@@ -196,8 +196,13 @@ test("SshCredentialPickerSection preserves localKeyFile Enter submit and host vs
     const input = renderer!.root.findByType("input");
     let prevented = false;
     await act(async () => {
+      input.props.onKeyDown({ key: "Enter", nativeEvent: { isComposing: true } });
+      input.props.onKeyDown({ key: "Enter", nativeEvent: { keyCode: 229 } });
+    });
+    assert.deepEqual(added, []);
+    await act(async () => {
       input.props.onKeyDown({
-        key: "Enter",
+        key: "Enter", nativeEvent: {},
         preventDefault: () => { prevented = true; },
       });
     });

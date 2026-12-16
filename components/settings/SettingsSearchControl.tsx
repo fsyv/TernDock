@@ -1,3 +1,4 @@
+import { isComposingKey, isImeKey } from "../ui/imeKey";
 import { Search, X } from "lucide-react";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../application/i18n/I18nProvider";
@@ -64,7 +65,7 @@ export function SettingsSearchControl({
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      if (isComposingKey(event) || event.defaultPrevented) return;
       if (event.key === "Escape") {
         event.preventDefault();
         collapseSearch(true);
@@ -102,7 +103,7 @@ export function SettingsSearchControl({
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     // Avoid stealing IME candidate navigation / composition confirm (CJK).
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (isImeKey(event)) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       if (hits.length === 0) return;

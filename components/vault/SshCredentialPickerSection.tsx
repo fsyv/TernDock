@@ -1,3 +1,4 @@
+import { isImeKey } from "../ui/imeKey";
 import React from "react";
 import { FileKey, FolderOpen, Key, Plus, Shield, X } from "lucide-react";
 import type { SSHKey } from "../../types";
@@ -189,7 +190,7 @@ export const SshCredentialPickerSection: React.FC<SshCredentialPickerSectionProp
               value={newKeyFilePath}
               onChange={(e) => setNewKeyFilePath(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && newKeyFilePath.trim()) {
+                if (e.key === "Enter" && !isImeKey(e) && newKeyFilePath.trim()) {
                   e.preventDefault();
                   onAddLocalKeyFile(newKeyFilePath.trim(), "input");
                 }

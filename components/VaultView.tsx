@@ -1,3 +1,4 @@
+import { isImeKey } from "./ui/imeKey";
 import {
   Activity,
   BookMarked,
@@ -77,6 +78,8 @@ import {
 import {
   applyHostDefaultConnectProtocol,
   buildHostForProtocolOverride,
+  getHostProtocolPort,
+  type EditableHostProtocol,
   shouldPromptHostProtocolOnConnect,
 } from "../domain/remoteDesktop";
 import { saveWorkSurfaceHostDraft, type WorkSurfaceHostEditorTarget } from "../application/state/useWorkSurfaceHostEditor";
@@ -673,21 +676,34 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
   // Handle search input keydown for quick connect
   const handleSearchKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (e.key === "Enter" && isSearchQuickConnect) {
+      if (isImeKey(e)) return;
+      if (e.key === "Escape" && search) {
+        e.preventDefault();
+        e.stopPropagation();
+        setSearch("");
+      } else if (e.key === "Enter" && isSearchQuickConnect) {
         e.preventDefault();
         handleConnectClick();
       }
     },
-    [isSearchQuickConnect, handleConnectClick],
+    [search, isSearchQuickConnect, handleConnectClick],
   );
 
-  // Handle host connect. Resolution order:
-  //   Telnet set as default (protocol === 'telnet')  -> connect Telnet
-  //   Telnet enabled but not the default             -> ask (protocol picker)
-  //   Mosh enabled                                   -> connect Mosh
-  //   otherwise                                      -> connect SSH
+  const connectViaProtocol = useCallback(
+    (host: Host, protocol: HostProtocol, port: number) => {
+      const dispatch = buildHostForProtocolOverride(host, protocol, port);
+      if (dispatch.mode === "remoteDesktop" && onConnectRemoteDesktop) {
+        onConnectRemoteDesktop(dispatch.host, dispatch.protocol);
+      } else {
+        onConnect(dispatch.host);
+      }
+    },
+    [onConnect, onConnectRemoteDesktop],
+  );
+
+  // An explicit tab choice affects only this launch, never the saved default.
   const handleHostConnect = useCallback(
-    (host: Host) => {
+    (host: Host, selected?: EditableHostProtocol) => {
       const effective = host.group
         ? applyGroupDefaults(
             host,
@@ -701,7 +717,12 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
             {},
             { validProxyProfileIds: proxyProfileIdSet },
           );
-      if (shouldPromptHostProtocolOnConnect(effective)) {
+      if (selected) {
+        const protocol = selected === "ssh"
+          ? effective.moshEnabled ? "mosh" : effective.etEnabled ? "et" : "ssh"
+          : selected;
+        connectViaProtocol(effective, protocol, getHostProtocolPort(effective, selected));
+      } else if (shouldPromptHostProtocolOnConnect(effective)) {
         setProtocolSelectHost(effective);
       } else if (effective.protocol === "telnet") {
         // Telnet-as-default wins over a stray moshEnabled flag.
@@ -710,7 +731,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
         onConnect(host);
       }
     },
-    [onConnect, groupConfigs, proxyProfileIdSet],
+    [onConnect, connectViaProtocol, groupConfigs, proxyProfileIdSet],
   );
 
   // Handle protocol selection
@@ -735,16 +756,11 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
             ),
           );
         }
-        const dispatch = buildHostForProtocolOverride(protocolSelectHost, protocol, port);
-        if (dispatch.mode === "remoteDesktop" && onConnectRemoteDesktop) {
-          onConnectRemoteDesktop(dispatch.host, dispatch.protocol);
-        } else {
-          onConnect(dispatch.host);
-        }
+        connectViaProtocol(protocolSelectHost, protocol, port);
         setProtocolSelectHost(null);
       }
     },
-    [protocolSelectHost, onConnect, onConnectRemoteDesktop, onUpdateHosts, hosts],
+    [protocolSelectHost, connectViaProtocol, onUpdateHosts, hosts],
   );
 
   // Handle quick connect

@@ -213,6 +213,7 @@ export const VaultHostCard: React.FC<VaultHostCardProps> = ({
   } = primitives;
 
   const safeHost = sanitizeHost(host);
+  const subtitle = getVaultHostRowSubtitle(safeHost, { localFallback: t("localShell.subtitle") });
   const desktop = !isMultiSelectMode && resolveHostDefaultConnectProtocol(safeHost) === "sunshine";
   const effectiveDistro = getEffectiveHostDistro(safeHost);
   const distroBadge = {
@@ -263,6 +264,7 @@ export const VaultHostCard: React.FC<VaultHostCardProps> = ({
             if (!(event.target as HTMLElement).closest("button")) onConnect(safeHost);
           } : undefined}
           onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) return;
             if (event.key !== "Enter" && event.key !== " ") return;
             event.preventDefault();
             if (desktop) onConnect(safeHost);
@@ -291,7 +293,7 @@ export const VaultHostCard: React.FC<VaultHostCardProps> = ({
                   size={14}
                   onConnectRemoteDesktop={onConnectRemoteDesktop}
                 />
-                <span className="text-sm font-semibold truncate leading-5 min-w-0">
+                <span title={safeHost.label} className="text-sm font-semibold truncate leading-5 min-w-0">
                   {safeHost.label}
                 </span>
                 {viewMode !== "grid" && renderEditButton(host, true)}
@@ -303,8 +305,9 @@ export const VaultHostCard: React.FC<VaultHostCardProps> = ({
                 <HostNotesIndicator notes={safeHost.notes} />
               </div>
               <div className="flex items-center gap-1.5 min-w-0">
-                <div className="text-[11px] text-muted-foreground font-mono truncate leading-4 min-w-0 flex-1">
-                  {getVaultHostRowSubtitle(safeHost, { localFallback: t("localShell.subtitle") })}
+                <div title={subtitle} dir={subtitle.includes("@") ? "rtl" : "ltr"}
+                  className="text-[11px] text-left text-muted-foreground font-mono truncate leading-4 min-w-0 flex-1">
+                  <bdi dir="ltr">{subtitle}</bdi>
                 </div>
               </div>
             </div>

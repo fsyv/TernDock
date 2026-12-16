@@ -1,6 +1,7 @@
 //! Safe macOS boundary. A Media instance owns one decoder and audio engine.
 //! AppKit resolves the window identity itself, never dereferencing caller input.
-use std::{ffi::c_void, ptr::NonNull, slice, sync::Mutex};
+use super::macos_audio::Playback;
+use std::{ffi::c_void, ptr::NonNull, slice, sync::Mutex, time::Instant};
 
 unsafe extern "C" {
     fn td_screen_mode(parent: isize, mode: *mut u32) -> bool;
@@ -27,7 +28,7 @@ unsafe extern "C" {
         info: *mut u32,
     ) -> i32;
     fn td_media_audio_setup(media: *mut c_void, samples: u32) -> bool;
-    fn td_media_audio(media: *mut c_void, bytes: *const u8, size: usize, volume: u8) -> bool;
+    fn td_media_audio(media: *mut c_void, bytes: *const u8, size: usize, volume: u8) -> i32;
     fn free(memory: *mut c_void);
 }
 
@@ -39,7 +40,7 @@ pub fn screen_mode(window: isize) -> Option<[u32; 3]> {
 pub struct Media {
     raw: NonNull<c_void>,
     video: Mutex<Vec<u8>>,
-    audio: Mutex<bool>,
+    audio: Mutex<Playback>,
 }
 
 // The decoder and converter are serialized independently. The native object
@@ -108,25 +109,31 @@ impl Media {
     }
 
     pub fn setup_audio(&self, samples: u32) -> bool {
-        let mut active = self.audio.lock().unwrap();
-        if *active || !matches!(samples, 120 | 240 | 480 | 960) {
-            return false;
-        }
-        *active = unsafe { td_media_audio_setup(self.raw.as_ptr(), samples) };
-        *active
+        self.audio
+            .lock()
+            .unwrap()
+            .start(samples, Instant::now(), |n| unsafe {
+                td_media_audio_setup(self.raw.as_ptr(), n)
+            })
+    }
+
+    pub fn audio_status(&self) -> &'static str {
+        self.audio.lock().unwrap().status(Instant::now())
     }
 
     pub fn audio(&self, bytes: &[u8], volume: u8) -> bool {
-        let active = self.audio.lock().unwrap();
-        *active
-            && unsafe {
+        self.audio.lock().unwrap().submit(
+            Instant::now(),
+            |n| unsafe { td_media_audio_setup(self.raw.as_ptr(), n) },
+            || unsafe {
                 td_media_audio(
                     self.raw.as_ptr(),
                     bytes.as_ptr(),
                     bytes.len(),
                     volume.min(100),
                 )
-            }
+            },
+        )
     }
 }
 

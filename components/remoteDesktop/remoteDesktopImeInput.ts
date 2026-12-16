@@ -1,3 +1,5 @@
+import type { RefObject, TextareaHTMLAttributes } from 'react';
+
 export interface FocusableElementLike {
   focus: (options?: { preventScroll?: boolean }) => void;
   blur?: () => void;
@@ -89,9 +91,30 @@ export function shouldSkipImeKeyDown(params: {
   keyboardGrabActive: boolean;
   isComposing: boolean;
   key: string;
+  keyCode?: number;
 }): boolean {
   if (params.keyboardGrabActive) return false;
-  return params.isComposing || params.key === 'Process';
+  // WebKit can dispatch the candidate-confirming key *after* compositionend,
+  // with isComposing already false. 229 still belongs to the input method.
+  return params.isComposing || params.key === 'Process' || params.keyCode === 229;
+}
+
+// RDP and VNC provide a framebuffer, not the remote text caret. Anchor the native
+// candidate list at the last click in CSS pixels, including actual-size scroll.
+export function positionRemoteImeInput(
+  input: HTMLTextAreaElement,
+  container: HTMLElement,
+  point: { x: number; y: number } | null,
+) {
+  const { clientWidth: width, clientHeight: height, scrollLeft, scrollTop } = container;
+  const x = point ? point.x - scrollLeft : width / 2;
+  const y = point ? point.y - scrollTop : height / 2;
+  const top = y + 16 + input.offsetHeight <= height ? y + 16 : y - 16 - input.offsetHeight;
+  // Reserve expansion room for longer preedit strings without shifting the
+  // native candidate window with each keystroke.
+  const reserve = Math.max(input.offsetWidth, 240);
+  input.style.left = Math.round(scrollLeft + Math.max(0, Math.min(x, width - reserve))) + 'px';
+  input.style.top = Math.round(scrollTop + Math.max(0, Math.min(top, height - input.offsetHeight))) + 'px';
 }
 
 export function shouldIgnoreCompositionEnd(params: {
@@ -99,4 +122,66 @@ export function shouldIgnoreCompositionEnd(params: {
   keyboardGrabActive: boolean;
 }): boolean {
   return params.viewOnly || params.keyboardGrabActive;
+}
+
+export function resetRemoteIme(input: HTMLTextAreaElement | null) {
+  if (!input) return;
+  delete input.dataset.composing;
+  input.value = '';
+}
+
+type ImeAnchor = { x: number; y: number } | null;
+
+export function anchorRemoteIme(
+  event: Pick<MouseEvent, 'button' | 'clientX' | 'clientY'>,
+  container: HTMLElement | null,
+  input: HTMLTextAreaElement | null,
+  anchor: RefObject<ImeAnchor>,
+) {
+  if (!container || event.button !== 0) return;
+  const rect = container.getBoundingClientRect();
+  anchor.current = {
+    x: event.clientX - rect.left + container.scrollLeft,
+    y: event.clientY - rect.top + container.scrollTop,
+  };
+  // WebKit may query caret geometry before compositionstart.
+  if (input) positionRemoteImeInput(input, container, anchor.current);
+}
+
+export function remoteImeProps(
+  state: RefObject<{ isVisible: boolean; isFocused: boolean; viewOnly: boolean; keyboardGrabActive: boolean }>,
+  container: RefObject<HTMLElement | null>,
+  anchor: RefObject<ImeAnchor>,
+  commit: (text: string) => void,
+): TextareaHTMLAttributes<HTMLTextAreaElement> {
+  const canCommit = (input: HTMLTextAreaElement) => state.current.isVisible && state.current.isFocused
+    && input.ownerDocument.activeElement === input && !shouldIgnoreCompositionEnd(state.current);
+  return {
+    rows: 1,
+    cols: 10,
+    wrap: 'off',
+    className: 'pointer-events-none absolute z-10 h-7 min-w-12 max-w-[min(15rem,100%)] field-sizing-content resize-none overflow-hidden '
+      + 'rounded-md border border-border bg-popover px-2 py-0 text-sm leading-6 text-popover-foreground '
+      + 'opacity-0 shadow-md outline-none data-[composing=true]:opacity-100',
+    onCompositionStart({ currentTarget }) {
+      if (!container.current || !canCommit(currentTarget)) return;
+      positionRemoteImeInput(currentTarget, container.current, anchor.current);
+      currentTarget.dataset.composing = 'true';
+    },
+    onCompositionEnd({ currentTarget, data }) {
+      if (data && canCommit(currentTarget)) commit(data);
+      resetRemoteIme(currentTarget);
+    },
+    onInput({ currentTarget, nativeEvent }) {
+      const input = nativeEvent as InputEvent;
+      if (input.isComposing || currentTarget.dataset.composing === 'true') return;
+      // Virtual keyboards can commit without a keydown. Physical keydowns
+      // prevent default and IME commits are handled by compositionend.
+      if (currentTarget.value && canCommit(currentTarget)) {
+        if (input.inputType === 'insertText' && input.data) commit(input.data);
+        else if (input.inputType === 'insertLineBreak' && currentTarget.value === '\n') commit('\n');
+      }
+      if (currentTarget.value) currentTarget.value = '';
+    },
+  };
 }

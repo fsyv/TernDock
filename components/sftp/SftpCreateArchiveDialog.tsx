@@ -1,3 +1,4 @@
+import { isImeKey } from "../ui/imeKey";
 import React, { useId, useRef } from "react";
 import { Loader2 } from "lucide-react";
 import type { SftpArchiveDialogState } from "../../application/state/sftp/useSftpArchiveDialog";
@@ -55,7 +56,7 @@ export function SftpCreateArchiveDialog({
                 aria-describedby={state.error ? `${id}-error` : undefined}
                 onChange={(event) => onNameChange(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.nativeEvent.isComposing && !state.confirmOverwrite) {
+                  if (event.key === "Enter" && !isImeKey(event) && !state.confirmOverwrite) {
                     event.preventDefault();
                     void onSubmit();
                   }

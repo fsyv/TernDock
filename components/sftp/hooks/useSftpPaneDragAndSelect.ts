@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { SftpFileEntry } from "../../../types";
 import type { SftpPaneCallbacks, SftpDragCallbacks, SftpTransferSource } from "../SftpContext";
 import { isNavigableDirectory } from "../utils";
+import { useI18n } from "../../../application/i18n/I18nProvider";
+import { SftpNameConflict, unwrapSftpIpcError } from "../../../application/state/sftp/errors";
 import { toast } from "../../ui/toast";
 import { startSftpFileDrag, localFileDragMoveEffect, getLocalFileDragSources, takeLocalFileDragSources, clearLocalFileDragForPane, type LocalDragSource } from "../../../application/state/sftp/localFileDrag";
 import { joinPath } from "../../../application/state/sftp/utils";
@@ -52,6 +54,7 @@ export const useSftpPaneDragAndSelect = ({
   onRangeSelect,
   onToggleSelection,
 }: UseSftpPaneDragAndSelectParams): UseSftpPaneDragAndSelectResult => {
+  const { t } = useI18n();
   const [dragOverEntry, setDragOverEntry] = useState<string | null>(null);
   const [isDragOverPane, setIsDragOverPane] = useState(false);
   const paneContainerRef = useRef<HTMLDivElement>(null);
@@ -215,7 +218,11 @@ export const useSftpPaneDragAndSelect = ({
           ? joinPath(pane.connection.currentPath, entry.name)
           : undefined;
         if (targetPath) {
-          await onMoveEntriesToPathRef.current(samePaneDragPaths, targetPath);
+          try {
+            await onMoveEntriesToPathRef.current(samePaneDragPaths, targetPath);
+          } catch (err) {
+            toast.error(err instanceof SftpNameConflict ? t("sftp.conflict.desc") : unwrapSftpIpcError(err), "SFTP");
+          }
         }
         return;
       }
@@ -249,7 +256,7 @@ export const useSftpPaneDragAndSelect = ({
         }
       }
     },
-    [getSamePaneDragPaths, side, pane.connection?.currentPath],
+    [getSamePaneDragPaths, side, pane.connection?.currentPath, t],
   );
 
   const handleRowSelect = useCallback(

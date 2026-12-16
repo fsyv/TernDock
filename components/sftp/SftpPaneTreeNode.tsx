@@ -1,7 +1,7 @@
 import React from 'react';
 import { ChevronRight, CornerUpLeft, Folder, FolderOpen, Loader2 } from 'lucide-react';
 import type { SftpFileEntry } from '../../types';
-import { formatBytes, formatDate, getFileIcon, isNavigableDirectory, type SftpColumnVisibility } from './utils';
+import { sftpFileKind, formatBytes, formatDate, getFileIcon, isNavigableDirectory, type SftpColumnVisibility } from './utils';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { cn } from '../../lib/utils';
 
@@ -122,7 +122,7 @@ export const TreeNode = React.memo<TreeNodeProps>(({
       )}
       {visibleColumns.type && (
         <span className="min-w-0 text-right text-muted-foreground text-xs truncate">
-          {isParentEntry ? '' : (isDir ? t('sftp.kind.folder') : (entry.name.split('.').pop()?.toUpperCase() ?? '--'))}
+          {sftpFileKind(entry, t)}
         </span>
       )}
       {visibleColumns.owner && (

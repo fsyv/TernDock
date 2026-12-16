@@ -1,3 +1,4 @@
+import { isImeKey } from "./ui/imeKey";
 import {
   Folder,
   FolderLock,
@@ -466,6 +467,7 @@ const QuickSwitcherInner: React.FC<QuickSwitcherProps> = ({
   if (!isOpen) return null;
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (isImeKey(e)) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       isKeyboardNavigatingRef.current = true;

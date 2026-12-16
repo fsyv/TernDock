@@ -254,7 +254,10 @@ impl Session {
                 let size = (next.width, next.height);
                 let resize = self.video_size != Some(size);
                 let rate = next.bitrate_kbps(self.recovery.options.fps);
-                let rate_changed = rate != self.recovery.bitrate_kbps;
+                // Selecting the same number manually must still restore it if
+                // adaptive bitrate has backed off below the requested ceiling.
+                let rate_changed = rate != self.recovery.bitrate_kbps
+                    || (previous.auto_bitrate && !next.auto_bitrate);
                 if (!resize || link.set_resolution(size.0, size.1).is_ok())
                     && (!rate_changed || link.set_bitrate(rate).is_ok())
                 {
@@ -724,13 +727,15 @@ impl Session {
         let network = connection.network_stats().ok();
         let previous_bytes = self.metrics.previous_bytes;
         self.metrics.previous_bytes = network.as_ref().map(|stats| stats.video_bytes);
-        let bitrate = self
-            .metrics
-            .previous_bytes
-            .zip(previous_bytes)
-            .map(|(bytes, before)| {
-                bytes.saturating_sub(before) as f64 * 8.0 / elapsed.as_secs_f64() / 1_000_000.0
-            });
+        let bitrate = network
+            .as_ref()
+            .and_then(|n| n.video_mbps(previous_bytes, elapsed));
+        let target =
+            if self.settings.profile.auto_bitrate && self.abr.enabled && self.abr.current > 0 {
+                self.abr.current
+            } else {
+                self.recovery.bitrate_kbps
+            };
         let latency = network
             .as_ref()
             .and_then(|n| n.control_rtt_ms)
@@ -745,9 +750,13 @@ impl Session {
         let (width, height) = self.video_size.unwrap_or_default();
         emit(
             json!({"type":"stats","fps":frames_per_second,"receivedFps":received_per_second,
-            "latency":latency,"bitrate":bitrate.unwrap_or_default(),"decodeMs":render_ms,
+            "latency":latency,"bitrate":bitrate,"decodeMs":render_ms,
+            "targetBitrate":f64::from(target) / 1000.0,
+            "requestedBitrate":f64::from(self.recovery.bitrate_kbps) / 1000.0,
+            "hostMaxBitrate":self.abr.host_max_kbps.map(|v| f64::from(v) / 1000.0),
             "loss":loss,"codec":self.codec,"width":width,"height":height,
-            "hardware":self.video.as_ref().is_some_and(Video::hardware)}),
+            "hardware":self.video.as_ref().is_some_and(Video::hardware),
+            "audioOutput": SOUND.status(self.sink.id)}),
         );
         if !self.abr.attempted
             && self.settings.profile.auto_bitrate
@@ -766,6 +775,12 @@ impl Session {
 
     fn configure_abr(&mut self) {
         self.abr.attempted = true;
+        // The host applies feedback and configuration to the same encoder.
+        // Serialize them so late automatic updates cannot undo a manual choice.
+        self.abr.pending_configuration = self.abr.changing || self.abr.sending_feedback;
+        if self.abr.pending_configuration {
+            return;
+        }
         let settings = self.settings.profile.auto_bitrate.then_some(AbrSettings {
             max_bitrate_kbps: self.recovery.bitrate_kbps,
             ..AbrSettings::default()
@@ -783,8 +798,13 @@ impl Session {
     }
 
     fn poll_abr(&mut self) {
+        if self.abr.pending_configuration {
+            self.configure_abr();
+            return;
+        }
         let elapsed = self.abr.since.elapsed();
-        if !self.abr.enabled
+        if !self.settings.profile.auto_bitrate
+            || !self.abr.enabled
             || self.abr.changing
             || self.abr.sending_feedback
             || elapsed < ABR_FEEDBACK_INTERVAL
@@ -927,7 +947,6 @@ impl ApplicationHandler<Event> for Session {
                     && !self.connect_cancel.load(Ordering::Acquire) =>
             {
                 SOUND.stop(self.sink.id);
-                let _ = SOUND.take_error();
                 self.sink = sink;
                 self.video_size = None;
                 self.first_frame = false;
@@ -961,17 +980,35 @@ impl ApplicationHandler<Event> for Session {
                 if generation == self.capture_generation && self.abr.changing =>
             {
                 self.abr.changing = false;
+                if self.abr.pending_configuration {
+                    self.configure_abr();
+                    return;
+                }
+                if !self.settings.profile.auto_bitrate
+                    && let Some(link) = &self.connection
+                    && link.set_bitrate(self.recovery.bitrate_kbps).is_err()
+                {
+                    // Older hosts cannot apply live rate changes. Negotiate
+                    // the saved manual rate as part of the next stream.
+                    self.restart();
+                    return;
+                }
                 match result {
                     Ok(config) => {
                         self.abr.enabled = config.enabled;
+                        self.abr.host_max_kbps = config.host_max_bitrate_kbps.filter(|v| *v > 0);
                         self.abr.current = config
                             .initial_bitrate_kbps
+                            .filter(|_| config.bitrate_applied != Some(false))
                             .unwrap_or(self.recovery.bitrate_kbps);
                         self.abr.since = Instant::now();
                         self.abr.frames = 0;
                         self.abr.discarded = 0;
                     }
-                    Err(_) => self.abr.enabled = false,
+                    Err(_) => {
+                        self.abr.enabled = false;
+                        self.abr.host_max_kbps = None;
+                    }
                 }
             }
             Event::AbrConfigured(..) => {}
@@ -1081,9 +1118,6 @@ impl ApplicationHandler<Event> for Session {
                 }
                 self.deliver_waiting_paste();
             }
-        }
-        if let Some(error) = SOUND.take_error() {
-            status(&error);
         }
         self.tick_metrics();
         self.poll_abr();

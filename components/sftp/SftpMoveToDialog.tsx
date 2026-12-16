@@ -1,3 +1,4 @@
+import { isImeKey } from "../ui/imeKey";
 import React from 'react';
 import { Folder, Loader2 } from 'lucide-react';
 import { Button } from '../ui/button';
@@ -14,19 +15,23 @@ export const SftpMoveToDialog: React.FC<SftpMoveToDialogProps> = ({
   moveToSuggestions, moveToSuggestionIndex, moveToError, isMoving, handleMoveToSubmit,
 }) => (
       <Dialog open={showMoveToDialog} onOpenChange={(open) => {
-        if (!open) {
+        if (!open && !isMoving) {
           setShowMoveToDialog(false);
           setMoveToSuggestions([]);
           setMoveToSuggestionIndex(-1);
         }
       }}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md" onEscapeKeyDown={(event) => {
+          // Radix handles Escape in capture phase, before the input can dismiss suggestions.
+          if (isMoving || moveToSuggestions.length > 0) event.preventDefault();
+        }}>
           <DialogHeader>
             <DialogTitle>{t('sftp.moveTo.title')}</DialogTitle>
           </DialogHeader>
           <div className="relative">
             <Input
               ref={moveToInputRef}
+              disabled={isMoving}
               value={moveToPath}
               onChange={(e) => {
                 const val = e.target.value;
@@ -36,16 +41,18 @@ export const SftpMoveToDialog: React.FC<SftpMoveToDialogProps> = ({
                 fetchMoveToSuggestions(val);
               }}
               onKeyDown={(e) => {
+                if (isImeKey(e) || isMoving) return;
                 if (e.key === 'ArrowDown' && moveToSuggestions.length > 0) {
                   e.preventDefault();
                   setMoveToSuggestionIndex((i) => i < moveToSuggestions.length - 1 ? i + 1 : 0);
                 } else if (e.key === 'ArrowUp' && moveToSuggestions.length > 0) {
                   e.preventDefault();
                   setMoveToSuggestionIndex((i) => i > 0 ? i - 1 : moveToSuggestions.length - 1);
-                } else if (e.key === 'Tab' && moveToSuggestionIndex >= 0) {
+                } else if (e.key === 'Tab' && moveToSuggestionIndex >= 0 && moveToSuggestions[moveToSuggestionIndex]) {
                   e.preventDefault();
                   const selected = moveToSuggestions[moveToSuggestionIndex];
                   setMoveToPath(selected);
+                  setMoveToSuggestionIndex(-1);
                   setMoveToError(null);
                   fetchMoveToSuggestions(selected);
                 } else if (e.key === 'Enter') {
@@ -56,7 +63,7 @@ export const SftpMoveToDialog: React.FC<SftpMoveToDialogProps> = ({
                     setMoveToSuggestionIndex(-1);
                     setMoveToSuggestions([]);
                     setMoveToError(null);
-                  } else {
+                  } else if (moveToPath.trim()) {
                     void handleMoveToSubmit();
                   }
                 } else if (e.key === 'Escape') {
@@ -98,10 +105,10 @@ export const SftpMoveToDialog: React.FC<SftpMoveToDialogProps> = ({
             )}
           </div>
           {moveToError && (
-            <p className="text-xs text-destructive">{moveToError}</p>
+            <p role="alert" className="break-words text-xs text-destructive">{moveToError}</p>
           )}
           <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setShowMoveToDialog(false)}>
+            <Button variant="outline" size="sm" disabled={isMoving} onClick={() => setShowMoveToDialog(false)}>
               {t('common.cancel')}
             </Button>
             <Button size="sm" disabled={!moveToPath.trim() || isMoving} onClick={() => void handleMoveToSubmit()}>

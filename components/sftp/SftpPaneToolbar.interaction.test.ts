@@ -56,6 +56,7 @@ test("inline bookmark actions navigate and confirm current-path removal", async 
   const root = createRoot(rootNode);
   const navigatedPaths: string[] = [];
   const deletedBookmarkIds: string[] = [];
+  const renamed: string[] = [];
   let toggleBookmarkCalls = 0;
   const waitForFocusRestore = async () => {
     await act(async () => {
@@ -147,6 +148,7 @@ test("inline bookmark actions navigate and confirm current-path removal", async 
         isCurrentPathGlobalBookmarked: false,
         onNavigateToBookmark: (path) => navigatedPaths.push(path),
         onDeleteBookmark: (bookmark) => deletedBookmarkIds.push(bookmark.id),
+        onRenameBookmark: (_bookmark, name) => renamed.push(name),
         showHiddenFiles: false,
         onToggleShowHiddenFiles: () => {},
         viewMode: "list",
@@ -253,6 +255,25 @@ test("inline bookmark actions navigate and confirm current-path removal", async 
     const webRootRow = Array.from(
       doc.querySelectorAll<HTMLElement>("[data-bookmark-scope]"),
     ).find((element) => element.textContent?.includes("Web root"));
+    const manage = Array.from(doc.querySelectorAll("button")).find((button) => button.textContent === "sftp.bookmark.manage");
+    assert.ok(manage);
+    await act(async () => manage.click());
+    const rename = webRootRow?.querySelector<HTMLButtonElement>('button[aria-label="sftp.bookmark.rename"]');
+    assert.ok(rename);
+    await act(async () => rename.click());
+    const draft = webRootRow?.querySelector("input");
+    assert.ok(draft);
+    for (const params of [{ isComposing: true }, { keyCode: 229 }]) {
+      await act(async () => {
+        draft.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, ...params }));
+      });
+      assert.ok(draft.isConnected);
+      assert.deepEqual(renamed, []);
+    }
+    await act(async () => {
+      draft.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    assert.deepEqual(renamed, ["Web root"]);
     const removeWebRoot = webRootRow?.querySelector<HTMLButtonElement>(
       'button[aria-label="Remove bookmark"]',
     );

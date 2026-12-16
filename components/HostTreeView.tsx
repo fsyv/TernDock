@@ -524,6 +524,7 @@ const TreeNode: React.FC<TreeNodeProps> = ({
                 onFocus={() => onActiveTreeItemChange(`group:${node.path}`)}
                 draggable={!isInlineEditing && !isMultiSelectMode}
                 onKeyDown={(event) => {
+                  if (event.currentTarget !== event.target) return;
                   if (!isMultiSelectMode) return;
                   if (event.key !== "Enter" && event.key !== " ") return;
                   event.preventDefault();
@@ -862,6 +863,7 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
             if (!(event.target as HTMLElement).closest("button")) onConnect(safeHost);
           } : undefined}
           onKeyDown={(event) => {
+            if (event.currentTarget !== event.target) return;
             if (event.key !== 'Enter' && event.key !== ' ') return;
             event.preventDefault();
             if (activation === 'toggle-multi') {
@@ -894,7 +896,7 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
           content={(
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-center gap-1.5 font-medium leading-5">
-                <span className="min-w-0 truncate">{host.label}</span>
+                <span title={host.label} className="min-w-0 truncate">{host.label}</span>
                 <button
                   aria-label={`Edit ${host.label}`}
                   tabIndex={-1}
@@ -1204,6 +1206,7 @@ const HostTreeViewInner: React.FC<HostTreeViewProps> = ({
   }, [focusRenderedTreeItem, virtualizer, visibleTreeItems]);
 
   const handleTreeKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable="true"]')) return;
     if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
       return;
     }

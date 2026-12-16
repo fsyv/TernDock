@@ -1,3 +1,4 @@
+import { isImeKey } from "../ui/imeKey";
 /**
  * Terminal Authentication Dialog
  * Displays auth form with password/key selection for SSH connection
@@ -71,6 +72,7 @@ export const TerminalAuthDialog: React.FC<TerminalAuthDialogProps> = ({
     const { t } = useI18n();
     const handleContinue = onSubmitWithoutSave ?? onSubmit;
     const handleKeyDown = (e: React.KeyboardEvent) => {
+        if (isImeKey(e)) return;
         if (e.key === 'Enter' && isValid) {
             handleContinue();
         }

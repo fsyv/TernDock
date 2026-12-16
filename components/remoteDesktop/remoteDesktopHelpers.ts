@@ -32,6 +32,8 @@ import type {
 import { getKnownRemoteDesktopFingerprints } from './knownRemoteDesktopCerts';
 import type { RemoteDesktopSpecialKeyId } from './vncKeymap';
 
+export type ClipboardPushResult = 'sent' | 'empty' | 'failed' | 'cancelled';
+
 export {
   getRemoteDesktopBridge,
   type RemoteDesktopBridgeApi,
@@ -98,7 +100,8 @@ export interface RemoteDesktopCanvasHandle {
     includeAudio?: boolean,
   ) => RemoteDesktopRecordingCaptureHandle | null;
   focusInput?: () => void;
-  syncClipboardNow?: () => Promise<void> | void;
+  /** The protocol accepted a send request. This does not confirm a paste in a remote app. */
+  syncClipboardNow?: () => Promise<ClipboardPushResult>;
   requestRefresh?: () => void;
   downloadRemoteClipboardFile?: (fileIndex: number) => Promise<void>;
   uploadLocalClipboardFiles?: (files: FileList | File[]) => Promise<void>;

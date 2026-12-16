@@ -13,6 +13,8 @@ mod clipboard_agent;
 mod gamepad;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod macos_audio;
 mod microphone;
 pub use clipboard_agent::{AGENT_CLIPBOARD_OUTGOING_LIMIT, AgentClipboard, AgentClipboardKind};
 pub use gamepad::{GamepadState, Rumble, TriggerRumble};
@@ -26,6 +28,23 @@ pub const VIDEO_HEVC: i32 = 0x0100;
 pub const VIDEO_AV1: i32 = 0x1000;
 pub const HOST_CURSOR_SHAPE: u32 = 0x40;
 pub const KEY_FLAG_NON_NORMALIZED: u8 = 0x01;
+
+/// Calculate after resolving "follow screen" and refresh rate, never from
+/// an old fixed preset. Keep the host editor preview in domain/sunshine.ts in sync.
+pub fn automatic_bitrate_mbps(
+    width: u32,
+    height: u32,
+    fps: u32,
+    quality_factor: f64,
+    chroma_444: bool,
+) -> u32 {
+    let pixels = f64::from(width) * f64::from(height);
+    let refresh = f64::from(fps) / 60.0;
+    let frame_factor = if fps <= 60 { refresh } else { refresh.sqrt() };
+    let chroma = if chroma_444 { 2.0 } else { 1.0 };
+    let mbps = 20.0 * pixels / (1920.0 * 1080.0) * frame_factor * quality_factor * chroma;
+    mbps.round().clamp(2.0, 500.0) as u32
+}
 
 pub struct Config {
     pub host: String,
@@ -99,6 +118,14 @@ pub struct NetworkStats {
     pub control_rtt_ms: Option<u32>,
     pub control_rtt_variance_ms: Option<u32>,
     pub fec_packet_sample: Option<FecPacketSample>,
+}
+
+impl NetworkStats {
+    /// Rate of received video RTP packets, not the configured encoder target.
+    pub fn video_mbps(&self, previous: Option<u64>, elapsed: std::time::Duration) -> Option<f64> {
+        let delta = self.video_bytes.checked_sub(previous?)?;
+        (!elapsed.is_zero()).then(|| delta as f64 * 8.0 / elapsed.as_secs_f64() / 1_000_000.0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -772,6 +799,30 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn automatic_rate_tracks_resolved_size_and_refresh() {
+        assert_eq!(automatic_bitrate_mbps(1920, 1080, 60, 1.5, false), 30);
+        assert_eq!(automatic_bitrate_mbps(3840, 2160, 60, 1.5, false), 120);
+        assert_eq!(automatic_bitrate_mbps(3840, 2160, 150, 1.0, false), 126);
+        assert_eq!(automatic_bitrate_mbps(8192, 8192, 480, 1.5, true), 500);
+    }
+
+    #[test]
+    fn video_rate_needs_two_samples_from_the_same_connection() {
+        let stats = NetworkStats {
+            video_bytes: 8_500_000,
+            video_frame_loss_percent: 0.0,
+            control_rtt_ms: None,
+            control_rtt_variance_ms: None,
+            fec_packet_sample: None,
+        };
+        let interval = Duration::from_secs(2);
+        assert_eq!(stats.video_mbps(Some(1_000_000), interval), Some(30.0));
+        assert_eq!(stats.video_mbps(None, interval), None);
+        assert_eq!(stats.video_mbps(Some(9_000_000), interval), None);
+        assert_eq!(stats.video_mbps(Some(0), Duration::ZERO), None);
+    }
 
     #[derive(Default)]
     struct StatusLog(Mutex<Vec<Status>>);

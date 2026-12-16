@@ -4,6 +4,8 @@ mod audio;
 mod clipboard;
 mod desktop;
 mod embedded_input;
+#[path = "../../windows-system-keys.rs"]
+mod system_keys;
 mod gamepad;
 mod input;
 mod microphone;
@@ -179,7 +181,6 @@ struct Session {
     alt: bool,
     host_cursor_mode: bool,
     host_cursor_visible: bool,
-    last_reveal: Option<Instant>,
     gamepads: Gamepads,
     microphone: Option<Microphone>,
     clipboard: Option<ClipboardSync>,
@@ -217,9 +218,11 @@ impl Default for Metrics {
 }
 
 struct AdaptiveBitrate {
+    host_max_kbps: Option<u32>,
     attempted: bool,
     enabled: bool,
     changing: bool,
+    pending_configuration: bool,
     sending_feedback: bool,
     current: u32,
     since: Instant,
@@ -231,9 +234,11 @@ struct AdaptiveBitrate {
 impl AdaptiveBitrate {
     fn new() -> Self {
         Self {
+            host_max_kbps: None,
             attempted: false,
             enabled: false,
             changing: false,
+            pending_configuration: false,
             sending_feedback: false,
             current: 0,
             since: Instant::now(),
@@ -294,7 +299,6 @@ impl Session {
             alt: false,
             host_cursor_mode: false,
             host_cursor_visible: true,
-            last_reveal: None,
             gamepads: Gamepads::default(),
             microphone: None,
             clipboard: None,

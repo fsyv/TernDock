@@ -610,3 +610,78 @@ test("SFTP list and tree menus show file shortcuts and keep basic navigation whe
     env.cleanup();
   }
 });
+
+test("nested create protects unlisted files, IME confirmation and changed destinations", async () => {
+  const env = installSftpDom();
+  const { act } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { useSftpPaneDialogs } = await import("./hooks/useSftpPaneDialogs");
+  const { SftpPaneDialogs } = await import("./SftpPaneDialogs");
+  const { fileMutations } = await import("../../application/state/sftp/fileMutations");
+  const { SftpNameConflict } = await import("../../application/state/sftp/errors");
+  const pane = createTrackedPane("L1", new Map());
+  const callbacks = createNoopCallbacks();
+  const root = createRoot(env.window.document.getElementById("root")!);
+  let dialogs!: ReturnType<typeof useSftpPaneDialogs>;
+  const writes: string[] = [];
+  let kind: string | null = "file";
+  Object.assign(env.window, { netcatty: {
+    lstatSftp: async () => kind ? { type: kind } : null,
+    createEmptySftp: async (_id: string, path: string) => writes.push("create " + path),
+    writeSftpBinary: async (_id: string, path: string) => writes.push("replace " + path),
+    renameSftp: async () => writes.push("rename"),
+  } });
+  const files = fileMutations(pane, new Map([[pane.connection!.id, "session"]]));
+  callbacks.onCreateFileAtPath = (dir, name, overwrite) => files.create(dir + "/" + name, !!overwrite);
+  const t = (key: string) => key;
+  function Probe() {
+    dialogs = useSftpPaneDialogs({ ...callbacks, pane, t });
+    return <SftpPaneDialogs {...dialogs} t={t} handleOverwriteConfirm={dialogs.handleConfirmOverwrite}
+      hosts={[]} side="left" onConnect={callbacks.onConnect} onDisconnect={callbacks.onDisconnect} />;
+  }
+  const click = async (key: string) => {
+    const doc: Document = env.window.document;
+    const button = Array.from(doc.querySelectorAll("button")).find(b => b.textContent === key);
+    assert.ok(button, key);
+    await act(async () => button.click());
+  };
+  try {
+    await act(async () => root.render(<Probe />));
+    await act(async () => {
+      dialogs.openNewFileDialogAtPath("/nested");
+      dialogs.setNewFileName("中文.txt");
+    });
+    const input = env.window.document.querySelector("input")!;
+    await act(async () => {
+      input.dispatchEvent(new env.window.KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true }));
+    });
+    assert.equal(dialogs.showOverwriteConfirm, false);
+    await click("common.create");
+    assert.equal(dialogs.showOverwriteConfirm, true);
+    assert.deepEqual(writes, []);
+    assert.equal(env.window.document.activeElement?.textContent, "common.cancel");
+    const doc: Document = env.window.document;
+    assert.equal(doc.querySelectorAll('[role="dialog"]').length, 1);
+    await click("common.cancel");
+    assert.equal(doc.activeElement, doc.querySelector("input"));
+    assert.equal(dialogs.newFileName, "中文.txt");
+    await click("common.create");
+    await act(async () => dialogs.setNewFileName("other.txt"));
+    await click("sftp.overwrite.confirm");
+    assert.deepEqual(writes, [], "changed destination requires fresh confirmation");
+    await click("common.create");
+    await click("sftp.overwrite.confirm");
+    assert.deepEqual(writes, ["replace /nested/other.txt"]);
+    kind = "symlink";
+    await assert.rejects(files.create("/link", true), SftpNameConflict);
+    await assert.rejects(files.rename("/src", "/link"), SftpNameConflict);
+    kind = null;
+    await files.create("/new", false);
+    assert.deepEqual(writes, ["replace /nested/other.txt", "create /new"]);
+  } finally {
+    await act(async () => root.unmount());
+    // Radix defers focus restoration until after unmount. Keep its DOM alive for that task.
+    await new Promise(resolve => setTimeout(resolve, 20));
+    env.cleanup();
+  }
+});

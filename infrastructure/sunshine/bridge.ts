@@ -2,7 +2,7 @@ import type { Host } from '../../domain/models';
 import type { SunshineWebInput } from '../../domain/sunshineWebInput';
 import type { SunshineDesktopInput } from '../../domain/sunshineDesktopInput';
 import { isSunshineAvailable } from './availability';
-import { getSunshinePort, normalizeSunshineConfig, type SunshineConfig } from '../../domain/sunshine';
+import { estimateSunshineBitrate, getSunshinePort, normalizeSunshineConfig, type SunshineConfig } from '../../domain/sunshine';
 
 export type SunshineDisplay = {
   id: string; name: string; active?: boolean; primary?: boolean; isVirtual?: boolean;
@@ -26,7 +26,7 @@ type Command = 'reconnect' | 'screenshot' | 'release' | 'paste' | 'ctrlAltDel' |
 export interface SunshineEvent {
   sessionId: string;
   hostId: string;
-  type: 'ready' | 'error' | 'status' | 'stats' | 'focus' | 'menu' | 'fullscreen' | 'reveal'
+  type: 'ready' | 'error' | 'status' | 'stats' | 'focus'
     | 'config' | 'patch' | 'displays' | 'release' | 'closed' | 'detached' | 'attached'
     | 'folderProgress' | 'reconnecting' | 'desktopPreempt';
   transferId?: string;
@@ -40,13 +40,20 @@ export interface SunshineEvent {
   fps?: number;
   receivedFps?: number;
   latency?: number;
-  bitrate?: number;
+  bitrate?: number | null;
+  targetBitrate?: number;
+  requestedBitrate?: number;
+  hostMaxBitrate?: number | null;
   decodeMs?: number;
   loss?: number;
   codec?: string;
   width?: number;
   height?: number;
   hardware?: boolean;
+  audioOutput?: {
+    device?: string | null;
+    state: 'waiting' | 'playing' | 'silent' | 'unavailable' | 'decodeError';
+  };
   displays?: SunshineDisplay[];
   config?: SunshineConfig;
   patch?: SunshineConfig;
@@ -105,16 +112,12 @@ function subscribeAll(handler: Handler) {
 
 function options(value: SunshineConfig) {
   const preferences = normalizeSunshineConfig(value);
-  const { width, height, fps, quality, bitrate, chroma444 } = preferences;
-  const pixels = width * height;
-  const qualityFactor = { smooth: 0.65, balanced: 1, high: 1.5 }[quality];
-  const frameFactor = fps <= 60 ? fps / 60 : Math.sqrt(fps / 60);
-  const estimate = 20 * pixels / (1920 * 1080) * frameFactor * qualityFactor * (chroma444 ? 2 : 1);
+  const { bitrate } = preferences;
   return {
     preferences,
     config: {
       ...preferences,
-      bitrate: bitrate || Math.min(500, Math.max(2, Math.round(estimate))),
+      bitrate: bitrate || estimateSunshineBitrate(preferences),
       autoBitrate: !bitrate,
     },
   };

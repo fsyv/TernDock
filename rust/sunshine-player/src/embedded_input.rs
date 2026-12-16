@@ -9,7 +9,7 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus},
         WindowsAndMessaging::{
             ClipCursor, GA_ROOT, GetAncestor, GetClientRect, GetClipCursor, GetCursorPos,
-            GetForegroundWindow, IsIconic, IsWindowVisible,
+            GetForegroundWindow, IsIconic, IsWindowVisible, PostMessageW, WM_KEYDOWN, WM_KEYUP,
         },
     },
 };
@@ -23,6 +23,29 @@ fn foreground(child: HWND) -> bool {
             && IsWindowVisible(child) != 0
             && IsWindowEnabled(child) != 0
     }
+}
+
+// The player owns the focused winit window, including in embedded mode.
+// Queue intercepted keys to that window only, never back to the system.
+pub(super) fn system_shortcuts(window: NonZeroIsize, enabled: bool) {
+    let root = unsafe { GetAncestor(window.get() as HWND, GA_ROOT) } as isize;
+    if !enabled || !focused(window, false) {
+        crate::system_keys::release(root);
+        return;
+    }
+    let _ = crate::system_keys::capture(root, move |key| {
+        if !focused(window, false) {
+            return false;
+        }
+        let message = if key.down { WM_KEYDOWN } else { WM_KEYUP };
+        let flags = 1 | (key.scan << 16)
+            | (u32::from(key.alt) << 29)
+            | (u32::from(key.repeat || !key.down) << 30)
+            | (u32::from(!key.down) << 31);
+        unsafe {
+            PostMessageW(window.get() as HWND, message, key.vk as usize, flags as isize) != 0
+        }
+    });
 }
 
 /// Called only on the thread which created the child. Passive checks must

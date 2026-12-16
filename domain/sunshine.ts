@@ -13,6 +13,8 @@ export interface SunshineConfig {
   followRefresh?: boolean;
   openMode?: 'tab' | 'window' | 'fullscreen';
   rememberWindow?: boolean;
+  toolbarPinned?: boolean;
+  windowToolbarPinned?: boolean;
   scaling?: 'fit' | 'original' | 'stretch';
   displayId?: string;
   quality?: 'smooth' | 'balanced' | 'high';
@@ -54,6 +56,13 @@ function option<T extends string>(value: T | undefined, choices: readonly T[]): 
   return value && choices.includes(value) ? value : choices[0];
 }
 
+export function estimateSunshineBitrate({ width, height, fps, quality, chroma444 }: Required<SunshineConfig>): number {
+  const qualityFactor = { smooth: 0.65, balanced: 1, high: 1.5 }[quality];
+  const frameFactor = fps <= 60 ? fps / 60 : Math.sqrt(fps / 60);
+  const estimate = 20 * width * height / (1920 * 1080) * frameFactor * qualityFactor * (chroma444 ? 2 : 1);
+  return Math.min(500, Math.max(2, Math.round(estimate)));
+}
+
 export function normalizeSunshineConfig(value?: SunshineConfig | null): Required<SunshineConfig> {
   const config = value ?? {};
   const gameMode = flag(config.gameMode);
@@ -68,6 +77,8 @@ export function normalizeSunshineConfig(value?: SunshineConfig | null): Required
     followRefresh: flag(config.followRefresh),
     openMode: option(config.openMode, ['tab', 'window', 'fullscreen']),
     rememberWindow: flag(config.rememberWindow, true),
+    toolbarPinned: flag(config.toolbarPinned),
+    windowToolbarPinned: flag(config.windowToolbarPinned),
     scaling: option(config.scaling, ['fit', 'original', 'stretch']),
     displayId: typeof config.displayId === 'string' ? config.displayId.trim().slice(0, 1024) : '',
     quality: option(config.quality, ['balanced', 'smooth', 'high']),

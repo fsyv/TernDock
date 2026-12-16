@@ -616,7 +616,7 @@ echo $3 >> "$FILE"`);
                   </Button>
                 </DropdownTrigger>
               </div>
-              <DropdownContent className="w-44" align="start" alignToParent>
+              <DropdownContent className="w-44" align="start" alignToParent closeOnSelect>
                 <Button
                   variant="ghost"
                   className="w-full justify-start gap-2"
@@ -676,7 +676,7 @@ echo $3 >> "$FILE"`);
                   <ChevronDown size={10} className="ml-0.5" />
                 </Button>
               </DropdownTrigger>
-              <DropdownContent className="w-32" align="end">
+              <DropdownContent className="w-32" align="end" closeOnSelect>
                 <Button
                   variant={viewMode === "grid" ? "secondary" : "ghost"}
                   className="w-full justify-start gap-2 h-9"

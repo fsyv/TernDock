@@ -1,3 +1,4 @@
+import { isImeKey } from "../ui/imeKey";
 /**
  * SFTP Host Picker Dialog
  */
@@ -106,7 +107,8 @@ const SftpHostPickerInner: React.FC<SftpHostPickerProps> = ({
             if (connected && sftpHostEndpointsEqual(h, connected.host)) return false;
             return !term
                 || h.label.toLowerCase().includes(term)
-                || h.hostname.toLowerCase().includes(term);
+                || h.hostname.toLowerCase().includes(term)
+                || h.username.toLowerCase().includes(term);
         }).sort((a, b) => a.label.localeCompare(b.label));
     }, [hosts, term, connectedByHostId]);
     const sideLabel = side === 'left' ? t('common.left') : t('common.right');
@@ -153,7 +155,7 @@ const SftpHostPickerInner: React.FC<SftpHostPickerProps> = ({
             nextVisual.push({
                 kind: 'empty',
                 key: 'empty:hosts',
-                message: t('sftp.picker.noMatch'),
+                message: term ? t('sftp.picker.noMatch') : t('sftp.picker.noSsh'),
             });
         }
 
@@ -162,7 +164,7 @@ const SftpHostPickerInner: React.FC<SftpHostPickerProps> = ({
             visualRows: nextVisual,
             itemIndexToVisualIndex: nextMap,
         };
-    }, [filteredConnectedHosts, filteredHosts, t]);
+    }, [filteredConnectedHosts, filteredHosts, t, term]);
 
     useEffect(() => {
         if (!open) return;
@@ -222,6 +224,7 @@ const SftpHostPickerInner: React.FC<SftpHostPickerProps> = ({
     }, []);
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+        if (isImeKey(e)) return;
         if (e.key === 'ArrowDown') {
             e.preventDefault();
             isKeyboardNavigatingRef.current = true;

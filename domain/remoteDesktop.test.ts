@@ -15,6 +15,8 @@ import {
   formatStandardRdpSecurityBadge,
   formatVncDisplayNumber,
   getAvailableRemoteDesktopProtocols,
+  getHostProtocolPort,
+  buildHostForProtocolOverride,
   hasCompanionRdp,
   hasCompanionVnc,
   hasValidRdpFixedResolution,
@@ -713,4 +715,24 @@ test('formatStandardRdpSecurityBadge formats RC4/FIPS/Unencrypted labels and hid
     formatStandardRdpSecurityBadge({ standardRdp: true, encrypted: false, method: 'none', level: 'none' }),
     'Unencrypted',
   );
+});
+
+test('connecting from the host editor keeps the SSH tunnel and uses the selected service port', () => {
+  const host: Host = {
+    id: 'office', label: 'Office', hostname: 'office.example', os: 'windows', username: 'dev',
+    protocol: 'ssh', port: 2222, tags: [], telnetPort: 2323,
+    rdpConfig: { enabled: true, port: 33891, tunnelViaHostSsh: true },
+    vncConfig: { enabled: true }, sunshineConfig: { enabled: true, port: 47990, defaultConnect: true },
+  };
+  assert.equal(getHostProtocolPort(host, 'ssh'), 2222);
+  assert.equal(getHostProtocolPort(host, 'vnc'), DEFAULT_VNC_PORT);
+  assert.equal(getHostProtocolPort(host, 'telnet'), 2323);
+  assert.equal(getHostProtocolPort(host, 'sunshine'), 47990);
+  const result = buildHostForProtocolOverride(host, 'rdp', getHostProtocolPort(host, 'rdp'));
+  assert.equal(result.mode, 'remoteDesktop');
+  assert.equal(result.host.port, 2222);
+  assert.equal(result.host.rdpConfig?.port, 33891);
+  assert.equal(result.host.rdpConfig?.tunnelViaHostSsh, true);
+  assert.equal(result.host.sunshineConfig?.defaultConnect, false);
+  assert.equal(host.sunshineConfig?.defaultConnect, true);
 });

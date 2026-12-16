@@ -1,3 +1,4 @@
+import { isImeKey } from "../../ui/imeKey";
 /**
  * ExternalEditorSettingsSection - Configure remote SSH external editors (Zed, VS Code, Cursor, etc.),
  * the *.netcatty OpenSSH channel bridge, terminal OSC 7337 permissions, per-host trust, and shell snippets.
@@ -161,7 +162,7 @@ export function ExternalEditorSettingsSection() {
                 setPathDraft(null);
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') e.currentTarget.blur();
+                if (e.key === 'Enter' && !isImeKey(e)) e.currentTarget.blur();
               }}
               placeholder={
                 detectedForSelected?.detectedPath
@@ -232,7 +233,7 @@ export function ExternalEditorSettingsSection() {
                 commitCustomArgsDraft(e.target.value);
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
+                if (e.key === 'Enter' && !isImeKey(e)) {
                   commitCustomArgsDraft(e.currentTarget.value);
                   e.currentTarget.blur();
                 }

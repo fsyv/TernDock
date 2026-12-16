@@ -2,11 +2,11 @@ import { LoaderCircle, MonitorOff, Sun } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSunshineSession, type SunshineSessionStatus } from '../../application/state/useSunshineSession';
-import { subscribeWindowFullscreenChanged } from '../../application/state/useWindowControls';
+import { subscribeWindowFullscreenChanged, watchPaneTopEdge } from '../../application/state/useWindowControls';
 import { useSunshineDesktop } from '../../application/state/useSunshineDesktop';
 import type { Host } from '../../domain/models';
 import { sunshine, type SunshineEvent } from '../../infrastructure/sunshine/bridge';
-import { isSunshineAvailable } from '../../infrastructure/sunshine/availability';
+import { isSunshineAvailable, usesSunshineWebInput } from '../../infrastructure/sunshine/availability';
 import { cn } from '../../lib/utils';
 import { isRemoteDesktopGrabReleaseChord } from '../remoteDesktop/remoteDesktopHelpers';
 import { RemoteDesktopAuditDialog } from '../remoteDesktop/RemoteDesktopAuditDialog';
@@ -15,7 +15,7 @@ import { SunshinePairDialog } from './SunshinePairDialog';
 import { SunshineToolbar, type SunshinePanel } from './SunshineToolbar';
 import { useSunshineWebInput } from './useSunshineWebInput';
 import { useSunshineLayout } from './useSunshineLayout';
-import { useSunshineText } from './useSunshineText';
+import { releaseShortcut, useSunshineText } from './useSunshineText';
 
 interface SunshinePaneProps {
   sessionId: string;
@@ -57,6 +57,7 @@ function StreamingPane(props: SunshinePaneProps) {
   const session = useSunshineSession({ ...props, onAction: handleNativeAction });
   const [audit, setAudit] = useState(false);
   const { phase, playing, reconfiguring, config, configure, detail, displays, notify, notice, reconnect, stats } = session;
+  const autoHide = fullscreen ? !config.toolbarPinned : !!detached && !config.windowToolbarPinned;
   const desktop = useSunshineDesktop(sessionId, playing, host.label || host.hostname, host.hostname,
     stats?.width || config.width, stats?.height || config.height, Boolean(detached || props.resumeExisting), config.viewOnly);
   const [reconnectSeconds, setReconnectSeconds] = useState(0);
@@ -87,8 +88,16 @@ function StreamingPane(props: SunshinePaneProps) {
     hideTimer.current = window.setTimeout(() => setRevealed(false), 2200);
   }, []);
 
+  // Windows renders above the WebView, so the final pointer move may
+  // never reach the page. Reuse the native edge check used by RDP.
+  useEffect(() => {
+    if (!autoHide || !playing || !isVisible || panel || audit) return;
+    reveal();
+    if (!usesSunshineWebInput()) return watchPaneTopEdge(reveal, 250, true);
+  }, [autoHide, fullscreen, playing, isVisible, panel, audit, reveal]);
+
   useSunshineWebInput({
-    sessionId, surface, enabled: isVisible && playing && !panel && !audit, fullscreen, config,
+    sessionId, surface, enabled: isVisible && playing && !panel && !audit, fullscreen, config, detached,
     size: { width: stats?.width || config.width, height: stats?.height || config.height },
     notify, reveal, onFocus,
   });
@@ -117,16 +126,20 @@ function StreamingPane(props: SunshinePaneProps) {
     }
   }, [sessionId, notify, reveal, playing, config.viewOnly, config.lockMouse, config.remoteKeys]);
 
+  const syncFullscreen = useRef(changeFullscreen);
+  syncFullscreen.current = changeFullscreen;
+  const observeFullscreen = detached || fullscreen;
   useEffect(() => {
-    if (!fullscreen) return;
+    if (!observeFullscreen) return;
     // Ignore the initial windowed sample while the OS is entering fullscreen.
-    // Once confirmed, also follow exits initiated by the OS or the tray.
+    // A detached player also owns entries via the macOS green window button.
     let confirmed = false;
     return subscribeWindowFullscreenChanged(active => {
-      if (active) confirmed = true;
-      else if (confirmed) void changeFullscreen(false, true);
+      if (active && detached) void syncFullscreen.current(true, true);
+      if (!active && confirmed) void syncFullscreen.current(false, true);
+      confirmed = active;
     });
-  }, [fullscreen, changeFullscreen]);
+  }, [observeFullscreen, detached]);
 
   function handleNativeAction(event: SunshineEvent) {
     switch (event.type) {
@@ -137,16 +150,6 @@ function StreamingPane(props: SunshinePaneProps) {
       case 'release':
         notify(text('键鼠已释放，点击画面继续控制', 'Input released. Click the desktop to resume control.'));
         reveal();
-        break;
-      case 'menu':
-        setPanel(current => current === 'settings' ? null : 'settings');
-        reveal();
-        break;
-      case 'fullscreen':
-        void changeFullscreen(!nativeFullscreen.current);
-        break;
-      case 'reveal':
-        if (nativeFullscreen.current) reveal();
         break;
     }
   }
@@ -160,7 +163,7 @@ function StreamingPane(props: SunshinePaneProps) {
       initialModeApplied.current = true;
       if (config.openMode === 'fullscreen' && !detached) void changeFullscreen(true);
       if (!config.viewOnly && (config.lockMouse || config.remoteKeys)) {
-        notify(text('Ctrl+Alt+Shift 释放键鼠，F8 打开菜单', 'Ctrl+Alt+Shift releases input. F8 opens the menu.'));
+        notify(text(`${releaseShortcut()} 释放键鼠，移至顶部中央显示工具栏`, `${releaseShortcut()} releases input. Hover at the top center for the toolbar.`));
       }
     }
   }, [changeFullscreen, config.lockMouse, config.openMode, config.remoteKeys, config.viewOnly, detached, isVisible, notify, phase, playing, reconfiguring, text]);
@@ -181,19 +184,12 @@ function StreamingPane(props: SunshinePaneProps) {
   useEffect(() => {
     if (!isVisible || (!isFocused && !fullscreen)) return;
     const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229
         || document.querySelector('[data-app-lock-overlay], [role="dialog"][data-state="open"], [role="alertdialog"], [data-sunshine-select][role="listbox"], [data-sunshine-display-menu][data-state="open"]')) return;
       if (event.key === 'Escape' && stopControl()) {
         reveal();
-      } else if (event.key === 'F8' && playing) {
-        setPanel(current => current === 'settings' ? null : 'settings');
-        reveal();
-      } else if (event.key === 'F11' && (playing || fullscreen)) {
-        void changeFullscreen(!nativeFullscreen.current);
       } else if (event.key === 'Escape' && panel) {
         setPanel(null);
-      } else if (event.key === 'Escape' && fullscreen) {
-        void changeFullscreen(false);
       } else if (playing && !config.viewOnly && isRemoteDesktopGrabReleaseChord(event)) {
         command('release');
       } else {
@@ -204,7 +200,7 @@ function StreamingPane(props: SunshinePaneProps) {
     };
     window.addEventListener('keydown', keydown, true);
     return () => window.removeEventListener('keydown', keydown, true);
-  }, [isFocused, isVisible, playing, config.viewOnly, changeFullscreen, command, stopControl, fullscreen, panel, reveal]);
+  }, [isFocused, isVisible, playing, config.viewOnly, command, stopControl, fullscreen, panel, reveal]);
 
   const move = async () => {
     setPanel(null);
@@ -239,6 +235,7 @@ function StreamingPane(props: SunshinePaneProps) {
     >
       <SunshineToolbar
         sessionId={sessionId}
+        hostLabel={title}
         desktop={desktop}
         onAudit={() => { setPanel(null); setAudit(true); }}
         config={config} displays={displays} configure={configure} stats={stats} playing={playing} reconfiguring={reconfiguring}
@@ -247,7 +244,7 @@ function StreamingPane(props: SunshinePaneProps) {
         panel={panel} setPanel={setPanel}
         onHover={active => {
           setHovering(active);
-          if (!active && fullscreen) reveal();
+          if (!active && autoHide) reveal();
         }}
         onFullscreen={() => void changeFullscreen(!fullscreen)}
         onMove={() => void move()}

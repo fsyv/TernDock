@@ -61,7 +61,7 @@ const noopSetMultiSelectMode = (_enabled: boolean) => {};
 const noopSetSelectedHostIds = (_ids: Set<string>) => {};
 
 export function VaultHostListSection({ ctx }: { ctx: VaultHostListSectionContext }) {
-  const { Badge, Boolean, Button, cancelInlineGroupEdit, CheckSquare, ClipboardCopy, Clock, cn, commitInlineGroupRename, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, Copy, displayedGroups, displayedHosts, DistroAvatar, Edit2, FileSymlink, FolderPlus, FolderTree, getDropTargetClasses, getEffectiveHostDistro, groupConfigs, groupedDisplayHosts, handleCopyCredentials, handleCopyHostname, handleDuplicateHost, handleEditGroupConfig, handleEditHost, handleHostConnect, handleOpenHostBrowser, hostClickBehavior: hostClickBehaviorProp, handleUnmanageGroup, hasHostsSidePanel, hostListScrollRef, HostTreeView, isHostsSectionActive, isMultiSelectMode, lastPinnedId, LayoutGrid, managedGroupPaths, moveGroup, moveHostToGroup, moveHostsToGroup, onConnectRemoteDesktop, onDeleteHost, onOpenSystemRemoteDesktop, Pin, pinnedHosts, Plug, recentHosts, reorderGroup, reorderHost, sanitizeHost, search, selectedGroupPath, selectedGroupPaths, selectedHostIds, selectedTags, sessionCount, setDeleteTargetPath, setDragOverDropTarget, setGroupDragOverDropTarget, setIsDeleteGroupOpen, setIsMultiSelectMode = noopSetMultiSelectMode, setIsNewFolderOpen, setLastPinnedId, setNewFolderName, setSelectedGroupPath, setSelectedHostIds = noopSetSelectedHostIds, setTargetParentPath, shouldHideEmptyRootHostsSection, showRecentHosts, sortMode, Square, Star, startInlineDeleteGroup, startInlineNewGroup, startInlineRenameGroup, t, toggleGroupSelection, toggleHostPinned, toggleHostSelection, Trash2, treeExpandedState, treeViewGroupTree, treeViewHosts, viewMode, visibleDisplayedHosts } = ctx;
+  const { Badge, Boolean, Button, cancelInlineGroupEdit, CheckSquare, ClipboardCopy, Clock, cn, commitInlineGroupRename, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, Copy, displayedGroups, DistroAvatar, Edit2, FileSymlink, FolderPlus, FolderTree, getDropTargetClasses, getEffectiveHostDistro, groupConfigs, groupedDisplayHosts, handleCopyCredentials, handleCopyHostname, handleDuplicateHost, handleEditGroupConfig, handleEditHost, handleHostConnect, handleOpenHostBrowser, hostClickBehavior: hostClickBehaviorProp, handleUnmanageGroup, hasHostsSidePanel, hostListScrollRef, HostTreeView, isHostsSectionActive, isMultiSelectMode, lastPinnedId, LayoutGrid, managedGroupPaths, moveGroup, moveHostToGroup, moveHostsToGroup, onConnectRemoteDesktop, onDeleteHost, onOpenSystemRemoteDesktop, Pin, pinnedHosts, Plug, recentHosts, reorderGroup, reorderHost, sanitizeHost, search, selectedGroupPath, selectedGroupPaths, selectedHostIds, selectedTags, sessionCount, setDeleteTargetPath, setDragOverDropTarget, setGroupDragOverDropTarget, setIsDeleteGroupOpen, setIsMultiSelectMode = noopSetMultiSelectMode, setIsNewFolderOpen, setLastPinnedId, setNewFolderName, setSelectedGroupPath, setSelectedHostIds = noopSetSelectedHostIds, setTargetParentPath, shouldHideEmptyRootHostsSection, showRecentHosts, sortMode, Square, Star, startInlineDeleteGroup, startInlineNewGroup, startInlineRenameGroup, t, toggleGroupSelection, toggleHostPinned, toggleHostSelection, Trash2, treeExpandedState, treeViewGroupTree, treeViewHosts, viewMode, visibleDisplayedHosts } = ctx;
   const hostClickBehavior: HostClickBehavior = hostClickBehaviorProp === 'select' ? 'select' : 'connect';
   const multiSelectedGroupPaths: Set<string> = selectedGroupPaths ?? EMPTY_GROUP_PATH_SET;
   const [draggingHostIds, setDraggingHostIds] = React.useState<ReadonlySet<string> | null>(null);
@@ -343,7 +343,7 @@ export function VaultHostListSection({ ctx }: { ctx: VaultHostListSectionContext
       aria-label={`Edit ${host.label || "host"}`}
       data-vault-host-edit-button={host.id}
       className={cn(
-        "opacity-0 group-hover:opacity-100 transition-opacity shrink-0",
+        "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0",
         compact ? "h-6 w-6" : "h-8 w-8",
       )}
       onClick={(e: React.MouseEvent) => {
@@ -425,7 +425,7 @@ export function VaultHostListSection({ ctx }: { ctx: VaultHostListSectionContext
       aria-label={`Edit ${groupPath || "group"}`}
       data-vault-group-edit-button={groupPath}
       className={cn(
-        "opacity-0 group-hover:opacity-100 transition-opacity shrink-0",
+        "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0",
         compact ? "h-6 w-6" : "h-8 w-8",
       )}
       onClick={(e: React.MouseEvent) => {
@@ -436,6 +436,14 @@ export function VaultHostListSection({ ctx }: { ctx: VaultHostListSectionContext
       <Edit2 size={compact ? 13 : 14} />
     </Button>
   );
+
+  const empty = viewMode === "tree"
+    ? treeViewHosts.length === 0 && treeViewGroupTree.length === 0
+    : sortMode === "group" && groupedDisplayHosts
+      ? groupedDisplayHosts.length === 0
+      : visibleDisplayedHosts.length === 0;
+  const hasFilters = Boolean(search?.trim() || selectedTags?.length);
+  const inGroup = viewMode !== "tree" && selectedGroupPath;
 
   return <div
           ref={hostListScrollRef}
@@ -749,11 +757,13 @@ export function VaultHostListSection({ ctx }: { ctx: VaultHostListSectionContext
                               onDragStart={(e) =>
                                 e.dataTransfer.setData("group-path", node.path)
                               }
-                              onDoubleClick={() => {
+                              onDoubleClick={(event) => {
+                                if ((event.target as HTMLElement).closest("button")) return;
                                 if (!isMultiSelectMode) setSelectedGroupPath(node.path);
                               }}
                               onClick={() => activateGroup(node.path)}
                               onKeyDown={(event) => {
+                                if (event.target !== event.currentTarget) return;
                                 if (event.key !== "Enter" && event.key !== " ") return;
                                 event.preventDefault();
                                 activateGroup(node.path);
@@ -875,7 +885,21 @@ export function VaultHostListSection({ ctx }: { ctx: VaultHostListSectionContext
                     </div>
                   </div>
 
-                  {viewMode === "tree" ? (
+                  {empty ? (
+                    <div className="flex flex-col items-center justify-center gap-3 px-4 py-16 text-muted-foreground">
+                      <LayoutGrid size={32} className="opacity-60" aria-hidden />
+                      <h3 role="status" className="text-base font-semibold text-foreground">
+                        {hasFilters ? t("vault.hosts.empty.filtered") : inGroup
+                          ? t("vault.hosts.empty.group") : t("vault.hosts.empty.title")}
+                      </h3>
+                      {!hasFilters && !inGroup && (
+                        <p className="text-sm text-center max-w-sm">{t("vault.hosts.empty.desc")}</p>
+                      )}
+                      <Button variant="outline" onClick={hasFilters ? ctx.clearHostFilters : ctx.handleNewHost}>
+                        {hasFilters ? t("vault.hosts.clearFilters") : t("vault.hosts.newHost")}
+                      </Button>
+                    </div>
+                  ) : viewMode === "tree" ? (
                     <HostTreeView
                       groupTree={treeViewGroupTree}
                       hosts={treeViewHosts}
@@ -948,19 +972,6 @@ export function VaultHostListSection({ ctx }: { ctx: VaultHostListSectionContext
 	                                renderHostCard(host, "grouped", `grouped:${group.name || "__ungrouped__"}:${host.id}`)
 	                              }
 	                            />
-	                        {groupedDisplayHosts.length === 0 && (
-	                          <div className="col-span-full flex flex-col items-center justify-center py-24 text-muted-foreground">
-	                            <div className="h-16 w-16 rounded-2xl bg-secondary/80 flex items-center justify-center mb-4">
-	                              <LayoutGrid size={32} className="opacity-60" />
-	                            </div>
-	                            <h3 className="text-lg font-semibold text-foreground mb-2">
-	                              {t('vault.hosts.empty.title')}
-                            </h3>
-                            <p className="text-sm text-center max-w-sm">
-                              {t('vault.hosts.empty.desc')}
-                            </p>
-	                          </div>
-	                        )}
 	                    </>
                   ) : (
                     <>
@@ -976,19 +987,6 @@ export function VaultHostListSection({ ctx }: { ctx: VaultHostListSectionContext
                         onBoundaryNavigation={(direction) => navigateHostSection("main", direction)}
                         renderItem={(host: Host) => renderHostCard(host, "main", `main:${host.id}`)}
                       />
-                      {displayedHosts.length === 0 && (
-                        <div className="col-span-full flex flex-col items-center justify-center py-24 text-muted-foreground">
-                          <div className="h-16 w-16 rounded-2xl bg-secondary/80 flex items-center justify-center mb-4">
-                            <LayoutGrid size={32} className="opacity-60" />
-                          </div>
-                          <h3 className="text-lg font-semibold text-foreground mb-2">
-                            {t('vault.hosts.empty.title')}
-                          </h3>
-                          <p className="text-sm text-center max-w-sm">
-                            {t('vault.hosts.empty.desc')}
-                          </p>
-                        </div>
-                      )}
                     </>
                   )}
                 </section>

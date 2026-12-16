@@ -116,19 +116,14 @@ impl Profile {
         if !self.auto_bitrate {
             return self.bitrate * 1000;
         }
-        // Match infrastructure/sunshine/bridge.ts, substituting the negotiated
-        // parameters rather than its estimate for the last fixed preset.
-        let pixels = f64::from(self.width) * f64::from(self.height);
         let quality = match self.quality {
             Quality::Smooth => 0.65,
             Quality::Balanced => 1.0,
             Quality::High => 1.5,
         };
-        let refresh = f64::from(fps) / 60.0;
-        let frame_factor = if fps <= 60 { refresh } else { refresh.sqrt() };
-        let chroma = if self.chroma_444 { 2.0 } else { 1.0 };
-        let mbps = 20.0 * pixels / (1920.0 * 1080.0) * frame_factor * quality * chroma;
-        mbps.round().clamp(2.0, 500.0) as u32 * 1000
+        deskferry_stream::automatic_bitrate_mbps(
+            self.width, self.height, fps, quality, self.chroma_444,
+        ) * 1000
     }
 }
 

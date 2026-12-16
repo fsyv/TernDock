@@ -1,6 +1,8 @@
 #![cfg(windows)]
 
 pub mod appearance;
+#[path = "../../windows-system-keys.rs"]
+pub mod system_keys;
 pub mod file_drag;
 pub mod fonts;
 pub mod host_browser;

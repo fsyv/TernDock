@@ -1,5 +1,7 @@
+import { isImeKey } from "./imeKey";
 import { ArrowLeft, MoreVertical, X } from 'lucide-react';
 import React, { createContext, ReactNode, useCallback, useContext, useState } from 'react';
+import { useI18n } from '../../application/i18n/I18nProvider';
 import { cn } from '../../lib/utils';
 import { localStorageAdapter } from '@/infrastructure/persistence/localStorageAdapter';
 import { Popover, PopoverContent, PopoverTrigger } from './popover';
@@ -49,6 +51,7 @@ const AsideActionMenuContext = createContext<(() => void) | null>(null);
 interface AsidePanelProps extends AsidePanelResizeProps {
     open: boolean;
     onClose: () => void;
+    onEscape?: () => void;
     title?: string;
     subtitle?: string;
     actions?: ReactNode;
@@ -86,11 +89,13 @@ const AsidePanelHeader: React.FC<AsidePanelHeaderProps> = ({
     showBackButton = false,
     className,
 }) => {
+    const { t } = useI18n();
     return (
         <div className={cn("px-4 py-3 flex items-center justify-between border-b border-border/60 app-no-drag shrink-0", className)}>
             <div className="flex items-center gap-2 min-w-0">
                 {showBackButton && onBack && (
                     <button
+                        aria-label={t("common.back")}
                         onClick={onBack}
                         className="p-1 hover:bg-muted rounded-md transition-colors cursor-pointer shrink-0"
                     >
@@ -107,6 +112,7 @@ const AsidePanelHeader: React.FC<AsidePanelHeaderProps> = ({
             <div className="flex items-center gap-1 shrink-0">
                 {actions}
                 <button
+                    aria-label={t("common.close")}
                     onClick={onClose}
                     className="p-1.5 hover:bg-muted rounded-md transition-colors cursor-pointer"
                 >
@@ -215,6 +221,7 @@ export type AsidePanelLayout = 'overlay' | 'inline';
 export const AsidePanel: React.FC<AsidePanelProps> = ({
     open,
     onClose,
+    onEscape,
     title,
     subtitle,
     actions,
@@ -342,6 +349,14 @@ export const AsidePanel: React.FC<AsidePanelProps> = ({
         )}
         style={panelStyle}
         data-section={dataSection}
+        onKeyDown={onEscape ? (event) => {
+            if (event.key !== 'Escape' || event.defaultPrevented || event.repeat ||
+                isImeKey(event) ||
+                !event.currentTarget.contains(event.target as Node)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            onEscape();
+        } : undefined}
         // Overlay panels float above content; native views (host browser)
         // must yield where they overlap instead of drawing over the panel.
         data-native-view-occluder={layout === 'overlay' ? '' : undefined}>

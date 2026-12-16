@@ -1,3 +1,5 @@
+import { SftpNameConflict, unwrapSftpIpcError } from "../../application/state/sftp/errors";
+import { isImeKey } from "../ui/imeKey";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { AlertCircle, Loader2, RefreshCw } from 'lucide-react';
 import { Button } from '../ui/button';
@@ -467,6 +469,7 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
   }, [toggleExpand]);
   const stableOnRefresh = useCallback(() => onRefreshRef.current(), []);
   const handleTreeContainerKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (isImeKey(e)) return;
     if (e.altKey || e.ctrlKey || e.metaKey) return;
     const state = treeSelectionStateRef.current;
     const items = state.visibleItems;
@@ -787,58 +790,71 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
     // cannot leave stale parents visible or hide the new parent under search.
     sortedChildrenCacheRef.current.clear();
   }, [pane.connection?.currentPath]);
+  const moveError = useCallback((error: unknown) => error instanceof SftpNameConflict
+    ? tRef.current('sftp.conflict.desc')
+    : unwrapSftpIpcError(error), []);
   const executeMoveAction = useCallback(async (sourcePaths: string[], targetPath: string) => {
-    try {
-      await onMoveEntriesToPathRef.current(sourcePaths, targetPath);
-      const sourceParents = sourcePaths.map((p) => getParentPath(p));
-      const movedEntries = sourcePaths
-        .map((p) => entryByPathRef.current.get(p))
-        .filter((e): e is SftpFileEntry => Boolean(e));
-      applyLocalMoveMutation(sourceParents, targetPath, movedEntries);
-      const syncTargets = Array.from(new Set(
-        [targetPath, ...sourceParents].filter((p) => p && expandedPathsRef.current.has(p)),
-      ));
-      if (syncTargets.length > 0) void reloadExpandedPaths(syncTargets);
-    } catch {
-      throw new Error('Move failed');
-    }
+    await onMoveEntriesToPathRef.current(sourcePaths, targetPath);
+    const sourceParents = sourcePaths.map((p) => getParentPath(p));
+    const movedEntries = sourcePaths
+      .map((p) => entryByPathRef.current.get(p))
+      .filter((e): e is SftpFileEntry => Boolean(e));
+    applyLocalMoveMutation(sourceParents, targetPath, movedEntries);
+    const syncTargets = Array.from(new Set(
+      [targetPath, ...sourceParents].filter((p) => p && expandedPathsRef.current.has(p)),
+    ));
+    if (syncTargets.length > 0) void reloadExpandedPaths(syncTargets);
   }, [applyLocalMoveMutation, reloadExpandedPaths]);
-  const fetchMoveToSuggestions = useCallback((inputPath: string) => {
+
+  const moveQuery = useRef(0);
+  const invalidateMoveQuery = useCallback(() => {
+    moveQuery.current++;
     if (moveToSuggestionsTimerRef.current) clearTimeout(moveToSuggestionsTimerRef.current);
-    if (!inputPath.trim()) {
-      setMoveToSuggestions([]);
-      return;
-    }
+  }, []);
+  useEffect(() => invalidateMoveQuery, [showMoveToDialog, pane.connection?.id, invalidateMoveQuery]);
+  const fetchMoveToSuggestions = useCallback((inputPath: string) => {
+    invalidateMoveQuery();
+    const query = moveQuery.current;
+    setMoveToSuggestions([]);
+    setMoveToSuggestionIndex(-1);
+    if (!inputPath.trim()) return;
     const parentDir = inputPath.endsWith('/') || inputPath.endsWith('\\') ? inputPath : getParentPath(inputPath);
     const prefix = inputPath.endsWith('/') || inputPath.endsWith('\\') ? '' : inputPath.split(/[/\\]/).pop()?.toLowerCase() ?? '';
     moveToSuggestionsTimerRef.current = setTimeout(async () => {
       try {
         const entries = await onLoadChildrenRef.current(parentDir);
+        if (query !== moveQuery.current) return;
         const dirs = entries
           .filter((e) => isNavigableDirectory(e) && e.name !== '..')
           .map((e) => joinPath(parentDir, e.name))
           .filter((p) => !prefix || p.split(/[/\\]/).pop()!.toLowerCase().startsWith(prefix));
         setMoveToSuggestions(dirs.slice(0, 8));
       } catch {
-        setMoveToSuggestions([]);
+        if (query === moveQuery.current) setMoveToSuggestions([]);
       }
     }, 200);
-  }, []);
+  }, [invalidateMoveQuery]);
   const handleMoveToSubmit = useCallback(async () => {
     const target = moveToPath.trim();
     if (!target || isMoving) return;
+    invalidateMoveQuery();
+    const query = moveQuery.current;
+    setMoveToSuggestions([]);
     setIsMoving(true);
     setMoveToError(null);
+    let checked = false;
     try {
       await onLoadChildrenRef.current(target);
+      if (query !== moveQuery.current) return;
+      checked = true;
       await executeMoveAction(moveTargetPaths, target);
       setShowMoveToDialog(false);
-    } catch {
-      setMoveToError(tRef.current('sftp.moveTo.pathNotFound'));
+    } catch (err) {
+      setMoveToError(checked ? moveError(err) : tRef.current('sftp.moveTo.pathNotFound'));
     } finally {
       setIsMoving(false);
     }
-  }, [moveToPath, isMoving, executeMoveAction, moveTargetPaths]);
+  }, [moveToPath, isMoving, executeMoveAction, moveTargetPaths, invalidateMoveQuery, moveError]);
   const getSamePaneDragPaths = useCallback((dragged: LocalDragSource[] | null): string[] | null => {
     if (!dragged || dragged.length === 0) return null;
     if (dragged[0]?.side !== sideRef.current) return null;
@@ -888,26 +904,7 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
       e.preventDefault();
       e.stopPropagation();
       setDragOverNodePath(null);
-      const movedEntries = samePaneDragPaths
-        .map((path) => entryByPathRef.current.get(path))
-        .filter((value): value is SftpFileEntry => Boolean(value));
-      const sourceParents = samePaneDragPaths.map((path) => getParentPath(path));
-      void (async () => {
-        try {
-          await onMoveEntriesToPathRef.current(samePaneDragPaths, entryPath);
-          applyLocalMoveMutation(sourceParents, entryPath, movedEntries);
-          const syncTargets = Array.from(
-            new Set(
-              [entryPath, ...sourceParents].filter((path) => path && expandedPathsRef.current.has(path)),
-            ),
-          );
-          if (syncTargets.length > 0) {
-            void reloadExpandedPaths(syncTargets);
-          }
-        } catch {
-          // Ignore optimistic move refresh failures; the visible tree keeps its current state.
-        }
-      })();
+      void executeMoveAction(samePaneDragPaths, entryPath).catch((err) => toast.error(moveError(err), "SFTP"));
       return;
     }
     const hasFiles = e.dataTransfer.types.includes('Files');
@@ -929,7 +926,7 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
         void onUploadExternalFilesRef.current(e.dataTransfer, entryPath);
       }
     }
-  }, [applyLocalMoveMutation, getSamePaneDragPaths, reloadExpandedPaths]);
+  }, [executeMoveAction, getSamePaneDragPaths, moveError]);
   const handleNodeDragLeave = useCallback(() => {
     setDragOverNodePath(null);
   }, []);
@@ -968,6 +965,7 @@ export const SftpPaneTreeView = React.memo<SftpPaneTreeViewProps>(({
     getActionPaths,
     toTransferSources,
     executeMoveAction,
+    moveError,
     triggerUploadPicker,
     onUploadExternalFolder,
     onInsertPathToTerminal,

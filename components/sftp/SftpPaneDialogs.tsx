@@ -1,3 +1,4 @@
+import { isImeKey } from "../ui/imeKey";
 import React from "react";
 import { Loader2, Trash2 } from "lucide-react";
 import { Button } from "../ui/button";
@@ -118,11 +119,10 @@ export const SftpPaneDialogs: React.FC<SftpPaneDialogsProps> = ({
   onConnect,
   onDisconnect,
 }) => {
-  // Focus the confirm button when a confirmation dialog opens so Enter confirms it.
+  // Default to cancel so repeated Enter cannot authorize a destructive action.
   // These dialogs are opened from a context menu, whose focus-return can otherwise
   // leave focus outside the dialog, making Enter do nothing.
-  const deleteConfirmButtonRef = React.useRef<HTMLButtonElement>(null);
-  const overwriteConfirmButtonRef = React.useRef<HTMLButtonElement>(null);
+  const deleteCancelButtonRef = React.useRef<HTMLButtonElement>(null);
   const isSingleDeleteTarget = deleteTargets.length === 1;
   const deletePath = (() => {
     if (isSingleDeleteTarget) {
@@ -131,7 +131,7 @@ export const SftpPaneDialogs: React.FC<SftpPaneDialogsProps> = ({
 
     const uniquePaths = Array.from(new Set(deleteTargets.map((target) => getParentPath(target)).filter(Boolean)));
     if (uniquePaths.length === 1) return uniquePaths[0];
-    if (uniquePaths.length > 1) return "Multiple locations";
+    if (uniquePaths.length > 1) return t("sftp.deleteConfirm.multipleLocations");
     return currentPath;
   })();
   const showDeleteList = deleteTargets.length > 1;
@@ -161,7 +161,7 @@ export const SftpPaneDialogs: React.FC<SftpPaneDialogsProps> = ({
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
               placeholder={t("sftp.folderName.placeholder")}
-              onKeyDown={(e) => e.key === "Enter" && handleCreateFolder()}
+              onKeyDown={(e) => e.key === "Enter" && !isImeKey(e) && !isCreating && newFolderName.trim() && handleCreateFolder()}
               autoFocus
             />
           </div>
@@ -187,85 +187,84 @@ export const SftpPaneDialogs: React.FC<SftpPaneDialogsProps> = ({
     </Dialog>
 
     <Dialog open={showNewFileDialog} onOpenChange={(open) => {
-      setShowNewFileDialog(open);
-      if (!open) {
-        setFileNameError(null);
+      if (!open && showOverwriteConfirm) {
+        if (!isCreatingFile) setShowOverwriteConfirm(false);
+        return;
       }
+      setShowNewFileDialog(open);
+      if (!open) setFileNameError(null);
     }}>
       <DialogContent className="max-w-sm">
-        <DialogHeader>
-          <HostHint label={hostLabel} />
-          <DialogTitle>{t("sftp.newFile")}</DialogTitle>
-        </DialogHeader>
-        <div className="space-y-4">
-          <div className="space-y-2">
-            <Label>{t("sftp.fileName")}</Label>
-            <Input
-              value={newFileName}
-              onChange={(e) => {
-                setNewFileName(e.target.value);
-                setFileNameError(null);
-              }}
-              placeholder={t("sftp.fileName.placeholder")}
-              onKeyDown={(e) => e.key === "Enter" && handleCreateFile()}
-              autoFocus
-            />
-            {fileNameError && (
-              <div className="text-xs text-destructive">{fileNameError}</div>
-            )}
-          </div>
-        </div>
-        <DialogFooter>
-          <Button
-            variant="outline"
-            onClick={() => setShowNewFileDialog(false)}
-          >
-            {t("common.cancel")}
-          </Button>
-          <Button
-            onClick={handleCreateFile}
-            disabled={!newFileName.trim() || isCreatingFile}
-          >
-            {isCreatingFile && (
-              <Loader2 size={14} className="mr-2 animate-spin" />
-            )}
-            {t("common.create")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-
-    {/* Overwrite Confirmation Dialog */}
-    <Dialog open={showOverwriteConfirm} onOpenChange={setShowOverwriteConfirm}>
-      <DialogContent
-        className="max-w-sm"
-        onOpenAutoFocus={(e) => {
-          e.preventDefault();
-          overwriteConfirmButtonRef.current?.focus();
-        }}
-      >
-        <DialogHeader>
-          <HostHint label={hostLabel} />
-          <DialogTitle>{t("sftp.overwrite.title")}</DialogTitle>
-          <DialogDescription>
-            {t("sftp.overwrite.desc", { name: overwriteTarget || "" })}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button
-            variant="outline"
-            onClick={() => setShowOverwriteConfirm(false)}
-          >
-            {t("common.cancel")}
-          </Button>
-          <Button
-            ref={overwriteConfirmButtonRef}
-            variant="destructive"
-            onClick={handleOverwriteConfirm}
-          >
-            {t("sftp.overwrite.confirm")}
-          </Button>
-        </DialogFooter>
+        {showOverwriteConfirm ? (
+          <React.Fragment key="confirm">
+            <DialogHeader>
+              <HostHint label={hostLabel} />
+              <DialogTitle>{t("sftp.overwrite.title")}</DialogTitle>
+              <DialogDescription className="break-words [overflow-wrap:anywhere]">
+                {t("sftp.overwrite.desc", { name: overwriteTarget || "" })}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button
+                variant="outline"
+                autoFocus
+                disabled={isCreatingFile}
+                onClick={() => setShowOverwriteConfirm(false)}
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button
+                disabled={isCreatingFile}
+                variant="destructive"
+                onClick={handleOverwriteConfirm}
+              >
+                {t("sftp.overwrite.confirm")}
+              </Button>
+            </DialogFooter>
+          </React.Fragment>
+        ) : (
+          <React.Fragment key="create">
+            <DialogHeader>
+              <HostHint label={hostLabel} />
+              <DialogTitle>{t("sftp.newFile")}</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <Label>{t("sftp.fileName")}</Label>
+                <Input
+                  value={newFileName}
+                  onChange={(e) => {
+                    setNewFileName(e.target.value);
+                    setFileNameError(null);
+                  }}
+                  placeholder={t("sftp.fileName.placeholder")}
+                  onKeyDown={(e) => e.key === "Enter" && !isImeKey(e) && !isCreatingFile && newFileName.trim() && handleCreateFile()}
+                  autoFocus
+                />
+                {fileNameError && (
+                  <div role="alert" className="break-words text-xs text-destructive">{fileNameError}</div>
+                )}
+              </div>
+            </div>
+            <DialogFooter>
+              <Button
+                variant="outline"
+                onClick={() => setShowNewFileDialog(false)}
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button
+                onClick={() => handleCreateFile()}
+                disabled={!newFileName.trim() || isCreatingFile}
+              >
+                {isCreatingFile && (
+                  <Loader2 size={14} className="mr-2 animate-spin" />
+                )}
+                {t("common.create")}
+              </Button>
+            </DialogFooter>
+          </React.Fragment>
+        )}
       </DialogContent>
     </Dialog>
 
@@ -282,7 +281,7 @@ export const SftpPaneDialogs: React.FC<SftpPaneDialogsProps> = ({
               value={renameName}
               onChange={(e) => setRenameName(e.target.value)}
               placeholder={t("sftp.rename.placeholder")}
-              onKeyDown={(e) => e.key === "Enter" && handleRename()}
+              onKeyDown={(e) => e.key === "Enter" && !isImeKey(e) && !isRenaming && renameName.trim() && handleRename()}
               autoFocus
             />
           </div>
@@ -312,7 +311,7 @@ export const SftpPaneDialogs: React.FC<SftpPaneDialogsProps> = ({
         className="max-w-[calc(100vw-2rem)] overflow-hidden sm:max-w-sm"
         onOpenAutoFocus={(e) => {
           e.preventDefault();
-          deleteConfirmButtonRef.current?.focus();
+          deleteCancelButtonRef.current?.focus();
         }}
       >
         <DialogHeader className="min-w-0 pr-6">
@@ -363,13 +362,13 @@ export const SftpPaneDialogs: React.FC<SftpPaneDialogsProps> = ({
           <Button
             type="button"
             variant="outline"
+            ref={deleteCancelButtonRef}
             onClick={() => setShowDeleteConfirm(false)}
             disabled={isDeleting}
           >
             {t("common.cancel")}
           </Button>
           <Button
-            ref={deleteConfirmButtonRef}
             type="button"
             variant="destructive"
             onClick={handleDelete}

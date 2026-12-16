@@ -296,6 +296,21 @@ test('VncCanvasView DOM integration: focus routing, letterbox click, IME bypass 
       { kind: 'qemu', keysym: 0x31, keycode: 0x02, down: false },
     ]);
 
+    // A native Win+D must reach VNC as Super+D, including both releases.
+    mocks.sentFrames.length = 0;
+    for (const [phase, code, key, metaKey] of [
+      ['keydown', 'MetaLeft', 'Meta', true], ['keydown', 'KeyD', 'd', true],
+      ['keyup', 'KeyD', 'd', true], ['keyup', 'MetaLeft', 'Meta', false],
+    ] as const) {
+      await dispatchDomEvent(canvas, makeKeyboardEvent(env.window, phase, { code, key, metaKey }));
+    }
+    assert.deepEqual(decodeVncKeyFrames(mocks.sentFrames), [
+      { kind: 'qemu', keysym: X11_KEYSYM.Super_L, keycode: 0xdb, down: true },
+      { kind: 'qemu', keysym: 0x64, keycode: 0x20, down: true },
+      { kind: 'qemu', keysym: 0x64, keycode: 0x20, down: false },
+      { kind: 'qemu', keysym: X11_KEYSYM.Super_L, keycode: 0xdb, down: false },
+    ]);
+
     // Stray compositionend during Remote mode is suppressed and cleared
     mocks.sentFrames.length = 0;
     textarea.value = '\u4f60';

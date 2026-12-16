@@ -1,3 +1,4 @@
+import { isImeKey } from "../ui/imeKey";
 import { ArrowUp, ChevronDown, Folder, LoaderCircle, RefreshCw } from 'lucide-react';
 import { memo, useEffect, useId, useRef, useState } from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
@@ -76,7 +77,7 @@ export const ComposeDirectoryPicker = memo(function ComposeDirectoryPicker({ ses
           onCloseAutoFocus={event => { event.preventDefault(); if (!outside.current) onReturnFocus(); }}
           onKeyDown={event => {
             event.stopPropagation();
-            if (composing.current || event.nativeEvent.isComposing) return;
+            if (composing.current || isImeKey(event)) return;
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
               event.preventDefault();
               const next = active < 0 ? (event.key === 'ArrowDown' ? 0 : count - 1)

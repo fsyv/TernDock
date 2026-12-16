@@ -1,3 +1,4 @@
+import { isImeKey } from "../ui/imeKey";
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import { Check, ChevronDown, GitBranch, LoaderCircle, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -130,7 +131,7 @@ export function ComposeGitBranchChip({ model, theme, onReturnFocus, onDraftComma
         onContextMenu={event => event.stopPropagation()}
         onKeyDown={event => {
           event.stopPropagation();
-          if (event.target !== search.current || composing.current || event.nativeEvent.isComposing) return;
+          if (event.target !== search.current || composing.current || isImeKey(event)) return;
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault();
             if (!filtered.length) return;

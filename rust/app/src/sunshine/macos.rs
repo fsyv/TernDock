@@ -39,7 +39,6 @@ struct Output {
     verified: AtomicBool,
     ended: AtomicBool,
     volume: AtomicU8,
-    audio_failed: AtomicBool,
     clipboard: Mutex<Option<String>>,
 }
 
@@ -83,25 +82,21 @@ impl Sink for Output {
     }
 
     fn audio_setup(&self, config: AudioConfig) -> bool {
-        let ready = config.sample_rate == 48000
+        if config.sample_rate == 48000
             && config.channels == 2
             && config.streams == 1
             && config.coupled_streams == 1
-            && self.surface.setup_audio(config.samples_per_frame);
-        self.audio_failed.store(!ready, Ordering::Release);
+        {
+            self.surface.setup_audio(config.samples_per_frame);
+        }
         // Keep the video session usable when the audio device is unavailable.
         true
     }
 
     fn audio(&self, packet: &[u8]) {
-        if self.verified.load(Ordering::Acquire)
-            && !packet.is_empty()
-            && !self.audio_failed.load(Ordering::Acquire)
-            && !self
-                .surface
-                .audio(packet, self.volume.load(Ordering::Relaxed))
-        {
-            self.audio_failed.store(true, Ordering::Release);
+        if self.verified.load(Ordering::Acquire) && !packet.is_empty() {
+            self.surface
+                .audio(packet, self.volume.load(Ordering::Relaxed));
         }
     }
 
@@ -171,6 +166,8 @@ fn needs_reopen(old: &Value, new: &Value) -> bool {
         "audio",
         "hardware",
         "bitrate",
+        "autoBitrate",
+        "quality",
     ]
     .iter()
     .any(|key| old[*key] != new[*key])
@@ -297,6 +294,22 @@ impl Session {
             }
         }
         let plan = capture::prepare(&host, &config, &mut options, recovery)?;
+        let requested_mbps = if config["autoBitrate"] == true {
+            let quality = match config["quality"].as_str() {
+                Some("smooth") => 0.65,
+                Some("high") => 1.5,
+                _ => 1.0,
+            };
+            deskferry_stream::automatic_bitrate_mbps(
+                options.width,
+                options.height,
+                options.fps,
+                quality,
+                false,
+            )
+        } else {
+            number(&config, "bitrate", 1..=1000)?
+        };
         if !self.current() {
             return Ok(Next::Closed);
         }
@@ -317,7 +330,6 @@ impl Session {
             verified: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             volume: AtomicU8::new(volume(&config)),
-            audio_failed: AtomicBool::new(false),
             clipboard: Mutex::default(),
         });
         let stream = Config {
@@ -329,7 +341,7 @@ impl Session {
             width: options.width,
             height: options.height,
             fps: options.fps,
-            bitrate_kbps: number(&config, "bitrate", 1..=1000)? * 1000,
+            bitrate_kbps: requested_mbps * 1000,
             remote_input_key: launch.input_key,
             remote_input_iv: launch.input_iv,
             audio: config["audio"] == true,
@@ -369,8 +381,8 @@ impl Session {
         self.place()?;
         let mut controls = controls::Controls::default();
         let mut stats = Instant::now() - Duration::from_secs(1);
+        let mut previous_bytes = None;
         let mut count = 0;
-        let mut audio_warning = false;
         let mut size = output.video.lock().unwrap().size;
         let mut last_frame = Instant::now();
         while self.current() {
@@ -388,7 +400,8 @@ impl Session {
                 self.place()?;
             }
             if stats.elapsed() >= Duration::from_secs(1) {
-                let fps = ((video.count - count) as f64 / stats.elapsed().as_secs_f64()).round();
+                let elapsed = stats.elapsed();
+                let fps = ((video.count - count) as f64 / elapsed.as_secs_f64()).round();
                 if video.count != count {
                     last_frame = Instant::now();
                 }
@@ -398,13 +411,15 @@ impl Session {
                 count = video.count;
                 stats = Instant::now();
                 let net = link.network_stats().map_err(error)?;
+                let bitrate = net.video_mbps(previous_bytes, elapsed);
+                previous_bytes = Some(net.video_bytes);
+                let audio_output = (config["audio"] == true)
+                    .then(|| json!({"state":output.surface.audio_status()}));
                 self.notify_player(json!({"type":"stats","width":size.0,"height":size.1,"codec":"H.264",
+                    "audioOutput":audio_output,
                     "hardware":video.hardware,"fps":fps,"receivedFps":fps,"decodeMs":video.decode_ms,
-                    "loss":net.video_frame_loss_percent,"latency":net.control_rtt_ms,"bitrate":config["bitrate"]}));
-                if !audio_warning && output.audio_failed.load(Ordering::Acquire) {
-                    self.notify_player(json!({"type":"status","message":"无法播放 Opus 音频，请检查 Mac 音频设备。"}));
-                    audio_warning = true;
-                }
+                    "loss":net.video_frame_loss_percent,"latency":net.control_rtt_ms,"bitrate":bitrate,
+                    "targetBitrate":requested_mbps,"requestedBitrate":requested_mbps}));
             }
             controls.tick(self, &link, &output, &config)?;
             let mut msg = match rx.recv_timeout(Duration::from_millis(25)) {

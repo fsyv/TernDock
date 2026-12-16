@@ -1,3 +1,4 @@
+import { isImeKey } from "../../ui/imeKey";
 import React, { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { AlertCircle, Import, Minus, Palette, Pencil, Plus, Trash2 } from "lucide-react";
 import type {
@@ -1062,7 +1063,7 @@ function SettingsTerminalTab(props: {
               updateTerminalSetting("sshAutoReconnectInterval", seconds);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
+              if (e.key === "Enter" && !isImeKey(e)) e.currentTarget.blur();
             }}
             className="w-24"
           />

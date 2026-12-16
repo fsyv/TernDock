@@ -97,6 +97,13 @@ test('saved password identity retries with its username and supports both submit
     assert.equal(window.document.body.textContent?.includes('saved-secret'), false);
     assert.equal(window.document.querySelector<HTMLInputElement>('#auth-password')?.outerHTML.includes('saved-secret'), false);
     assert.equal((window.document.querySelector('#auth-password + button') as HTMLButtonElement).disabled, true);
+    const username = window.document.getElementById('auth-username')!;
+    for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+      await act(async () => {
+        username.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...composition }));
+      });
+      assert.equal(submissions.length, 0, 'choosing an IME candidate must not submit credentials');
+    }
     await act(async () => button('Continue')!.click());
     assert.deepEqual(submissions.at(-1), { username: 'deploy', password: 'saved-secret', save: false });
     assert.equal(savedHosts.length, 0);

@@ -59,6 +59,7 @@ struct Session {
 struct View {
     owner: String,
     detached: Option<String>,
+    window_geometry: Option<windows::Geometry>,
     surface: Option<Surface>,
     layout: Option<(isize, Layout)>,
     displays: Option<Value>,
@@ -95,7 +96,7 @@ impl View {
                 self.stopped = kind == "error";
             }
             Some(
-                "patch" | "menu" | "release" | "reveal" | "stats" | "status" | "fullscreen"
+                "patch" | "release" | "stats" | "status"
                 | "focus" | "desktopPreempt",
             ) => {}
             _ => return false,

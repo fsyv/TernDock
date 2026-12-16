@@ -123,6 +123,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
   getDistroOptionLabel,
   totpFlushRef,
   isNewHost = false,
+  labelField,
   onSelectPrimaryProtocol,
   activeProtocolTab,
   enabledProtocols,
@@ -294,11 +295,13 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
           title={t("hostDetails.section.address")}
         >
           <Input
+            autoFocus={isNewHost}
             placeholder={t("hostDetails.hostname.placeholder")}
             value={form.hostname}
             onChange={(e) => update("hostname", e.target.value)}
             className="h-10 w-full"
           />
+          {labelField}
         </HostDetailsSection>
 
         <HostDetailsSection
@@ -680,7 +683,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
               <div className="flex items-center gap-2">
                 <div className="flex-1 min-w-0 h-10 flex items-center gap-2 bg-transparent px-1">
                   <Plug size={14} className="text-muted-foreground shrink-0" />
-                  <span className="text-sm font-medium text-foreground">{t("hostDetails.telnetOn")}</span>
+                  <span className="text-sm font-medium text-foreground">Telnet</span>
                   <div className="ml-auto w-1/2 min-w-0 flex items-center gap-2 justify-end">
                     <Input
                       type="number"
@@ -786,7 +789,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
           <div className="flex items-center gap-2">
             <div className="flex-1 min-w-0 h-10 flex items-center gap-2 bg-transparent px-1">
               <Plug size={14} className="text-muted-foreground shrink-0" />
-              <span className="text-sm font-medium text-foreground">SSH on</span>
+              <span className="text-sm font-medium text-foreground">SSH</span>
               <div className="ml-auto w-1/2 min-w-0 flex items-center gap-2 justify-end">
                 <Input
                   type="number"

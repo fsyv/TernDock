@@ -2,13 +2,12 @@ import { Plug } from "lucide-react";
 import React, { useEffect, useMemo, useState } from "react";
 import { useI18n } from "../application/i18n/I18nProvider";
 import { formatHostPort } from "../domain/host";
-import { getSunshinePort, hasSunshine } from "../domain/sunshine";
+import { hasSunshine } from "../domain/sunshine";
 import { isSunshineAvailable } from "../infrastructure/sunshine/availability";
 import { useSunshineText } from "./sunshine/useSunshineText";
 import { isPluginHostProtocol } from "../domain/pluginConnection";
 import {
-  DEFAULT_RDP_PORT,
-  DEFAULT_VNC_PORT,
+  getHostProtocolPort,
   resolveHostDefaultConnectProtocol,
 } from "../domain/remoteDesktop";
 import { cn } from "../lib/utils";
@@ -68,10 +67,9 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
       !host.protocol ||
       host.protocols?.some((p) => p.protocol === "ssh" && p.enabled);
     if (sshEnabled || (sshEnabled !== false && !hasSunshine(host))) {
-      const sshConfig = host.protocols?.find((p) => p.protocol === "ssh");
       options.push({
         protocol: "ssh",
-        port: sshConfig?.port || (host.protocol === "telnet" ? 22 : host.port) || 22,
+        port: getHostProtocolPort(host, "ssh"),
         label: "SSH",
         description: `ssh ${host.hostname}`,
         enabled: true,
@@ -102,7 +100,7 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
     if (hasSunshine(host)) {
       options.push({
         protocol: "sunshine",
-        port: getSunshinePort(host),
+        port: getHostProtocolPort(host, "sunshine"),
         label: "Sunshine",
         description: isSunshineAvailable() ? host.hostname : text("当前客户端不支持 Sunshine", "Sunshine is unavailable on this client"),
         enabled: isSunshineAvailable(),
@@ -110,14 +108,10 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
     }
 
     if (host.protocol === "rdp" || host.rdpConfig?.enabled) {
-      const rdpPort =
-        host.protocol === "rdp"
-          ? host.port || host.rdpConfig?.port || DEFAULT_RDP_PORT
-          : host.rdpConfig?.port || DEFAULT_RDP_PORT;
       const viaSsh = host.protocol !== "rdp" && host.rdpConfig?.tunnelViaHostSsh === true;
       options.push({
         protocol: "rdp",
-        port: rdpPort,
+        port: getHostProtocolPort(host, "rdp"),
         label: "RDP",
         description: viaSsh ? `rdp ${host.hostname} · via SSH` : `rdp ${host.hostname}`,
         enabled: true,
@@ -125,14 +119,10 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
     }
 
     if (host.protocol === "vnc" || host.vncConfig?.enabled) {
-      const vncPort =
-        host.protocol === "vnc"
-          ? host.port || host.vncConfig?.port || DEFAULT_VNC_PORT
-          : host.vncConfig?.port || DEFAULT_VNC_PORT;
       const viaSsh = host.protocol !== "vnc" && host.vncConfig?.tunnelViaHostSsh === true;
       options.push({
         protocol: "vnc",
-        port: vncPort,
+        port: getHostProtocolPort(host, "vnc"),
         label: "VNC",
         description: viaSsh ? `vnc ${host.hostname} · via SSH` : `vnc ${host.hostname}`,
         enabled: true,
@@ -144,10 +134,9 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
       host.protocol === "telnet" ||
       host.protocols?.some((p) => p.protocol === "telnet" && p.enabled)
     ) {
-      const telnetConfig = host.protocols?.find((p) => p.protocol === "telnet");
       options.push({
         protocol: "telnet",
-        port: telnetConfig?.port || host.telnetPort || (host.protocol === "telnet" ? host.port : undefined) || 23,
+        port: getHostProtocolPort(host, "telnet"),
         label: "Telnet",
         description: `telnet ${host.hostname}`,
         enabled: true,

@@ -65,7 +65,8 @@ export function SunshineDisplayStrip({
   const menuButton = (
     <Button type="button" size="sm" variant="ghost" aria-label={manage} disabled={!playing}
       title={[output?.name ?? liveCapture, manage].filter(Boolean).join(' · ')} onClick={onOpenPanel}
-      className={cn('h-7 gap-1 px-1.5 text-xs focus-visible:ring-2 focus-visible:ring-ring', output && playing && '@4xl:hidden')}>
+      className={cn('h-7 gap-1 px-1.5 text-xs focus-visible:ring-2 focus-visible:ring-ring',
+        output && playing && (detached ? '@min-[78rem]:hidden' : '@4xl:hidden'))}>
       <Monitor size={14} />
       <span className="hidden @min-[38rem]:inline">{current}</span>
       <ChevronDown size={12} className="hidden @min-[38rem]:inline" />
@@ -79,7 +80,7 @@ export function SunshineDisplayStrip({
   return (
     <div role="group" aria-label={text('远端屏幕', 'Remote displays')} className="flex shrink-0 items-center">
       {compactMenu}
-      <div className="hidden items-center gap-0.5 @4xl:flex">
+      <div className={cn("hidden items-center gap-0.5", detached ? "@min-[78rem]:flex" : "@4xl:flex")}>
         {active.map((display, index) => {
           const here = display.id === output.id;
           // Leave space for one alternate and an overflow entry on wide setups.

@@ -119,6 +119,7 @@ export interface RemoteDesktopToolbarProps {
   isFullscreen: boolean;
   keyboardGrabActive: boolean;
   onToggleKeyboardGrab: () => void;
+  onReturnToDesktop?: () => void;
   onSendSpecialKey: (id: RemoteDesktopSpecialKeyId) => void;
   onTypeClipboard: () => void;
   displayMode: RemoteDesktopDisplayMode;
@@ -464,6 +465,7 @@ const RemoteDesktopNetworkTelemetryPill = React.memo(({
   sessionId,
   protocol,
   networkStatsProp,
+  returnFromPopover,
   fpsProp,
   resolutionLabel,
   encrypted,
@@ -474,6 +476,7 @@ const RemoteDesktopNetworkTelemetryPill = React.memo(({
   sessionId?: string;
   protocol: RemoteDesktopProtocol;
   networkStatsProp?: RemoteDesktopStatsEvent | null;
+  returnFromPopover: (event: Event) => void;
   fpsProp?: number;
   resolutionLabel: string;
   encrypted?: boolean;
@@ -548,7 +551,7 @@ const RemoteDesktopNetworkTelemetryPill = React.memo(({
           )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-64 space-y-2.5 p-3 text-xs">
+      <PopoverContent onCloseAutoFocus={returnFromPopover} align="end" className="w-64 space-y-2.5 p-3 text-xs">
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
             <NetworkSignalBars tier={networkTier} />
@@ -655,6 +658,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
   isFullscreen,
   keyboardGrabActive,
   onToggleKeyboardGrab,
+  onReturnToDesktop,
   onSendSpecialKey,
   onTypeClipboard,
   displayMode,
@@ -734,6 +738,26 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
   const fullscreenWrapperRef = useRef<HTMLDivElement | null>(null);
   const toolsRef = useRef<HTMLDivElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
+  // A pointer-opened toolbar panel must not leave Space/Enter bound to
+  // its trigger. Preserve Radix's return path for keyboard navigation.
+  const pointerTrigger = useRef<HTMLElement | null>(null);
+  const returnFromPopover = useCallback((event: Event) => {
+    const trigger = pointerTrigger.current;
+    const bar = barRef.current;
+    if (!trigger || !bar?.isConnected || !onReturnToDesktop) return;
+    const doc = bar.ownerDocument;
+    if (hasOpenToolbarPopover(bar) || !doc.hasFocus()) {
+      event.preventDefault();
+      return;
+    }
+    if (doc.activeElement !== doc.body && doc.activeElement !== trigger) {
+      // The user already moved to a different control or desktop.
+      event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    onReturnToDesktop();
+  }, [onReturnToDesktop]);
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
   const hoverRevealRef = useRef(hoverReveal);
   hoverRevealRef.current = hoverReveal;
@@ -1126,11 +1150,12 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                 'h-7 shrink-0 gap-1.5 rounded-md text-xs font-normal transition-colors',
                 compactLabels ? 'w-7 px-0' : 'px-2',
                 keyboardGrabActive
-                  ? 'bg-primary/12 text-primary font-medium hover:bg-primary/18'
+                  ? 'bg-primary/12 text-primary font-medium hover:bg-primary/18 hover:text-primary'
                   : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
               )}
               onClick={onToggleKeyboardGrab}
               disabled={status !== 'connected' || viewOnly}
+              aria-pressed={keyboardGrabActive}
               aria-label={keyboardGrabActive
                 ? tr(t, 'remoteDesktop.toolbar.keysRemote', 'Keys: Remote')
                 : tr(t, 'remoteDesktop.toolbar.keysLocal', 'Keys: Local')}
@@ -1156,12 +1181,12 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
               ? tr(
                   t,
                   'remoteDesktop.toolbar.keysRemoteTip',
-                  'App shortcuts are forwarded to remote. Press Ctrl+Alt+Shift or double-tap Right Alt/Option to release.',
+                  'The remote input method and shortcuts are active. Click to switch back, press Ctrl+Alt+Shift or double-tap Right Alt/Option.',
                 )
               : tr(
                   t,
                   'remoteDesktop.toolbar.keysLocalTip',
-                  'Local tab/window shortcuts stay active. Click to capture shortcuts for remote desktop.',
+                  'Use your local input method and window shortcuts. Click to use the remote input method and shortcuts.',
                 )}
           </TooltipContent>
         </Tooltip>
@@ -1186,7 +1211,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
             {!compactLabels && <span>{tr(t, 'remoteDesktop.toolbar.sendKeys', 'Send Keys')}</span>}
           </Button>
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-64 p-1.5 text-xs">
+        <PopoverContent onCloseAutoFocus={returnFromPopover} align="start" className="w-64 p-1.5 text-xs">
           <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-semibold text-muted-foreground">
             <Command size={11} />
             <span>{tr(t, 'remoteDesktop.toolbar.specialKeys', 'Special Key Chords')}</span>
@@ -1306,7 +1331,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
             {!compactLabels && <span>{activeDisplayLabel}</span>}
           </Button>
         </PopoverTrigger>
-        <PopoverContent align="start" className="max-h-[80vh] w-64 overflow-y-auto p-2 text-xs">
+        <PopoverContent onCloseAutoFocus={returnFromPopover} align="start" className="max-h-[80vh] w-64 overflow-y-auto p-2 text-xs">
           <div className="space-y-0.5">
             {DISPLAY_MODE_OPTIONS.map((opt) => {
               const disabled = opt.id === 'dynamic' && !isRdp && !supportsDynamicResize;
@@ -1506,7 +1531,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
               <ChevronDown size={12} />
             </button>
           </PopoverTrigger>
-          <PopoverContent className="max-h-64 w-60 overflow-auto p-2 text-xs">
+          <PopoverContent onCloseAutoFocus={returnFromPopover} className="max-h-64 w-60 overflow-auto p-2 text-xs">
             {officePicker.options.map(o => <PopoverClose key={o.id} asChild>
               <button type="button" className="flex w-full items-center rounded p-2 text-left hover:bg-muted"
                 aria-pressed={o.id === officePicker.selected} onClick={() => officePicker.choose(o.id)}>
@@ -1537,7 +1562,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
               <Terminal size={14} />{!compactLabels && 'SSH / SFTP'}
             </button>
           </PopoverTrigger>
-          <PopoverContent className="w-64 p-3 text-xs leading-relaxed">
+          <PopoverContent onCloseAutoFocus={returnFromPopover} className="w-64 p-3 text-xs leading-relaxed">
             {tr(t, 'remoteDesktop.vnc.addSsh', 'Edit this host, add SSH under Add connection and reconnect VNC in the main window.')}
           </PopoverContent>
         </Popover>
@@ -1664,6 +1689,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
             sessionId={sessionId}
             protocol={protocol}
             networkStatsProp={networkStats}
+            returnFromPopover={returnFromPopover}
             fpsProp={fps}
             resolutionLabel={resolutionLabel}
             encrypted={encrypted}
@@ -1697,7 +1723,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                 )}
               </Button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-76 space-y-2.5 p-3 text-xs">
+            <PopoverContent onCloseAutoFocus={returnFromPopover} align="end" className="w-76 space-y-2.5 p-3 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
                   <HardDrive size={13} className="text-blue-500" />
@@ -1799,7 +1825,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                 {audioMuted || audioVolume <= 0 ? <VolumeX size={13} /> : <Volume2 size={13} />}
               </Button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-52 p-3">
+            <PopoverContent onCloseAutoFocus={returnFromPopover} align="end" className="w-52 p-3">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="inline-flex items-center gap-1.5 font-medium">
                   <Volume2 size={13} className="text-sky-500" />
@@ -1815,7 +1841,8 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                 value={audioMuted ? 0 : audioVolume}
                 onChange={(e) => onChangeAudioVolume?.(Number(e.target.value))}
                 className="mt-2.5 w-full accent-primary"
-                aria-label="Volume"
+                aria-label={tr(t, 'remoteDesktop.toolbar.audio', 'RDP Audio')}
+                aria-valuetext={volumePercent + '%'}
               />
               <div className="mt-2 flex justify-end">
                 <Button
@@ -1859,7 +1886,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
               )}
             </Button>
           </PopoverTrigger>
-          <PopoverContent align="end" className="w-72 space-y-3 p-3 text-xs">
+          <PopoverContent onCloseAutoFocus={returnFromPopover} align="end" className="w-72 space-y-3 p-3 text-xs">
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 font-medium">
                 <ClipboardCopy size={13} className="text-emerald-500" />
@@ -2004,7 +2031,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
               <SlidersHorizontal size={13} />
             </Button>
           </PopoverTrigger>
-          <PopoverContent align="end" className="w-64 space-y-3 p-3 text-xs">
+          <PopoverContent onCloseAutoFocus={returnFromPopover} align="end" className="w-64 space-y-3 p-3 text-xs">
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 font-medium">
                 <Eye size={13} className="text-amber-500" />
@@ -2130,7 +2157,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
               <Camera size={13} />
             </Button>
           </PopoverTrigger>
-          <PopoverContent align="end" className="w-52 p-1.5 text-xs">
+          <PopoverContent onCloseAutoFocus={returnFromPopover} align="end" className="w-52 p-1.5 text-xs">
             <PopoverClose asChild>
               <button
                 type="button"
@@ -2198,7 +2225,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                   <ChevronDown size={11} />
                 </Button>
               </PopoverTrigger>
-              <PopoverContent align="end" className="w-60 p-1.5 text-xs">
+              <PopoverContent onCloseAutoFocus={returnFromPopover} align="end" className="w-60 p-1.5 text-xs">
                 {onAskAiFull && (
                   <PopoverClose asChild>
                     <button
@@ -2353,6 +2380,14 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
           ? 'h-9 rounded-full border border-border/70 bg-background/95 px-3 shadow-xl ring-1 ring-black/10 backdrop-blur-md'
           : 'h-9 w-full min-w-0 shrink-0 border-b border-border/60 bg-background px-2',
       )}
+      onClickCapture={(e) => {
+        // Escape can be dispatched to the trigger itself while a newly
+        // positioned popover is still hidden. Record only how it was opened.
+        const trigger = (e.target as Element).closest<HTMLElement>('button[aria-haspopup="dialog"]');
+        if (trigger && barRef.current?.contains(trigger) && trigger.getAttribute('aria-expanded') !== 'true') {
+          pointerTrigger.current = e.detail > 0 ? trigger : null;
+        }
+      }}
       onMouseDown={(e) => e.stopPropagation()}
     >
       {isFullscreen && fullscreenButton}
@@ -2374,7 +2409,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                 <MoreHorizontal size={14} />
               </Button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-60 space-y-1.5 p-2 text-xs">
+            <PopoverContent onCloseAutoFocus={returnFromPopover} align="end" className="w-60 space-y-1.5 p-2 text-xs">
               <div className="flex items-center justify-between rounded-md px-2 py-1">
                 <span className="inline-flex items-center gap-2 font-medium">
                   <Keyboard size={13} className="text-muted-foreground" />

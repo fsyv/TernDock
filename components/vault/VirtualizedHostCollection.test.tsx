@@ -56,10 +56,10 @@ test("virtual host DOM focus does not steal from outside controls", () => {
 });
 
 test("host grids use the same fixed card-width column calculation", () => {
-  assert.equal(getVaultHostGridColumnCount(219), 1);
-  assert.equal(getVaultHostGridColumnCount(452), 2);
-  assert.equal(getVaultHostGridColumnCount(684), 3);
-  assert.equal(getVaultHostGridColumnCount(916), 4);
+  assert.equal(getVaultHostGridColumnCount(587), 1);
+  assert.equal(getVaultHostGridColumnCount(588), 2);
+  assert.equal(getVaultHostGridColumnCount(888), 3);
+  assert.equal(getVaultHostGridColumnCount(1188), 4);
   assert.equal(getVaultHostGridColumnCount(1600), 4);
 });
 

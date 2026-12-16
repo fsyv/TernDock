@@ -1,3 +1,4 @@
+import { isImeKey } from "../ui/imeKey";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bookmark, Check, ClipboardCopy, Eye, EyeOff, FilePlus, Folder, FolderPlus, FolderSync, Globe, GripVertical, Home, Languages, List, ListTree, Pencil, RefreshCw, Rows3, Search, Terminal, TerminalSquare, Trash2, X } from "lucide-react";
 import { canGoBack, canGoForward } from "../../domain/sftpNavHistory";
@@ -403,7 +404,7 @@ export const SftpBookmarkList: React.FC<SftpBookmarkListProps> = ({
                 onClick={(event) => event.stopPropagation()}
                 onChange={(event) => setRenameDraft(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing) return;
+                  if (isImeKey(event)) return;
                   if (event.key === "Enter") {
                     event.preventDefault();
                     onRenameBookmark(bm, renameDraft);
@@ -1507,7 +1508,7 @@ export const SftpPaneToolbar: React.FC<SftpPaneToolbarProps> = React.memo(({
               className="h-6 w-full pl-7 pr-7 text-xs bg-background"
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
-                  if (filterComposingRef.current || e.nativeEvent.isComposing) return;
+                  if (filterComposingRef.current || isImeKey(e)) return;
                   if (filterDraft || pane.filter) {
                     commitFilterValue("");
                   } else {

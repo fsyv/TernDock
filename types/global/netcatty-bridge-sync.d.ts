@@ -56,7 +56,7 @@ declare global {
     windowClose?(): Promise<void>;
     windowIsMaximized?(): Promise<boolean>;
     windowIsFullscreen?(): Promise<boolean>;
-    windowPointerAtPaneTop?(): Promise<boolean>;
+    windowPointerAtPaneTop?(centerOnly?: boolean): Promise<boolean>;
     windowSetPaneFullscreen?(root: HTMLElement, enabled: boolean): Promise<void>;
     windowFocus?(): Promise<boolean>;
     setTerminalKeyboardFocus?(focused: boolean): void;
@@ -104,6 +104,7 @@ declare global {
     }) => void): () => void;
     onWindowCommandCloseRequested?(cb: () => void): () => void;
     onWindowFullScreenChanged?(cb: (isFullscreen: boolean) => void): () => void;
+    onWindowMaximizeChanged?(cb: (isMaximized: boolean) => void): () => void;
     onWindowShown?(cb: () => void): () => void;
     onWindowFocusRequested?(cb: () => void): () => void;
     onWindowWillHide?(cb: () => void): () => void;

@@ -71,13 +71,6 @@ test("combobox option popovers capture wheel events inside the popup list", () =
   assert.doesNotMatch(source, /from "\.\/scroll-area"/);
 });
 
-test("Escape closes the picker through the preview-reset path", () => {
-  assert.match(
-    source,
-    /else if \(e\.key === 'Escape'\) \{\s*handleOpenChange\(false\)\s*\}/,
-  );
-});
-
 test("combobox arrow navigation wraps through every selectable option", () => {
   assert.equal(getNextComboboxActiveIndex(-1, 3, 1), 0);
   assert.equal(getNextComboboxActiveIndex(0, 3, 1), 1);

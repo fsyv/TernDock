@@ -257,6 +257,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   }));
 
   const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
+  const isWindows = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
   const initialAction = initialRemoteDesktopAction(spec, restoredDisconnected, isMac);
   const [needsAuthPrompt, setNeedsAuthPrompt] = useState(initialAction === 'prompt');
   // Explicit connection intent prevents dismissing the credential prompt from auto-connecting.
@@ -299,6 +300,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   const [audioVolume, setAudioVolume] = useState(1.0);
   const [keyboardGrabActive, setKeyboardGrabActive] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const fullscreenEntered = useRef(false);
   const [resolution, setResolution] = useState<{ width: number; height: number } | null>(null);
   const [encrypted, setEncrypted] = useState<boolean>(false);
   const [rdpSecurityInfo, setRdpSecurityInfo] = useState<RdpNegotiatedSecurityInfo | null>(null);
@@ -513,16 +515,10 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     [isRdp, onStatusChange, sessionId],
   );
 
-  // Sync keyboard capture with the native window.
-  const applyKeyboardGrab = useCallback((active: boolean) => {
-    setKeyboardGrabActive(active);
-    void getRemoteDesktopBridge()?.setKeyboardGrab(active).catch(() => {});
-  }, []);
-
   const releaseKeyboardGrab = useCallback(() => {
     canvasHandleRef.current?.releaseAllInputs();
-    applyKeyboardGrab(false);
-  }, [applyKeyboardGrab]);
+    setKeyboardGrabActive(false);
+  }, []);
 
   // Listen for main-process grab resets (window blur / hide / minimize / navigation)
   useEffect(() => {
@@ -543,11 +539,21 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     }
   }, [isFocused, isVisible, keyboardGrabActive, releaseKeyboardGrab, status, viewOnly]);
 
-  useEffect(() => () => {
-    if (keyboardGrabActive) {
-      void getRemoteDesktopBridge()?.setKeyboardGrab(false).catch(() => {});
-    }
-  }, [keyboardGrabActive]);
+  // Capture once on Windows fullscreen entry. A manual release, loss of
+  // focus or disconnect must not trigger a re-grab on the next render.
+  useEffect(() => {
+    const entering = isFullscreen && !fullscreenEntered.current;
+    fullscreenEntered.current = isFullscreen;
+    if (entering && isWindows && isVisible && isFocused && status === 'connected'
+        && !viewOnly) setKeyboardGrabActive(true);
+  }, [isFocused, isFullscreen, isVisible, isWindows, status, viewOnly]);
+
+  useEffect(() => {
+    if (!keyboardGrabActive || !isFocused || !isVisible || status !== 'connected' || viewOnly) return;
+    const bridge = getRemoteDesktopBridge();
+    void bridge?.setKeyboardGrab(true).catch(releaseKeyboardGrab);
+    return () => { void bridge?.setKeyboardGrab(false).catch(() => {}); };
+  }, [isFocused, isVisible, keyboardGrabActive, releaseKeyboardGrab, status, viewOnly]);
 
   // P1-C: Auto-clear completed/error clipboard transfer pill after 3.5s + toast
   const handleClipboardTransferChange = useCallback(
@@ -1271,18 +1277,30 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     }
   }, [exitFullscreenIfActive]);
 
+  // Don't let a delayed read type into a new connection or a background desktop,
+  // even if the user has switched away and back to the same tab.
+  const clipboardRequest = useRef(0);
+  React.useLayoutEffect(() => () => {
+    clipboardRequest.current++;
+  }, [sessionId, wsUrl, status, viewOnly, isVisible, isFocused, aiControlActive]);
+
   const handleTypeClipboard = useCallback(async () => {
+    if (!isVisible || !isFocused || status !== 'connected' || viewOnly || !canvasHandleRef.current) return;
+    const request = ++clipboardRequest.current;
     try {
       const text = await readClipboardTextForSync();
+      if (request !== clipboardRequest.current || isRemoteDesktopAiControlling(sessionId)
+          || document.hidden || !document.hasFocus()) return;
       if (!text) {
-        toast.info(tr(t, 'remoteDesktop.clipboard.empty', 'Clipboard is empty'));
+        toast.info(tr(t, 'remoteDesktop.clipboard.noText', 'No text in the clipboard'));
         return;
       }
       canvasHandleRef.current?.typeText(text);
+      canvasHandleRef.current?.focusInput?.();
     } catch {
-      toast.error(tr(t, 'remoteDesktop.clipboard.readFailed', 'Unable to read clipboard'));
+      if (request === clipboardRequest.current) toast.error(tr(t, 'remoteDesktop.clipboard.readFailed', 'Unable to read clipboard'));
     }
-  }, [readClipboardTextForSync, t]);
+  }, [isFocused, isVisible, readClipboardTextForSync, sessionId, status, t, viewOnly]);
 
   const handleScreenshotCopy = useCallback(async () => {
     const blob = await canvasHandleRef.current?.captureScreenshot();
@@ -1376,9 +1394,18 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   }, []);
 
   const handleToggleKeyboardGrab = useCallback(() => {
-    const next = !keyboardGrabActive;
-    applyKeyboardGrab(next);
-  }, [applyKeyboardGrab, keyboardGrabActive]);
+    if (keyboardGrabActive) {
+      // Return focus from the toolbar to the canvas first. The mode change
+      // then hands it to the local IME, just like releasing via the keyboard.
+      canvasHandleRef.current?.focusInput?.();
+      releaseKeyboardGrab();
+    } else setKeyboardGrabActive(true);
+  }, [keyboardGrabActive, releaseKeyboardGrab]);
+
+  const handleReturnToDesktop = useCallback(() => {
+    if (isVisible && isFocused && status === 'connected' && !viewOnly && !isSnipping
+        && !isRemoteDesktopAiControlling(sessionId)) canvasHandleRef.current?.focusInput?.();
+  }, [isVisible, isFocused, status, viewOnly, isSnipping, sessionId]);
 
   const handleSendSpecialKey = useCallback((id: RemoteDesktopSpecialKeyId) => {
     canvasHandleRef.current?.sendSpecialKey(id);
@@ -1389,10 +1416,20 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     canvasHandleRef.current?.requestRefresh?.();
   }, []);
 
-  const handleSyncClipboardNow = useCallback(() => {
-    void canvasHandleRef.current?.syncClipboardNow?.();
-    toast.success(tr(t, 'remoteDesktop.clipboard.pushed', 'Local clipboard synced to remote'));
-  }, [t]);
+  const handleSyncClipboardNow = useCallback(async () => {
+    const request = ++clipboardRequest.current;
+    const result = await canvasHandleRef.current?.syncClipboardNow?.();
+    if (request !== clipboardRequest.current) return;
+    if (result === 'sent') {
+      toast.success(tr(t, 'remoteDesktop.clipboard.pushed', 'Clipboard sent to remote desktop'));
+    } else if (result === 'empty') {
+      toast.info(isRdp
+        ? tr(t, 'remoteDesktop.clipboard.noContent', 'No text or image in the clipboard')
+        : tr(t, 'remoteDesktop.clipboard.noText', 'No text in the clipboard'));
+    } else {
+      toast.error(tr(t, 'remoteDesktop.clipboard.pushFailed', 'Clipboard not sent. Check the connection and retry.'));
+    }
+  }, [isRdp, t]);
 
   const handleToggleClipboardSync = useCallback((enabled: boolean) => {
     setClipboardSyncEnabled(enabled);
@@ -1410,8 +1447,10 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   }, []);
 
   const handleChangeAudioVolume = useCallback((vol: number) => {
-    setAudioVolume(vol);
-    if (vol > 0) setAudioMuted(false);
+    // Keep the last audible level. Both the slider and the compact audio
+    // switch must be able to unmute after the slider reaches zero.
+    if (vol > 0) setAudioVolume(vol);
+    setAudioMuted(vol <= 0);
   }, []);
 
   const handleDismissClipboardTransfer = useCallback(() => {
@@ -1859,6 +1898,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         isFullscreen={isFullscreen}
         keyboardGrabActive={keyboardGrabActive}
         onToggleKeyboardGrab={handleToggleKeyboardGrab}
+        onReturnToDesktop={handleReturnToDesktop}
         onSendSpecialKey={handleSendSpecialKey}
         onTypeClipboard={handleTypeClipboardClick}
         displayMode={effectiveDisplayMode}
@@ -1867,7 +1907,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         highDpi={highDpi}
         onToggleHighDpi={isRdp ? setHighDpi : undefined}
         mapCmdToCtrl={mapCmdToCtrl}
-        onToggleMapCmdToCtrl={setMapCmdToCtrl}
+        onToggleMapCmdToCtrl={isMac ? setMapCmdToCtrl : undefined}
         fixedResolution={fixedResolution}
         onSelectResolutionPreset={handleSelectResolutionPreset}
         multiMonitorMode={isRdp ? multiMonitorMode : undefined}

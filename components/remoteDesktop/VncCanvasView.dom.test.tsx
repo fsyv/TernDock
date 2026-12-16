@@ -155,16 +155,60 @@ test('Mac office shortcuts translate left Ctrl only and release Command', async 
   assert.deepEqual(symbols(), [[65508,1],[99,1]]);
 });
 
+test('VNC anchors local input at the click, preserves preedit and consumes WebKit confirmation keys', async t => {
+  const { env, sent, canvas } = await mountVnc(t);
+  const ime = env.document.querySelector('textarea')!;
+  const pane = canvas.parentElement!;
+  Object.defineProperties(pane, { clientWidth: { value: 960 }, clientHeight: { value: 540 } });
+  pane.getBoundingClientRect = () => new env.window.DOMRect(100, 50, 960, 540);
+  for (const type of ['mousedown', 'mouseup']) {
+    await dispatchDomEvent(canvas, new env.window.MouseEvent(type, {
+      bubbles: true, cancelable: true, clientX: 420, clientY: 210, button: 0,
+    }));
+  }
+  assert.equal(env.document.activeElement, ime);
+  assert.equal(ime.style.left, '320px');
+  assert.equal(ime.style.top, '176px');
+  const keys = () => sent.filter(v => v[0] === 0x11 || v[0] === 0x15);
+  sent.length = 0;
+  await dispatchDomEvent(ime, new env.window.CompositionEvent('compositionstart', { bubbles: true }));
+  ime.value = 'ni';
+  await dispatchDomEvent(ime, new env.window.InputEvent('input', {
+    inputType: 'insertCompositionText', data: 'ni', bubbles: true,
+  }));
+  assert.equal(ime.value, 'ni');
+  assert.equal(ime.dataset.composing, 'true');
+  await dispatchDomEvent(ime, new env.window.KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }));
+  assert.equal(keys().length, 0);
+  await dispatchDomEvent(ime, new env.window.CompositionEvent('compositionend', { data: '你', bubbles: true }));
+  assert.equal(ime.dataset.composing, undefined);
+  assert.equal(ime.value, '');
+  assert.equal(keys().length, 2);
+  const confirm = new env.window.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true });
+  Object.defineProperty(confirm, 'keyCode', { value: 229 });
+  await dispatchDomEvent(ime, confirm);
+  assert.equal(keys().length, 2);
+  ime.value = 'a';
+  await dispatchDomEvent(ime, new env.window.InputEvent('input', { inputType: 'insertText', data: 'a', bubbles: true }));
+  assert.equal(keys().length, 4);
+});
+
 test('VNC commits Chinese once, ignores input in view-only mode and isolates clipboard events', async t => {
   const { env, sockets, sent, render } = await mountVnc(t);
   const ime = env.document.querySelector('textarea')!;
   const commit = () => dispatchDomEvent(ime, new env.window.CompositionEvent('compositionend', {
     bubbles: true, data: '办公',
   }));
+  await runWithAct(() => ime.focus());
   await commit();
   const symbols = () => sent.filter(v => v[0] === 0x11).map(v => [new DataView(v.buffer as ArrayBuffer).getUint32(1), v[5]]);
   assert.deepEqual(symbols(), [...'办公'].flatMap(c => [1, 0].map(d => [0x1000000 + c.charCodeAt(0), d])));
   sent.length = 0;
+  for (const [visible, focused] of [[false, true], [true, false]]) {
+    await render(null, visible, { isFocused: focused });
+    await commit();
+    assert.deepEqual(symbols(), []);
+  }
   await render(null, true, { viewOnly: true });
   await commit();
   assert.deepEqual(symbols(), []);
@@ -183,7 +227,7 @@ test('VNC commits Chinese once, ignores input in view-only mode and isolates cli
 });
 
 test('macOS VNC reads only for the focused session and discards a pending sync when disabled', async t => {
-  const { env, sent, render } = await mountVnc(t);
+  const { env, sent, render, handle } = await mountVnc(t);
   let nativeReads = 0;
   let browserReads = 0;
   let read = async () => 'local';
@@ -228,6 +272,14 @@ test('macOS VNC reads only for the focused session and discards a pending sync w
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(clipboard(), ['local', 'new']);
   assert.equal(browserReads, 0);
+  const push = () => handle.current!.syncClipboardNow!();
+  read = async () => '';
+  assert.equal(await push(), 'empty');
+  read = async () => 'manual';
+  assert.equal(await push(), 'sent');
+  assert.deepEqual(clipboard(), ['local', 'new', 'manual']);
+  await render(null, false);
+  assert.equal(await push(), 'cancelled');
 });
 
 test('a late VNC copy after MCP input cannot overwrite the local clipboard', async t => {

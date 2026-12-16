@@ -1,3 +1,4 @@
+import { isImeKey } from "../ui/imeKey";
 /**
  * AddToWorkspaceDialog — lightweight multi-select picker for appending
  * new panes into the active workspace. Visually matches QuickSwitcher
@@ -189,6 +190,7 @@ export const AddToWorkspaceDialog: React.FC<AddToWorkspaceDialogProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (isImeKey(e)) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       onOpenChange(false);

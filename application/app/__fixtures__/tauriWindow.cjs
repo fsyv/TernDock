@@ -7,7 +7,7 @@ const { join } = require("node:path");
 const { runInNewContext } = require("node:vm");
 const source = readFileSync(join(__dirname, "../../../rust/app/src/bridge.js"), "utf8");
 
-function createTauriWindow(invoke) {
+function createTauriWindow(invoke, navigator = { userAgent: "Windows", platform: "Win32" }) {
   const listeners = new Map();
   const window = new EventTarget();
   const document = new EventTarget();
@@ -25,7 +25,13 @@ function createTauriWindow(invoke) {
   };
   runInNewContext(source, {
     window, document, console, Event, TextEncoder, TextDecoder, setTimeout, clearTimeout, queueMicrotask,
-    navigator: { userAgent: "Windows", platform: "Win32" },
+    navigator,
+    KeyboardEvent: class extends Event {
+      constructor(type, { bubbles, cancelable, ...keys }) {
+        super(type, { bubbles, cancelable });
+        Object.assign(this, keys);
+      }
+    },
     location: new URL("http://tauri.localhost/"),
   }, { filename: "rust/app/src/bridge.js" });
   window.dispatchEvent(new Event("DOMContentLoaded"));
