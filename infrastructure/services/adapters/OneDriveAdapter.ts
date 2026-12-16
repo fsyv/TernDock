@@ -480,9 +480,14 @@ export const deleteSyncFile = async (
 // OneDrive Adapter Class
 // ============================================================================
 
+// Entra registers http://localhost/oauth/callback and ignores the ephemeral port
+// for localhost. Keep the actual listener port identical across both PKCE steps.
+const oneDriveRedirectUri = (uri: string) =>
+  uri.replace(/^http:\/\/127\.0\.0\.1(?=:\d+\/oauth\/callback$)/, 'http://localhost');
+
 export class OneDriveAdapter extends OAuthPKCEAdapterBase {
   protected buildProviderAuthUrl(redirectUri: string): Promise<{ url: string; pkce: PKCEChallenge }> {
-    return buildAuthUrl(redirectUri);
+    return buildAuthUrl(oneDriveRedirectUri(redirectUri));
   }
 
   protected exchangeProviderCode(
@@ -490,7 +495,7 @@ export class OneDriveAdapter extends OAuthPKCEAdapterBase {
     codeVerifier: string,
     redirectUri: string
   ): Promise<OAuthTokens> {
-    return exchangeCodeForTokens(code, codeVerifier, redirectUri);
+    return exchangeCodeForTokens(code, codeVerifier, oneDriveRedirectUri(redirectUri));
   }
 
   protected refreshProviderToken(refreshToken: string): Promise<OAuthTokens> {
