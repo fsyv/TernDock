@@ -7,6 +7,7 @@ import {
   type ApplicationInventory,
 } from '../../domain/remoteApplications';
 import { sunshineRequest } from './bridge';
+import { localStorageAdapter } from '../persistence/localStorageAdapter';
 
 export const SHOW_APPS = 'terndock:show-apps';
 export function showApps(host?: Host) {
@@ -25,14 +26,14 @@ interface Prefs {
 const prefix = 'terndock.apps.v1.';
 function read<T>(key: string, fallback: T): T {
   try {
-    return JSON.parse(localStorage.getItem(prefix + key) || 'null') ?? fallback;
+    return localStorageAdapter.read<T>(prefix + key) ?? fallback;
   } catch {
     return fallback;
   }
 }
 function save(key: string, value: unknown) {
   try {
-    localStorage.setItem(prefix + key, JSON.stringify(value));
+    localStorageAdapter.write(prefix + key, value);
   } catch {
     /* storage unavailable */
   }
@@ -52,8 +53,7 @@ export function selectedHost(host: Host, app: NonNullable<Host['sunshineApp']>) 
 export async function clearApplicationCache(hostId: string) {
   const identity = JSON.stringify([hostId]).slice(0, -1) + ',';
   try {
-    for (const key of Object.keys(localStorage))
-      if (key.startsWith(prefix + identity)) localStorage.removeItem(key);
+    localStorageAdapter.removeByPrefix(prefix + identity);
   } catch {
     /* storage unavailable */
   }

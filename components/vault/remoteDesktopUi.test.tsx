@@ -163,7 +163,9 @@ test("HostDetailsConnectionSections trims SSH-only fields for standalone RDP and
     telnetEnabled: true,
     telnetUsername: "admin",
   });
-  assert.match(telnetMarkup, /hostDetails\.telnetOn/);
+  assert.match(telnetMarkup, />Telnet<\/[^>]+>/);
+  assert.match(telnetMarkup, /hostDetails\.telnet\.username/);
+  assert.match(telnetMarkup, /hostDetails\.telnet\.password/);
   assert.match(telnetMarkup, /value="2323"/);
   assert.match(telnetMarkup, /value="admin"/);
   assert.doesNotMatch(telnetMarkup, /hostDetails\.section\.sftp/);
