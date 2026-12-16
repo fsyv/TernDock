@@ -1,3 +1,4 @@
+import { watchPaneTopEdge } from "../../application/state/useWindowControls";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
@@ -194,6 +195,32 @@ test('Windows edge fallback reveals without browser movement and discards stale 
     assert.equal(samples, 5, 'no polling after exit');
   } finally {
     await renderer.unmount();
+    env.cleanup();
+  }
+});
+
+test('native dwell keeps the toolbar reachable above the pill until the pointer leaves', async t => {
+  const env = installDomEnvironment();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let atTop = true;
+  Object.defineProperty(env.document, 'hidden', { configurable: true, value: false });
+  Object.assign(env.window, { netcatty: { windowPointerAtPaneTop: async (center: boolean) => center && atTop } });
+  let lastReveal = 0;
+  let elapsed = 0;
+  const stop = watchPaneTopEdge(() => { lastReveal = elapsed; }, 250, true);
+  try {
+    for (let i = 1; i <= 24; i++) {
+      elapsed = i * 250;
+      atTop = i <= 12;
+      t.mock.timers.tick(250);
+      await Promise.resolve();
+      await Promise.resolve();
+      if (i === 1) assert.equal(lastReveal, 0);
+      if (i === 12) assert.ok(elapsed - lastReveal < 2200, 'still reachable after the original hide deadline');
+    }
+    assert.ok(elapsed - lastReveal > 2200, 'auto-hide resumes outside the edge');
+  } finally {
+    stop();
     env.cleanup();
   }
 });

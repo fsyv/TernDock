@@ -36,6 +36,16 @@ test('Sunshine sanitizes only documented preferences, preserving independent des
   assert.equal(applyGroupDefaults(clean, { port: 22, username: 'admin' }).username, '');
 });
 
+test('fullscreen toolbar is auto-hidden by default and pinned independently per Sunshine host', () => {
+  const office = sanitizeHost({ ...desktop, sunshineConfig: { toolbarPinned: true } });
+  assert.equal(normalizeSunshineConfig(office.sunshineConfig).toolbarPinned, true);
+  assert.equal(normalizeSunshineConfig(office.sunshineConfig).windowToolbarPinned, false);
+  const player = sanitizeHost({ ...work, sunshineConfig: { ...work.sunshineConfig, windowToolbarPinned: true } });
+  assert.equal(normalizeSunshineConfig(player.sunshineConfig).windowToolbarPinned, true);
+  assert.equal(normalizeSunshineConfig(player.sunshineConfig).toolbarPinned, false);
+  assert.equal(normalizeSunshineConfig(desktop.sunshineConfig).toolbarPinned, false);
+});
+
 test('view-only belongs to one host and preserves its suspended input preferences', () => {
   const watched = sanitizeHost({ ...desktop, sunshineConfig: {
     viewOnly: true, gameMode: true, clipboard: true, microphone: true,

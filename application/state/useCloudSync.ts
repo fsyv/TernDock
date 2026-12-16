@@ -521,6 +521,10 @@ export const useCloudSync = (): CloudSyncHook => {
       setPendingBrowserAuthState({ provider, sessionId });
 
       try {
+        // Don't restore an earlier timeout if the user cancels this retry.
+        if (!isProviderReadyForSync(manager.getState().providers[provider])) {
+          manager.clearProviderError(provider);
+        }
         const result = await manager.startProviderAuth(provider, redirectUri);
         if (result.type !== 'url') {
           throw new Error('Unexpected auth type');
@@ -614,27 +618,17 @@ export const useCloudSync = (): CloudSyncHook => {
             const message = error instanceof Error ? error.message : String(error);
             const cancelledOrSuperseded =
               message.includes('cancelled') || message.includes('auth superseded');
-            const timedOut = message.toLowerCase().includes('timeout');
-            if (ownsActiveSession && (cancelledOrSuperseded || timedOut)) {
-              activeOAuthSessionIdRef.current = null;
-              activeOAuthProviderRef.current = null;
-              cancelledOAuthSessionIds.delete(sessionId);
-              clearPendingBrowserAuthState({
-                provider,
-                sessionId,
-                authAttemptId: data.authAttemptId,
-              });
-              manager.resetProviderStatus(provider);
-            } else if (ownsActiveSession) {
-              activeOAuthSessionIdRef.current = null;
-              activeOAuthProviderRef.current = null;
-              cancelledOAuthSessionIds.delete(sessionId);
-              clearPendingBrowserAuthState({
-                provider,
-                sessionId,
-                authAttemptId: data.authAttemptId,
-              });
-              manager.setProviderError(provider, message);
+            if (ownsActiveSession && !cancelledOAuthSessionIds.has(sessionId)) {
+              const expired = message.startsWith('OAuth timeout');
+              if (cancelledOrSuperseded || expired) {
+                manager.cancelProviderAuthAttempt(provider, data.authAttemptId);
+              }
+              // A browser timeout needs a new callback session. Keep an existing
+              // connection usable if cancelling restored a signed-in account.
+              if (!cancelledOrSuperseded &&
+                  !(expired && isProviderReadyForSync(manager.getState().providers[provider]))) {
+                manager.setProviderError(provider, message);
+              }
             }
           } finally {
             if (

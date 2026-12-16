@@ -1,3 +1,4 @@
+import { isImeKey } from "../../../ui/imeKey";
 import React, { useCallback, useEffect, useState } from "react";
 import { Plus, X } from "lucide-react";
 import type { AIPermissionMode } from "../../../../infrastructure/ai/types";
@@ -208,7 +209,7 @@ export const SafetySettings: React.FC<{
               }}
               onBlur={commitToolOutputDraft}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
+                if (e.key === 'Enter' && !isImeKey(e)) {
                   commitToolOutputDraft();
                 }
               }}

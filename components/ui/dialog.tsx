@@ -1,3 +1,4 @@
+import { isComposingKey } from "./imeKey"
 import * as DialogPrimitive from "@radix-ui/react-dialog"
 import { X } from "lucide-react"
 import * as React from "react"
@@ -31,7 +32,7 @@ DialogOverlay.displayName = DialogPrimitive.Overlay.displayName
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & { hideCloseButton?: boolean; overlayClassName?: string }
->(({ className, children, hideCloseButton, overlayClassName, ...props }, ref) => {
+>(({ className, children, hideCloseButton, overlayClassName, onEscapeKeyDown, ...props }, ref) => {
   const { t } = useI18n()
 
   return (
@@ -44,6 +45,13 @@ const DialogContent = React.forwardRef<
           className
         )}
         style={{ boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25), 0 12px 24px -8px rgba(0, 0, 0, 0.15)' }}
+        onEscapeKeyDown={(event) => {
+          if (isComposingKey(event)) {
+            event.preventDefault()
+            return
+          }
+          onEscapeKeyDown?.(event)
+        }}
         aria-describedby={undefined}
         {...props}
       >

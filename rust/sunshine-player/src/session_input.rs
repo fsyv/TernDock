@@ -152,7 +152,11 @@ impl Session {
         self.refresh_grab();
     }
     pub(super) fn refresh_grab(&mut self) {
-        let lock = self.locked && self.input.is_focused() && self.input_target_ready();
+        let ready = self.input.is_focused() && self.input_target_ready();
+        if let Some(hwnd) = self.clipboard_hwnd() {
+            embedded_input::system_shortcuts(hwnd, ready && self.settings.remote_keys);
+        }
+        let lock = self.locked && ready;
         self.confinement
             .update(self.clipboard_hwnd().filter(|_| lock));
         self.update_cursor();
@@ -564,22 +568,6 @@ impl Session {
                 }
                 self.forward_all(movement);
                 self.update_cursor();
-                // After releasing input, lock_mouse is still configured but
-                // the pointer is free. Let either end of the top edge reveal
-                // the controls, including on wide and high-DPI displays.
-                if (!self.locked || self.released)
-                    && let Some(window) = &self.window
-                {
-                    let scale = window.scale_factor();
-                    if position.y <= 10.0 * scale
-                        && self
-                            .last_reveal
-                            .is_none_or(|at| at.elapsed() >= Duration::from_millis(500))
-                    {
-                        emit(json!({"type":"reveal"}));
-                        self.last_reveal = Some(Instant::now());
-                    }
-                }
             }
             WindowEvent::CursorLeft { .. } => {
                 let movement = self.input.pointer_left();
@@ -642,12 +630,6 @@ impl Session {
                     return;
                 };
                 let pressed = event.state == ElementState::Pressed;
-                if matches!(code, KeyCode::F8 | KeyCode::F11) {
-                    if pressed && !event.repeat {
-                        emit(json!({"type":if code == KeyCode::F8 {"menu"} else {"fullscreen"}}));
-                    }
-                    return;
-                }
                 if !self.accepts_session_input() {
                     return;
                 }

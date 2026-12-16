@@ -1,3 +1,4 @@
+import { isImeKey } from "../ui/imeKey";
 /**
  * Terminal Connection Dialog
  * Full connection overlay with host info, progress indicator, and auth/progress content
@@ -252,7 +253,7 @@ export const TerminalConnectionDialog: React.FC<TerminalConnectionDialogProps> =
             ctrlKey: event.ctrlKey,
             metaKey: event.metaKey,
             shiftKey: event.shiftKey,
-            isComposing: event.nativeEvent.isComposing,
+            isComposing: isImeKey(event),
             target: event.target,
         })) {
             return;

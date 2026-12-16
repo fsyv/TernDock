@@ -4,39 +4,102 @@ use std::{fs, sync::Arc, time::Duration};
 use tauri::{Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent};
 use uuid::Uuid;
 
+// Serde also accepts the four-element array written by earlier versions.
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+pub(super) struct Geometry {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    maximized: bool,
+}
+
+impl Geometry {
+    fn fit(&mut self, origin: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale: f64) {
+        self.width = self
+            .width
+            .max((480.0 * scale).round() as u32)
+            .min(size.width);
+        self.height = self
+            .height
+            .max((300.0 * scale).round() as u32)
+            .min(size.height);
+        self.x = self
+            .x
+            .clamp(origin.x, origin.x + (size.width - self.width) as i32);
+        self.y = self
+            .y
+            .clamp(origin.y, origin.y + (size.height - self.height) as i32);
+    }
+}
+
+fn geometry_name(session: &Session) -> String {
+    match session.view.lock().unwrap().input["appId"].as_u64() {
+        Some(id) => format!("app-{id}-window.json"),
+        None => "window.json".into(),
+    }
+}
+
 fn restore_geometry(window: &WebviewWindow, session: &Session) -> Option<()> {
     let path = hosts::directory(&session.app, &session.host_id)
         .ok()?
-        .join("window.json");
-    let [x, y, width, height]: [i32; 4] = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        .join(geometry_name(session));
+    let mut saved: Geometry = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     let monitor = window
-        .monitor_from_point(f64::from(x + 40), f64::from(y + 20))
+        .monitor_from_point(f64::from(saved.x) + 40.0, f64::from(saved.y) + 20.0)
         .ok()??;
-    let size = monitor.size();
-    let width = (width.max(480) as u32).min(size.width);
-    let height = (height.max(300) as u32).min(size.height);
-    window.set_size(PhysicalSize::new(width, height)).ok()?;
-    window.set_position(PhysicalPosition::new(x, y)).ok()
+    let area = monitor.work_area();
+    saved.fit(area.position, area.size, monitor.scale_factor());
+    window
+        .set_size(PhysicalSize::new(saved.width, saved.height))
+        .ok()?;
+    window
+        .set_position(PhysicalPosition::new(saved.x, saved.y))
+        .ok()?;
+    session.view.lock().unwrap().window_geometry = Some(saved);
+    if saved.maximized {
+        window.maximize().ok()?;
+    }
+    Some(())
 }
 
-fn save_geometry(window: &WebviewWindow, session: &Session) -> Option<()> {
-    if window.is_fullscreen().ok()?
-        || window.is_minimized().ok()?
-        || window.is_maximized().ok()?
-        || session.view.lock().unwrap().input["preferences"]["rememberWindow"] != true
-    {
-        return None;
+fn track_geometry(window: &WebviewWindow, session: &Session) -> Option<()> {
+    if window.is_fullscreen().ok()? || window.is_minimized().ok()? {
+        return Some(());
+    }
+    if window.is_maximized().ok()? {
+        session
+            .view
+            .lock()
+            .unwrap()
+            .window_geometry
+            .as_mut()?
+            .maximized = true;
+        return Some(());
     }
     let pos = window.outer_position().ok()?;
     let size = window.inner_size().ok()?;
+    session.view.lock().unwrap().window_geometry = Some(Geometry {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+        maximized: false,
+    });
+    Some(())
+}
+
+fn save_geometry(window: &WebviewWindow, session: &Session) -> Option<()> {
+    if session.view.lock().unwrap().input["preferences"]["rememberWindow"] != true {
+        return None;
+    }
+    track_geometry(window, session);
+    let geometry = session.view.lock().unwrap().window_geometry?;
     let path = hosts::directory(&session.app, &session.host_id)
         .ok()?
-        .join("window.json");
-    hosts::write(
-        &path,
-        &serde_json::to_vec(&[pos.x, pos.y, size.width as i32, size.height as i32]).ok()?,
-    )
-    .ok()
+        .join(geometry_name(session));
+    hosts::write(&path, &serde_json::to_vec(&geometry).ok()?).ok()
 }
 
 pub(super) fn detach(window: &WebviewWindow, session: Arc<Session>) -> Result<(), String> {
@@ -58,8 +121,10 @@ pub(super) fn detach(window: &WebviewWindow, session: Arc<Session>) -> Result<()
     };
     let popup = crate::desktop_window(app, &label, "index.html#/sunshine")
         .title(format!("{title} · TernDock"))
-        .decorations(true)
-        .inner_size(1280.0, 760.0)
+        .decorations(false)
+        .resizable(true)
+        .shadow(true)
+        .inner_size(1280.0, 720.0)
         .min_inner_size(480.0, 300.0)
         .center()
         .visible(false)
@@ -68,6 +133,7 @@ pub(super) fn detach(window: &WebviewWindow, session: Arc<Session>) -> Result<()
             session.view.lock().unwrap().detached = None;
             error(err)
         })?;
+    track_geometry(&popup, &session);
     if remember {
         restore_geometry(&popup, &session);
     }
@@ -75,11 +141,17 @@ pub(super) fn detach(window: &WebviewWindow, session: Arc<Session>) -> Result<()
     let handle = app.clone();
     let peer = label.clone();
     popup.on_window_event(move |event| {
-        if matches!(event, WindowEvent::CloseRequested { .. })
-            && let Some(session) = weak.upgrade()
+        if matches!(
+            event,
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }
+        ) && let Some(session) = weak.upgrade()
             && let Some(window) = handle.get_webview_window(&peer)
         {
-            save_geometry(&window, &session);
+            if matches!(event, WindowEvent::CloseRequested { .. }) {
+                save_geometry(&window, &session);
+            } else {
+                track_geometry(&window, &session);
+            }
         }
     });
     tauri::async_runtime::spawn(async move {
@@ -111,8 +183,15 @@ pub(super) fn claim(window: &WebviewWindow) -> Result<Value, String> {
         .find(|s| s.view.lock().unwrap().detached.as_deref() == Some(window.label()))
         .cloned()
         .ok_or("独立窗口已关闭")?;
+    // Keep the original tab in control if the OS cannot show the popup.
+    // Do not call AppKit while holding the placement or view lock.
+    window.show().map_err(error)?;
     let payload = {
+        let _guard = session.placement.lock().unwrap();
         let mut view = session.view.lock().unwrap();
+        if view.detached.as_deref() != Some(window.label()) || view.stopped {
+            return Err("独立窗口已关闭".into());
+        }
         if view.owner != window.label() {
             view.owner = window.label().to_owned();
             view.layout = None;
@@ -126,8 +205,9 @@ pub(super) fn claim(window: &WebviewWindow) -> Result<Value, String> {
     if let Some(root) = session.app.get_webview_window(&session.root) {
         let _ = root.set_fullscreen(false);
     }
-    window.show().map_err(error)?;
-    window.set_focus().map_err(error)?;
+    // Foreground activation is best effort. A visible, unfocused player can
+    // still be activated with a click and must receive its session payload.
+    let _ = window.set_focus();
     session.emit(json!({"type":"detached"}));
     Ok(payload)
 }
@@ -139,6 +219,11 @@ pub(super) fn reattach(window: &WebviewWindow, session: &Session) -> Result<(), 
         .ok_or("原窗口已关闭")?;
     #[cfg(windows)]
     let parent = super::window_id(&root)?;
+    if session.view.lock().unwrap().detached.as_deref() != Some(window.label()) {
+        return Ok(());
+    }
+    // The main window may have been hidden in the tray while detached.
+    root.show().map_err(error)?;
     save_geometry(window, session);
     {
         let _guard = session.placement.lock().unwrap();
@@ -155,9 +240,41 @@ pub(super) fn reattach(window: &WebviewWindow, session: &Session) -> Result<(), 
         view.owner = session.root.clone();
         view.layout = None;
         view.detached = None;
+        // Late blur events from the popup are rejected after the owner flips.
+        // Release its held inputs before the original tab can claim focus.
+        let _ = session.send(json!({"type":"focus","active":false}));
     }
-    root.unminimize().map_err(error)?;
-    root.set_focus().map_err(error)?;
+    let _ = root.unminimize();
+    let _ = root.set_focus();
     session.emit(json!({"type":"attached"}));
     window.destroy().map_err(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detached_geometry_restores_legacy_bounds_and_keeps_controls_on_screen() {
+        let mut saved: Geometry = serde_json::from_str("[-900,600,1280,760]").unwrap();
+        assert!(!saved.maximized);
+        saved.fit(
+            PhysicalPosition::new(-1600, 20),
+            PhysicalSize::new(1600, 880),
+            1.5,
+        );
+        assert_eq!((saved.x, saved.y), (-1280, 140));
+        saved.maximized = true;
+        let mut restored: Geometry = serde_json::from_value(json!(saved)).unwrap();
+        assert!(restored.maximized);
+        restored.fit(
+            PhysicalPosition::new(0, 0),
+            PhysicalSize::new(1024, 720),
+            2.0,
+        );
+        assert_eq!(
+            (restored.x, restored.y, restored.width, restored.height),
+            (0, 0, 1024, 720)
+        );
+    }
 }

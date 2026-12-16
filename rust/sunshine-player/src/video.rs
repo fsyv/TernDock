@@ -19,6 +19,7 @@ unsafe extern "C" {
         top_inset: u32,
         color_hint: u32,
     ) -> i32;
+    fn df_video_is_black(video: *mut c_void) -> i32;
     fn df_video_hardware(video: *mut c_void) -> i32;
     fn df_video_configure(video: *mut c_void, scaling: u32, gaming: i32);
     fn df_video_snapshot(video: *mut c_void, pixels: *mut u8, width: u32, height: u32) -> i32;
@@ -111,6 +112,10 @@ impl Video {
             Scaling::Stretch => 2,
         };
         unsafe { df_video_configure(self.0.as_ptr(), mode, i32::from(gaming)) };
+    }
+
+    pub fn is_black(&mut self) -> bool {
+        unsafe { df_video_is_black(self.0.as_ptr()) == 1 }
     }
 
     pub fn snapshot(&mut self) -> io::Result<(u32, u32, Vec<u8>)> {
@@ -214,6 +219,29 @@ mod tests {
     fn presents_h264_with_d3d11va_on_this_machine() {
         let stream = fixture("DESKFERRY_H264_FIXTURE");
         present("H.264", 1, annex_b_units(&stream, &[0, 0, 0, 1, 9]));
+    }
+
+    #[test]
+    #[ignore = "requires generated black and color H.264 fixtures"]
+    fn black_probe_tracks_decoded_pixels_on_cpu_and_gpu() {
+        for hardware in [false, true] {
+            let hwnd = test_window_size(960, 540);
+            let mut decoder = unsafe { Video::open(hwnd.cast(), 320, 240, 1, hardware) }.unwrap();
+            assert!(!decoder.is_black());
+            for (name, black) in [
+                ("TERNDOCK_BLACK_FIXTURE", true),
+                ("DESKFERRY_H264_FIXTURE", false),
+            ] {
+                let stream = fixture(name);
+                for unit in annex_b_units(&stream, &[0, 0, 0, 1, 9]) {
+                    decoder.submit(unit, 960, 540, 0).unwrap();
+                }
+                assert_eq!(decoder.is_black(), black);
+                assert_eq!(decoder.hardware(), hardware);
+            }
+            drop(decoder);
+            unsafe { DestroyWindow(hwnd) };
+        }
     }
 
     #[test]

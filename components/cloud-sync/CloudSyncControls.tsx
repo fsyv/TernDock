@@ -32,7 +32,7 @@ import { useI18n } from '../../application/i18n/I18nProvider';
 import { useCloudSync } from '../../application/state/useCloudSync';
 
 
-import { type CloudProvider, type ConflictInfo, type SyncChangeEntityKey, type SyncEntityChangeCounts, formatLastSync } from '../../domain/sync';
+import { canStartCloudAuth, type CloudProvider, type ConflictInfo, type SyncChangeEntityKey, type SyncEntityChangeCounts, formatLastSync } from '../../domain/sync';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { ConfirmDialog } from '../ui/confirm-dialog';
@@ -285,7 +285,7 @@ interface ProviderCardProps {
 }
 
 export const ProviderCard: React.FC<ProviderCardProps> = ({
-    provider: _provider,
+    provider,
     name,
     icon,
     isConnected,
@@ -316,7 +316,8 @@ export const ProviderCard: React.FC<ProviderCardProps> = ({
         return formatLastSync(timestamp);
     };
 
-    const status = error
+    const unavailable = !isConnected && !isConnecting && !canStartCloudAuth(provider);
+    const status = unavailable ? 'disconnected' : error
         ? 'error'
         : isSyncing
             ? 'syncing'
@@ -327,10 +328,10 @@ export const ProviderCard: React.FC<ProviderCardProps> = ({
                     : 'disconnected';
 
     return (
-        <div className={cn(
+        <div data-sync-provider={provider} className={cn(
             "flex items-center gap-4 p-4 rounded-lg border transition-colors",
             isConnected ? "bg-card" : "bg-muted/30",
-            error && "border-red-300 dark:border-red-900"
+            !unavailable && error && "border-red-300 dark:border-red-900"
         )}>
             <div className={cn(
                 "w-12 h-12 rounded-lg flex items-center justify-center",
@@ -345,7 +346,9 @@ export const ProviderCard: React.FC<ProviderCardProps> = ({
                     <StatusDot status={status} />
                 </div>
 
-                {isConnected && account ? (
+                {unavailable ? (
+                    <p className="text-xs text-muted-foreground mt-1">{t('cloudSync.provider.oauthMissing')}</p>
+                ) : isConnected && account ? (
                     <div className="flex items-center gap-2 mt-1">
                         {account.avatarUrl && (
                             <img
@@ -363,6 +366,10 @@ export const ProviderCard: React.FC<ProviderCardProps> = ({
                             · {formatLastSyncLabel(lastSync)}
                         </span>
                     </div>
+                ) : error?.startsWith('OAuth timeout') ? (
+                    <p role="status" className="text-xs text-muted-foreground mt-1">
+                        {t('cloudSync.connect.browserExpired')}
+                    </p>
                 ) : error ? (
                     <Tooltip>
                         <TooltipTrigger asChild>
@@ -420,6 +427,8 @@ export const ProviderCard: React.FC<ProviderCardProps> = ({
                             {t('cloudSync.provider.disconnect')}
                         </Button>
                     </>
+                ) : unavailable ? (
+                    <span className="text-xs text-muted-foreground">{t('cloudSync.provider.unavailable')}</span>
                 ) : isConnecting && onCancelConnect ? (
                     <Button
                         size="sm"

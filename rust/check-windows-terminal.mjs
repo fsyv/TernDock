@@ -375,6 +375,9 @@ const codebuddyHome = externalMcpClients?.home ?? path.join(profile, "CodeBuddy 
 if (codebuddySettings) await codebuddySettings.prepareCodebuddySettings(codebuddyHome);
 const vaultRestore = process.argv.includes("--vault-restore");
 const cleanInstall = process.argv.includes("--clean-install");
+const syncUi = process.argv.find(arg => arg.startsWith("--sync-ui="))?.split("=")[1];
+if (syncUi) assert(["webdav", "s3"].includes(syncUi));
+const syncOnly = process.argv.includes("--sync-only") || Boolean(syncUi);
 // Installed QA builds have a separate executable, Tauri identifier and profile.
 const qaId = process.env.TERNDOCK_TEST_INSTALL_ID;
 if (qaId) {
@@ -439,6 +442,10 @@ if (externalMcpClients && remoteEditor) {
     .flatMap((entries) => entries.split(path.delimiter)))].join(path.delimiter);
 }
 if (nativeData) appLaunch.env.NETCATTY_TEST_APP_DATA_DIR = nativeData;
+if (syncOnly) {
+  assert.equal(path.basename(path.dirname(binary)), "debug", "Sync checks need the isolated debug build");
+  appLaunch.env.NETCATTY_TEST_APP_DATA_DIR = path.join(profile, "native-data");
+}
 if (desktopMcpOnly || vncMultiOnly || sshUbuntuOnly) {
   // Never exercise these fixtures in a daily-use profile.
   if (!qaId) assert.equal(path.basename(path.dirname(binary)), "debug");
@@ -962,6 +969,17 @@ windowsChecks: try {
   assert.equal(info.name, process.env.NETCATTY_TEST_PRODUCT_NAME || "TernDock");
   assert.match(info.version, /^\d+\.\d+\.\d+/);
   assert.equal(info.platform, "win32");
+  if (syncOnly) {
+    if (syncUi) {
+      const { checkSyncSettings } = await import("./check-windows-sync.mjs");
+      await checkSyncSettings(syncUi, evaluate, connectWebView, eventually);
+      break windowsChecks;
+    }
+    await checkWebDav(evaluate, profile);
+    await checkS3(evaluate, profile);
+    await checkOAuthCallback(evaluate);
+    break windowsChecks;
+  }
   if (cleanInstall) {
     const { checkCleanInstall } = await import("./check-windows-clean-install.mjs");
     const restart = async () => {

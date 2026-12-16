@@ -49,7 +49,7 @@ test("editing a synced host without a player preserves the profile and offers no
         <HostDetailsPanel initialData={host} availableKeys={[]} identities={[]} groups={[]}
           terminalThemeId="default" terminalFontSize={14} layout="inline"
           onSave={value => saved.push(value)} onCancel={() => {}}
-          onConnectSunshine={() => assert.fail("streaming is unavailable")} />
+          onSaveAndConnect={() => assert.fail("streaming is unavailable")} />
       </TooltipProvider></I18nProvider>,
     );
   });
@@ -72,6 +72,7 @@ for (const available of [true, false]) {
     const dom = installEditorDom();
     Object.defineProperty(dom.window, "netcatty", { value: { sunshineAvailable: available } });
     const saved: Host[] = [];
+    const opened: string[] = [];
     let renderer: ReactTestRenderer | undefined;
     t.after(async () => {
       if (renderer) await act(async () => { renderer!.unmount(); });
@@ -82,7 +83,7 @@ for (const available of [true, false]) {
         <I18nProvider locale="en"><TooltipProvider>
           <HostDetailsPanel availableKeys={[]} identities={[]} groups={[]}
             terminalThemeId="default" terminalFontSize={14} layout="inline"
-            onSave={host => saved.push(host)} onCancel={() => {}} />
+            onSave={host => saved.push(host)} onSaveAndConnect={(host, tab) => { assert.equal(host, saved.at(-1)); opened.push(tab); }} onCancel={() => {}} />
         </TooltipProvider></I18nProvider>,
       );
     });
@@ -92,7 +93,17 @@ for (const available of [true, false]) {
     assert.deepEqual(tabs().map(node => node.props["data-primary-protocol"]),
       available ? ["ssh", "rdp", "vnc", "sunshine", "telnet"] : ["ssh", "rdp", "vnc", "telnet"]);
     assert.equal(tab("ssh").props["aria-checked"], true);
-    if (!available) return;
+    if (!available) {
+      const launch = () => root.findAllByType(Button).find(button => button.props.children === "Save & connect")!;
+      assert.equal(launch().props.disabled, true);
+      const address = root.findAllByType(Input).find(input => input.props.placeholder === "IP or Hostname")!;
+      await act(async () => address.props.onChange({ target: { value: "desktop.example.com" } }));
+      await act(async () => tab("rdp").props.onClick());
+      await act(async () => launch().props.onClick());
+      assert.deepEqual(opened, ["rdp"]);
+      assert.equal(saved[0].protocol, "rdp");
+      return;
+    }
 
     const address = root.findAllByType(Input).find(input => input.props.placeholder === "IP or Hostname")!;
     await act(async () => address.props.onChange({ target: { value: "desktop.example.com" } }));
@@ -138,7 +149,7 @@ for (const primary of ["sunshine", "ssh", "rdp"] as const) {
               availableKeys={[]} identities={[]} groups={[]}
               terminalThemeId="default" terminalFontSize={14} layout="inline"
               onSave={(value) => saved.push(value)} onCancel={() => {}}
-              onConnectSunshine={(value) => connected.push(value)}
+              onSaveAndConnect={(value, tab) => { assert.equal(tab, "sunshine"); connected.push(value); }}
             />
           </TooltipProvider></I18nProvider>,
         );
@@ -175,8 +186,7 @@ for (const primary of ["sunshine", "ssh", "rdp"] as const) {
       assert.equal(saved[0].id, id);
       assert.equal(connected.length, 1);
       assert.equal(connected[0].id, id);
-      assert.equal(connected[0].protocol, "sunshine");
-      assert.equal(connected[0].port, 47989);
+      assert.deepEqual(connected[0], saved[0]);
       if (standalone) {
         await act(async () => section().onEnableSecondaryProtocol("ssh"));
         assert.equal(section().form.port, 22);

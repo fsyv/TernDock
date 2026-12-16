@@ -1,3 +1,4 @@
+import { isImeKey } from "./ui/imeKey";
 import React, { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { useI18n } from '../application/i18n/I18nProvider';
@@ -79,7 +80,7 @@ export const HistoryItem: React.FC<HistoryItemProps> = ({ entry, onSaveAsSnippet
             placeholder={t('snippets.history.labelPlaceholder')}
             value={label}
             onChange={(e) => setLabel(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && handleSave()}
+            onKeyDown={(e) => e.key === 'Enter' && !isImeKey(e) && handleSave()}
             autoFocus
           />
           <div className="flex justify-end gap-2">

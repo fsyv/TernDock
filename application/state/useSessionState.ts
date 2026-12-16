@@ -42,6 +42,7 @@ import {
 } from '../../domain/terminalBroadcast';
 import { buildOrderedWorkTabIds, reorderWorkTabIds } from '../app/workTabSurface';
 import { activeTabStore } from './activeTabStore';
+import { showApps } from '../../infrastructure/sunshine/applications';
 import { sunshineConnection } from '../../domain/sunshine';
 import { sunshine } from '../../infrastructure/sunshine/bridge';
 import { isSunshineAvailable } from '../../infrastructure/sunshine/availability';
@@ -652,6 +653,10 @@ export const useSessionState = ({
     if (resolveHostDefaultConnectProtocol(host) === "sunshine") {
       if (!isSunshineAvailable()) return '';
       const current = sessionsRef.current.find(s => s.protocol === 'sunshine' && s.hostId === host.id);
+      if (current?.sunshineApp && !host.sunshineApp && !hidden) {
+        showApps(host);
+        return '';
+      }
       const id = current?.id ?? openingStreams.current.get(host.id);
       if (id) {
         if (current?.poppedOut) void sunshine.activate(id).catch(console.error);

@@ -56,7 +56,7 @@ declare global {
     windowClose?(): Promise<void>;
     windowIsMaximized?(): Promise<boolean>;
     windowIsFullscreen?(): Promise<boolean>;
-    windowPointerAtPaneTop?(): Promise<boolean>;
+    windowPointerAtPaneTop?(centerOnly?: boolean): Promise<boolean>;
     windowSetPaneFullscreen?(root: HTMLElement, enabled: boolean): Promise<void>;
     windowFocus?(): Promise<boolean>;
     setTerminalKeyboardFocus?(focused: boolean): void;
@@ -104,6 +104,7 @@ declare global {
     }) => void): () => void;
     onWindowCommandCloseRequested?(cb: () => void): () => void;
     onWindowFullScreenChanged?(cb: (isFullscreen: boolean) => void): () => void;
+    onWindowMaximizeChanged?(cb: (isMaximized: boolean) => void): () => void;
     onWindowShown?(cb: () => void): () => void;
     onWindowFocusRequested?(cb: () => void): () => void;
     onWindowWillHide?(cb: () => void): () => void;
@@ -342,10 +343,20 @@ declare global {
     }>;
     githubPollDeviceFlowToken?(options: { clientId?: string; deviceCode: string; pollId?: string }): Promise<{
       access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
       token_type?: string;
       scope?: string;
       error?: string;
       error_description?: string;
+    }>;
+    githubRefreshDeviceFlowToken?(options: { clientId: string; refreshToken: string }): Promise<{
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      token_type?: string;
+      scope?: string;
+      error?: string;
     }>;
     githubCancelDeviceFlowPoll?(pollId: string): Promise<void>;
     githubDownloadGistRawContent?(options: { accessToken: string; rawUrl: string }): Promise<string>;

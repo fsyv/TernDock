@@ -8,6 +8,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../../lib/utils";
+import { isComposingKey, isImeKey } from "./imeKey";
 
 interface DropdownContextValue {
   open: boolean;
@@ -125,6 +126,8 @@ interface DropdownContentProps {
   onMouseLeave?: React.MouseEventHandler<HTMLDivElement>;
   /** Opt in for action menus whose options need keyboard focus and navigation. */
   keyboardNavigation?: boolean;
+  /** Single-action menus should dismiss even when their trigger is hidden by the action. */
+  closeOnSelect?: boolean;
 }
 
 const DropdownContent: React.FC<DropdownContentProps> = ({
@@ -136,7 +139,8 @@ const DropdownContent: React.FC<DropdownContentProps> = ({
   alignToParent = false,
   onMouseEnter,
   onMouseLeave,
-  keyboardNavigation = false,
+  closeOnSelect = false,
+  keyboardNavigation = closeOnSelect,
 }) => {
   const { open, setOpen, triggerRef } = useDropdown();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -232,24 +236,10 @@ const DropdownContent: React.FC<DropdownContentProps> = ({
     return { top, left, maxHeight };
   }, [align, sideOffset, side, alignToParent, triggerRef]);
 
-  // Calculate position synchronously after DOM updates
+  // The portal has layout even while hidden. Measure before paint so rapid
+  // open/close cannot run a stale frame callback or delay keyboard focus.
   useLayoutEffect(() => {
-    if (open) {
-      // Reset position first to hide content while calculating
-      setPosition(null);
-
-      // Use double requestAnimationFrame to ensure content is fully rendered
-      // First frame: content is added to DOM
-      // Second frame: layout is calculated, offsetWidth is available
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          const pos = calculatePosition();
-          if (pos) setPosition(pos);
-        });
-      });
-    } else {
-      setPosition(null);
-    }
+    setPosition(open ? calculatePosition() : null);
   }, [open, calculatePosition]);
 
   useLayoutEffect(() => {
@@ -279,7 +269,7 @@ const DropdownContent: React.FC<DropdownContentProps> = ({
     };
 
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !isComposingKey(e)) {
         setOpen(false);
       }
     };
@@ -310,11 +300,19 @@ const DropdownContent: React.FC<DropdownContentProps> = ({
       onMouseLeave={onMouseLeave}
       role={keyboardNavigation ? 'menu' : undefined}
       onClickCapture={keyboardNavigation ? (event) => {
-        if (event.target instanceof Element && event.target.closest('button:not(:disabled)')) {
-          triggerRef.current?.focus();
+        if (event.target instanceof window.Element && event.target.closest('button:not(:disabled)')) {
+          triggerRef.current?.focus({ preventScroll: true });
+        }
+      } : undefined}
+      // WebView2 may flush capture-phase updates before the button's own
+      // click handler. Dismiss only after the action has actually run.
+      onClick={closeOnSelect ? (event) => {
+        if (event.target instanceof window.Element && event.target.closest('button:not(:disabled)')) {
+          setOpen(false);
         }
       } : undefined}
       onKeyDown={keyboardNavigation ? (event) => {
+        if (isImeKey(event)) return;
         const items = Array.from(
           event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'),
         );

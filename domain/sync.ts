@@ -828,7 +828,7 @@ export const SYNC_STORAGE_KEYS = {
 const readBuildEnv = (key: string): string | undefined => {
   const env = (import.meta as { env?: Record<string, string | undefined> }).env;
   const value = env?.[key];
-  return value && value.trim().length ? value : undefined;
+  return value?.trim() || undefined;
 };
 
 export const SYNC_CONSTANTS = {
@@ -870,6 +870,16 @@ export const SYNC_CONSTANTS = {
   ONEDRIVE_TOKEN_URL: 'https://login.microsoftonline.com/consumers/oauth2/v2.0/token',
   ONEDRIVE_GRAPH_API: 'https://graph.microsoft.com/v1.0',
 } as const;
+
+/** Manual and plugin connections do not depend on TernDock's OAuth registrations. */
+export function canStartCloudAuth(provider: CloudProvider, config = SYNC_CONSTANTS): boolean {
+  switch (provider) {
+    case 'github': return !!config.GITHUB_CLIENT_ID;
+    case 'google': return !!config.GOOGLE_CLIENT_ID;
+    case 'onedrive': return !!config.ONEDRIVE_CLIENT_ID;
+    default: return true;
+  }
+}
 
 // ============================================================================
 // Helper Functions

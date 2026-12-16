@@ -1,3 +1,4 @@
+import { isComposingKey } from "./imeKey"
 import * as PopoverPrimitive from "@radix-ui/react-popover"
 import * as React from "react"
 import { useCallback, useLayoutEffect, useState } from "react"
@@ -16,7 +17,7 @@ const PopoverClose = PopoverPrimitive.Close
 const PopoverContent = React.forwardRef<
   React.ElementRef<typeof PopoverPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof PopoverPrimitive.Content>
->(({ className, align = "center", sideOffset = 4, ...props }, ref) => {
+>(({ className, align = "center", sideOffset = 4, onEscapeKeyDown, ...props }, ref) => {
   const portalContainer = usePortalContainer()
   // Fix for Electron: ensure position is calculated after content is fully rendered
   const [isPositioned, setIsPositioned] = useState(false)
@@ -53,6 +54,13 @@ const PopoverContent = React.forwardRef<
         ref={callbackRef}
         align={align}
         sideOffset={sideOffset}
+        onEscapeKeyDown={(event) => {
+          if (isComposingKey(event)) {
+            event.preventDefault()
+            return
+          }
+          onEscapeKeyDown?.(event)
+        }}
         // Force position recalculation on every animation frame
         updatePositionStrategy="always"
         avoidCollisions={true}

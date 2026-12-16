@@ -1,9 +1,55 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { deleteSyncGist, downloadGistRevision, downloadSyncGist, getUserInfo } from './GitHubAdapter.ts';
+import { GitHubAdapter, deleteSyncGist, downloadGistRevision, downloadSyncGist, getUserInfo, pollForToken } from './GitHubAdapter.ts';
 import { SYNC_CONSTANTS } from '../../../domain/sync.ts';
 import { netcattyBridge } from '../netcattyBridge.ts';
+
+test('device-flow expiry and rotating refresh credentials survive concurrent Gist reads', async t => {
+  let calls = 0;
+  t.mock.method(netcattyBridge, 'get', () => ({
+    githubPollDeviceFlowToken: async () => ({
+      access_token: 'old', refresh_token: 'first', expires_in: 25, scope: 'gist read:user',
+    }),
+    githubRefreshDeviceFlowToken: async ({ refreshToken }: { refreshToken: string }) => {
+      assert.equal(refreshToken, 'first');
+      calls++;
+      return { access_token: 'new', refresh_token: 'second', expires_in: 28800 };
+    },
+    githubApiRequest: async ({ accessToken }: { accessToken: string }) => {
+      assert.equal(accessToken, 'new');
+      return { status: 404, body: '' };
+    },
+  }));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = pollForToken('fixture', 5, Date.now() + 60_000);
+  t.mock.timers.tick(5000);
+  const tokens = await pending;
+  assert.ok(tokens?.expiresAt);
+  const adapter = new GitHubAdapter(tokens, 'fixture');
+  const persisted: unknown[] = [];
+  adapter.setOnTokensRefreshed(token => persisted.push(token));
+  await Promise.all([adapter.download(), adapter.downloadRevision('fixture')]);
+  assert.equal(calls, 1);
+  assert.deepEqual(persisted, [adapter.getTokens()]);
+  assert.equal(adapter.getTokens()?.refreshToken, 'second');
+  assert.equal(adapter.getTokens()?.scope, 'gist read:user');
+  await adapter.download();
+  assert.equal(calls, 1);
+});
+
+test('signing out during GitHub refresh does not restore the connection', async t => {
+  const adapter = new GitHubAdapter({
+    tokenType: 'bearer', accessToken: 'old', refreshToken: 'first', expiresAt: 1,
+  }, 'fixture');
+  t.mock.method(netcattyBridge, 'get', () => ({
+    githubRefreshDeviceFlowToken: async () => ({ access_token: 'new', refresh_token: 'second' }),
+  }));
+  const pending = adapter.download();
+  adapter.signOut();
+  await assert.rejects(pending, /authorization changed/);
+  assert.equal(adapter.getTokens(), null);
+});
 
 type FetchCall = {
   url: string;

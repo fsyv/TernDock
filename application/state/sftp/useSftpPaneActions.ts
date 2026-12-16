@@ -1,3 +1,4 @@
+import { fileMutations } from "./fileMutations";
 import React, { useCallback, useRef } from "react";
 import type { Host, SftpFileEntry, SftpFilenameEncoding } from "../../../domain/models";
 import { netcattyBridge } from "../../../infrastructure/services/netcattyBridge";
@@ -87,8 +88,8 @@ interface UseSftpPaneActionsResult {
   getFilteredFiles: (pane: SftpPane) => SftpFileEntry[];
   createDirectory: (side: "left" | "right", name: string) => Promise<void>;
   createDirectoryAtPath: (side: "left" | "right", path: string, name: string) => Promise<void>;
-  createFile: (side: "left" | "right", name: string) => Promise<void>;
-  createFileAtPath: (side: "left" | "right", path: string, name: string) => Promise<void>;
+  createFile: (side: "left" | "right", name: string, overwrite?: boolean) => Promise<void>;
+  createFileAtPath: (side: "left" | "right", path: string, name: string, overwrite?: boolean) => Promise<void>;
   deleteFiles: (side: "left" | "right", fileNames: string[]) => Promise<void>;
   deleteFilesAtPath: (
     side: "left" | "right",
@@ -716,7 +717,7 @@ export const useSftpPaneActions = ({
   const createDirectoryAtPath = useCallback(
     async (side: "left" | "right", path: string, name: string) => {
       const pane = getActivePane(side);
-      if (!pane?.connection) return;
+      if (!pane?.connection) throw new Error("SFTP session unavailable");
 
       const fullPath = joinPath(path, name);
 
@@ -726,8 +727,7 @@ export const useSftpPaneActions = ({
         } else {
           const sftpId = sftpSessionsRef.current.get(pane.connection.id);
           if (!sftpId) {
-            handleSessionError(side, new Error("SFTP session not found"));
-            return;
+            throw new Error("SFTP session not found");
           }
           await netcattyBridge.get()?.mkdirSftp(sftpId, fullPath, pane.filenameEncoding);
         }
@@ -737,7 +737,6 @@ export const useSftpPaneActions = ({
       } catch (err) {
         if (isSessionError(err)) {
           handleSessionError(side, err as Error);
-          return;
         }
         throw err;
       }
@@ -748,51 +747,27 @@ export const useSftpPaneActions = ({
   const createDirectory = useCallback(
     async (side: "left" | "right", name: string) => {
       const pane = getActivePane(side);
-      if (!pane?.connection) return;
+      if (!pane?.connection) throw new Error("SFTP session unavailable");
       await createDirectoryAtPath(side, pane.connection.currentPath, name);
     },
     [createDirectoryAtPath, getActivePane],
   );
 
   const createFileAtPath = useCallback(
-    async (side: "left" | "right", path: string, name: string) => {
+    async (side: "left" | "right", path: string, name: string, overwrite = false) => {
       const pane = getActivePane(side);
-      if (!pane?.connection) return;
+      if (!pane?.connection) throw new Error("SFTP session unavailable");
 
       const fullPath = joinPath(path, name);
 
       try {
-        if (pane.connection.isLocal) {
-          const bridge = netcattyBridge.get();
-          if (bridge?.writeLocalFile) {
-            const emptyBuffer = new ArrayBuffer(0);
-            await bridge.writeLocalFile(fullPath, emptyBuffer);
-          } else {
-            throw new Error("Local file writing not supported");
-          }
-        } else {
-          const sftpId = sftpSessionsRef.current.get(pane.connection.id);
-          if (!sftpId) {
-            handleSessionError(side, new Error("SFTP session not found"));
-            return;
-          }
-          const bridge = netcattyBridge.get();
-          if (bridge?.writeSftpBinary) {
-            const emptyBuffer = new ArrayBuffer(0);
-            await bridge.writeSftpBinary(sftpId, fullPath, emptyBuffer, pane.filenameEncoding);
-          } else if (bridge?.writeSftp) {
-            await bridge.writeSftp(sftpId, fullPath, "", pane.filenameEncoding);
-          } else {
-            throw new Error("No write method available");
-          }
-        }
+        await fileMutations(pane, sftpSessionsRef.current).create(fullPath, overwrite);
         if (pane.connection.currentPath === path) {
           await refresh(side);
         }
       } catch (err) {
         if (isSessionError(err)) {
           handleSessionError(side, err as Error);
-          return;
         }
         throw err;
       }
@@ -801,10 +776,10 @@ export const useSftpPaneActions = ({
   );
 
   const createFile = useCallback(
-    async (side: "left" | "right", name: string) => {
+    async (side: "left" | "right", name: string, overwrite = false) => {
       const pane = getActivePane(side);
-      if (!pane?.connection) return;
-      await createFileAtPath(side, pane.connection.currentPath, name);
+      if (!pane?.connection) throw new Error("SFTP session unavailable");
+      await createFileAtPath(side, pane.connection.currentPath, name, overwrite);
     },
     [createFileAtPath, getActivePane],
   );
@@ -932,27 +907,17 @@ export const useSftpPaneActions = ({
   const renameFile = useCallback(
     async (side: "left" | "right", oldName: string, newName: string) => {
       const pane = getActivePane(side);
-      if (!pane?.connection) return;
+      if (!pane?.connection) throw new Error("SFTP session unavailable");
 
       const oldPath = joinPath(pane.connection.currentPath, oldName);
       const newPath = joinPath(pane.connection.currentPath, newName);
 
       try {
-        if (pane.connection.isLocal) {
-          await netcattyBridge.get()?.renameLocalFile?.(oldPath, newPath);
-        } else {
-          const sftpId = sftpSessionsRef.current.get(pane.connection.id);
-          if (!sftpId) {
-            handleSessionError(side, new Error("SFTP session not found"));
-            return;
-          }
-          await netcattyBridge.get()?.renameSftp?.(sftpId, oldPath, newPath, pane.filenameEncoding);
-        }
+        await fileMutations(pane, sftpSessionsRef.current).rename(oldPath, newPath);
         await refresh(side);
       } catch (err) {
         if (isSessionError(err)) {
           handleSessionError(side, err as Error);
-          return;
         }
         throw err;
       }
@@ -965,29 +930,19 @@ export const useSftpPaneActions = ({
   const renameFileAtPath = useCallback(
     async (side: "left" | "right", oldPath: string, newName: string) => {
       const pane = getActivePane(side);
-      if (!pane?.connection) return;
+      if (!pane?.connection) throw new Error("SFTP session unavailable");
 
       const parentPath = getParentPath(oldPath);
       const newPath = joinPath(parentPath, newName);
 
       try {
-        if (pane.connection.isLocal) {
-          await netcattyBridge.get()?.renameLocalFile?.(oldPath, newPath);
-        } else {
-          const sftpId = sftpSessionsRef.current.get(pane.connection.id);
-          if (!sftpId) {
-            handleSessionError(side, new Error("SFTP session not found"));
-            return;
-          }
-          await netcattyBridge.get()?.renameSftp?.(sftpId, oldPath, newPath, pane.filenameEncoding);
-        }
+        await fileMutations(pane, sftpSessionsRef.current).rename(oldPath, newPath);
         if (pane.connection.currentPath === parentPath) {
           await refresh(side);
         }
       } catch (err) {
         if (isSessionError(err)) {
           handleSessionError(side, err as Error);
-          return;
         }
         throw err;
       }
@@ -998,7 +953,8 @@ export const useSftpPaneActions = ({
   const moveEntriesToPath = useCallback(
     async (side: "left" | "right", sourcePaths: string[], targetPath: string) => {
       const pane = getActivePane(side);
-      if (!pane?.connection || sourcePaths.length === 0) return;
+      if (!pane?.connection) throw new Error("SFTP session unavailable");
+      if (!sourcePaths.length) return;
 
       const uniqueSources = Array.from(new Set(sourcePaths.filter(Boolean)));
       const filteredSources = uniqueSources
@@ -1025,29 +981,9 @@ export const useSftpPaneActions = ({
       }
 
       try {
-        if (pane.connection.isLocal) {
-          const renameLocalFile = netcattyBridge.get()?.renameLocalFile;
-          if (!renameLocalFile) {
-            throw new Error("Local rename unavailable");
-          }
-          for (const sourcePath of movableSources) {
-            const destinationPath = joinPath(targetPath, getFileName(sourcePath));
-            await renameLocalFile(sourcePath, destinationPath);
-          }
-        } else {
-          const sftpId = sftpSessionsRef.current.get(pane.connection.id);
-          if (!sftpId) {
-            handleSessionError(side, new Error("SFTP session not found"));
-            return;
-          }
-          const renameSftp = netcattyBridge.get()?.renameSftp;
-          if (!renameSftp) {
-            throw new Error("SFTP rename unavailable");
-          }
-          for (const sourcePath of movableSources) {
-            const destinationPath = joinPath(targetPath, getFileName(sourcePath));
-            await renameSftp(sftpId, sourcePath, destinationPath, pane.filenameEncoding);
-          }
+        const files = fileMutations(pane, sftpSessionsRef.current);
+        for (const sourcePath of movableSources) {
+          await files.rename(sourcePath, joinPath(targetPath, getFileName(sourcePath)));
         }
         clearCacheForConnection(pane.connection.id);
         const currentPath = pane.connection.currentPath;
@@ -1085,7 +1021,6 @@ export const useSftpPaneActions = ({
       } catch (err) {
         if (isSessionError(err)) {
           handleSessionError(side, err as Error);
-          return;
         }
         throw err;
       }

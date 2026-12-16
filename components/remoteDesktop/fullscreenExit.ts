@@ -11,7 +11,10 @@ export function bindFullscreenExit(
     const key = event.code || event.key;
     const down = event.type === 'keydown';
     if (!held.has(key)) {
+      // IME cancellation can reach window capture before the canvas sees
+      // the key. WebKit may clear isComposing before dispatching Escape.
       if (!down || !ownsFullscreen() || event.defaultPrevented || event.isComposing
+        || event.keyCode === 229 || (event.target as HTMLElement | null)?.dataset?.composing === 'true'
         || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
         || (key !== 'F11' && key !== 'Escape')
         || (key === 'Escape' && escapeInUse())) return;

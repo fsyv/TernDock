@@ -342,19 +342,19 @@ export const useSftpViewPaneActions = ({
     [sftpRef],
   );
   const onCreateFileLeft = useCallback(
-    (name: string) => sftpRef.current.createFile("left", name),
+    (name: string, overwrite?: boolean) => sftpRef.current.createFile("left", name, overwrite),
     [sftpRef],
   );
   const onCreateFileRight = useCallback(
-    (name: string) => sftpRef.current.createFile("right", name),
+    (name: string, overwrite?: boolean) => sftpRef.current.createFile("right", name, overwrite),
     [sftpRef],
   );
   const onCreateFileAtPathLeft = useCallback(
-    (path: string, name: string) => sftpRef.current.createFileAtPath("left", path, name),
+    (path: string, name: string, overwrite?: boolean) => sftpRef.current.createFileAtPath("left", path, name, overwrite),
     [sftpRef],
   );
   const onCreateFileAtPathRight = useCallback(
-    (path: string, name: string) => sftpRef.current.createFileAtPath("right", path, name),
+    (path: string, name: string, overwrite?: boolean) => sftpRef.current.createFileAtPath("right", path, name, overwrite),
     [sftpRef],
   );
   const onDeleteFilesLeft = useCallback(

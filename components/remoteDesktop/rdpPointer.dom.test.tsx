@@ -293,6 +293,28 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     assert.deepEqual(events, [['move', 320, 150], ['wheel', 1, -90, 0]]);
   });
 
+  await t.test('RDP forwards Win+D only in capture mode and preserves Mac Command mapping', async () => {
+    for (const [keyboardGrabActive, mapCmdToCtrl, modifier] of [
+      [true, false, 0xe05b], [false, false, null], [false, true, 0x1d],
+    ] as const) {
+      await render({ keyboardGrabActive, mapCmdToCtrl });
+      events.length = 0;
+      const target = keyboardGrabActive ? canvas : env.document.querySelector('textarea')!;
+      for (const [phase, code, key, metaKey] of [
+        ['keydown', 'MetaLeft', 'Meta', true], ['keydown', 'KeyD', 'd', true],
+        ['keyup', 'KeyD', 'd', true], ['keyup', 'MetaLeft', 'Meta', false],
+      ] as const) {
+        await dispatchDomEvent(target, new env.window.KeyboardEvent(phase, {
+          bubbles: true, cancelable: true, code, key, metaKey,
+        }));
+      }
+      assert.deepEqual(events.filter(([kind]) => kind === 'keyDown' || kind === 'keyUp'),
+        modifier === null ? [] : [
+          ['keyDown', modifier], ['keyDown', 0x20], ['keyUp', 0x20], ['keyUp', modifier],
+        ]);
+    }
+  });
+
   await t.test('RDP local keyboard accepts insertText without a scancode and leaves IME to compositionend', async () => {
     await render({ keyboardGrabActive: false });
     const ime = env.document.querySelector('textarea')!;
@@ -319,6 +341,109 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
       data: committed, bubbles: true,
     }));
     assert.equal(events.filter(([kind]) => kind === 'textDown').map(([, ch]) => ch).join(''), committed);
+  });
+
+  await t.test('IME follows a desktop click in scrolled CSS pixels and stays inside the pane', async (subtest) => {
+    const ime = env.document.querySelector('textarea')!;
+    const pane = ime.parentElement!;
+    subtest.mock.method(pane, 'getBoundingClientRect', () => new env.window.DOMRect(50, 10, 640, 400));
+    for (const [el, name, size] of [
+      [pane, 'clientWidth', 640], [pane, 'clientHeight', 400], [ime, 'offsetWidth', 240], [ime, 'offsetHeight', 28],
+    ] as const) {
+      Object.defineProperty(el, name, { configurable: true, value: size });
+      subtest.after(() => { Reflect.deleteProperty(el, name); });
+    }
+    pane.scrollLeft = 100;
+    pane.scrollTop = 50;
+    for (const [x, y, left, top] of [[120, 90, 170, 146], [680, 405, 500, 401]]) {
+      await dispatchDomEvent(canvas, new env.window.MouseEvent('mousedown', {
+        clientX: x, clientY: y, bubbles: true, cancelable: true, buttons: 1,
+      }));
+      await mouse('mouseup', 0, x);
+      assert.equal(ime.style.left, left + 'px');
+      assert.equal(ime.style.top, top + 'px');
+      await dispatchDomEvent(ime, new env.window.CompositionEvent('compositionstart', { bubbles: true }));
+      assert.equal(ime.dataset.composing, 'true');
+      await dispatchDomEvent(ime, new env.window.CompositionEvent('compositionend', { bubbles: true, data: '' }));
+      assert.equal(ime.dataset.composing, undefined);
+    }
+    pane.scrollLeft = pane.scrollTop = 0;
+  });
+
+  await t.test('local IME owns selection keys on both sides of the WebKit composition boundary', async () => {
+    await render();
+    const ime = env.document.querySelector('textarea')!;
+    ime.focus();
+    const key = async (key: string, code: string, keyCode: number) => {
+      const down = new env.window.KeyboardEvent('keydown', { key, code, keyCode, bubbles: true, cancelable: true });
+      await dispatchDomEvent(ime, down);
+      await dispatchDomEvent(ime, new env.window.KeyboardEvent('keyup', { key, code, bubbles: true }));
+      return down.defaultPrevented;
+    };
+    events.length = 0;
+    for (const word of ['选择', '一个', '应用']) {
+      await dispatchDomEvent(ime, new env.window.CompositionEvent('compositionstart', { bubbles: true }));
+      ime.value = word;
+      // Some keydowns have no isComposing flag despite an active preedit.
+      assert.equal(await key('ArrowDown', 'ArrowDown', 40), false);
+      await dispatchDomEvent(ime, new env.window.InputEvent('input', {
+        inputType: 'insertText', data: word, bubbles: true,
+      }));
+      await dispatchDomEvent(ime, new env.window.CompositionEvent('compositionend', { data: word, bubbles: true }));
+      assert.equal(await key(' ', 'Space', 229), false);
+    }
+    assert.equal(await key('Enter', 'Enter', 229), false);
+    assert.deepEqual(events, Array.from('选择一个应用').flatMap(ch => [['textDown', ch], ['textUp', ch]]));
+    // A genuine space and Enter immediately afterwards must still work.
+    events.length = 0;
+    assert.equal(await key(' ', 'Space', 32), true);
+    assert.equal(await key('Enter', 'Enter', 13), true);
+    assert.deepEqual(events, [['keyDown', 57], ['keyUp', 57], ['keyDown', 28], ['keyUp', 28]]);
+  });
+
+  await t.test('Windows keys without a hardware code keep Enter and overlapping chords distinct', async () => {
+    const ime = env.document.querySelector('textarea')!;
+    const key = (type: string, name: string, keyCode: number) => dispatchDomEvent(ime,
+      new env.window.KeyboardEvent(type, { key: name, keyCode, code: '', bubbles: true, cancelable: true }));
+    events.length = 0;
+    await key('keydown', 'Enter', 229);
+    await key('keyup', 'Enter', 13);
+    assert.deepEqual(events, []);
+    await key('keydown', 'Enter', 13);
+    await key('keyup', 'Enter', 13);
+    await key('keydown', 'Control', 17);
+    await key('keydown', 'a', 65);
+    await key('keyup', 'a', 65);
+    await key('keyup', 'Control', 17);
+    assert.deepEqual(events.filter(([kind]) => kind !== 'sync'), [
+      ['keyDown', 28], ['keyUp', 28], ['keyDown', 29], ['keyDown', 30], ['keyUp', 30], ['keyUp', 29],
+    ]);
+    assert.equal(ref.current!.isLocalInputHeld!(), false);
+  });
+
+  await t.test('late local IME commits cannot type into an inactive RDP pane', async () => {
+    const ime = env.document.querySelector('textarea')!;
+    for (const change of [{ isVisible: false }, { isFocused: false }, { viewOnly: true }, { keyboardGrabActive: true }]) {
+      await render();
+      ime.focus();
+      await dispatchDomEvent(ime, new env.window.CompositionEvent('compositionstart', { bubbles: true }));
+      await render(change);
+      events.length = 0;
+      ime.value = '旧';
+      await dispatchDomEvent(ime, new env.window.CompositionEvent('compositionend', { data: '旧', bubbles: true }));
+      assert.equal(ime.value, '');
+      assert.deepEqual(events, []);
+    }
+    // Remote keyboard mode still forwards the physical key, even with 229.
+    for (const type of ['keydown', 'keyup']) {
+      await dispatchDomEvent(canvas, new env.window.KeyboardEvent(type, {
+        code: 'Enter', key: 'Enter', keyCode: 229, bubbles: true,
+      }));
+    }
+    assert.deepEqual(events.filter(([kind]) => kind !== 'sync'), [['keyDown', 28], ['keyUp', 28]]);
+    await render();
+    await press();
+    await mouse('mouseup', 0);
   });
 
   await t.test('RDP AI drag, chord, long Unicode input and rejected transaction', async () => {
@@ -429,6 +554,13 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     await render({ clipboardSyncEnabled: true });
     await channel.update();
     assert.deepEqual(events.at(-1), ['clipboard', 'local']);
+    const push = () => ref.current!.syncClipboardNow!();
+    assert.equal(await push(), 'sent');
+    readText = async () => '';
+    assert.equal(await push(), 'empty');
+    focused = false;
+    assert.equal(await push(), 'cancelled');
+    focused = true;
     channel.receive('remote');
     assert.deepEqual(writes, ['remote']);
     events.length = 0;

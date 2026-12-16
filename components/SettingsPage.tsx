@@ -17,6 +17,7 @@ import { sanitizePortForwardingRulesForSync } from "../application/syncPayload";
 import { ReportRendererReady, type AppLockGateRenderContext } from "./AppLockGate";
 import { toast } from "./ui/toast";
 import { SettingsTabContent } from "./settings/settings-ui";
+import { listenForSyncSettings } from "../application/syncSettingsNavigation";
 import { SettingsFocusProvider, useSettingsFocus } from "./settings/SettingsFocusContext";
 import { SettingsSearchControl } from "./settings/SettingsSearchControl";
 import { cancelSettingsFocus, focusSettingsAnchor } from "./settings/settingsFocus";
@@ -348,6 +349,10 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
         onNeedsSave: () => toast.warning(t('update.needsSave.message'), t('update.needsSave.title')),
     });
     const [activeTab, setActiveTab] = useState("application");
+    useEffect(() => listenForSyncSettings(() => {
+        clearFocus();
+        setActiveTab("sync");
+    }), [clearFocus]);
     const [mountedTabs, setMountedTabs] = useState(() => new Set(["application"]));
     const { available: pluginRuntimeAvailable } = usePluginContributions();
     const nativeCommandWClosesSettings = isNativeCloseTabBound(settings.hotkeyScheme, settings.keyBindings, true);

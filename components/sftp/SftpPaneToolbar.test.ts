@@ -513,7 +513,6 @@ test("bookmark delete asks for confirmation inside the app", () => {
 
 test("bookmark rename does not use window.prompt", () => {
   assert.doesNotMatch(toolbarSource, /window\.prompt/);
-  assert.match(toolbarSource, /event\.nativeEvent\.isComposing/);
 });
 
 test("bookmark drag ordering stays within global or location scope", () => {

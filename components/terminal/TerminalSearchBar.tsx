@@ -1,3 +1,4 @@
+import { isImeKey } from "../ui/imeKey";
 /**
  * Terminal Search Bar
  * Provides search functionality within terminal scrollback buffer
@@ -68,6 +69,7 @@ export const TerminalSearchBar: React.FC<TerminalSearchBarProps> = ({
     }, [searchTerm, onSearch]);
 
     const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+        if (isImeKey(e)) return;
         if (e.key === 'Escape') {
             e.preventDefault();
             onClose();

@@ -1,8 +1,10 @@
+import { isImeKey } from "../../ui/imeKey";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import type { SftpFileEntry } from "../../../types";
 import type { SftpPane } from "../../../application/state/sftp/types";
 import {
   isWindowsPath,
+  joinPath,
   normalizeSftpNavigationPath,
 } from "../../../application/state/sftp/utils";
 import { filterHiddenFiles, isNavigableDirectory } from "../utils";
@@ -53,10 +55,7 @@ export const useSftpPanePath = ({
       (f) => isNavigableDirectory(f) && f.name !== "..",
     );
     folders.forEach((f) => {
-      const fullPath =
-        connection.currentPath === "/"
-          ? `/${f.name}`
-          : `${connection.currentPath}/${f.name}`;
+      const fullPath = joinPath(connection.currentPath, f.name);
       if (
         !currentValue ||
         fullPath.toLowerCase().includes(currentValue) ||
@@ -66,7 +65,7 @@ export const useSftpPanePath = ({
       }
     });
 
-    const quickPaths = ["/home", "/var", "/etc", "/tmp", "/usr", "/opt", "/root"];
+    const quickPaths = isWindowsPath(connection.currentPath) ? [] : ["/home", "/var", "/etc", "/tmp", "/usr", "/opt", "/root"];
     quickPaths.forEach((qp) => {
       if (!currentValue || qp.toLowerCase().includes(currentValue)) {
         if (!suggestions.some((s) => s.path === qp)) {
@@ -105,6 +104,7 @@ export const useSftpPanePath = ({
   }, [connection, editingPathValue, onNavigateTo]);
 
   const handlePathKeyDown = (e: React.KeyboardEvent) => {
+    if (isImeKey(e)) return;
     if (showPathSuggestions && pathSuggestions.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -118,7 +118,7 @@ export const useSftpPanePath = ({
           prev > 0 ? prev - 1 : pathSuggestions.length - 1,
         );
         return;
-      } else if (e.key === "Tab" && pathSuggestionIndex >= 0) {
+      } else if (e.key === "Tab" && pathSuggestionIndex >= 0 && pathSuggestions[pathSuggestionIndex]) {
         e.preventDefault();
         setEditingPathValue(pathSuggestions[pathSuggestionIndex].path);
         return;

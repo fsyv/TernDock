@@ -222,7 +222,7 @@ test("HostDetailsPanel gives the telnet port field the same roomy layout as SSH"
     proxyProfileId: undefined,
   });
 
-  const telnetMarkup = markup.slice(markup.indexOf("Telnet on"));
+  const telnetMarkup = markup.slice(markup.indexOf(">Telnet</span>"));
   const wrapperMatch = telnetMarkup.match(/<div class="([^"]*w-1\/2[^"]*)"/);
   assert.ok(wrapperMatch, "expected telnet port wrapper");
   const wrapperClasses = new Set(wrapperMatch[1].split(/\s+/).filter(Boolean));
@@ -548,7 +548,7 @@ test("HostDetailsPanel does not offer to disable telnet when telnet is the prima
     telnetPort: 23,
     proxyProfileId: undefined,
   });
-  const telnetHeader = markup.match(/Telnet on[\s\S]*?Telnet Username/);
+  const telnetHeader = markup.match(/>Telnet<\/span>[\s\S]*?Telnet Username/);
 
   assert.ok(telnetHeader);
   assert.doesNotMatch(telnetHeader[0], /hover:text-destructive/);

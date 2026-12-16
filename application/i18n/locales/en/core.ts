@@ -1275,7 +1275,7 @@ Highlight the focused split pane:
   'vault.hosts.header.live': '{count} live',
 
   // Vault hosts header/actions
-  'vault.hosts.search.placeholder': 'Find a host or ssh user@hostname / ssh -p 2222 user@hostname...',
+  'vault.hosts.search.placeholder': 'Search by name or address, or connect with ssh user@host',
   'vault.hosts.connect': 'Connect',
   'vault.hosts.openSftp': 'Open SFTP',
   'vault.view.grid': 'Grid',
@@ -1316,6 +1316,9 @@ Highlight the focused split pane:
   'vault.hosts.dragSelectionCount': '{count} hosts',
   'vault.hosts.moveToGroup.success': 'Moved {host} to {group}',
   'vault.hosts.errors.nameRequired': 'Host name is required.',
+  'vault.hosts.empty.filtered': 'No matching hosts',
+  'vault.hosts.empty.group': 'No hosts in this group yet',
+  'vault.hosts.clearFilters': 'Clear filters',
   'vault.hosts.empty.title': 'Set up your hosts',
   'vault.hosts.empty.desc': 'Save hosts to quickly connect to your servers, VMs, and containers.',
   'deepLink.ssh.invalid': 'Invalid ssh:// link',

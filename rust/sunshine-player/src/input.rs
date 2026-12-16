@@ -484,6 +484,43 @@ mod tests {
     }
 
     #[test]
+    fn game_keys_are_forwarded_with_or_without_system_shortcuts() {
+        let mut router = window();
+        for capture in [false, true] {
+            router.set_capture_system_keys(capture);
+            for (key, vk) in [(KeyCode::Escape, 0x1b), (KeyCode::F8, 0x77), (KeyCode::F11, 0x7a)] {
+                for down in [true, false] {
+                    assert_eq!(router.key(key, down), Some(keystroke(vk, down, 0)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn win_d_forwards_the_modifier_and_releases_it_on_capture_change() {
+        let mut router = window();
+        router.set_capture_system_keys(true);
+        assert_eq!(
+            router.key(KeyCode::SuperLeft, true),
+            Some(keystroke(0x5b, true, META | EXTENDED))
+        );
+        assert_eq!(
+            router.key(KeyCode::KeyD, true),
+            Some(keystroke(0x44, true, META))
+        );
+        assert_eq!(
+            router.key(KeyCode::KeyD, false),
+            Some(keystroke(0x44, false, META))
+        );
+        assert_eq!(
+            router.set_capture_system_keys(false),
+            [keystroke(0x5b, false, EXTENDED)]
+        );
+        assert_eq!(router.key(KeyCode::SuperLeft, false), None);
+        assert_eq!(router.key(KeyCode::SuperLeft, true), None);
+    }
+
+    #[test]
     fn local_alt_tab_stays_local_and_keypad_enter_remains_distinct() {
         let mut router = window();
         router.key(KeyCode::AltLeft, true);

@@ -49,12 +49,13 @@ import {
   isRdpLockKeyEvent,
   isRdpLockKeyShortcutEvent,
 } from './rdpLockKeys';
-import { domCodeToRdpScancode, RDP_SPECIAL_CHORDS } from './rdpScancodeMap';
+import { domCodeToRdpScancode, rdpKeyboardCode, RDP_SPECIAL_CHORDS } from './rdpScancodeMap';
 import {
   computeClipboardUploadProgress,
   getRemoteDesktopBridge,
   isRemoteDesktopGrabReleaseChord,
   tr,
+  type ClipboardPushResult,
   type RemoteDesktopCanvasHandle,
   type RemoteDesktopClipboardFileOffer,
   type RemoteDesktopClipboardTransferState,
@@ -71,7 +72,10 @@ import type { RemoteDesktopSpecialKeyId } from './vncKeymap';
 import {
   focusRemoteDesktopInput,
   redirectRemoteDesktopFocus,
-  shouldIgnoreCompositionEnd,
+  anchorRemoteIme,
+  positionRemoteImeInput,
+  remoteImeProps,
+  resetRemoteIme,
   shouldSkipImeKeyDown,
   syncRemoteDesktopImeFocus,
 } from './remoteDesktopImeInput';
@@ -314,6 +318,11 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     const inputGeneration = useRef(0);
     const capturedPointer = useRef<number | null>(null);
     const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
+    const imeAnchor = useRef<{ x: number; y: number } | null>(null);
+    const resetIme = useCallback(() => resetRemoteIme(imeInputRef.current), []);
+    useLayoutEffect(() => {
+      resetIme();
+    }, [resetIme, sessionId, wsUrl, keyboardGrabActive, isVisible, isFocused, viewOnly, activeMonitorIndex]);
     const sessionRef = useRef<IronSession | null>(null);
     const displayRef = useRef<ReturnType<typeof observeRdpDisplay> | null>(null);
     // A clipboard read may finish after a newer copy, or after the user
@@ -445,12 +454,19 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
 
     // A different monitor or scale has its own origin.
     useLayoutEffect(() => {
+      imeAnchor.current = null;
       const container = containerRef.current;
       if (container) {
         container.scrollLeft = 0;
         container.scrollTop = 0;
       }
     }, [activeMonitorIndex, displayMode]);
+
+    useLayoutEffect(() => {
+      const input = imeInputRef.current;
+      const container = containerRef.current;
+      if (input && container) positionRemoteImeInput(input, container, imeAnchor.current);
+    }, [containerSize, activeMonitorIndex, displayMode]);
 
     // Sync user mute / volume to audio player
     useEffect(() => {
@@ -507,6 +523,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     // Only the physical keyboard/pointer lose focus on a tab switch. Sending
     // releaseAllInputs for an unrelated blur breaks in-flight MCP drags/chords.
     const releaseLocalInputs = useCallback(() => {
+      resetIme();
       clipboardRevision.current++;
       if (isLocalInputHeld()) {
         releaseAllInputs();
@@ -515,7 +532,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       discardPointerMove();
       releaseCapture();
       lockKeySync.markNeedsSync();
-    }, [discardPointerMove, isLocalInputHeld, lockKeySync, releaseAllInputs, releaseCapture]);
+    }, [discardPointerMove, isLocalInputHeld, lockKeySync, releaseAllInputs, releaseCapture, resetIme]);
 
     // Stop an in-flight drag or AI gesture before its coordinates can land
     // on another monitor, even if both displays have identical dimensions.
@@ -765,15 +782,15 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     }, []);
 
     // Sync local clipboard to remote when focused or manually requested
-    const syncLocalClipboardToRdp = useCallback(async (force = false) => {
+    const syncLocalClipboardToRdp = useCallback(async (force = false): Promise<ClipboardPushResult> => {
       if (!ownsClipboard(force) || !shouldPushLocalClipboardToRdp({
         ...propsRef.current,
         force,
         stagedLocalFileCount: uploadedFilesRef.current.length,
-      })) return;
+      })) return 'cancelled';
       const session = sessionRef.current;
       const mod = modRef.current;
-      if (!session || !mod) return;
+      if (!session || !mod) return 'cancelled';
       const revision = ++clipboardRevision.current;
       try {
         // A denied or unsupported read of one format must not block the other.
@@ -786,28 +803,31 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           ...propsRef.current,
           force,
           stagedLocalFileCount: uploadedFilesRef.current.length,
-        })) return;
+        })) return 'cancelled';
         const { text, pngBytes } = selectRdpClipboardData({
           text: textResult.status === 'fulfilled' ? textResult.value : null,
           pngBytes: pngResult.status === 'fulfilled' ? pngResult.value : null,
           ...lastClipboardGuardStateRef.current,
           force,
         });
-        if (!text && !pngBytes) return;
+        if (!text && !pngBytes) {
+          return textResult.status === 'rejected' || pngResult.status === 'rejected' ? 'failed' : 'empty';
+        }
         const data = new mod.ClipboardData();
         try {
           if (text) data.addText('text/plain', text);
           if (pngBytes) data.addBinary('image/png', pngBytes);
-          if (force) clearLocalClipboardFiles();
           await session.onClipboardPaste(data);
-          if (revision !== clipboardRevision.current || sessionRef.current !== session) return;
+          if (revision !== clipboardRevision.current || sessionRef.current !== session) return 'cancelled';
+          if (force) clearLocalClipboardFiles();
           announcedClipboardSessions.current.add(session);
           lastClipboardGuardStateRef.current = nextRdpClipboardGuardState({ text, pngBytes });
+          return 'sent';
         } finally {
           try { data.free(); } catch { /* ignore */ }
         }
       } catch {
-        // Clipboard permission or empty
+        return 'failed';
       }
     }, [clearLocalClipboardFiles, ownsClipboard, readClipboardImagePng, readClipboardTextForSync]);
 
@@ -2013,6 +2033,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     const handleMouseDown = useCallback(
       (e: React.MouseEvent<HTMLCanvasElement>) => {
         automatedInput.current = false;
+        anchorRemoteIme(e, containerRef.current, imeInputRef.current, imeAnchor);
         focusInput();
         audioPlayerRef.current?.resume();
         if (propsRef.current.viewOnly || !propsRef.current.isVisible || !sessionRef.current) return;
@@ -2128,8 +2149,9 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         const isLockKey = isRdpLockKeyEvent(e);
         if (shouldSkipImeKeyDown({
           keyboardGrabActive: propsRef.current.keyboardGrabActive,
-          isComposing: e.nativeEvent.isComposing,
+          isComposing: e.nativeEvent.isComposing || imeInputRef.current?.dataset.composing === 'true',
           key: e.key,
+          keyCode: e.nativeEvent.keyCode,
         })) {
           if (!e.nativeEvent.isComposing && isLockKey && !isRdpLockKeyShortcutEvent(e)) {
             lockKeySync.syncFromEvent(sessionRef.current, e, {
@@ -2140,24 +2162,24 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           return;
         }
 
+        const code = rdpKeyboardCode(e.nativeEvent);
         const mapCmd = propsRef.current.mapCmdToCtrl;
-        const isCmdMappedKey = mapCmd && (e.code === 'MetaLeft' || e.code === 'MetaRight' || e.metaKey);
+        const isCmdMappedKey = mapCmd && (code === 'MetaLeft' || code === 'MetaRight' || e.metaKey);
 
         if (!propsRef.current.keyboardGrabActive && !isCmdMappedKey && (e.metaKey || (e.ctrlKey && e.shiftKey))) {
           return;
         }
         // When Cmd->Ctrl mapping is on (without keyboard grab), keep core app window/tab shortcuts local
         if (!propsRef.current.keyboardGrabActive && isCmdMappedKey && e.metaKey) {
-          const code = e.code;
           if (code === 'KeyW' || code === 'KeyQ' || code === 'KeyT' || code === 'KeyN' || code === 'Comma' || code === 'KeyK') {
             return;
           }
         }
 
-        const effectiveCode = mapCmd && (e.code === 'MetaLeft' || e.code === 'MetaRight')
+        const effectiveCode = mapCmd && (code === 'MetaLeft' || code === 'MetaRight')
           ? 'ControlLeft'
-          : e.code;
-        const scancode = pressedScancodes.current.get(e.code) ?? domCodeToRdpScancode(effectiveCode);
+          : code;
+        const scancode = pressedScancodes.current.get(code) ?? domCodeToRdpScancode(effectiveCode);
         if (!isLockKey && scancode === null) return;
         e.preventDefault();
         if (propsRef.current.keyboardGrabActive) {
@@ -2172,7 +2194,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             applyDeviceEvents((mod) => [mod.DeviceEvent.keyPressed(code)]);
           },
         });
-        if (result.sentScancode && scancode !== null && sessionRef.current) pressedScancodes.current.set(e.code, scancode);
+        if (result.sentScancode && scancode !== null && sessionRef.current) pressedScancodes.current.set(code, scancode);
       },
       [applyDeviceEvents, lockKeySync, releaseAllInputs],
     );
@@ -2180,7 +2202,8 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     const handleKeyUp = useCallback(
       (e: React.KeyboardEvent) => {
         if (!propsRef.current.isVisible) return;
-        if (propsRef.current.keyboardGrabActive && e.code === 'AltRight') {
+        const code = rdpKeyboardCode(e.nativeEvent);
+        if (propsRef.current.keyboardGrabActive && code === 'AltRight') {
           const now = Date.now();
           if (now - lastAltRightUpRef.current < 350) {
             lastAltRightUpRef.current = 0;
@@ -2195,7 +2218,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         // Never release an input owned by another session or an MCP action.
         // Local shortcuts and IME events can suppress only the keydown, and
         // Cmd mapping can change while a physical key remains pressed.
-        const scancode = pressedScancodes.current.get(e.code) ?? null;
+        const scancode = pressedScancodes.current.get(code) ?? null;
         if (!isLockKey && scancode === null) return;
         e.preventDefault();
         dispatchRdpKeyboardInput(lockKeySync, sessionRef.current, e, {
@@ -2206,30 +2229,11 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             applyDeviceEvents((mod) => [mod.DeviceEvent.keyReleased(code)]);
           },
         });
-        if (scancode !== null && pressedScancodes.current.delete(e.code)) {
+        if (scancode !== null && pressedScancodes.current.delete(code)) {
           lockKeySync.syncIfPendingFromEvent(sessionRef.current, e);
         }
       },
       [applyDeviceEvents, lockKeySync, releaseAllInputs],
-    );
-
-    const handleCompositionEnd = useCallback(
-      (e: React.CompositionEvent<HTMLTextAreaElement>) => {
-        if (shouldIgnoreCompositionEnd({
-          viewOnly: propsRef.current.viewOnly,
-          keyboardGrabActive: propsRef.current.keyboardGrabActive,
-        })) {
-          if (imeInputRef.current) {
-            imeInputRef.current.value = '';
-          }
-          return;
-        }
-        if (e.data) sendRdpText(e.data, applyDeviceEvents);
-        if (imeInputRef.current) {
-          imeInputRef.current.value = '';
-        }
-      },
-      [applyDeviceEvents],
     );
 
     const resetDragOverlay = useCallback(() => {
@@ -2434,6 +2438,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     const canvasElement = (
       <canvas
         ref={canvasRef}
+        data-remote-keyboard=""
         tabIndex={keyboardGrabActive ? 0 : -1}
         className="outline-none"
         style={canvasStyle}
@@ -2481,7 +2486,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         <textarea
           ref={imeInputRef}
           aria-label="RDP keyboard input"
-          className="pointer-events-none fixed left-0 top-0 h-px w-px opacity-0"
+          {...remoteImeProps(propsRef, containerRef, imeAnchor, typeText)}
           tabIndex={keyboardGrabActive ? -1 : undefined}
           readOnly={keyboardGrabActive}
           inputMode={keyboardGrabActive ? 'none' : undefined}
@@ -2504,18 +2509,6 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           onBlur={releaseLocalInputs}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
-          onCompositionEnd={handleCompositionEnd}
-          onInput={(e) => {
-            const target = e.currentTarget;
-            const input = e.nativeEvent as InputEvent;
-            // Some Windows input sources commit text without a physical
-            // scancode. Normal keydowns prevent default, IME commits above.
-            if (!input.isComposing && input.inputType === 'insertText' && input.data
-              && !propsRef.current.keyboardGrabActive && propsRef.current.isVisible && target.value) {
-              typeText(input.data);
-            }
-            if (!input.isComposing && target.value) target.value = '';
-          }}
         />
         {/* Keep <canvas> unconditionally wrapped in the same viewport div so switching
             activeMonitorIndex between 'all' and a single monitor NEVER unmounts <canvas>

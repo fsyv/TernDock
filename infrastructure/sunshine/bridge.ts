@@ -2,7 +2,7 @@ import type { Host } from '../../domain/models';
 import type { SunshineWebInput } from '../../domain/sunshineWebInput';
 import type { SunshineDesktopInput } from '../../domain/sunshineDesktopInput';
 import { isSunshineAvailable } from './availability';
-import { getSunshinePort, normalizeSunshineConfig, type SunshineConfig } from '../../domain/sunshine';
+import { estimateSunshineBitrate, getSunshinePort, normalizeSunshineConfig, type SunshineConfig } from '../../domain/sunshine';
 
 export type SunshineDisplay = {
   id: string; name: string; active?: boolean; primary?: boolean; isVirtual?: boolean;
@@ -21,12 +21,12 @@ export interface SunshineDisplays {
 }
 type Bounds = { x: number; y: number; width: number; height: number };
 type Layout = Bounds & { visible: boolean; focused: boolean; cutouts?: (Bounds & { radius?: number })[] };
-type Command = 'reconnect' | 'screenshot' | 'release' | 'paste' | 'ctrlAltDel' | 'stop';
+type Command = 'rebuildDesktop' | 'reconnect' | 'screenshot' | 'release' | 'paste' | 'ctrlAltDel' | 'stop';
 
 export interface SunshineEvent {
   sessionId: string;
   hostId: string;
-  type: 'ready' | 'error' | 'status' | 'stats' | 'focus' | 'menu' | 'fullscreen' | 'reveal'
+  type: 'ready' | 'error' | 'status' | 'stats' | 'focus'
     | 'config' | 'patch' | 'displays' | 'release' | 'closed' | 'detached' | 'attached'
     | 'folderProgress' | 'reconnecting' | 'desktopPreempt';
   transferId?: string;
@@ -39,14 +39,22 @@ export interface SunshineEvent {
   captureOutputId?: string | null;
   fps?: number;
   receivedFps?: number;
+  blackDesktop?: boolean;
   latency?: number;
-  bitrate?: number;
+  bitrate?: number | null;
+  targetBitrate?: number;
+  requestedBitrate?: number;
+  hostMaxBitrate?: number | null;
   decodeMs?: number;
   loss?: number;
   codec?: string;
   width?: number;
   height?: number;
   hardware?: boolean;
+  audioOutput?: {
+    device?: string | null;
+    state: 'waiting' | 'playing' | 'silent' | 'unavailable' | 'decodeError';
+  };
   displays?: SunshineDisplay[];
   config?: SunshineConfig;
   patch?: SunshineConfig;
@@ -105,16 +113,12 @@ function subscribeAll(handler: Handler) {
 
 function options(value: SunshineConfig) {
   const preferences = normalizeSunshineConfig(value);
-  const { width, height, fps, quality, bitrate, chroma444 } = preferences;
-  const pixels = width * height;
-  const qualityFactor = { smooth: 0.65, balanced: 1, high: 1.5 }[quality];
-  const frameFactor = fps <= 60 ? fps / 60 : Math.sqrt(fps / 60);
-  const estimate = 20 * pixels / (1920 * 1080) * frameFactor * qualityFactor * (chroma444 ? 2 : 1);
+  const { bitrate } = preferences;
   return {
     preferences,
     config: {
       ...preferences,
-      bitrate: bitrate || Math.min(500, Math.max(2, Math.round(estimate))),
+      bitrate: bitrate || estimateSunshineBitrate(preferences),
       autoBitrate: !bitrate,
     },
   };
@@ -141,7 +145,7 @@ export const sunshine = {
     await ensureListening();
     const port = getSunshinePort(host);
     const settings = options({ ...host.sunshineConfig, port });
-    await request('start', { sessionId, hostId: host.id, label: host.label || host.hostname, address: host.hostname, port, ...settings });
+    await request('start', { sessionId, ...(host.sunshineApp && {appId:host.sunshineApp.id,appName:host.sunshineApp.name}), hostId: host.id, label: host.label || host.hostname, address: host.hostname, port, ...settings });
   },
   layout: (sessionId: string, layout: Layout) => request('layout', { sessionId, layout }),
   command: (sessionId: string, action: Command) => request(action, { sessionId }),
@@ -153,7 +157,7 @@ export const sunshine = {
   detach: (sessionId: string) => request('detach', { sessionId }),
   reattach: (sessionId: string) => request('reattach', { sessionId }),
   activate: (sessionId: string) => request('activate', { sessionId }),
-  popup: () => request<{ sessionId: string; hostId: string; label: string; address: string; port: number; preferences: SunshineConfig }>('popup'),
+  popup: () => request<{ appId?: number; appName?: string; sessionId: string; hostId: string; label: string; address: string; port: number; preferences: SunshineConfig }>('popup'),
   subscribeAll,
   subscribe: (sessionId: string, handler: Handler) => subscribeAll(event => {
     if (event.sessionId === sessionId) handler(event);

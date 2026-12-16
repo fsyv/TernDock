@@ -858,8 +858,8 @@ export async function getConnectedAdapterImpl(this: any,provider: CloudProvider)
  * updates memory and the next launch loads a stale token and is forced to
  * reconnect — OneDrive's rotating refresh tokens go stale after the first
  * in-session refresh (#1189), and Google's refreshed access token is likewise
- * lost on restart. OneDrive and Google expose setOnTokensRefreshed; adapters
- * without it (GitHub, WebDAV, S3) are no-ops.
+ * lost on restart. GitHub device tokens can also rotate. Adapters without
+ * setOnTokensRefreshed (WebDAV, S3) are no-ops.
  */
 export function attachTokenRefreshPersistence(
   this: any,

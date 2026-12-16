@@ -478,7 +478,6 @@ export function useVaultHostCollections({
   
   const shouldHideEmptyRootHostsSection = useMemo(() => {
       if (selectedGroupPath || viewMode === "tree") return false;
-      if (searchTerm || selectedTags.length > 0) return false;
       if (visibleDisplayedHosts.length > 0) return false;
       return (
         displayedGroups.length > 0 ||
@@ -488,8 +487,6 @@ export function useVaultHostCollections({
     }, [
       selectedGroupPath,
       viewMode,
-      searchTerm,
-      selectedTags.length,
       visibleDisplayedHosts.length,
       displayedGroups.length,
       pinnedHosts.length,

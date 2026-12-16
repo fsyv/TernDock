@@ -1,3 +1,4 @@
+import { toast } from "../ui/toast";
 import { useMemo } from 'react';
 import { AppWindow, Archive, ArrowRight, ArrowUp, ClipboardCopy, Code2, Copy, CopyPlus, Download, Edit2, ExternalLink, FilePlus, Folder, FolderInput, FolderPlus, Pencil, RefreshCw, Shield, Terminal, TerminalSquare, Trash2, Upload } from 'lucide-react';
 import { BoundMenuShortcut } from '../ui/BoundMenuShortcut';
@@ -37,7 +38,7 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
   const {
     isPaneFocused, keyboardSelectionContainsTarget, keyboardTargetsEntry,
     contextTarget, pane, toggleExpand, stableOnOpenEntry, stableOnRefresh, getActionPaths, toTransferSources,
-    executeMoveAction, triggerUploadPicker, onUploadExternalFolder, onInsertPathToTerminal, onCdInTerminal, uploadEnabled, folderUploadEnabled,
+    executeMoveAction, moveError, triggerUploadPicker, onUploadExternalFolder, onInsertPathToTerminal, onCdInTerminal, uploadEnabled, folderUploadEnabled,
     setMoveTargetPaths, setMoveToPath, setMoveToError, setMoveToSuggestions, setMoveToSuggestionIndex,
     setIsMoving, setShowMoveToDialog, tRef, onCopyToOtherPaneRef, onDuplicateEntriesRef, onNavigateToRef, onOpenFileWithSystemDefaultRef, onOpenFileWithRef, onOpenInExternalEditorRef, externalEditorLabel,
     onEditFileRef, onDownloadFileRef, onDownloadFilesRef, entryByPathRef, onExtractArchiveRef, onCreateArchiveRef, onEditPermissionsRef, openDeleteConfirmRef, openRenameDialogRef,
@@ -187,7 +188,7 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
           return (
           <ContextMenuItem onClick={() => {
             const paths = getActionPaths(entryPath);
-            void executeMoveAction(paths, targetParent);
+            void executeMoveAction(paths, targetParent).catch((err: unknown) => toast.error(moveError(err), "SFTP"));
           }}>
             <ArrowUp size={14} className="mr-2" />{tRef.current('sftp.context.moveToParent')}
           </ContextMenuItem>
@@ -265,6 +266,7 @@ export function useSftpPaneTreeContextMenu(props: SftpPaneTreeContextMenuProps) 
     getActionPaths,
     toTransferSources,
     executeMoveAction,
+    moveError,
     triggerUploadPicker,
     uploadEnabled,
     folderUploadEnabled,

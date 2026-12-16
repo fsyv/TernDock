@@ -14,17 +14,19 @@ export async function setPaneFullscreen(root: HTMLElement, enabled: boolean): Pr
 
 // The browser can miss the final movement if Windows owns the top border.
 // Require two consecutive samples and never overlap IPC or reuse a late reply.
-export function watchPaneTopEdge(onDwell: () => void, dwellMs: number): () => void {
+export function watchPaneTopEdge(onDwell: () => void, dwellMs: number, centerOnly = false): () => void {
   const atTop = netcattyBridge.get()?.windowPointerAtPaneTop;
   if (!atTop) return () => {};
   let timer: ReturnType<typeof setTimeout>;
   let stopped = false;
   let samples = 0;
   const sample = async () => {
-    const hit = !document.hidden && await atTop().catch(() => false);
+    const hit = !document.hidden && await atTop(centerOnly).catch(() => false);
     if (stopped) return;
     samples = hit ? samples + 1 : 0;
-    if (samples === 2) onDwell();
+    // The floating bar starts below the edge. Keep it reachable even when
+    // the cursor is stationary in that gap and no mouseenter can fire.
+    if (samples >= 2) onDwell();
     timer = setTimeout(sample, dwellMs);
   };
   timer = setTimeout(sample, dwellMs);
@@ -45,6 +47,8 @@ export function subscribeWindowFullscreenChanged(
 }
 
 export const useWindowControls = () => {
+  const onMaximizeChanged = useCallback((cb: (maximized: boolean) => void) =>
+    netcattyBridge.get()?.onWindowMaximizeChanged?.(cb) ?? (() => {}), []);
   const notifyRendererReady = useCallback(() => {
     try {
       netcattyBridge.get()?.rendererReady?.();
@@ -109,6 +113,7 @@ export const useWindowControls = () => {
     maximize,
     close,
     isMaximized,
+    onMaximizeChanged,
     isFullscreen,
     onFullscreenChanged,
     onWindowCommandCloseRequested,

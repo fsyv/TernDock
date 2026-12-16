@@ -1,3 +1,4 @@
+import { isComposingKey } from "../../ui/imeKey";
 /**
  * useSftpKeyboardShortcuts
  * 
@@ -597,7 +598,7 @@ export const useSftpKeyboardShortcuts = ({
     async (e: KeyboardEvent) => {
       // Basic SFTP keyboard navigation should work whenever the SFTP tab is active,
       // even if the user has disabled global/custom hotkeys.
-      if (!isActive) return;
+      if (!isActive || isComposingKey(e)) return;
 
       const target = e.target as HTMLElement;
 

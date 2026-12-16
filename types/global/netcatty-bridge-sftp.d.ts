@@ -10,6 +10,7 @@ declare global {
     readSftp(sftpId: string, path: string, encoding?: SftpFilenameEncoding): Promise<string>;
     readSftpBinary?(sftpId: string, path: string, encoding?: SftpFilenameEncoding): Promise<ArrayBuffer>;
     writeSftp(sftpId: string, path: string, content: string, encoding?: SftpFilenameEncoding): Promise<void>;
+    createEmptySftp?(sftpId: string, path: string, encoding?: SftpFilenameEncoding): Promise<void>;
     writeSftpBinary?(sftpId: string, path: string, content: ArrayBuffer, encoding?: SftpFilenameEncoding): Promise<void>;
     closeSftp(sftpId: string): Promise<void | { success?: boolean; deferred?: boolean; leaseCount?: number }>;
     retainSftpTransferSession?(sftpId: string, leaseId: string, options?: { cancelOnOwnerGone?: boolean }): Promise<{ success: boolean; reason?: string }>;
@@ -211,6 +212,7 @@ declare global {
     readLocalFile?(path: string, options?: { maxBytes?: number }): Promise<ArrayBuffer>;
     writeLocalFile?(path: string, content: ArrayBuffer): Promise<void>;
     deleteLocalFile?(path: string, expectedType?: SftpStatResult["type"]): Promise<void>;
+    createEmptyLocal?(path: string): Promise<void>;
     renameLocalFile?(oldPath: string, newPath: string): Promise<void>;
     extractLocalArchive?(path: string): Promise<{ success: boolean }>;
     mkdirLocal?(path: string): Promise<void>;

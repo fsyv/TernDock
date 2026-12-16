@@ -161,13 +161,16 @@ fn window_state(window: WebviewWindow, kind: &str) -> Result<bool, String> {
         "maximized" => window.is_maximized(),
         "fullscreen" => window.is_fullscreen(),
         #[cfg(windows)]
-        "pane-top-edge" => {
-            if !window.is_fullscreen().unwrap_or(false) {
+        "pane-top-edge" | "pane-top-center" => {
+            let player_window = kind == "pane-top-center" && window.label().starts_with("sunshine-");
+            if !player_window && !window.is_fullscreen().unwrap_or(false) {
                 return Ok(false);
             }
             let hwnd = window.hwnd().map_err(|error| error.to_string())?;
             let scale = window.scale_factor().map_err(|error| error.to_string())?;
-            Ok(netcatty_windows_webview::appearance::pointer_at_top(hwnd.0 as isize, scale))
+            Ok(netcatty_windows_webview::appearance::pointer_at_top(
+                hwnd.0 as isize, scale, kind == "pane-top-center",
+            ))
         }
         _ => return Err("Unknown window state".into()),
     };
@@ -251,10 +254,10 @@ fn desktop_window<'a>(
     } else {
         builder
     };
-    // The renderer reserves space for AppKit's traffic lights in its own
-    // toolbar. Avoid a second, native title strip above the tab bar.
+    // The standalone player supplies its own floating controls. Do not
+    // install AppKit's overlay title bar on its borderless video surface.
     #[cfg(target_os = "macos")]
-    let builder = if route == "index.html#/tray" {
+    let builder = if matches!(route, "index.html#/tray" | "index.html#/sunshine") {
         builder
     } else {
         builder

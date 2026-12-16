@@ -1,3 +1,4 @@
+import { isImeKey } from "./ui/imeKey";
 import React from 'react';
 import { Button } from './ui/button';
 import { Card } from './ui/card';
@@ -40,7 +41,7 @@ export const SnippetsPackageDialogs: React.FC<SnippetsPackageDialogsProps> = ({
                 placeholder={t('snippets.packageDialog.placeholder')}
                 value={newPackageName}
                 onChange={(e) => setNewPackageName(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && createPackage()}
+                onKeyDown={(e) => e.key === 'Enter' && !isImeKey(e) && createPackage()}
               />
               <p className="text-[11px] text-muted-foreground">{t('snippets.packageDialog.hint')}</p>
             </div>
@@ -72,7 +73,7 @@ export const SnippetsPackageDialogs: React.FC<SnippetsPackageDialogsProps> = ({
                   setRenamePackageName(e.target.value);
                   setRenameError('');
                 }}
-                onKeyDown={(e) => e.key === 'Enter' && renamePackage()}
+                onKeyDown={(e) => e.key === 'Enter' && !isImeKey(e) && renamePackage()}
               />
               {renameError && (
                 <p className="text-[11px] text-destructive">{renameError}</p>

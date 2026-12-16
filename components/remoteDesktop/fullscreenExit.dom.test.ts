@@ -34,13 +34,18 @@ test('fullscreen exits before the remote canvas receives the key, repeat or keyu
     assert.equal(send('F11'), true);
     fullscreen = true;
     assert.equal(send('Escape', 'keydown', { ctrlKey: true }), true);
+    canvas.dataset.composing = 'true';
+    assert.equal(send('Escape'), true);
+    delete canvas.dataset.composing;
+    assert.equal(send('Escape', 'keydown', { keyCode: 229 }), true);
+    assert.equal(send('Escape', 'keydown', { isComposing: true }), true);
     dialogOpen = true;
     assert.equal(send('Escape'), true);
     assert.equal(send('Enter'), true);
     assert.equal(exits, 2);
     stop();
     assert.equal(send('F11'), true);
-    assert.equal(forwarded.length, 5);
+    assert.equal(forwarded.length, 8);
   } finally {
     stop();
     env.cleanup();

@@ -85,6 +85,9 @@ test("tree auto-expansion covers both text and tag filters", () => {
 });
 
 type RenderHostListOptions = {
+  search?: string;
+  selectedTags?: string[];
+  selectedGroupPath?: string | null;
   displayedGroups?: GroupNode[];
   displayedHosts?: Host[];
   groupedDisplayHosts?: Array<{ name: string; hosts: Host[] }>;
@@ -103,6 +106,9 @@ type RenderHostListOptions = {
 };
 
 const renderHostList = ({
+  search = "",
+  selectedTags = [],
+  selectedGroupPath = null,
   displayedGroups = [group],
   displayedHosts = [mainHost],
   groupedDisplayHosts,
@@ -172,7 +178,9 @@ const renderHostList = ({
       reorderGroup: noop,
       reorderHost: noop,
       sanitizeHost,
-      selectedGroupPath: null,
+      search,
+      selectedTags,
+      selectedGroupPath,
       selectedGroupPaths,
       selectedHostIds,
       sessionCount: 0,
@@ -575,4 +583,20 @@ test("VaultHostListSection preserves section-specific card differences across pi
   });
   assert.match(groupedMarkup, /data-vault-grid-item="grouped:__ungrouped__:ungrouped-host"/);
   assert.match(groupedMarkup, />managed</);
+});
+
+test("empty host views distinguish initial setup, empty groups and filters", () => {
+  const empty = { displayedHosts: [], visibleDisplayedHosts: [], displayedGroups: [] };
+  for (const viewMode of ["tree", "grid", "list"] as const) {
+    const initial = renderHostList({ ...empty, viewMode });
+    assert.match(initial, /vault.hosts.empty.title/);
+    assert.match(initial, /vault.hosts.newHost/);
+    for (const filter of [{ search: "missing" }, { selectedTags: ["dev"] }]) {
+      const results = renderHostList({ ...empty, viewMode, ...filter, sortMode: "group", groupedDisplayHosts: [] });
+      assert.match(results, /vault.hosts.empty.filtered/);
+      assert.match(results, /vault.hosts.clearFilters/);
+      assert.doesNotMatch(results, /vault.hosts.empty.title/);
+    }
+  }
+  assert.match(renderHostList({ ...empty, viewMode: "grid", selectedGroupPath: "Office" }), /vault.hosts.empty.group/);
 });

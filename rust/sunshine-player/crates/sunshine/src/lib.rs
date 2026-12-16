@@ -73,6 +73,8 @@ pub enum Error {
     },
     #[error("主机没有可采集的活动显示器（{stage}，503）。请确认主机已连接并启用显示器。")]
     NoActiveDisplay { stage: &'static str },
+    #[error("主机暂时无法调整虚拟屏布局（{stage}，503）。请检查主机显示器状态。")]
+    VirtualTopology { stage: &'static str },
     #[error("上次的桌面会话已结束（resume，503），请重新连接。")]
     NoAppToResume,
     #[error("主机响应无法解析：{0}")]
@@ -375,6 +377,10 @@ impl PairedHost {
         ServerInfo::parse(&self.get("serverinfo", &[], timeout)?, true)
     }
 
+    pub fn poster(&self, app: u32) -> Result<Vec<u8>> {
+        self.transport.poster(&self.endpoint, &self.id, app)
+    }
+
     pub fn apps(&self) -> Result<Vec<App>> {
         let body = self.get("applist", &[], REQUEST_TIMEOUT)?;
         let xml = xml_document(&body, "applist")?;
@@ -390,6 +396,8 @@ impl PairedHost {
                 Ok(App {
                     id,
                     name: field(node, "AppTitle").to_owned(),
+                    kind: field(node, "FsKind").to_owned(),
+                    art_version: field(node, "FsArtVersion").to_owned(),
                     hdr: field(node, "IsHdrSupported") == "1",
                 })
             })
@@ -465,6 +473,54 @@ impl PairedHost {
         self.request_launch(LaunchRequest::ResumeFollowingDisplayMode, options, range)
     }
 
+    /// Cancel only the verified foreground app, once. A lost reply must never
+    /// cause a second cancel against a replacement application.
+    pub fn cancel_checked(
+        &self,
+        server_id: &str,
+        expected: u32,
+        cancelled: impl Fn() -> bool,
+    ) -> std::result::Result<(), String> {
+        let info = self.info().map_err(|e| e.to_string())?;
+        if !info.paired || info.id != server_id || info.current_app != Some(expected) || cancelled()
+        {
+            return Err("主机或应用状态已变化，已取消操作。".into());
+        }
+        // Tearing down a VDD can interrupt the serverinfo read inside cancel().
+        // Never repeat cancel: a different app could have started in the meantime.
+        match self.cancel() {
+            Ok(()) | Err(Error::Network { .. } | Error::Timeout(_)) => {}
+            Err(Error::OtherAppRunning { running }) if running == expected => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(12);
+        let mut idle = false;
+        while Instant::now() < deadline {
+            if cancelled() {
+                return Err("已取消".into());
+            }
+            std::thread::sleep(Duration::from_millis(350));
+            match self.info_with_timeout(Duration::from_secs(2)) {
+                Ok(next) => {
+                    if !next.paired || next.id != server_id {
+                        return Err("主机身份或配对状态已变化，已取消切换。".into());
+                    }
+                    if next.current_app.is_some_and(|id| id != expected) {
+                        return Err("主机已启动其他应用，请刷新后重试。".into());
+                    }
+                    let free = next.current_app.is_none() && next.state.ends_with("_SERVER_FREE");
+                    if free && idle {
+                        return Ok(());
+                    }
+                    idle = free;
+                }
+                Err(Error::Network { .. } | Error::Timeout(_)) => idle = false,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Err("暂时无法确认主机已空闲，请刷新应用列表后再试。".into())
+    }
+
     pub fn cancel(&self) -> Result<()> {
         let body = self.get("cancel", &[], Duration::from_secs(30))?;
         xml_document(&body, "cancel")?;
@@ -525,9 +581,21 @@ impl PairedHost {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct App {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub art_version: String,
     pub id: u32,
     pub name: String,
     pub hdr: bool,
+}
+
+impl App {
+    pub fn is_desktop(&self) -> bool {
+        self.kind == "desktop"
+            || self.name.trim().eq_ignore_ascii_case("desktop")
+            || self.name.trim() == "桌面"
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -724,6 +792,8 @@ pub enum DisplayTarget {
     Named(String),
     /// Request a managed Foundation VDD alongside the host's physical displays.
     VirtualSecondary,
+    /// Activate the VDD without asking Windows to reorder the other displays.
+    VirtualActive,
     /// Foundation's managed VDD becomes the only active output.
     SuperScreen,
     /// An existing virtual display becomes the only active output.
@@ -834,10 +904,10 @@ fn launch_query(
             query.push(("useVdd", "0".into()));
             query.push(("customScreenMode", "0".into()));
         }
-        DisplayTarget::VirtualSecondary => {
-            // Foundation's ensure_secondary keeps the original physical primary.
+        DisplayTarget::VirtualSecondary | DisplayTarget::VirtualActive => {
             query.push(("useVdd", "1".into()));
-            query.push(("customScreenMode", "4".into()));
+            let mode = if options.display == DisplayTarget::VirtualActive { "1" } else { "4" };
+            query.push(("customScreenMode", mode.into()));
         }
         DisplayTarget::SuperScreen => {
             query.push(("useVdd", "1".into()));
@@ -876,6 +946,11 @@ pub(crate) fn xml_document<'a>(
         if code == 503 && matches!(stage, "launch" | "resume") {
             let reason = field(root, "sunshine_error_code");
             let recoverable = field(root, "sunshine_recoverable") != "0";
+            if recoverable && (reason == "DISPLAY_TOPOLOGY_FAILED"
+                || (reason.is_empty() && message.starts_with("Sunshine could not apply the requested virtual display topology.")))
+            {
+                return Err(Error::VirtualTopology { stage });
+            }
             if reason == "DISPLAY_CONFIG_DEFERRED"
                 || (reason.is_empty()
                     && message.starts_with("Display settings cannot be changed yet"))
@@ -908,6 +983,15 @@ pub(crate) fn field<'a>(root: Node<'a, '_>, name: &str) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn virtual_topology_failure_requires_a_recoverable_start_rejection() {
+        let body = r#"<root status_code="503"><sunshine_error_code>DISPLAY_TOPOLOGY_FAILED</sunshine_error_code><sunshine_recoverable>1</sunshine_recoverable></root>"#;
+        assert!(matches!(xml_document(body, "launch"), Err(Error::VirtualTopology { .. })));
+        assert!(matches!(xml_document(&body.replace(">1<", ">0<"), "launch"), Err(Error::Host { .. })));
+        assert!(matches!(xml_document(body, "serverinfo"), Err(Error::Host { .. })));
+        assert!(matches!(xml_document(&body.replace("503", "403"), "resume"), Err(Error::Host { .. })));
+    }
 
     #[test]
     fn foundation_start_failures_are_scoped_to_the_endpoint_and_error_code() {

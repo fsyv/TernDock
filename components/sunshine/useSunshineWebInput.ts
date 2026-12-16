@@ -3,12 +3,14 @@ import type { SunshineConfig } from '../../domain/sunshine';
 import { signedDelta, sunshineKey, sunshinePad, sunshinePoint, type SunshineWebInput } from '../../domain/sunshineWebInput';
 import { usesSunshineWebInput } from '../../infrastructure/sunshine/availability';
 import { sunshine } from '../../infrastructure/sunshine/bridge';
+import { useSunshineText } from './useSunshineText';
 
 interface Options {
   surface: RefObject<HTMLDivElement | null>;
   sessionId: string;
   enabled: boolean;
   fullscreen: boolean;
+  detached?: boolean;
   size: { width: number; height: number };
   config: Required<SunshineConfig>;
   notify: (message: string) => void;
@@ -21,6 +23,7 @@ interface Options {
 export function useSunshineWebInput(options: Options) {
   const { surface, sessionId, enabled, fullscreen, config: { viewOnly, lockMouse, gamepad } } = options;
   const latest = useRef(options);
+  const text = useSunshineText();
   latest.current = options;
   useEffect(() => {
     const node = surface.current;
@@ -38,6 +41,8 @@ export function useSunshineWebInput(options: Options) {
     let frame = 0;
     let previous = '';
     let pressed = 0;
+    let pendingLock: object | undefined;
+    let absoluteFallback = false;
     let queue = Promise.resolve();
     const send = (event: SunshineWebInput) => {
       if (viewOnly) return;
@@ -57,6 +62,8 @@ export function useSunshineWebInput(options: Options) {
       move = undefined;
     };
     const release = () => {
+      pendingLock = undefined;
+      absoluteFallback = false;
       if (!active) return;
       pressed = 0;
       move = undefined;
@@ -83,8 +90,64 @@ export function useSunshineWebInput(options: Options) {
     const point = (event: MouseEvent, drag = false) => sunshinePoint(node.getBoundingClientRect(),
       latest.current.size, latest.current.config.scaling, window.devicePixelRatio, event.clientX, event.clientY, drag);
     const locked = () => document.pointerLockElement === node;
-    const releaseLock = () => { if (lockMouse && !locked()) release(); };
-    document.addEventListener('pointerlockchange', releaseLock, { signal });
+    const canLock = () => !signal.aborted && node.isConnected && !document.hidden && document.hasFocus();
+    const lockFailed = (request: object, reason?: unknown) => {
+      if (pendingLock !== request) return;
+      pendingLock = undefined;
+      // WebKit may activate the window after dispatching the first click.
+      // Retry only on a fresh gesture, never from a timer or a focus handler.
+      if (!canLock() || (reason as { name?: string })?.name === 'WrongDocumentError') {
+        release();
+        return;
+      }
+      absoluteFallback = true;
+      latest.current.notify(text('暂时无法锁定鼠标，已切换为普通鼠标。切回窗口后可重新尝试。',
+        'Mouse lock unavailable. Using the normal pointer until you refocus the window.'));
+    };
+    const requestLock = () => {
+      if (pendingLock) return;
+      const request = {};
+      pendingLock = request;
+      try {
+        // Older WebKit versions return void and dispatch pointerlockerror.
+        const result = node.requestPointerLock();
+        result?.then(() => {
+          if (locked() && (!active || !canLock())) document.exitPointerLock();
+        }, reason => lockFailed(request, reason));
+      } catch (reason) {
+        lockFailed(request, reason);
+      }
+    };
+    let dwell: number | undefined;
+    const cancelDwell = () => {
+      window.clearTimeout(dwell);
+      dwell = undefined;
+    };
+    const sustainDwell = () => {
+      const { config, detached } = latest.current;
+      const pinned = fullscreen ? config.toolbarPinned : !detached || config.windowToolbarPinned;
+      if (document.hidden || locked() || pendingLock || pinned) {
+        cancelDwell();
+        return;
+      }
+      latest.current.reveal();
+      dwell = window.setTimeout(sustainDwell, 1000);
+    };
+    node.addEventListener('pointerleave', cancelDwell, { signal });
+    node.addEventListener('pointerdown', cancelDwell, { signal });
+    window.addEventListener('blur', cancelDwell, { signal });
+    document.addEventListener('pointerlockchange', () => {
+      if (!lockMouse) return;
+      pendingLock = undefined;
+      if (!locked()) release();
+      else if (!active || !canLock()) document.exitPointerLock();
+    }, { signal });
+    document.addEventListener('pointerlockerror', () => {
+      if (pendingLock) lockFailed(pendingLock);
+    }, { signal });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) release();
+    }, { signal });
     node.addEventListener('contextmenu', event => event.preventDefault(), { signal });
     node.addEventListener('pointerdown', event => {
       if (event.button < 0 || event.button > 2) return;
@@ -93,24 +156,37 @@ export function useSunshineWebInput(options: Options) {
       event.preventDefault();
       latest.current.onFocus?.();
       if (viewOnly) return;
+      if (lockMouse && !canLock()) {
+        release();
+        editor.focus({ preventScroll: true });
+        return;
+      }
       if (!active) {
         active = true;
         editor.focus({ preventScroll: true });
         send({ type: 'focus' });
         frame = window.requestAnimationFrame(poll);
       }
-      if (lockMouse && !locked()) {
-        if (!node.requestPointerLock) latest.current.notify('当前 WebKit 不支持鼠标锁定。');
-        else void Promise.resolve(node.requestPointerLock()).catch(reason => latest.current.notify(String(reason)));
+      if (lockMouse && !locked() && !absoluteFallback) {
+        // The capture gesture must not fire a shot or warp the game cursor.
+        requestLock();
+        return;
       }
       if (!locked() && position) send(position);
-      node.setPointerCapture?.(event.pointerId);
+      if (!locked()) node.setPointerCapture?.(event.pointerId);
       pressed |= 1 << event.button;
       send({ type: 'button', button: (event.button + 1) as 1 | 2 | 3, down: true });
     }, { signal });
     node.addEventListener('pointermove', event => {
-      if (fullscreen && !locked()) latest.current.reveal();
-      if (!active) return;
+      // Match the native Windows hotspot. Moving in a game or dragging a
+      // remote window across the edge should never reveal the toolbar.
+      const { detached, config } = latest.current;
+      const autoHide = fullscreen ? !config.toolbarPinned : detached && !config.windowToolbarPinned;
+      if (autoHide && !locked() && !pendingLock && !event.buttons
+        && event.clientY >= 0 && event.clientY <= 10 && Math.abs(event.clientX - window.innerWidth / 2) <= 120) {
+        dwell ??= window.setTimeout(sustainDwell, 400);
+      } else if (dwell !== undefined) cancelDwell();
+      if (!active || pendingLock) return;
       if (!locked()) move = point(event, pressed !== 0);
       else {
         const [dx, dy] = move?.type === 'relative' ? move.delta : [0, 0];
@@ -154,10 +230,11 @@ export function useSunshineWebInput(options: Options) {
       if (event.type === 'release' || event.type === 'reconnecting') release();
     });
     return () => {
+      cancelDwell();
       release();
       listeners.abort();
       unsubscribe();
       editor.remove();
     };
-  }, [surface, sessionId, enabled, fullscreen, viewOnly, lockMouse, gamepad]);
+  }, [surface, sessionId, enabled, fullscreen, viewOnly, lockMouse, gamepad, text]);
 }

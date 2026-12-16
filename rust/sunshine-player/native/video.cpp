@@ -639,6 +639,40 @@ extern "C" void df_video_configure(Video *video, unsigned scaling, int gaming) {
     }
 }
 
+// Probe the presented picture itself, not the HWND (which can be hidden or
+// letterboxed). Use sparse luma samples, never allocate a full RGBA snapshot.
+extern "C" int df_video_is_black(Video *video) {
+    const auto *frame = video->last_presented;
+    if (!frame || frame->width < 64 || frame->height < 36) return 0;
+    const bool full = frame->color_range == AVCOL_RANGE_JPEG;
+    if (frame->format == AV_PIX_FMT_D3D11) {
+        av_frame_unref(video->downloaded);
+        if (av_hwframe_transfer_data(video->downloaded, frame, 0) < 0) return 0;
+        frame = video->downloaded;
+    }
+    int shift = 0;
+    bool wide = false;
+    switch (frame->format) {
+        case AV_PIX_FMT_NV12:
+        case AV_PIX_FMT_YUV444P:
+        case AV_PIX_FMT_YUV420P: break;
+        case AV_PIX_FMT_P010LE: wide = true; shift = 8; break;
+        case AV_PIX_FMT_YUV444P10LE:
+        case AV_PIX_FMT_YUV420P10LE: wide = true; shift = 2; break;
+        default: return 0;
+    }
+    if (!frame->data[0]) return 0;
+    for (int y = 0; y < 54; ++y) {
+        const auto *row = frame->data[0] + ((2*y+1)*frame->height/108)*frame->linesize[0];
+        for (int x = 0; x < 96; ++x) {
+            const int col = (2*x+1)*frame->width/192;
+            int luma = wide ? (reinterpret_cast<const uint16_t *>(row)[col] >> shift) : row[col];
+            if (luma > (full ? 3 : 19)) return 0;
+        }
+    }
+    return 1;
+}
+
 extern "C" int df_video_snapshot(Video *video, uint8_t *pixels, unsigned width, unsigned height) {
     const auto *frame = video->last_presented;
     if (!pixels || !width || !height || width > 8192 || height > 8192 ||

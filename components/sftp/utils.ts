@@ -39,6 +39,14 @@ import {
 
 export { isNavigableDirectory };
 
+export function sftpFileKind(entry: Pick<SftpFileEntry, 'type' | 'name' | 'linkTarget'>, t: (key: string) => string): string {
+    if (entry.name === '..') return '';
+    if (entry.type === 'directory') return t('sftp.kind.folder');
+    if (entry.type === 'symlink') return t(entry.linkTarget === 'directory' ? 'sftp.kind.folderLink' : 'sftp.kind.link');
+    const dot = entry.name.lastIndexOf('.');
+    return dot > 0 && dot < entry.name.length - 1 ? entry.name.slice(dot + 1).toUpperCase() : t('sftp.kind.file');
+}
+
 /** Accept undefined timestamps from file-list rows. */
 export const formatDate = (timestamp: number | undefined): string =>
   formatDateFromState(timestamp ?? 0);

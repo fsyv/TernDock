@@ -27,19 +27,22 @@ import {
   domCodeToVncKeysym,
   domEventToVncKeysym,
   textToVncKeysymSequence,
-  unicodeCharToVncKeysym,
   VNC_SPECIAL_CHORDS,
   type RemoteDesktopSpecialKeyId,
 } from './vncKeymap';
 import {
   focusRemoteDesktopInput,
   redirectRemoteDesktopFocus,
-  shouldIgnoreCompositionEnd,
+  anchorRemoteIme,
+  positionRemoteImeInput,
+  remoteImeProps,
+  resetRemoteIme,
   shouldSkipImeKeyDown,
   syncRemoteDesktopImeFocus,
 } from './remoteDesktopImeInput';
 import {
   isRemoteDesktopGrabReleaseChord,
+  type ClipboardPushResult,
   type RemoteDesktopCanvasHandle,
   type RemoteDesktopDisplayMode,
   type RemoteDesktopQualityPreset,
@@ -256,6 +259,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     const lastSentPointerRef = useRef<{ x: number; y: number; buttons: number } | null>(null);
     const wheelAccumRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
     const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
+    const imeAnchor = useRef<{ x: number; y: number } | null>(null);
     const wsRef = useRef<WebSocket | null>(null);
     const regionUpdates = useRef(false);
     const refreshRef = useRef<{
@@ -355,7 +359,19 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       [sendBinary],
     );
 
+    useLayoutEffect(() => {
+      resetRemoteIme(imeInputRef.current);
+    }, [sessionId, wsUrl, keyboardGrabActive, isVisible, isFocused, viewOnly, visibleRect, displayMode]);
+
+    useLayoutEffect(() => {
+      imeAnchor.current = null;
+      if (containerRef.current && imeInputRef.current) {
+        positionRemoteImeInput(imeInputRef.current, containerRef.current, null);
+      }
+    }, [visibleRect, displayMode]);
+
     const releaseAllInputs = useCallback(() => {
+      resetRemoteIme(imeInputRef.current);
       clipboardRevision.current++;
       if (pointerRafRef.current !== null) {
         window.cancelAnimationFrame(pointerRafRef.current);
@@ -507,7 +523,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     }, []);
 
     // Sync local clipboard to VNC server on focus or manual request
-    const syncLocalClipboardToServer = useCallback((force = false) => {
+    const syncLocalClipboardToServer = useCallback(async (force = false): Promise<ClipboardPushResult> => {
       const socket = wsRef.current;
       const canPush = () => {
         const current = propsRef.current;
@@ -523,16 +539,19 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           || (current.sessionId && isRemoteDesktopAiControlling(current.sessionId))) return false;
         return force || doc.activeElement === canvasRef.current || doc.activeElement === imeInputRef.current;
       };
-      if (!canPush()) return;
+      if (!canPush()) return 'cancelled';
       const revision = ++clipboardRevision.current;
-      void readClipboardTextForSync()
-        .then((text) => {
-          if (revision === clipboardRevision.current && canPush() && text && (force || text !== lastRemoteClipboardRef.current)) {
-            lastRemoteClipboardRef.current = text;
-            sendBinary(buildClipboardFrame(text.replace(/\r\n?/g, '\n')));
-          }
-        })
-        .catch(() => {});
+      try {
+        const text = await readClipboardTextForSync();
+        if (revision !== clipboardRevision.current || !canPush()) return 'cancelled';
+        if (!text) return 'empty';
+        if (!force && text === lastRemoteClipboardRef.current) return 'cancelled';
+        sendBinary(buildClipboardFrame(text.replace(/\r\n?/g, '\n')));
+        lastRemoteClipboardRef.current = text;
+        return 'sent';
+      } catch {
+        return 'failed';
+      }
     }, [readClipboardTextForSync, sendBinary]);
 
     const syncClipboardNow = useCallback(() => syncLocalClipboardToServer(true), [syncLocalClipboardToServer]);
@@ -1461,6 +1480,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     const handleMouseDown = useCallback(
       (e: React.MouseEvent<HTMLCanvasElement>) => {
         automatedInput.current = false;
+        anchorRemoteIme(e, containerRef.current, imeInputRef.current, imeAnchor);
         focusInput();
         if (propsRef.current.viewOnly || e.button < 0 || e.button > 2) return;
         e.preventDefault();
@@ -1531,7 +1551,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         automatedInput.current = false;
         if (shouldSkipImeKeyDown({
           keyboardGrabActive: propsRef.current.keyboardGrabActive,
-          isComposing: e.nativeEvent.isComposing,
+          isComposing: e.nativeEvent.isComposing || imeInputRef.current?.dataset.composing === 'true',
+          keyCode: e.nativeEvent.keyCode,
           key: e.key,
         })) {
           return;
@@ -1612,35 +1633,6 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       [releaseAllInputs, sendKeyRaw],
     );
 
-    const handleCompositionEnd = useCallback(
-      (e: React.CompositionEvent<HTMLTextAreaElement>) => {
-        if (shouldIgnoreCompositionEnd({
-          viewOnly: propsRef.current.viewOnly,
-          keyboardGrabActive: propsRef.current.keyboardGrabActive,
-        })) {
-          if (imeInputRef.current) {
-            imeInputRef.current.value = '';
-          }
-          return;
-        }
-        const committed = e.data;
-        if (committed) {
-          automatedInput.current = false;
-          for (const ch of committed) {
-            const sym = unicodeCharToVncKeysym(ch);
-            if (sym !== null) {
-              sendBinary(buildKeyFrame(sym, true));
-              sendBinary(buildKeyFrame(sym, false));
-            }
-          }
-        }
-        if (imeInputRef.current) {
-          imeInputRef.current.value = '';
-        }
-      },
-      [sendBinary],
-    );
-
     const canvasStyle: React.CSSProperties = (() => {
       const base: React.CSSProperties = {
         flexShrink: 0,
@@ -1679,7 +1671,10 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         <textarea
           ref={imeInputRef}
           aria-label="VNC keyboard input"
-          className="pointer-events-none fixed left-0 top-0 h-px w-px opacity-0"
+          {...remoteImeProps(propsRef, containerRef, imeAnchor, (text) => {
+            automatedInput.current = false;
+            typeText(text);
+          })}
           tabIndex={keyboardGrabActive ? -1 : undefined}
           readOnly={keyboardGrabActive}
           inputMode={keyboardGrabActive ? 'none' : undefined}
@@ -1701,16 +1696,11 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           onBlur={releaseAllInputs}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
-          onCompositionEnd={handleCompositionEnd}
-          onInput={(e) => {
-            // Clear non-IME characters so the hidden textarea stays empty
-            const target = e.currentTarget;
-            if (target.value) target.value = '';
-          }}
         />
         <canvas
           ref={canvasRef}
           data-vnc-viewport={`${visibleRect.x},${visibleRect.y},${visibleRect.width},${visibleRect.height}`}
+          data-remote-keyboard=""
           tabIndex={keyboardGrabActive ? 0 : -1}
           className="outline-none"
           style={canvasStyle}

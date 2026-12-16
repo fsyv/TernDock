@@ -35,6 +35,7 @@ $x264 = @('-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency',
 $x265 = @('-c:v', 'libx265', '-preset', 'ultrafast',
           '-x265-params', 'aud=1:bframes=0:repeat-headers=1:pools=2:frame-threads=2:log-level=none')
 $av1 = @('-c:v', 'libaom-av1', '-cpu-used', '8', '-threads', '2', '-lag-in-frames', '0')
+Write-VideoFixture 'TERNDOCK_BLACK_FIXTURE' 'black.h264' 'color=black:size=320x240:rate=30' 10 ($x264 + @('-pix_fmt','yuv420p','-f','h264'))
 Write-VideoFixture 'DESKFERRY_H264_FIXTURE' 'baseline.h264' $sdr 10 ($x264 + @('-pix_fmt','yuv420p','-f','h264'))
 Write-VideoFixture 'DESKFERRY_HEVC_FIXTURE' 'baseline.hevc' $sdr 10 ($x265 + @('-pix_fmt','yuv420p','-f','hevc'))
 Write-VideoFixture 'DESKFERRY_AV1_FIXTURE' 'baseline.ivf' $sdr 10 ($av1 + @('-pix_fmt','yuv420p','-f','ivf'))

@@ -13,12 +13,12 @@ export const useSftpDirectoryListing = () => {
       }
 
       return rawFiles.map((f) => {
-        const size = parseInt(f.size) || 0;
+        const size = parseInt(f.size, 10);
         const lastModified = new Date(f.lastModified).getTime();
         return {
           name: f.name,
           type: f.type as "file" | "directory" | "symlink",
-          size,
+          size: Number.isFinite(size) ? size : 0,
           sizeFormatted: formatFileSize(size),
           lastModified,
           lastModifiedFormatted: formatDate(lastModified),
@@ -37,12 +37,12 @@ export const useSftpDirectoryListing = () => {
       if (!rawFiles) return [];
 
       return rawFiles.map((f) => {
-        const size = parseInt(f.size) || 0;
+        const size = parseInt(f.size, 10);
         const lastModified = new Date(f.lastModified).getTime();
         return {
           name: f.name,
           type: f.type as "file" | "directory" | "symlink",
-          size,
+          size: Number.isFinite(size) ? size : 0,
           sizeFormatted: formatFileSize(size),
           lastModified,
           lastModifiedFormatted: formatDate(lastModified),

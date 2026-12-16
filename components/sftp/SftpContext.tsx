@@ -49,8 +49,8 @@ export interface SftpPaneCallbacks {
     onSetFilter: (filter: string) => void;
     onCreateDirectory: (name: string) => Promise<void>;
     onCreateDirectoryAtPath: (path: string, name: string) => Promise<void>;
-    onCreateFile: (name: string) => Promise<void>;
-    onCreateFileAtPath: (path: string, name: string) => Promise<void>;
+    onCreateFile: (name: string, overwrite?: boolean) => Promise<void>;
+    onCreateFileAtPath: (path: string, name: string, overwrite?: boolean) => Promise<void>;
     onDeleteFiles: (fileNames: string[]) => Promise<void>;
     onDeleteFilesAtPath: (connectionId: string, path: string, fileNames: string[]) => Promise<void>;
     onRenameFile: (oldName: string, newName: string) => Promise<void>;

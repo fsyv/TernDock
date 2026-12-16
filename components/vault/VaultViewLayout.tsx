@@ -1,7 +1,11 @@
+import { isImeKey } from "../ui/imeKey";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Combobox } from "../ui/combobox";
 import { Sun } from "lucide-react";
 import { useSunshineText } from "../sunshine/useSunshineText";
+import { AppWindow } from 'lucide-react';
+import { showApps } from '../../infrastructure/sunshine/applications';
+import { hasSunshine } from '../../domain/sunshine';
 import { isSunshineAvailable } from "../../infrastructure/sunshine/availability";
 import React, { useCallback, useRef } from "react";
 import { deleteVaultKey } from "../../application/defaultKeyPassphrases";
@@ -1013,7 +1017,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                       <ChevronDown size={10} className="ml-0.5" />
                     </Button>
                   </DropdownTrigger>
-                  <DropdownContent className="w-32" align="end">
+                  <DropdownContent className="w-32" align="end" closeOnSelect>
                     <Button
                       variant={viewMode === "grid" ? "secondary" : "ghost"}
                       className="w-full justify-start gap-2 h-9"
@@ -1081,11 +1085,17 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                   "flex items-center app-no-drag overflow-hidden transition-[max-width,opacity,margin] duration-200 ease-in-out",
                   isHostAsideOpen
                     ? "max-w-0 opacity-0 -ml-2 pointer-events-none"
-                    : "max-w-[260px] opacity-100",
+                    : "max-w-[360px] opacity-100",
                 )}
                 aria-hidden={isHostAsideOpen ? true : undefined}
                 inert={isHostAsideOpen ? true : undefined}
               >
+                {isSunshineAvailable() && hosts.some(hasSunshine) && (
+                  <Button size="sm" variant="ghost" className="mr-1 h-10 shrink-0" onClick={() => showApps()}
+                    title={sunshineText("远程应用", "Remote apps")} aria-label={sunshineText("远程应用", "Remote apps")}>
+                    <AppWindow size={16} /><span className="ml-2 hidden xl:inline">{sunshineText("远程应用", "Remote apps")}</span>
+                  </Button>
+                )}
                 <Dropdown>
                   <div className="flex items-center rounded-md bg-primary text-primary-foreground">
                     <Button
@@ -1109,7 +1119,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                     </DropdownTrigger>
                   </div>
                   {/* Fixed w-44 flex-shrinks the shell icon when the label is longer than the siblings. */}
-                  <DropdownContent className="flex w-max min-w-44 flex-col" align="end" alignToParent>
+                  <DropdownContent className="flex w-max min-w-44 flex-col" align="end" alignToParent closeOnSelect>
                     {isSunshineAvailable() && <Button
                       variant="ghost"
                       className="group justify-start gap-2.5"
@@ -1398,6 +1408,12 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                 selectedGroupPaths,
                 selectedHostIds,
                 selectedTags,
+                handleNewHost,
+                clearHostFilters: () => {
+                  setSearch("");
+                  setSelectedTags([]);
+                  hostSearchInputRef.current?.focus();
+                },
                 sessionCount,
                 setDeleteTargetPath,
                 setDragOverDropTarget,
@@ -1650,7 +1666,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                   key={editingHost?.id ?? `new-${newHostProtocol || "ssh"}`}
                   initialData={editingHost}
                   initialProtocol={editingHost ? undefined : newHostProtocol}
-                  onConnectSunshine={handleHostConnect}
+                  onSaveAndConnect={handleHostConnect}
                   availableKeys={keys}
                   identities={identities}
                   onCreateIdentity={handleCreateIdentity}
@@ -1784,7 +1800,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
               onChange={(e) => setNewFolderName(e.target.value)}
               placeholder={t("vault.groups.placeholder.example")}
               autoFocus
-              onKeyDown={(e) => e.key === "Enter" && submitNewFolder()}
+              onKeyDown={(e) => e.key === "Enter" && !isImeKey(e) && submitNewFolder()}
             />
             {targetParentPath && (
               <p className="text-xs text-muted-foreground mt-2">
@@ -1830,7 +1846,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
               }}
               placeholder={t("vault.groups.placeholder.example")}
               autoFocus
-              onKeyDown={(e) => e.key === "Enter" && submitRenameGroup()}
+              onKeyDown={(e) => e.key === "Enter" && !isImeKey(e) && submitRenameGroup()}
             />
             {renameTargetPath && (
               <p className="text-xs text-muted-foreground">

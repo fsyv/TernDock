@@ -1,3 +1,4 @@
+import { isImeKey } from "./ui/imeKey";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../application/i18n/I18nProvider';
 import type { Snippet } from '../domain/models';
@@ -127,7 +128,7 @@ export const SnippetExecutionProvider: React.FC<{ children: React.ReactNode }> =
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (e.key === 'Enter' && !e.shiftKey && canSubmit) {
+      if (e.target instanceof HTMLInputElement && e.key === 'Enter' && !e.shiftKey && !isImeKey(e) && canSubmit) {
         e.preventDefault();
         handleSubmit();
       }

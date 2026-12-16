@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  formatFileSize,
   getParentPath,
   getFileName,
   getSftpBreadcrumbSegments,
@@ -17,6 +18,14 @@ import {
   resolveSftpWindowsPathOptions,
   shouldClearSftpFilterForPathChange,
 } from "./utils";
+
+test("file size distinguishes an empty file from an unknown size", () => {
+  assert.equal(formatFileSize(0), "0 B");
+  assert.equal(formatFileSize(NaN), "--");
+  assert.equal(formatFileSize(-1), "--");
+  assert.equal(formatFileSize(29), "29 Bytes");
+  assert.equal(formatFileSize(1024), "1.00 KB");
+});
 
 test("directory targets cannot escape the selected local root", () => {
   const windowsRoot = "C:\\Users\\alice\\Downloads\\folder";

@@ -37,12 +37,12 @@ function protectFixture(client, host) {
 async function scenario({ player, identity, host, clientCert }, {
   name, current = app, code = deferred, next = current, driver = true, auto = true, expected, stall = false,
   explicitVirtual = false, headless = false, lostReply = false, malformed = false, recoverable = true,
-  handoff = false,
+  handoff = false, vddAfter = 1,
 }) {
   const requests = [];
   // During handoff the retired listener accepts serverinfo, then the new
   // listener responds to serverinfo but its display inventory still hangs.
-  const hungReads = ['/serverinfo', '/displays'];
+  const hungReads = [...Array(4).fill('/serverinfo'), '/serverinfo', '/displays'];
   let prepared = false;
   const vdd = { index: 0, device_id: 'current-vdd', display_name: 'DISPLAY3', is_primary: true, friendly_name: 'Zako HDR' };
   const info = paired => {
@@ -65,7 +65,7 @@ async function scenario({ player, identity, host, clientCert }, {
     if (pathname === '/displays') {
       prepared = true;
       // First inventory was gathered while the physical desktop was still up.
-      const displays = explicitVirtual ? (requests.length ? [vdd] : []) : requests.length || headless ? [] : [
+      const displays = explicitVirtual ? (requests.length >= vddAfter ? [vdd] : []) : requests.length || headless ? [] : [
         { index: 0, device_id: 'monitor', display_name: 'DISPLAY1', is_primary: true },
       ];
       return res.end(JSON.stringify({ status_code: 200, count: displays.length, displays,
@@ -126,6 +126,8 @@ async function scenario({ player, identity, host, clientCert }, {
     } else if (lostReply || malformed) {
       assert.equal(events.at(-1).startCode, 'START_UNCONFIRMED', name);
       assert.match(events.at(-1).message, /已停止自动重试/, name);
+    } else if (code === 'DISPLAY_TOPOLOGY_FAILED' && (!recoverable || !auto)) {
+      assert.match(events.at(-1).message, /503/);
     } else if (!recoverable || code === 'NO_WORKING_ENCODER') {
       assert.equal(events.at(-1).startCode, 'START_FAILED', name);
       if (code === 'NO_WORKING_ENCODER') assert.match(events.at(-1).message, /无法采集或编码/, name);
@@ -174,6 +176,12 @@ async function checkPlayer(fixture) {
     { name: 'headless host without the driver stays on default', headless: true, driver: false,
       expected: [resume, ['/resume', '0x0x0', null, null]] },
     { name: 'explicit virtual start waits for capture and reuses the new output', explicitVirtual: true, expected: [create, reuse, reuse, reuse] },
+    { name: 'topology rejection activates once then attaches by ID', explicitVirtual: true, vddAfter: 2,
+      code: 'DISPLAY_TOPOLOGY_FAILED', expected: [create, ['/resume', mode, '1', '1', null], reuse, reuse, reuse] },
+    { name: 'nonrecoverable topology failure never changes modes', explicitVirtual: true,
+      code: 'DISPLAY_TOPOLOGY_FAILED', recoverable: false, expected: [create] },
+    { name: 'disabled recovery never reconfigures the VDD', explicitVirtual: true,
+      code: 'DISPLAY_TOPOLOGY_FAILED', auto: false, expected: [create] },
     { name: 'explicit virtual does not replace another app', explicitVirtual: true, next: 99, expected: [create] },
     { name: 'explicit virtual honors disabled recovery', explicitVirtual: true, auto: false, expected: [create] },
     { name: 'resume on a newly headless host', expected: [resume, ['/resume', mode, '1', '4']] },

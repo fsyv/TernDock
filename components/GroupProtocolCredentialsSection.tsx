@@ -725,7 +725,7 @@ export const GroupProtocolCredentialsSection: React.FC<GroupProtocolCredentialsS
           <div className="flex items-center gap-2">
             <div className="flex-1 min-w-0 h-10 flex items-center gap-2 bg-transparent px-1">
               <Plug size={14} className="text-muted-foreground shrink-0" />
-              <span className="text-sm font-medium text-foreground">{t("hostDetails.telnetOn")}</span>
+              <span className="text-sm font-medium text-foreground">Telnet</span>
               <div className="ml-auto w-1/2 min-w-0 flex items-center gap-2 justify-end">
                 <Input
                   type="number"
@@ -816,7 +816,7 @@ export const GroupProtocolCredentialsSection: React.FC<GroupProtocolCredentialsS
           <div className="flex items-center gap-2">
             <div className="flex-1 min-w-0 h-10 flex items-center gap-2 bg-transparent px-1">
               <Plug size={14} className="text-muted-foreground shrink-0" />
-              <span className="text-sm font-medium text-foreground">SSH on</span>
+              <span className="text-sm font-medium text-foreground">SSH</span>
               <div className="ml-auto w-1/2 min-w-0 flex items-center gap-2 justify-end">
                 <Input
                   type="number"

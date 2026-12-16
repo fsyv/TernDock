@@ -55,6 +55,11 @@ impl Recovery {
             self.display_state.temporary_virtual = false;
         }
         self.display_state.return_display = display.return_display;
+        self.display_state.single_virtual = self.options.display == DisplayTarget::VirtualSecondary
+            && self.display_state.return_display.is_none()
+            && display.inventory.active_stable_display(&display.captured_id)
+                .is_some_and(|d| d.primary && d.kind == DisplayKind::FoundationVirtual)
+            && display.inventory.displays.iter().filter(|d| d.activity == DisplayActivity::Active).count() == 1;
         self.show_displays(Some(display.inventory), Some(display.captured_id));
     }
 }
@@ -108,6 +113,7 @@ pub(super) enum CapturePlan {
     Managed {
         before: DisplayTopology,
         automatic: bool,
+        restoring_single: bool,
     },
 }
 
@@ -156,8 +162,7 @@ impl CapturePlan {
                 // The prior service may still own a live VDD. Reuse it by
                 // stable ID rather than asking the restarted service to
                 // attach a second one. Never redirect this request to Default.
-                if recovery.is_resuming()
-                    && let Some(display) = active_virtual(before.active_displays())
+                if let Some(display) = active_virtual(before.active_displays())
                         .map_err(|reason| OpenError::Retry(reason.into()))?
                 {
                     if before
@@ -167,7 +172,8 @@ impl CapturePlan {
                     {
                         return Err(OpenError::Retry("主机显示器列表尚未更新。".into()));
                     }
-                    status("正在恢复主机已启用的虚拟屏幕…");
+                    crate::recovery_log::record("virtual-reuse");
+                    status("正在连接主机已启用的虚拟屏幕…");
                     options.display = DisplayTarget::Named(display.id.clone());
                     return Ok(Self::ExistingVirtual(display.id.clone()));
                 }
@@ -178,10 +184,19 @@ impl CapturePlan {
                         OpenError::Display(err.to_string())
                     }
                 })?;
+                crate::recovery_log::record(if resume::may_create_virtual(&before) {
+                    "virtual-headless"
+                } else {
+                    "virtual-with-display"
+                });
                 Ok(Self::Managed {
                     before,
                     automatic: false,
+                    restoring_single: recovery.restoring_single_virtual(),
                 })
+            }
+            DisplayTarget::VirtualActive => {
+                Err(OpenError::Display("请通过虚拟屏选项选择远端屏幕。".into()))
             }
             DisplayTarget::SuperScreen | DisplayTarget::Only(_) => {
                 Err(OpenError::Display("不支持关闭主机的其他显示器。".into()))
@@ -206,6 +221,17 @@ impl CapturePlan {
                     .verified_capture(&selected.id)
                     .filter(|_| after.can_confirm_extension())
                     .ok_or("尚未确认基地版正在采集原有的虚拟屏幕。")?
+            }
+            // After RDP releases the console its transient display can vanish.
+            // Only a reconnect of an already verified, single virtual desktop
+            // may retain that layout. Creating an extension still requires proof
+            // that the primary and all other outputs survived.
+            Self::Managed { restoring_single: true, .. } if after.has_only_stable_virtual_display() => {
+                let output = after.current.as_ref()
+                    .and_then(|current| after.verified_capture(&current.id))
+                    .ok_or("尚未确认采集的是恢复后的虚拟屏。")?;
+                crate::recovery_log::record("virtual-solo-restored");
+                output
             }
             Self::Managed { before, .. } => after
                 .verified_virtual_secondary(before)
@@ -247,10 +273,7 @@ impl CapturePlan {
                 .observe_topology()
                 .map_err(|err| OpenError::Display(err.to_string()))
                 .and_then(|after| {
-                    if let Self::Managed {
-                        before,
-                        automatic: true,
-                    } = self
+                    if let Self::Managed { before, .. } = self
                         && resume::may_create_virtual(before)
                         && !interrupted()
                         && let Some(current) = &after.current
@@ -267,8 +290,12 @@ impl CapturePlan {
                         Self::Managed {
                             before,
                             automatic: true,
+                            ..
                         } if before.can_use_virtual_without_physical_display() => {
                             OpenError::UnconfirmedAutomaticCapture(err)
+                        }
+                        Self::Managed { automatic: false, .. } => {
+                            OpenError::UnconfirmedVirtualCapture(err)
                         }
                         _ => OpenError::Display(err),
                     })

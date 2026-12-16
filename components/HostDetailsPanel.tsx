@@ -7,6 +7,7 @@ import {
   Tag,
 } from "lucide-react";
 import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import { ConfirmDialog } from "./ui/confirm-dialog";
 import { useI18n } from "../application/i18n/I18nProvider";
 import { useApplicationBackend, type SshAgentStatus } from "../application/state/useApplicationBackend";
 import { applyGroupDefaults, resolveGroupDefaults, resolveGroupTerminalThemeId } from "../domain/groupConfig";
@@ -95,10 +96,9 @@ import {
   type RdpResolutionDraft,
   type EditableHostProtocol,
 } from "../domain/remoteDesktop";
-import { getSunshinePort, hasSunshine, normalizeSunshineConfig, sunshineConnection } from "../domain/sunshine";
+import { getSunshinePort, hasSunshine, normalizeSunshineConfig } from "../domain/sunshine";
 import { sunshine } from "../infrastructure/sunshine/bridge";
 import { isSunshineAvailable } from "../infrastructure/sunshine/availability";
-import { useSunshineText } from "./sunshine/useSunshineText";
 import { PluginConnectionSection } from "./PluginConnectionSection";
 import { useHostConnectionTest } from "../application/state/useHostConnectionTest";
 import { HostConnectionTestDialog } from "./host-details/HostConnectionTestDialog";
@@ -129,7 +129,7 @@ interface HostDetailsPanelProps {
   terminalThemeId: string;
   terminalFontSize: number;
   onSave: (host: Host) => void;
-  onConnectSunshine?: (host: Host) => void;
+  onSaveAndConnect?: (host: Host, protocol: EditableHostProtocol) => void;
   onCancel: () => void;
   onCreateGroup?: (groupPath: string) => void; // Callback to create a new group
   onCreateTag?: (tag: string) => void; // Callback to create a new tag
@@ -163,7 +163,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
   terminalThemeId,
   terminalFontSize,
   onSave,
-  onConnectSunshine,
+  onSaveAndConnect,
   onCancel,
   onCreateGroup,
   onCreateTag,
@@ -183,7 +183,6 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
   resizeAriaLabel,
 }) => {
   const { t } = useI18n();
-  const text = useSunshineText();
   const asideResizeProps = {
     resizable,
     persistWidthStorageKey,
@@ -258,6 +257,8 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     },
   );
 
+  const openedForm = useRef(form);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const unsavedPairing = useRef<string | undefined>(undefined);
   useEffect(() => () => {
     if (unsavedPairing.current) void sunshine.forget(unsavedPairing.current).catch(() => undefined);
@@ -316,11 +317,9 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
 
   const handleStartTest = () => {
     setTestOpen(true);
-    const protocolOverride =
-      isCurrentTabEnabled && (activeProtocolTab === "rdp" || activeProtocolTab === "vnc")
-        ? activeProtocolTab
-        : undefined;
-    void hostConnectionTest.startTest(undefined, protocolOverride);
+    if (activeProtocolTab === "ssh" || activeProtocolTab === "rdp" || activeProtocolTab === "vnc") {
+      void hostConnectionTest.startTest(undefined, activeProtocolTab);
+    }
   };
 
   const handleCloseTest = () => {
@@ -407,11 +406,9 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     createdGroupInputRef.current = null;
     if (!initialData) return;
     const normalized = normalizePrimaryTelnetState(initialData);
-    setForm(
-      snippets.length > 0
-        ? ensureHostConnectScriptIds(normalized, snippets)
-        : normalized,
-    );
+    openedForm.current = snippets.length > 0 ? ensureHostConnectScriptIds(normalized, snippets) : normalized;
+    setForm(openedForm.current);
+    setConfirmDiscard(false);
     setGroupInputValue(initialData.group || "");
     setPendingReferenceKeyPath(null);
     setShowPassword(false);
@@ -663,6 +660,8 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
   }, [form]);
   const enabledProtocolCount = Object.values(enabledProtocols).filter(Boolean).length;
   const isCurrentTabEnabled = enabledProtocols[activeProtocolTab];
+  const canConnectAfterSave = !pluginProtocolActive && isCurrentTabEnabled && !!onSaveAndConnect
+    && (activeProtocolTab !== "sunshine" || isSunshineAvailable());
   const defaultConnectProtocol = resolveHostDefaultConnectProtocol(form);
   const effectiveConnectBehavior: "ask" | EditableHostProtocol =
     enabledProtocolCount >= 2 && shouldPromptHostProtocolOnConnect(form)
@@ -1370,7 +1369,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
       unsavedPairing.current = undefined;
     }
     onSave(saved);
-    if (connectNow && hasSunshine(saved) && isSunshineAvailable()) onConnectSunshine?.(sunshineConnection(saved));
+    if (connectNow && canConnectAfterSave) onSaveAndConnect?.(saved, activeProtocolTab);
     } finally {
       savingHostRef.current = false;
     }
@@ -1708,10 +1707,39 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     );
   }
 
+  const requestClose = () => {
+    if (savingHostRef.current || confirmDiscard || testOpen) return;
+    if (unsavedPairing.current || JSON.stringify(form) !== JSON.stringify(openedForm.current)) {
+      setConfirmDiscard(true);
+    } else {
+      onCancel();
+    }
+  };
+  const labelField = (
+    <Input
+      placeholder={t("hostDetails.label.placeholder")}
+      value={form.label}
+      onChange={(e) => {
+        let value = e.target.value;
+        const targetGroup = groupInputValue.trim() || form.group || "";
+        const willBeManaged = managedSources.some(s =>
+          targetGroup === s.groupName || targetGroup.startsWith(s.groupName + "/")
+        );
+        const canBeManaged = !form.protocol || form.protocol === "ssh";
+        if (willBeManaged && canBeManaged) {
+          value = value.replace(/\s/g, '');
+        }
+        update("label", value);
+      }}
+      className="h-10"
+    />
+  );
+
   return (
     <AsidePanel
       open={true}
-      onClose={onCancel}
+      onClose={requestClose}
+      onEscape={requestClose}
       width="w-[420px]"
       layout={layout}
       className={className}
@@ -1722,7 +1750,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
       }
       actions={
         <>
-          {!pluginProtocolActive && form.protocol !== "telnet" && activeProtocolTab !== "sunshine" && (
+          {!pluginProtocolActive && isCurrentTabEnabled && activeProtocolTab !== "telnet" && activeProtocolTab !== "sunshine" && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <span className="inline-flex">
@@ -1757,69 +1785,12 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
       }
     >
       <AsidePanelContent>
-        <HostDetailsSection
+        {pluginProtocolActive && <HostDetailsSection
           icon={<Settings2 size={14} className="text-muted-foreground" />}
           title={t("hostDetails.section.general")}
         >
-          <Input
-            placeholder={t("hostDetails.label.placeholder")}
-            value={form.label}
-            onChange={(e) => {
-              let value = e.target.value;
-              const targetGroup = groupInputValue.trim() || form.group || "";
-              const willBeManaged = managedSources.some(s =>
-                targetGroup === s.groupName || targetGroup.startsWith(s.groupName + "/")
-              );
-              const canBeManaged = !form.protocol || form.protocol === "ssh";
-              if (willBeManaged && canBeManaged) {
-                value = value.replace(/\s/g, '');
-              }
-              update("label", value);
-            }}
-            className="h-10"
-          />
-
-          <div className="flex items-center gap-2">
-            <div className="h-10 w-10 rounded-lg border border-border/60 bg-transparent flex items-center justify-center shrink-0">
-              <FolderPlus size={16} className="text-muted-foreground" />
-            </div>
-            <Combobox
-              options={groupOptions}
-              value={form.group || ""}
-              onValueChange={(val) => {
-                // Creation also calls onValueChange with the raw input. Keep that
-                // path normalized while preserving a reselected legacy group.
-                const groupPath = val === createdGroupInputRef.current
-                  ? normalizeGroupTargetPath(val)
-                  : resolveHostGroupForSave(val, originalGroupRef.current, val !== originalGroupRef.current);
-                createdGroupInputRef.current = null;
-                update("group", groupPath);
-                setGroupInputValue(groupPath);
-              }}
-              placeholder={t("hostDetails.group.placeholder")}
-              allowCreate={true}
-              onCreateNew={createAndSelectGroup}
-              createText="Create Group"
-              triggerClassName="flex-1 h-10"
-            />
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className="h-10 w-10 rounded-lg border border-border/60 bg-transparent flex items-center justify-center shrink-0">
-              <Tag size={16} className="text-muted-foreground" />
-            </div>
-            <MultiCombobox
-              options={tagOptions}
-              values={form.tags || []}
-              onValuesChange={(vals) => update("tags", vals)}
-              placeholder="Add tags..."
-              allowCreate={true}
-              onCreateNew={(val) => onCreateTag?.(val)}
-              createText="Create Tag"
-              triggerClassName="flex-1 min-h-10"
-            />
-          </div>
-        </HostDetailsSection>
+          {labelField}
+        </HostDetailsSection>}
 
         {activeProtocolTab !== "sunshine" && <PluginConnectionSection
           form={form}
@@ -1832,6 +1803,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
 
         {!pluginProtocolActive ? <HostDetailsConnectionSections
           isNewHost={!initialData}
+          labelField={labelField}
           onSunshinePaired={() => {
             if (!initialData || !hasSunshine(initialData)) unsavedPairing.current = form.id;
           }}
@@ -1900,6 +1872,52 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
           setShowTelnetPassword={setShowTelnetPassword}
           onOpenTelnetThemeSelect={() => setActiveSubPanel("telnet-theme-select")}
         /> : null}
+
+        <HostDetailsSection
+          icon={<FolderPlus size={14} className="text-muted-foreground" />}
+          title={t("hostDetails.section.organize")}
+        >
+          <div className="flex items-center gap-2">
+            <div className="h-10 w-10 rounded-lg border border-border/60 bg-transparent flex items-center justify-center shrink-0">
+              <FolderPlus size={16} className="text-muted-foreground" />
+            </div>
+            <Combobox
+              options={groupOptions}
+              value={form.group || ""}
+              onValueChange={(val) => {
+                // Creation also calls onValueChange with the raw input. Keep that
+                // path normalized while preserving a reselected legacy group.
+                const groupPath = val === createdGroupInputRef.current
+                  ? normalizeGroupTargetPath(val)
+                  : resolveHostGroupForSave(val, originalGroupRef.current, val !== originalGroupRef.current);
+                createdGroupInputRef.current = null;
+                update("group", groupPath);
+                setGroupInputValue(groupPath);
+              }}
+              placeholder={t("hostDetails.group.placeholder")}
+              allowCreate={true}
+              onCreateNew={createAndSelectGroup}
+              createText={t("hostDetails.createGroup")}
+              triggerClassName="flex-1 h-10"
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="h-10 w-10 rounded-lg border border-border/60 bg-transparent flex items-center justify-center shrink-0">
+              <Tag size={16} className="text-muted-foreground" />
+            </div>
+            <MultiCombobox
+              options={tagOptions}
+              values={form.tags || []}
+              onValuesChange={(vals) => update("tags", vals)}
+              placeholder={t("hostDetails.addTag")}
+              allowCreate={true}
+              onCreateNew={(val) => onCreateTag?.(val)}
+              createText={t("hostDetails.createTag")}
+              triggerClassName="flex-1 min-h-10"
+            />
+          </div>
+        </HostDetailsSection>
 
         {isRemoteDesktopPrimary && isCurrentTabEnabled && (activeProtocolTab === "rdp" || activeProtocolTab === "vnc") ? (
           <RemoteDesktopOptionsSection
@@ -1983,16 +2001,25 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
       <AsidePanelFooter>
         <div className="flex w-full gap-2">
           <Button className="h-10 flex-1" onClick={() => void handleSubmit()} disabled={!canSaveHost}
-            variant={activeProtocolTab === "sunshine" && onConnectSunshine && isSunshineAvailable() ? "outline" : "default"}>
+            variant="default">
             {t("common.save")}
           </Button>
-          {activeProtocolTab === "sunshine" && isCurrentTabEnabled && onConnectSunshine && isSunshineAvailable() && (
-            <Button className="h-10 flex-1" onClick={() => void handleSubmit(true)} disabled={!canSaveHost}>
-              {text("保存并连接", "Save & connect")}
+          {canConnectAfterSave && (
+            <Button className="h-10 flex-1" onClick={() => void handleSubmit(true)} disabled={!canSaveHost}
+              variant="outline">
+              {t("hostDetails.saveAndConnect")}
             </Button>
           )}
         </div>
       </AsidePanelFooter>
+      <ConfirmDialog
+        open={confirmDiscard}
+        onOpenChange={setConfirmDiscard}
+        title={t("hostDetails.discardTitle")}
+        confirmLabel={t("hostDetails.discard")}
+        destructive
+        onConfirm={onCancel}
+      />
       <HostConnectionTestDialog
         open={testOpen}
         onClose={handleCloseTest}

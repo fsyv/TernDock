@@ -356,6 +356,7 @@ const SftpTabBarInner: React.FC<SftpTabBarProps> = ({
         >
           {tabs.map((tab) => {
             const isActive = activeTabId === tab.id;
+            const label = tab.isLocal && tab.label === "Local" ? t("sftp.picker.local.badge") : tab.label;
             const canDuplicateTab = canDuplicateSftpTab(tab, !!onDuplicateTab);
             const isBeingDragged =
               isDragging && draggedTabIdRef.current === tab.id;
@@ -375,7 +376,7 @@ const SftpTabBarInner: React.FC<SftpTabBarProps> = ({
                     data-state={isActive ? 'active' : 'inactive'}
                     tabIndex={0}
                     aria-haspopup="menu"
-                    aria-label={tab.label}
+                    aria-label={label}
                     onClick={(e) => handleSelectTabClick(e, tab.id)}
                     onKeyDown={(e) => handleTabKeyDown(e, tab.id)}
                     onMouseDown={handleTabMiddleMouseDown}
@@ -426,7 +427,7 @@ const SftpTabBarInner: React.FC<SftpTabBarProps> = ({
                           )}
                         />
                       )}
-                      <span className="truncate">{tab.label}</span>
+                      <span className="truncate">{label}</span>
                     </div>
 
                     <button

@@ -1275,7 +1275,7 @@ Resalta el panel dividido enfocado:
   'vault.hosts.header.live': '{count} activos',
 
   // Vault hosts header/actions
-  'vault.hosts.search.placeholder': 'Busca un host o escribe ssh usuario@hostname / ssh -p 2222 usuario@hostname...',
+  'vault.hosts.search.placeholder': 'Busca por nombre o dirección, o conecta con ssh usuario@host',
   'vault.hosts.connect': 'Conectar',
   'vault.hosts.openSftp': 'Abrir SFTP',
   'vault.view.grid': 'Cuadrícula',
@@ -1316,6 +1316,9 @@ Resalta el panel dividido enfocado:
   'vault.hosts.dragSelectionCount': '{count} hosts',
   'vault.hosts.moveToGroup.success': 'Se movió {host} a {group}',
   'vault.hosts.errors.nameRequired': 'Se requiere el nombre del host.',
+  'vault.hosts.empty.filtered': 'No hay hosts que coincidan',
+  'vault.hosts.empty.group': 'Este grupo aún no tiene hosts',
+  'vault.hosts.clearFilters': 'Borrar filtros',
   'vault.hosts.empty.title': 'Configura tus hosts',
   'vault.hosts.empty.desc': 'Guarda hosts para conectarte rápidamente a tus servidores, VMs y contenedores.',
   'deepLink.ssh.invalid': 'Enlace ssh:// inválido',

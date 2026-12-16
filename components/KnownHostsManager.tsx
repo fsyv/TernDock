@@ -687,7 +687,7 @@ const KnownHostsManager: React.FC<KnownHostsManagerProps> = ({
                 <ChevronDown size={10} className="ml-0.5" />
               </Button>
             </DropdownTrigger>
-            <DropdownContent className="w-32" align="end">
+            <DropdownContent className="w-32" align="end" closeOnSelect>
               <Button
                 variant={viewMode === "grid" ? "secondary" : "ghost"}
                 className="w-full justify-start gap-2 h-9"

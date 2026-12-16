@@ -35,7 +35,7 @@ fn set_style(window: HWND, style: isize) -> Result<()> {
 
 /// WebView2 can miss movement along a borderless window's resize margin.
 /// Only report a free pointer at the top of our foreground client area.
-pub fn pointer_at_top(host: isize, scale: f64) -> bool {
+pub fn pointer_at_top(host: isize, scale: f64, center_only: bool) -> bool {
     use windows_sys::Win32::{
         Foundation::{POINT, RECT},
         Graphics::Gdi::ScreenToClient,
@@ -43,12 +43,19 @@ pub fn pointer_at_top(host: isize, scale: f64) -> bool {
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
             },
-            WindowsAndMessaging::{GetClientRect, GetCursorPos, GetForegroundWindow, IsIconic},
+            WindowsAndMessaging::{
+                CURSOR_SHOWING, CURSORINFO, GetClientRect, GetCursorInfo, GetCursorPos,
+                GetForegroundWindow, IsIconic,
+            },
         },
     };
     let hwnd = host as *mut std::ffi::c_void;
     let mut pt = POINT::default();
     let mut rect = RECT::default();
+    let mut cursor = CURSORINFO {
+        cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
     // SAFETY: The caller supplies its own window handle. Output buffers live
     // for the calls, and a closed window or unavailable desktop returns false.
     unsafe {
@@ -59,8 +66,11 @@ pub fn pointer_at_top(host: isize, scale: f64) -> bool {
             && ScreenToClient(hwnd, &mut pt) != 0
             && GetClientRect(hwnd, &mut rect) != 0
             && (0..rect.right).contains(&pt.x)
+            && (!center_only || f64::from((pt.x - rect.right / 2).abs()) <= 120.0 * scale)
             && (0..rect.bottom).contains(&pt.y)
             && f64::from(pt.y) <= 10.0 * scale
+            // A game may confine an invisible cursor to this very edge.
+            && (!center_only || (GetCursorInfo(&mut cursor) != 0 && cursor.flags & CURSOR_SHOWING != 0))
             && [VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2]
                 .into_iter()
                 .all(|button| GetAsyncKeyState(i32::from(button)) >= 0)

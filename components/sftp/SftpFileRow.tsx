@@ -5,6 +5,7 @@
 import { Folder, Link } from 'lucide-react';
 import React, { memo, useCallback } from 'react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
+import { useI18n } from '../../application/i18n/I18nProvider';
 import { cn } from '../../lib/utils';
 import { SftpFileEntry } from '../../types';
 import {
@@ -12,7 +13,7 @@ import {
     sftpFileRowIconDensityClass,
     type SftpListDensity,
 } from '../../domain/sftpListDensity';
-import { buildSftpColumnTemplate, formatBytes, formatDate, getFileIcon, isNavigableDirectory, type ColumnWidths, type SftpColumnVisibility } from './utils';
+import { buildSftpColumnTemplate, sftpFileKind, formatBytes, formatDate, getFileIcon, isNavigableDirectory, type ColumnWidths, type SftpColumnVisibility } from './utils';
 
 interface SftpFileRowProps {
     entry: SftpFileEntry;
@@ -52,7 +53,7 @@ const SftpFileRowInner: React.FC<SftpFileRowProps> = ({
     const isParentDir = entry.name === '..';
     // A symlink pointing to a directory behaves like a directory (navigable, accepts drops)
     const isNavDir = isNavigableDirectory(entry);
-    const isSymlinkToDirectory = entry.type === 'symlink' && entry.linkTarget === 'directory';
+    const { t } = useI18n();
     const modifiedLabel = entry.lastModifiedFormatted || formatDate(entry.lastModified);
     const sizeLabel = entry.sizeFormatted || formatBytes(entry.size);
     const handleSelect = useCallback((e: React.MouseEvent) => {
@@ -132,7 +133,7 @@ const SftpFileRowInner: React.FC<SftpFileRowProps> = ({
                             )}
                         >
                             {entry.name}
-                            {entry.type === 'symlink' && <span className="sr-only"> (symbolic link)</span>}
+                            {entry.type === 'symlink' && <span className="sr-only"> ({t('sftp.kind.link')})</span>}
                         </span>
                     </TooltipTrigger>
                     <TooltipContent>{entry.name}</TooltipContent>
@@ -147,8 +148,8 @@ const SftpFileRowInner: React.FC<SftpFileRowProps> = ({
                 </span>
             )}
             {visibleColumns.type && (
-                <span className={cn("text-xs truncate capitalize text-right", isSelectionVisible ? "text-accent-foreground/85" : "text-muted-foreground")}>
-                    {isSymlinkToDirectory ? 'link → folder' : entry.type === 'directory' ? 'folder' : entry.type === 'symlink' ? 'link' : entry.name.split('.').pop()?.toLowerCase() || 'file'}
+                <span className={cn("text-xs truncate text-right", isSelectionVisible ? "text-accent-foreground/85" : "text-muted-foreground")}>
+                    {sftpFileKind(entry, t)}
                 </span>
             )}
             {visibleColumns.owner && (

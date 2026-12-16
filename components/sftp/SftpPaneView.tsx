@@ -773,7 +773,7 @@ const SftpPaneViewInner: React.FC<SftpPaneViewProps> = ({
 
       <SftpPaneDialogs
         t={t}
-        hostLabel={pane.connection?.hostLabel}
+        hostLabel={pane.connection?.isLocal ? t("sftp.picker.local.badge") : pane.connection?.hostLabel}
         currentPath={pane.connection?.currentPath}
         showNewFolderDialog={showNewFolderDialog}
         setShowNewFolderDialog={setShowNewFolderDialog}

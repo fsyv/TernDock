@@ -134,6 +134,11 @@ pub(super) async fn operate(
             .await?;
             Ok(json!(true))
         }
+        Operation::CreateEmpty { path } => {
+            let name = quoted(&path)?;
+            shell::run(ssh, format!("set -C && test ! -L {name} && : > {name}")).await?;
+            Ok(json!(true))
+        }
         Operation::WriteBinary { path, content } => {
             write(ssh, &path, gb18030, &content).await?;
             Ok(json!(true))

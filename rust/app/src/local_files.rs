@@ -33,6 +33,9 @@ pub enum Operation {
     Mkdir {
         path: PathBuf,
     },
+    CreateEmpty {
+        path: PathBuf,
+    },
     Rename {
         old_path: PathBuf,
         new_path: PathBuf,
@@ -177,6 +180,10 @@ fn operate(operation: Operation) -> std::io::Result<Value> {
             fs::create_dir_all(path)?;
             Ok(json!(true))
         }
+        Operation::CreateEmpty { path } => {
+            fs::File::create_new(path)?;
+            Ok(json!(true))
+        }
         Operation::Rename { old_path, new_path } => {
             fs::rename(old_path, new_path)?;
             Ok(json!(true))
@@ -273,4 +280,20 @@ pub async fn read_local_file(
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_file_does_not_truncate_a_file_missing_from_the_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("新文件.txt");
+        let create = || operate(Operation::CreateEmpty { path: path.clone() });
+        create().unwrap();
+        fs::write(&path, b"preserve").unwrap();
+        assert_eq!(create().unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"preserve");
+    }
 }

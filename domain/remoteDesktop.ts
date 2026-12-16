@@ -12,7 +12,7 @@ import type {
   VncScalingMode,
 } from './models/connection';
 import { isPluginHostProtocol } from './pluginConnection';
-import { hasSunshine, sunshineConnection } from './sunshine';
+import { getSunshinePort, hasSunshine, sunshineConnection } from './sunshine';
 
 export type RemoteDesktopProtocol = 'vnc' | 'rdp';
 
@@ -387,6 +387,24 @@ export const applyHostDefaultConnectProtocol = (
 
   return host;
 };
+
+// A companion desktop must never inherit the primary SSH port.
+export function getHostProtocolPort(host: Host, protocol: EditableHostProtocol): number {
+  switch (protocol) {
+    case 'rdp':
+      return (host.protocol === 'rdp' && host.port) || host.rdpConfig?.port || DEFAULT_RDP_PORT;
+    case 'vnc':
+      return (host.protocol === 'vnc' && host.port) || host.vncConfig?.port || DEFAULT_VNC_PORT;
+    case 'sunshine':
+      return getSunshinePort(host);
+    case 'telnet':
+      return host.protocols?.find(p => p.protocol === 'telnet')?.port
+        || host.telnetPort || (host.protocol === 'telnet' && host.port) || 23;
+    case 'ssh':
+      return host.protocols?.find(p => p.protocol === 'ssh')?.port
+        || (host.protocol !== 'telnet' && host.port) || 22;
+  }
+}
 
 /**
  * Build the connect dispatch payload for an explicit protocol pick (e.g. from ProtocolSelectDialog).

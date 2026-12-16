@@ -358,9 +358,93 @@ pub(super) fn pairing(
     Ok(Value::Null)
 }
 
+fn app_id(input: &Value) -> Result<u32, String> {
+    input["appId"]
+        .as_u64()
+        .and_then(|id| u32::try_from(id).ok())
+        .filter(|id| *id > 0)
+        .ok_or_else(|| "应用编号无效".to_string())
+}
+
+fn select_application<'a>(
+    apps: &'a [deskferry_sunshine::App],
+    input: &Value,
+) -> Result<&'a deskferry_sunshine::App, String> {
+    let requested = input.get("appId").map(|_| app_id(input)).transpose()?;
+    let mut matches = apps.iter().filter(|app| match requested {
+        Some(id) => app.id == id,
+        None => app.is_desktop(),
+    });
+    let target = matches.next().ok_or(if requested.is_some() {
+        "主机上找不到此应用，请刷新应用列表。"
+    } else {
+        "请在 Sunshine 应用列表中启用“桌面”或 Desktop。"
+    })?;
+    if matches.next().is_some()
+        || requested.is_some() && input["appName"].as_str() != Some(target.name.as_str())
+    {
+        return Err("应用信息已变化或存在重复，请刷新应用列表。".into());
+    }
+    Ok(target)
+}
+
+pub(super) fn applications(app: &AppHandle, action: &str, input: &Value) -> Result<Value, String> {
+    use base64::Engine;
+    let client = paired(app, input)?;
+    if action == "appPoster" {
+        let poster = client.poster(app_id(input)?).map_err(error)?;
+        let mime = if poster.starts_with(b"\x89PNG") {
+            "image/png"
+        } else if poster.starts_with(b"\xff\xd8") {
+            "image/jpeg"
+        } else if poster.starts_with(b"RIFF") && poster.get(8..12) == Some(b"WEBP") {
+            "image/webp"
+        } else {
+            return Err("未知封面格式".into());
+        };
+        return Ok(json!(format!(
+            "data:{mime};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(poster)
+        )));
+    }
+    let apps = client.apps().map_err(error)?;
+    let info = client.info().map_err(error)?;
+    if action == "applications" {
+        return Ok(json!({"apps":apps,"current":info.current_app}));
+    }
+    let expected = app_id(input)?;
+    select_application(&apps, input)?;
+    if info.current_app != Some(expected) {
+        return Err("主机运行状态已变化，请刷新后重试。".into());
+    }
+    client.cancel_checked(&info.id, expected, || false)?;
+    Ok(Value::Null)
+}
+
+#[test]
+fn application_selection_never_substitutes_a_different_target() {
+    let mut apps = vec![];
+    for (id, name) in [(3, "Editor"), (7, "Desktop")] {
+        apps.push(deskferry_sunshine::App {
+            id,
+            name: name.into(),
+            hdr: false,
+            kind: String::new(),
+            art_version: String::new(),
+        });
+    }
+    let request = json!({"appId":3,"appName":"Editor"});
+    assert_eq!(select_application(&apps, &json!({})).unwrap().id, 7);
+    assert_eq!(select_application(&apps, &request).unwrap().id, 3);
+    assert!(select_application(&apps, &json!({"appId":3,"appName":"Old"})).is_err());
+    assert!(select_application(&apps, &json!({"appId":4294967299u64,"appName":"Editor"})).is_err());
+    apps.push(apps[0].clone());
+    assert!(select_application(&apps, &request).is_err());
+}
+
 pub(super) struct Prepared {
     pub address: String,
-    pub desktop: u32,
+    pub app_id: u32,
     #[cfg(windows)]
     pub encrypted: Vec<u8>,
     #[cfg(target_os = "macos")]
@@ -385,33 +469,24 @@ pub(super) fn prepare(app: &AppHandle, input: &Value, peers: &[Value]) -> Result
             .map_err(|e| format!("无法确认两个独立屏幕，已保留原串流。{e}"))?;
     }
     let apps = client.apps().map_err(error)?;
-    let mut desktops = apps.iter().filter(|app| {
-        let name = app.name.trim();
-        name.eq_ignore_ascii_case("desktop") || name == "桌面"
-    });
-    let desktop = desktops
-        .next()
-        .ok_or("请在 Sunshine 应用列表中启用“桌面”或 Desktop。")?;
-    if desktops.next().is_some() {
-        return Err(
-            "主机有多个桌面入口，请在 Sunshine 中保留一个名为“桌面”或 Desktop 的入口。".into(),
-        );
-    }
+    let target = select_application(&apps, input)?;
     if let Some(id) = info.current_app
-        && id != desktop.id
+        && id != target.id
     {
         let title = apps
             .iter()
             .find(|app| app.id == id)
             .map_or("其他应用", |app| &app.name);
-        return Err(format!("主机正在串流 {title}，请先在主机上结束该串流。"));
+        return Err(format!(
+            "主机正在串流 {title}，请在“远程应用”中继续使用或切换应用。"
+        ));
     }
     Ok(Prepared {
         #[cfg(windows)]
         address,
         #[cfg(windows)]
         encrypted: _encrypted,
-        desktop: desktop.id,
+        app_id: target.id,
         #[cfg(target_os = "macos")]
         address: host.address,
         #[cfg(target_os = "macos")]

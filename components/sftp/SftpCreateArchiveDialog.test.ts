@@ -48,6 +48,9 @@ test("archive dialog focuses its name and requires explicit overwrite activation
   assert.equal(input.value, "site.tar.gz");
   assert.ok(env.document.querySelector("label[for='" + input.id + "']"));
   await dispatchDomEvent(input, new env.window.KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+  await dispatchDomEvent(input, new env.window.KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true }));
+  await dispatchDomEvent(input, new env.window.KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true, cancelable: true }));
+  assert.equal(closes, 0, "cancelling composition must not close the dialog");
   assert.deepEqual(submissions, [], "confirming an IME candidate must not create an archive");
   await dispatchDomEvent(input, new env.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   assert.deepEqual(submissions, [undefined]);

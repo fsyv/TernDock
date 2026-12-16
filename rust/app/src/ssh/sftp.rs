@@ -6,7 +6,7 @@ use std::time::Duration;
 use encoding_rs::GB18030;
 use russh::{ChannelMsg, Disconnect};
 use russh_sftp::client::{SftpSession, error::Error as SftpError};
-use russh_sftp::protocol::{FileAttributes, SftpString, StatusCode};
+use russh_sftp::protocol::{FileAttributes, OpenFlags, SftpString, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tauri::ipc::Channel;
@@ -479,6 +479,9 @@ pub enum Operation {
         path: String,
         content: String,
     },
+    CreateEmpty {
+        path: String,
+    },
     WriteBinary {
         path: String,
         content: Vec<u8>,
@@ -919,6 +922,18 @@ async fn operate_connection(
                 };
                 sftp.set_metadata(path, attrs).await.map_err(message)?;
             }
+            Ok(json!(true))
+        }
+        Operation::CreateEmpty { path } => {
+            use tokio::io::AsyncWriteExt;
+            let mut file = sftp
+                .open_with_flags(
+                    path_bytes(&path, gb18030),
+                    OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+                )
+                .await
+                .map_err(message)?;
+            file.shutdown().await.map_err(message)?;
             Ok(json!(true))
         }
         Operation::WriteBinary { path, content } => {

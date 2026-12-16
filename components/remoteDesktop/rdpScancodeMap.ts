@@ -158,6 +158,22 @@ export const RDP_SCANCODE = {
 
 const CODE_MAP: Readonly<Record<string, number>> = RDP_SCANCODE;
 
+// Windows virtual keyboards and some accessibility inputs have a virtual
+// key but no hardware scan code. Keep keydown and keyup identities distinct
+// for chords, while always preferring the physical layout when provided.
+export function rdpKeyboardCode(event: Pick<KeyboardEvent, 'code' | 'key' | 'keyCode' | 'location'>): string {
+  if (event.code && event.code !== 'Unidentified') return event.code;
+  const { key, keyCode, location } = event;
+  if (keyCode >= 65 && keyCode <= 90) return 'Key' + String.fromCharCode(keyCode);
+  if (keyCode >= 48 && keyCode <= 57) return 'Digit' + String.fromCharCode(keyCode);
+  if (/^[a-z]$/i.test(key)) return 'Key' + key.toUpperCase();
+  if (/^[0-9]$/.test(key)) return 'Digit' + key;
+  if (key === ' ') return 'Space';
+  if (key === 'Enter' && location === 3) return 'NumpadEnter';
+  if (['Control', 'Alt', 'Shift', 'Meta'].includes(key)) return key + (location === 2 ? 'Right' : 'Left');
+  return key;
+}
+
 /**
  * Convert a DOM `KeyboardEvent.code` into a PS/2 Set 1 scancode suitable for
  * IronRDP `DeviceEvent.keyPressed` / `DeviceEvent.keyReleased`.

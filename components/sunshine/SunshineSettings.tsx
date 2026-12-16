@@ -1,6 +1,6 @@
 import React, { useRef, useState } from "react";
 import { ChevronDown, RotateCcw } from "lucide-react";
-import { normalizeSunshineConfig, type SunshineConfig, VIRTUAL_SECONDARY_ID } from "../../domain/sunshine";
+import { estimateSunshineBitrate, normalizeSunshineConfig, type SunshineConfig, VIRTUAL_SECONDARY_ID } from "../../domain/sunshine";
 import { usesSunshineWebInput } from "../../infrastructure/sunshine/availability";
 import type { SunshineDisplay } from "../../infrastructure/sunshine/bridge";
 import { cn } from "../../lib/utils";
@@ -9,11 +9,12 @@ import { Dialog, DialogContent, DialogFooter, DialogTitle } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { SunshineSelect } from "./SunshineSelect";
-import { useSunshineText } from "./useSunshineText";
+import { releaseShortcut, useSunshineText } from "./useSunshineText";
 
 export type SessionOptionsGroup = "input" | "video" | "audio" | "options";
 
 interface SettingsProps {
+  application?: boolean;
   config: SunshineConfig;
   onChange: (patch: SunshineConfig) => void;
   displays?: SunshineDisplay[];
@@ -22,6 +23,8 @@ interface SettingsProps {
   inSession?: boolean;
   section?: "display" | "advanced" | "all";
   group?: SessionOptionsGroup;
+  requestedBitrate?: number;
+  hostMaxBitrate?: number | null;
   disabled?: boolean;
   onDisplayMenuChange?: (open: boolean) => void;
 }
@@ -179,9 +182,10 @@ function NumberField({ value, label, min, max, onCommit }: {
   );
 }
 
-function AdvancedSettings({ config, onChange, displays = [], inSession, vddState, fixedOutput, group: page }: SettingsProps) {
+function AdvancedSettings({ application, config, onChange, displays = [], inSession, vddState, fixedOutput, group: page, requestedBitrate, hostMaxBitrate }: SettingsProps) {
   const text = useSunshineText();
   const prefs = normalizeSunshineConfig(config);
+  const suggestedRate = requestedBitrate || estimateSunshineBitrate(prefs);
   const mac = usesSunshineWebInput();
   const toggle = (key: ToggleKey, label: string, disabled = false) => (
     <label className="flex min-h-8 items-center justify-between gap-2 text-sm">
@@ -236,7 +240,7 @@ function AdvancedSettings({ config, onChange, displays = [], inSession, vddState
     <div className="flex flex-col gap-4">
       {(!page || page === "options") && <section className={group}>
         <h4 className={heading}>{text("显示", "Display")}</h4>
-        {choice("openMode", inSession ? text("下次打开方式", "Open next time in") : text("打开方式", "Open in"), [
+        {!application && choice("openMode", inSession ? text("下次打开方式", "Open next time in") : text("打开方式", "Open in"), [
           ["tab", text("标签页", "Tab")], ["window", text("独立窗口", "Window")], ["fullscreen", text("全屏", "Full screen")],
         ])}
         <div className="flex items-center justify-between gap-2 text-sm">
@@ -245,7 +249,12 @@ function AdvancedSettings({ config, onChange, displays = [], inSession, vddState
         </div>
         {!inSession && displayOptions.size > 1 &&
           choice("displayId", text("远端屏幕", "Remote display"), [...displayOptions])}
-        {toggle("rememberWindow", text("记住窗口位置", "Remember window position"))}
+        {!application && toggle("rememberWindow", text("记住窗口位置", "Remember window position"))}
+        {toggle("windowToolbarPinned", text("独立窗口固定工具栏", "Pin toolbar in detached window"))}
+        {toggle("toolbarPinned", text("全屏时固定工具栏", "Pin toolbar in fullscreen"))}
+        {(!prefs.toolbarPinned || !prefs.windowToolbarPinned) && <p className="text-xs text-muted-foreground">
+          {text("未固定时，鼠标在顶部中央稍停即可显示工具栏。", "Hover at the top center to show an unpinned toolbar.")}
+        </p>}
       </section>}
       {(!page || page === "video") && <section className={group}>
         {!page && <h4 className={heading}>{text("画质", "Video")}</h4>}
@@ -260,9 +269,19 @@ function AdvancedSettings({ config, onChange, displays = [], inSession, vddState
         </div>
         <label className="flex min-h-8 items-center justify-between text-sm">
           {text("自动码率", "Automatic bitrate")}
-          <Switch checked={!prefs.bitrate} onCheckedChange={(auto) => onChange({ bitrate: auto ? 0 : 25 })} />
+          <Switch aria-label={text("自动码率", "Automatic bitrate")} checked={!prefs.bitrate}
+            onCheckedChange={(auto) => onChange({ bitrate: auto ? 0 : suggestedRate })} />
         </label>
-        {!!prefs.bitrate && <NumberField label={text("码率 (Mbps)", "Bitrate (Mbps)")} min={1} max={1000} value={prefs.bitrate} onCommit={(bitrate) => onChange({ bitrate })} />}
+        <NumberField label={text("码率 (Mbps)", "Bitrate (Mbps)")} min={1} max={1000}
+          value={prefs.bitrate || suggestedRate} onCommit={(bitrate) => onChange({ bitrate })} />
+        <p className="text-xs text-muted-foreground">
+          {prefs.bitrate
+            ? text("可设 1–1000 Mbps。选择画质预设会恢复自动码率。", "Set 1–1000 Mbps. A quality preset restores automatic bitrate.")
+            : text("自动值随分辨率和帧率调整。直接输入 1–1000 Mbps 可切换为手动。", "Based on resolution and frame rate. Enter 1–1000 Mbps to switch to manual.")}
+        </p>
+        {!!hostMaxBitrate && hostMaxBitrate < (prefs.bitrate || suggestedRate) && (
+          <p className="text-xs text-amber-500">{text("主机报告的码率上限", "Host bitrate limit")} {hostMaxBitrate} Mbps</p>
+        )}
         {choice("codec", text("视频编码", "Codec"), [["auto", auto], ["h264", "H.264"], ["hevc", "HEVC"], ["av1", "AV1"]])}
         {mac && <p className="text-xs text-muted-foreground">{text("macOS 当前支持自动或 H.264，SDR 4:2:0。其他编码设置可保留给 Windows 使用。", "On macOS choose Auto or H.264 with SDR 4:2:0. Other codec settings can be saved for Windows.")}</p>}
         {toggle("hardware", text("硬件解码", "Hardware decoding"))}
@@ -281,7 +300,7 @@ function AdvancedSettings({ config, onChange, displays = [], inSession, vddState
         {toggle("gameMode", text("游戏操控", "Game controls"), prefs.viewOnly)}
         {toggle("lockMouse", text("锁定鼠标", "Lock mouse"), prefs.viewOnly)}
         {toggle("remoteKeys", text("转发系统快捷键", "Forward system shortcuts"), prefs.viewOnly)}
-        {!prefs.viewOnly && (prefs.remoteKeys || prefs.lockMouse) && <p className="text-xs text-muted-foreground">{text("按 Ctrl + Alt + Shift 释放键鼠", "Press Ctrl + Alt + Shift to release input")}</p>}
+        {!prefs.viewOnly && (prefs.remoteKeys || prefs.lockMouse) && <p className="text-xs text-muted-foreground">{text(`按 ${releaseShortcut()} 释放键鼠`, `Press ${releaseShortcut()} to release input`)}</p>}
         {toggle("gamepad", text("手柄转发", "Gamepad"), prefs.viewOnly)}
         {prefs.gamepad && toggle("rumble", text("手柄振动", "Vibration"), prefs.viewOnly || mac)}
         {toggle("clipboard", text("剪贴板同步", "Sync clipboard"), prefs.viewOnly)}

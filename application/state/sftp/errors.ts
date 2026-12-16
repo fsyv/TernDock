@@ -1,3 +1,9 @@
+export class SftpNameConflict extends Error {
+  constructor(readonly kind: SftpStatResult["type"]) {
+    super("Destination already exists");
+  }
+}
+
 export const isSessionError = (err: unknown): boolean => {
   if (!(err instanceof Error)) return false;
   const msg = err.message.toLowerCase();
