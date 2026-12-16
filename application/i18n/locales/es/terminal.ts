@@ -583,6 +583,7 @@ export const esTerminalMessages: Messages = {
   'cloudSync.conflict.keepLocal': 'Sobrescribir la nube (conservar local)',
   'cloudSync.conflict.useCloud': 'Descargar la nube (sobrescribir local)',
   'cloudSync.connect.browserContinue': 'Completar la autorización en el navegador',
+  'cloudSync.connect.browserExpired': 'La autorización ha caducado. Cierra la pestaña anterior y selecciona Conectar para volver a intentarlo.',
   'cloudSync.connect.browserCancelled': 'La autorización anterior del navegador fue cancelada',
   'cloudSync.connect.github.success': 'GitHub se conectó correctamente',
   'cloudSync.connect.github.failedTitle': 'Falló la conexión a GitHub',

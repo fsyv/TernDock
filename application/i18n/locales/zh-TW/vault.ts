@@ -943,6 +943,7 @@ export const zhTWVaultMessages: Messages = {
   'cloudSync.conflict.keepLocal': '覆蓋雲端（保留本機）',
   'cloudSync.conflict.useCloud': '下載雲端（覆蓋本機）',
   'cloudSync.connect.browserContinue': '請在瀏覽器中完成授權',
+  'cloudSync.connect.browserExpired': '瀏覽器授權已過期。請關閉舊頁面，點擊「連線」重新授權。',
   'cloudSync.connect.browserCancelled': '已取消上一個瀏覽器授權流程',
   'cloudSync.connect.github.success': 'GitHub 已連線',
   'cloudSync.connect.github.failedTitle': 'GitHub 連線失敗',

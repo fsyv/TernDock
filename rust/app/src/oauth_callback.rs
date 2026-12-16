@@ -30,7 +30,9 @@ use page::{Page, response};
 
 const CALLBACK_PATH: &str = "/oauth/callback";
 const PREFERRED_PORT: u16 = 45678;
-const SESSION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+// Leave time for first-time sign-in and verification on another device.
+// Cancelling or starting another attempt still closes the listener immediately.
+const SESSION_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(8);
 const CANCELLED: &str = "OAuth flow cancelled";
 const NOT_PREPARED: &str = "OAuth callback server not prepared";

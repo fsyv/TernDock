@@ -603,6 +603,7 @@ export const ruTerminalMessages: Messages = {
   'cloudSync.conflict.keepLocal': 'Перезаписать облако (сохранить локальную)',
   'cloudSync.conflict.useCloud': 'Скачать из облака (перезаписать локальную)',
   'cloudSync.connect.browserContinue': 'Завершите авторизацию в браузере',
+  'cloudSync.connect.browserExpired': 'Время авторизации истекло. Закройте старую вкладку и нажмите «Подключить» ещё раз.',
   'cloudSync.connect.browserCancelled': 'Предыдущая авторизация в браузере была отменена',
   'cloudSync.connect.github.success': 'GitHub успешно подключён',
   'cloudSync.connect.github.failedTitle': 'Ошибка подключения GitHub',

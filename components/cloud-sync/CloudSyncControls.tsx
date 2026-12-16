@@ -366,6 +366,10 @@ export const ProviderCard: React.FC<ProviderCardProps> = ({
                             · {formatLastSyncLabel(lastSync)}
                         </span>
                     </div>
+                ) : error?.startsWith('OAuth timeout') ? (
+                    <p role="status" className="text-xs text-muted-foreground mt-1">
+                        {t('cloudSync.connect.browserExpired')}
+                    </p>
                 ) : error ? (
                     <Tooltip>
                         <TooltipTrigger asChild>
