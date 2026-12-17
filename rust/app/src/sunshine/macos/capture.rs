@@ -50,11 +50,11 @@ enum HeadlessAction {
     VerifyExisting,
 }
 
-fn may_request_headless(id: Option<&str>, state: &str, current: Option<u32>, desktop: u32) -> bool {
+fn may_request_headless(id: Option<&str>, state: &str, current: Option<u32>, app_id: u32) -> bool {
     id.is_none()
         && match current {
             None => state.ends_with("_SERVER_FREE"),
-            Some(app) => app == desktop && state.ends_with("_SERVER_BUSY"),
+            Some(app) => app == app_id && state.ends_with("_SERVER_BUSY"),
         }
 }
 
@@ -77,7 +77,7 @@ pub(super) fn prepare(
         Some(requested)
     };
     let action = recovery.headless_action(
-        may_request_headless(id, &host.info.state, host.info.current_app, host.desktop),
+        may_request_headless(id, &host.info.state, host.info.current_app, host.app_id),
         cfg["autoReconnect"] == true,
     )?;
     // A deferred request can already have attached a VDD. Never repeat it
@@ -232,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn macos_headless_requires_default_output_and_consistent_desktop_state() {
+    fn macos_headless_requires_default_output_and_matching_application() {
         let free = "SUNSHINE_SERVER_FREE";
         let busy = "SUNSHINE_SERVER_BUSY";
         assert!(may_request_headless(None, free, None, 1));
