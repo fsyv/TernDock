@@ -12,6 +12,7 @@
     CMVideoFormatDescriptionRef format;
     VTDecompressionSessionRef decoder;
     CVPixelBufferRef latest;
+    uint64_t decoded, lastEnqueued, submitted;
     BOOL scheduled;
     BOOL closing;
     BOOL hardware;
@@ -42,10 +43,12 @@
 }
 - (void)present {
     CVPixelBufferRef frame;
+    uint64_t sequence;
     @synchronized (self) {
         scheduled = NO;
         if (closing || !_display.superlayer || !_viewport.superlayer || !latest) return;
         frame = CVPixelBufferRetain(latest);
+        sequence = decoded;
     }
     if (_display.status == AVQueuedSampleBufferRenderingStatusFailed) [_display flush];
     CMVideoFormatDescriptionRef desc = NULL;
@@ -56,7 +59,16 @@
         CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, true);
         CFMutableDictionaryRef item = (CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
         CFDictionarySetValue(item, kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);
-        if (_display.readyForMoreMediaData) [_display enqueueSampleBuffer:sample];
+        if (_display.readyForMoreMediaData) {
+            [_display enqueueSampleBuffer:sample];
+            // Resizing or moving a window can enqueue the same frame again.
+            @synchronized (self) {
+                if (sequence != lastEnqueued) {
+                    lastEnqueued = sequence;
+                    submitted++;
+                }
+            }
+        }
         CFRelease(sample);
     }
     if (desc) CFRelease(desc);
@@ -67,6 +79,7 @@
         if (closing) return;
         CVPixelBufferRelease(latest);
         latest = CVPixelBufferRetain(image);
+        decoded++;
         if (scheduled) return;
         scheduled = YES;
     }
@@ -76,6 +89,11 @@
 
 void *td_media_new(void) {
     return (__bridge_retained void *)[TDStream new];
+}
+
+uint64_t td_media_submitted(void *ptr) {
+    TDStream *stream = (__bridge TDStream *)ptr;
+    @synchronized (stream) { return stream->submitted; }
 }
 
 void td_media_free(void *ptr) {

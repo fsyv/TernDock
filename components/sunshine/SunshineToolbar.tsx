@@ -70,8 +70,13 @@ function StreamStatistics({ stats, onHide }: { stats?: SunshineEvent; onHide: ()
         <span>{stats?.codec} {stats?.hardware === true ? 'GPU' : stats?.hardware === false ? 'CPU' : ''}</span>
       </span>
       <span className="grid grid-cols-2 gap-x-5 gap-y-1">
-        <span>{text('接收', 'Received')} {metric(stats?.receivedFps, ' FPS', 1)}</span>
-        <span>{text('显示', 'Displayed')} {metric(stats?.fps, ' FPS', 1)}</span>
+        {stats?.decodedFps != null ? <>
+          <span>{text('解码帧率', 'Decoded')} {metric(stats.decodedFps, ' FPS', 1)}</span>
+          <span>{text('提交帧率', 'Submitted')} {metric(stats.submittedFps, ' FPS', 1)}</span>
+        </> : <>
+          <span>{text('接收', 'Received')} {metric(stats?.receivedFps, ' FPS', 1)}</span>
+          <span>{text('显示', 'Displayed')} {metric(stats?.fps, ' FPS', 1)}</span>
+        </>}
         <span>{text('网络', 'Network')} {metric(stats?.latency, ' ms')}</span>
         <span>{text('解码', 'Decode')} {metric(stats?.decodeMs, ' ms', 1)}</span>
         <span>{text('实收', 'Actual')} {metric(stats?.bitrate, ' Mbps', 1)}</span>

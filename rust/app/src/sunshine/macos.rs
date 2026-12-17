@@ -444,10 +444,12 @@ impl Session {
         self.notify_player(json!({"type":"ready","desktopGeneration":desktop_generation}));
         self.place()?;
         let mut controls = controls::Controls::default();
-        let mut stats = Instant::now() - Duration::from_secs(1);
+        let mut stats = Instant::now();
         let mut previous_bytes = None;
-        let mut count = 0;
-        let mut size = output.video.lock().unwrap().size;
+        let initial = *output.video.lock().unwrap();
+        let mut count = initial.count;
+        let mut submitted = output.surface.submitted_frames();
+        let mut size = initial.size;
         let mut last_frame = Instant::now();
         while self.current() {
             if output.ended.load(Ordering::Acquire) {
@@ -466,7 +468,10 @@ impl Session {
             }
             if stats.elapsed() >= Duration::from_secs(1) {
                 let elapsed = stats.elapsed();
-                let fps = ((video.count - count) as f64 / elapsed.as_secs_f64()).round();
+                let decoded_fps = (video.count - count) as f64 / elapsed.as_secs_f64();
+                let enqueued = output.surface.submitted_frames();
+                let submitted_fps = (enqueued - submitted) as f64 / elapsed.as_secs_f64();
+                submitted = enqueued;
                 if video.count != count {
                     last_frame = Instant::now();
                 }
@@ -492,7 +497,7 @@ impl Session {
                     .then(|| json!({"state":output.surface.audio_status()}));
                 self.notify_player(json!({"type":"stats","width":size.0,"height":size.1,"codec":"H.264",
                     "audioOutput":audio_output,"blackDesktop":black.confirmed(),
-                    "hardware":video.hardware,"fps":fps,"receivedFps":fps,"decodeMs":video.decode_ms,
+                    "hardware":video.hardware,"decodedFps":decoded_fps,"submittedFps":submitted_fps,"decodeMs":video.decode_ms,
                     "loss":net.video_frame_loss_percent,"latency":net.control_rtt_ms,"bitrate":bitrate,
                     "targetBitrate":requested_mbps,"requestedBitrate":requested_mbps}));
             }

@@ -39,6 +39,8 @@ export interface SunshineEvent {
   captureOutputId?: string | null;
   fps?: number;
   receivedFps?: number;
+  decodedFps?: number;
+  submittedFps?: number;
   blackDesktop?: boolean;
   latency?: number;
   bitrate?: number | null;

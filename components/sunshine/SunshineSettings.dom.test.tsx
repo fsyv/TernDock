@@ -368,7 +368,7 @@ test('toolbar shortcuts update session preferences and view only preserves the o
   const updates: SunshineConfig[] = [];
   const actions: string[] = [];
   t.mock.method(sunshine, 'displays', async () => ({ displays: [{ id: 'v1', name: 'Test' }], currentId: 'v1' }));
-  function Toolbar({ playing }: { playing: boolean }) {
+  function Toolbar({ playing, mac = false }: { playing: boolean; mac?: boolean }) {
     const [panel, setPanel] = useState<SunshinePanel>(null);
     const [config, setConfig] = useState(() => normalizeSunshineConfig({}));
     return <SunshineToolbar
@@ -378,6 +378,7 @@ test('toolbar shortcuts update session preferences and view only preserves the o
         setConfig(current => ({ ...current, ...patch }));
       }} displays={[]} playing={playing} reconfiguring={!playing} reconnectSeconds={8} onCancelReconnect={() => actions.push('cancel')}
       stats={{ sessionId: 'test', hostId: 'host', type: 'stats', audioOutput: { device: 'USB Headset', state: 'playing' },
+        ...(mac ? { decodedFps: 26.2, submittedFps: 0 } : { receivedFps: 60, fps: 59 }),
         bitrate: 30, targetBitrate: 45, hostMaxBitrate: 60, requestedBitrate: 125 }}
       fullscreen detached={false} revealed={playing} notice="" panel={panel}
       setPanel={setPanel} onHover={noop} onFullscreen={noop} onMove={noop} onClose={noop}
@@ -402,6 +403,11 @@ test('toolbar shortcuts update session preferences and view only preserves the o
   assert.match(numbers, /Actual 30.0 Mbps/);
   assert.match(numbers, /Target 45.0 Mbps/);
   assert.match(numbers, /Host cap 60.0 Mbps/);
+  assert.match(numbers, /Received 60\.0 FPSDisplayed 59\.0 FPS/);
+  await render(<Toolbar playing mac />);
+  const macStats = document.querySelector('[aria-label="Hide statistics"]')!.textContent!;
+  assert.match(macStats, /Decoded 26\.2 FPSSubmitted 0\.0 FPS/);
+  assert.doesNotMatch(macStats, /Displayed/);
   await click(toolbarButton('Screenshot'));
   await click(toolbarButton('Block AI screen reading and control'));
   await click(toolbarButton('Volume'));
