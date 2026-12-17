@@ -67,8 +67,8 @@ function StreamingPane(props: SunshinePaneProps) {
   const [confirmRepair, setConfirmRepair] = useState(false);
   useEffect(() => {
     if (!black) setDismissed(false);
-    if (!black || !isVisible || panel) setConfirmRepair(false);
-  }, [black, isVisible, panel]);
+    if (!black || !isVisible || panel || audit) setConfirmRepair(false);
+  }, [black, isVisible, panel, audit]);
   const [reconnectSeconds, setReconnectSeconds] = useState(0);
   // Keep one clock across transport retries, including time spent in a background tab.
   useEffect(() => {
@@ -83,10 +83,11 @@ function StreamingPane(props: SunshinePaneProps) {
     return () => window.clearInterval(timer);
   }, [sessionId, reconfiguring]);
   const stopControl = desktop.stop;
+  const inputBlocked = panel !== null || audit || confirmRepair;
   const surface = useSunshineLayout({
     sessionId,
     visible: isVisible && playing,
-    focused: isFocused && panel === null && !confirmRepair,
+    focused: isFocused && !inputBlocked,
     fullscreen,
     onError: notify,
   });
@@ -106,7 +107,7 @@ function StreamingPane(props: SunshinePaneProps) {
   }, [autoHide, fullscreen, playing, isVisible, panel, audit, reveal]);
 
   useSunshineWebInput({
-    sessionId, surface, enabled: isVisible && playing && !panel && !audit, fullscreen, config, detached,
+    sessionId, surface, enabled: isVisible && playing && !inputBlocked, fullscreen, config, detached,
     size: { width: stats?.width || config.width, height: stats?.height || config.height },
     notify, reveal, onFocus,
   });
@@ -238,7 +239,7 @@ function StreamingPane(props: SunshinePaneProps) {
       onPointerDownCapture={event => {
         if (!(event.target as Element).closest('[data-sunshine-stop-ai]')) stopControl();
       }}
-      data-remote-desktop-capture={playing && isVisible && isFocused && !config.viewOnly && config.remoteKeys && !panel && !confirmRepair ? 'true' : undefined}
+      data-remote-desktop-capture={playing && isVisible && isFocused && !config.viewOnly && config.remoteKeys && !inputBlocked ? 'true' : undefined}
       className={cn(
         '@container app-no-drag flex min-h-0 min-w-0 flex-col overflow-hidden bg-background text-foreground',
         fullscreen ? 'fixed inset-0 z-40' : 'relative h-full w-full flex-1',

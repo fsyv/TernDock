@@ -214,6 +214,43 @@ test('Windows player clicks return input to the video after closing a session pa
   assert.deepEqual(fullscreen.mock.calls.map(c => c.arguments[1]), [true, false]);
 });
 
+test('macOS cannot refocus the remote desktop behind a rebuild confirmation', async t => {
+  const { default: SunshinePane } = await import('./SunshinePane');
+  Object.defineProperty(window, 'netcatty', { value: { sunshineWebInput: true }, configurable: true });
+  t.after(() => { Reflect.deleteProperty(window, 'netcatty'); });
+  const render = mount(t);
+  const listeners = new Set<(event: SunshineEvent) => void>();
+  t.mock.method(sunshine, 'subscribe', (_id: string, cb: (event: SunshineEvent) => void) => {
+    listeners.add(cb);
+    return () => listeners.delete(cb);
+  });
+  t.mock.method(sunshine, 'start', async () => {});
+  t.mock.method(sunshine, 'displays', async () => ({ displays: [] }));
+  t.mock.method(sunshine, 'layout', async () => {});
+  t.mock.method(HTMLElement.prototype, 'getBoundingClientRect', () => new window.DOMRect(0, 0, 960, 540));
+  const input = t.mock.method(sunshine, 'manualInput', async () => {});
+  const command = t.mock.method(sunshine, 'command', async () => {});
+  await render(<SunshinePane sessionId="repair" isVisible isFocused resumeExisting onCloseSession={() => {}}
+    host={{ id: 'pc', label: 'PC', hostname: 'pc.invalid', username: '', port: 22, protocol: 'ssh', os: 'windows', tags: [] }} />);
+  await act(async () => {
+    for (const cb of listeners) {
+      cb({ type: 'ready', sessionId: 'repair', hostId: 'pc' });
+      cb({ type: 'stats', sessionId: 'repair', hostId: 'pc', blackDesktop: true });
+    }
+  });
+  const surface = document.querySelector('[data-section="sunshine-video"]')!;
+  assert.ok(surface.querySelector('textarea'));
+  await click(byText('Rebuild desktop stream'));
+  assert.ok(byText('Confirm rebuild'));
+  await press(surface);
+  assert.equal(input.mock.callCount(), 0);
+  assert.equal(surface.querySelector('textarea'), null);
+  await key(document.body, 'Escape');
+  assert.equal(command.mock.callCount(), 0);
+  assert.ok(surface.querySelector('textarea'));
+  assert.ok(byText('Rebuild desktop stream'));
+});
+
 test('a detached player follows native fullscreen and exits it before returning to the tab', async t => {
   const { default: SunshinePane } = await import('./SunshinePane');
   let nativeChange: (active: boolean) => void = () => assert.fail('missing native window listener');
