@@ -120,9 +120,16 @@ test('manual Sunshine IPC is scoped to the clicked macOS pane and releases on bl
   await dispatchDomEvent(editor, new env.window.KeyboardEvent('keydown', { code: 'KeyA' }));
   assert.equal(editor.style.left, '480px');
   assert.equal(editor.style.top, '286px');
+  const overlay = env.document.createElement('button');
+  overlay.dataset.sunshineOverlay = '';
+  node.appendChild(overlay);
+  await dispatchDomEvent(overlay, new env.window.WheelEvent('wheel', { deltaY: 42, bubbles: true }));
   await dispatchDomEvent(editor, new env.window.CompositionEvent('compositionstart'));
+  assert.ok(editor.hasAttribute('data-sunshine-overlay'));
+  assert.equal(editor.dataset.composing, 'true');
   await dispatchDomEvent(editor, new env.window.KeyboardEvent('keydown', { code: 'Space', key: ' ' }));
   await dispatchDomEvent(editor, new env.window.CompositionEvent('compositionend', { data: '测试' }));
+  assert.equal(editor.dataset.composing, undefined);
   await dispatchDomEvent(editor, new env.window.KeyboardEvent('keyup', { code: 'Space' }));
   await dispatchDomEvent(editor, new env.window.KeyboardEvent('keydown', { code: 'Space', keyCode: 229 }));
   await dispatchDomEvent(editor, new env.window.KeyboardEvent('keyup', { code: 'Space' }));

@@ -4,7 +4,7 @@ import type { SunshineConfig } from '../../domain/sunshine';
 import { signedDelta, sunshineKey, sunshinePad, sunshinePoint, type SunshineWebInput } from '../../domain/sunshineWebInput';
 import { usesSunshineWebInput } from '../../infrastructure/sunshine/availability';
 import { sunshine } from '../../infrastructure/sunshine/bridge';
-import { anchorRemoteIme, positionRemoteImeInput, resetRemoteIme, shouldSkipImeKeyDown } from '../remoteDesktop/remoteDesktopImeInput';
+import { anchorRemoteIme, positionRemoteImeInput, remoteImeClassName, resetRemoteIme, shouldSkipImeKeyDown } from '../remoteDesktop/remoteDesktopImeInput';
 import { useSunshineText } from './useSunshineText';
 
 interface Options {
@@ -41,7 +41,12 @@ export function useSunshineWebInput(options: Options) {
     editor.setAttribute('autocorrect', 'off');
     const anchor = { current: null as { x: number; y: number } | null };
     const heldKeys = new Set<string>();
-    Object.assign(editor.style, { position: 'absolute', width: 'min(240px, 100%)', height: '24px', overflow: 'hidden', opacity: '0', pointerEvents: 'none' });
+    editor.rows = 1;
+    editor.cols = 10;
+    editor.className = remoteImeClassName;
+    // The video is an AppKit layer above WKWebView. Its mask must expose
+    // preedit text during composition and close again on commit or blur.
+    editor.dataset.sunshineOverlay = '';
     node.appendChild(editor);
     positionRemoteImeInput(editor, node, null);
     let active = false;
@@ -199,6 +204,7 @@ export function useSunshineWebInput(options: Options) {
         dwell ??= window.setTimeout(sustainDwell, 400);
       } else if (dwell !== undefined) cancelDwell();
       if (!active || pendingLock) return;
+      if (!pressed && (event.target as Element).closest('[data-sunshine-overlay]')) return;
       if (!locked()) move = point(event, pressed !== 0);
       else {
         const [dx, dy] = move?.type === 'relative' ? move.delta : [0, 0];
@@ -214,7 +220,7 @@ export function useSunshineWebInput(options: Options) {
     }, { signal });
     node.addEventListener('pointercancel', release, { signal });
     node.addEventListener('wheel', event => {
-      if (!active) return;
+      if (!active || (event.target as Element).closest('[data-sunshine-overlay]')) return;
       event.preventDefault();
       if (!locked()) move = point(event);
       flush();
