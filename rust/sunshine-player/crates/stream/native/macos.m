@@ -259,6 +259,35 @@ int td_media_decode(void *ptr, const uint8_t *sps, size_t ns, const uint8_t *pps
     }
 }
 
+static CIContext *td_image_context(void) {
+    static CIContext *context;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ context = [CIContext context]; });
+    return context;
+}
+
+// VideoToolbox may publish compressed surfaces. Reduce on the GPU and read
+// one pixel, without locking the decoder buffer or encoding a screenshot.
+bool td_media_is_black(void *ptr) {
+    @autoreleasepool {
+        TDStream *stream = (__bridge TDStream *)ptr;
+        CVPixelBufferRef frame = [stream copyFrame];
+        if (!frame) return false;
+        CIImage *image = [CIImage imageWithCVPixelBuffer:frame];
+        CVPixelBufferRelease(frame);
+        if (!image || CGRectIsEmpty(image.extent)) return false;
+        CIImage *maximum = [image imageByApplyingFilter:@"CIAreaMaximum"
+            withInputParameters:@{kCIInputExtentKey: [CIVector vectorWithCGRect:image.extent]}];
+        if (!maximum) return false;
+        uint8_t rgba[4] = {0};
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        [td_image_context() render:maximum toBitmap:rgba rowBytes:4
+            bounds:CGRectMake(0, 0, 1, 1) format:kCIFormatRGBA8 colorSpace:space];
+        CGColorSpaceRelease(space);
+        return rgba[3] == 255 && rgba[0] <= 8 && rgba[1] <= 8 && rgba[2] <= 8;
+    }
+}
+
 uint8_t *td_media_snapshot(void *ptr, size_t *size) {
     @autoreleasepool {
         TDStream *stream = (__bridge TDStream *)ptr;
@@ -266,7 +295,7 @@ uint8_t *td_media_snapshot(void *ptr, size_t *size) {
         if (!frame) return NULL;
         CIImage *image = [CIImage imageWithCVPixelBuffer:frame];
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        NSData *png = [[CIContext context] PNGRepresentationOfImage:image format:kCIFormatRGBA8 colorSpace:space options:@{}];
+        NSData *png = [td_image_context() PNGRepresentationOfImage:image format:kCIFormatRGBA8 colorSpace:space options:@{}];
         CGColorSpaceRelease(space);
         CVPixelBufferRelease(frame);
         if (!png.length || png.length > 64*1024*1024) return NULL;

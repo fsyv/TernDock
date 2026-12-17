@@ -297,6 +297,15 @@ impl Session {
             }
         }
         let plan = capture::prepare(&host, &config, &mut options, recovery)?;
+        let watch_desktop = host.info.capture_output_id.is_none()
+            && self.view.lock().unwrap().input.get("appId").is_none()
+            && matches!(
+                plan,
+                capture::Plan::Default
+                    | capture::Plan::Headless(_)
+                    | capture::Plan::ResumeHeadless(_)
+            );
+        let mut black = deskferry_stream::BlackWatch::default();
         let requested_mbps = if config["autoBitrate"] == true {
             let quality = match config["quality"].as_str() {
                 Some("smooth") => 0.65,
@@ -397,6 +406,7 @@ impl Session {
                 // The next approval must refer to the newly decoded desktop.
                 self.notify_player(json!({"type":"desktopPreempt"}));
                 controls.release(&mut link)?;
+                black = Default::default();
                 desktop_generation += 1;
                 self.notify_player(json!({"type":"ready","desktopGeneration":desktop_generation}));
                 size = video.size;
@@ -411,15 +421,25 @@ impl Session {
                 if last_frame.elapsed() >= Duration::from_secs(12) {
                     return Ok(Next::Interrupted);
                 }
+                let new_frame = video.count != count;
                 count = video.count;
                 stats = Instant::now();
                 let net = link.network_stats().map_err(error)?;
                 let bitrate = net.video_mbps(previous_bytes, elapsed);
                 previous_bytes = Some(net.video_bytes);
+                if watch_desktop
+                    && config["viewOnly"] == false
+                    && new_frame
+                    && black.sample(bitrate.is_some_and(|rate| rate > 3.0), || {
+                        output.surface.is_black()
+                    })
+                {
+                    let _ = link.request_keyframe();
+                }
                 let audio_output = (config["audio"] == true)
                     .then(|| json!({"state":output.surface.audio_status()}));
                 self.notify_player(json!({"type":"stats","width":size.0,"height":size.1,"codec":"H.264",
-                    "audioOutput":audio_output,
+                    "audioOutput":audio_output,"blackDesktop":black.confirmed(),
                     "hardware":video.hardware,"fps":fps,"receivedFps":fps,"decodeMs":video.decode_ms,
                     "loss":net.video_frame_loss_percent,"latency":net.control_rtt_ms,"bitrate":bitrate,
                     "targetBitrate":requested_mbps,"requestedBitrate":requested_mbps}));
@@ -436,6 +456,50 @@ impl Session {
             match msg["type"].as_str() {
                 Some("stop") => break,
                 Some("reconnect") => return Ok(Next::Restart),
+                Some("rebuildDesktop") => {
+                    // Consent only covers the desktop and generation that showed the prompt.
+                    let stale = || {
+                        if !self.current() || output.ended.load(Ordering::Acquire) {
+                            return true;
+                        }
+                        let view = self.view.lock().unwrap();
+                        !view.ready
+                            || view.desktop_generation != desktop_generation
+                            || view.input["config"]["viewOnly"] != false
+                            || view.input.get("appId").is_some()
+                            || output.video.lock().unwrap().size != size
+                    };
+                    if !watch_desktop
+                        || !black.confirmed()
+                        || msg["generation"].as_u64() != Some(desktop_generation)
+                        || stale()
+                        || !output.surface.is_black()
+                    {
+                        self.notify_player(
+                            json!({"type":"status","message":"桌面状态已变化，已取消重建。"}),
+                        );
+                        continue;
+                    }
+                    controls.release(&mut link)?;
+                    let apps = host.client.apps().map_err(error)?;
+                    let mut desktops = apps.iter().filter(|app| app.is_desktop());
+                    if desktops.next().map(|app| app.id) != Some(host.app_id)
+                        || desktops.next().is_some()
+                        || stale()
+                        || !output.surface.is_black()
+                    {
+                        self.notify_player(
+                            json!({"type":"status","message":"主机桌面已变化，已取消重建。"}),
+                        );
+                        continue;
+                    }
+                    self.notify_player(json!({"type":"desktopPreempt"}));
+                    // Ending video is expected while cancel_checked waits for the host to go idle.
+                    host.client
+                        .cancel_checked(&host.info.id, host.app_id, || !self.current())?;
+                    *recovery = Default::default();
+                    return Ok(Next::Restart);
+                }
                 Some("configure") => {
                     let next = msg["config"].take();
                     let result = validate(&next);
@@ -453,6 +517,9 @@ impl Session {
                     self.notify_player(json!({"type":"configReply","requestId":msg["requestId"],
                         "ok":result.is_ok(),"error":result.as_ref().err()}));
                     if result.is_ok() && self.view.lock().unwrap().input["config"] == next {
+                        if next["viewOnly"] != config["viewOnly"] {
+                            black = Default::default();
+                        }
                         config = next;
                         if reopen {
                             return Ok(Next::Restart);

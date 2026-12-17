@@ -695,10 +695,14 @@ pub async fn sunshine(
         "sync" | "configure" => {
             configuration::apply(&session, &window, action == "configure", input).await?;
         }
-        #[cfg(windows)]
         "rebuildDesktop" => {
             let view = session.view.lock().unwrap();
-            if view.owner != window.label() || !view.ready || view.stopped || view.input.get("appId").is_some() {
+            if view.owner != window.label()
+                || !view.ready
+                || view.stopped
+                || view.input["config"]["viewOnly"] != false
+                || view.input.get("appId").is_some()
+            {
                 return Err("当前不是活动桌面串流。".into());
             }
             let generation = view.desktop_generation;

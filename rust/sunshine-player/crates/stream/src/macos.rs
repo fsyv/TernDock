@@ -15,6 +15,7 @@ unsafe extern "C" {
         count: usize,
         scaling: i32,
     );
+    fn td_media_is_black(media: *mut c_void) -> bool;
     fn td_media_snapshot(media: *mut c_void, size: *mut usize) -> *mut u8;
     fn td_media_decode(
         media: *mut c_void,
@@ -77,6 +78,10 @@ impl Media {
 
     pub fn hide(&self) {
         self.place(0, [0; 4], &[], "fit");
+    }
+
+    pub fn is_black(&self) -> bool {
+        unsafe { td_media_is_black(self.raw.as_ptr()) }
     }
 
     pub fn snapshot(&self) -> Option<Vec<u8>> {
@@ -307,6 +312,7 @@ mod tests {
                     prefer_hardware || !hardware,
                     "software decoder was requested"
                 );
+                assert_eq!(media.is_black(), expected == [0, 0, 0]);
                 assert_snapshot_color(&media.snapshot().unwrap(), expected);
                 eprintln!(
                     "VideoToolbox prefer_hardware={prefer_hardware} hardware={hardware} RGB {expected:?} passed"

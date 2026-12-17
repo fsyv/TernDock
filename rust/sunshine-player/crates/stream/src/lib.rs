@@ -9,6 +9,8 @@ use std::{
     sync::Arc,
 };
 
+mod black_watch;
+pub use black_watch::BlackWatch;
 mod clipboard_agent;
 mod gamepad;
 #[cfg(target_os = "macos")]
