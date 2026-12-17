@@ -68,13 +68,20 @@ test("Darwin dependency graph needs keychain and login support and excludes Wind
 test("native bundle checks reject a different version, missing architecture, or invalid code signature", () => {
   const app = join("local build", "TernDock.app");
   const plan = macBuildPlan(["v1.2.3.5"]);
-  const values = { CFBundleIdentifier: plan.identifier, CFBundleExecutable: "terndock", CFBundleName: "TernDock",
+  const values = { CFBundleIdentifier: plan.identifier, CFBundleExecutable: "terndock", CFBundleName: "TernDock", CFBundleIconFile: "icon.icns",
     CFBundleShortVersionString: plan.shortVersion, CFBundleVersion: plan.buildVersion };
   const run = (program, args) => {
     if (program.endsWith("/plutil")) return values[args[1]];
+    if (program.endsWith("/sips")) {
+      assert.equal(args.at(-1), join(app, "Contents/Resources/icon.icns"));
+      return "  format: icns\n  pixelWidth: 1024\n  pixelHeight: 1024";
+    }
     if (program.endsWith("/lipo")) return "x86_64 arm64";
     return "";
   };
+  assert.throws(() => verifyMacBundle(app, plan, (program, args) =>
+    program.endsWith("/sips") ? "format: icns\npixelWidth: 1024\npixelHeight: 16" : run(program, args),
+  () => {}), /app icon/);
   const checked = [];
   const slices = [];
   const exe = verifyMacBundle(app, plan, (program, args) => {

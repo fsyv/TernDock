@@ -41,9 +41,11 @@ jobs:
           npm ci --ignore-scripts --no-audit
           npm run build:plugin-runtime-deps
       - name: Test renderer and packaging
-        run: |
-          npm run test:desktop
-          node --test scripts/mac-dock-icon.test.cjs
+        run: npm run test:desktop
+      - name: Verify macOS resources and locked dependencies
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm run check:rust:macos
       - name: Build and launch a separate test app
         env:
           GITHUB_TOKEN: ${{ github.token }}
