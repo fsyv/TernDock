@@ -201,6 +201,13 @@ fn launch_failure(reason: &deskferry_sunshine::Error) -> Value {
     json!({"type":"error","startCode":code,"message":reason.to_string()})
 }
 
+impl super::View {
+    fn has_played_app(&self) -> bool {
+        // connection_id is minted on ready and survives reconnecting.
+        !self.stopped && self.input["appId"].is_u64() && !self.connection_id.is_nil()
+    }
+}
+
 impl Session {
     fn current(&self) -> bool {
         !self.view.lock().unwrap().stopped && self.app.state::<AppLock>().require_unlocked().is_ok()
@@ -236,9 +243,6 @@ impl Session {
                 }
                 Err(reason) => return Err(reason),
             };
-            if retries > 0 && input.get("appId").is_some() && prepared.info.current_app.is_none() {
-                return Err("应用已结束，请从远程应用中重新打开。".into());
-            }
             let id = (
                 prepared.info.id.clone(),
                 prepared.info.capture_output_id.clone(),
@@ -246,6 +250,15 @@ impl Session {
             );
             if identity.get_or_insert_with(|| id.clone()) != &id {
                 return Err("Sunshine 主机、固定输出或应用入口已改变，请重新打开会话。".into());
+            }
+            if retries > 0 && input.get("appId").is_some() && prepared.info.current_app.is_none() {
+                // Only an authenticated, identity-checked idle host can end an
+                // app window. A failed first launch must remain actionable.
+                if self.view.lock().unwrap().has_played_app() {
+                    self.close_if_current();
+                    break;
+                }
+                return Err("应用已结束，请从远程应用中重新打开。".into());
             }
             let started = Instant::now();
             let result = self.play(
@@ -602,6 +615,23 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn macos_idle_host_only_finishes_a_previously_playing_remote_app() {
+        let mut view = super::super::View {
+            input: json!({"appId": 7}),
+            ..Default::default()
+        };
+        assert!(!view.has_played_app());
+        assert!(view.accept_player_event(&json!({"type":"ready"})));
+        assert!(view.accept_player_event(&json!({"type":"reconnecting"})));
+        assert!(view.has_played_app());
+        view.input = json!({});
+        assert!(!view.has_played_app());
+        view.input = json!({"appId": 7});
+        view.stopped = true;
+        assert!(!view.has_played_app());
+    }
+
     #[test]
     fn macos_launch_classification_preserves_remote_app_recovery_hints() {
         use deskferry_sunshine::Error;
