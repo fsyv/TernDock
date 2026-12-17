@@ -1,4 +1,5 @@
 #![cfg(target_os = "macos")]
+pub mod pasteboard;
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;

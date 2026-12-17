@@ -145,8 +145,15 @@ fn window_action(window: WebviewWindow, action: &str, title: Option<String>) -> 
     {
         match std::env::var("TERNDOCK_MACOS_SMOKE").as_deref() {
             Ok("1") => {
-                eprintln!("TERNDOCK_MACOS_MAIN_RENDERER_READY");
-                window.app_handle().exit(0);
+                tauri::async_runtime::spawn_blocking(move || {
+                    if netcatty_macos_login::pasteboard::smoke_test() {
+                        eprintln!("TERNDOCK_MACOS_MAIN_RENDERER_READY");
+                        window.app_handle().exit(0);
+                    } else {
+                        eprintln!("TernDock macOS pasteboard smoke failed");
+                        window.app_handle().exit(1);
+                    }
+                });
             }
             Ok("mcp") => external_mcp::smoke::start(window.clone()),
             _ => {}

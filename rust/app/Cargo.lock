@@ -4451,7 +4451,9 @@ name = "netcatty-macos-login"
 version = "0.0.0"
 dependencies = [
  "block2",
+ "dispatch2",
  "objc2",
+ "objc2-app-kit",
  "objc2-core-foundation",
  "objc2-core-text",
  "objc2-foundation",
