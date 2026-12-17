@@ -405,6 +405,16 @@ impl Session {
             !self.current() || output.ended.load(Ordering::Acquire)
         }) {
             Ok(returning) => returning,
+            Err(_)
+                if self.current()
+                    && matches!(plan, capture::Plan::Headless(_))
+                    && config["autoReconnect"] == true
+                    && recovery.resume_started(host.app_id) =>
+            {
+                self.notify_player(json!({"type":"status",
+                    "message":"正在重新核对临时虚拟屏和运行中的应用…"}));
+                return Ok(Next::Interrupted);
+            }
             Err(message) => {
                 self.notify_player(
                     json!({"type":"error","startCode":"DISPLAY_UNAVAILABLE","message":message}),

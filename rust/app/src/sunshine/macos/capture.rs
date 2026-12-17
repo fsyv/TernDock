@@ -15,21 +15,43 @@ pub(super) enum Plan {
 #[derive(Default)]
 pub(super) struct Recovery {
     returning: Option<String>,
-    pending_headless: bool,
+    pending_headless: Option<PendingHeadless>,
+}
+
+#[derive(Clone, Copy)]
+enum PendingHeadless {
+    Deferred,
+    Started(u32),
 }
 
 impl Recovery {
+    // A successful launch can precede the VDD readback. Retry only as a
+    // resume of the very same app, never another launch or VDD creation.
+    pub(super) fn resume_started(&mut self, app_id: u32) -> bool {
+        if !matches!(self.pending_headless, Some(PendingHeadless::Deferred)) {
+            return false;
+        }
+        self.pending_headless = Some(PendingHeadless::Started(app_id));
+        true
+    }
+
     pub(super) fn verified(&mut self, returning: Option<String>) {
         self.returning = returning;
-        self.pending_headless = false;
+        self.pending_headless = None;
     }
 
     fn headless_action(
         &self,
         eligible: bool,
         auto_reconnect: bool,
+        current: Option<u32>,
     ) -> Result<HeadlessAction, String> {
-        if self.pending_headless {
+        if let Some(pending) = self.pending_headless {
+            if let PendingHeadless::Started(id) = pending
+                && current != Some(id)
+            {
+                return Err("原应用已结束或切换，已停止自动恢复。".into());
+            }
             if !eligible || !auto_reconnect {
                 return Err("主机桌面或输出已改变，已停止恢复临时虚拟屏。".into());
             }
@@ -79,6 +101,7 @@ pub(super) fn prepare(
     let action = recovery.headless_action(
         may_request_headless(id, &host.info.state, host.info.current_app, host.app_id),
         cfg["autoReconnect"] == true,
+        host.info.current_app,
     )?;
     // A deferred request can already have attached a VDD. Never repeat it
     // or fall through to an unverified default on a failed inventory read.
@@ -100,7 +123,7 @@ pub(super) fn prepare(
         // Foundation owns the temporary output. Use the configured mode even
         // for "follow remote" since there is no physical mode to follow yet.
         options.display = DisplayTarget::VirtualSecondary;
-        recovery.pending_headless = true;
+        recovery.pending_headless = Some(PendingHeadless::Deferred);
         return Ok(Plan::Headless(Box::new(before)));
     }
     if id.is_none() && cfg["resolution"] != "remote" {
@@ -220,15 +243,37 @@ mod tests {
     fn macos_headless_retry_cannot_recreate_or_silently_use_default() {
         use HeadlessAction::*;
         let mut state = Recovery::default();
-        assert_eq!(state.headless_action(true, false).unwrap(), Skip);
-        assert_eq!(state.headless_action(false, true).unwrap(), Skip);
-        assert_eq!(state.headless_action(true, true).unwrap(), Probe);
-        state.pending_headless = true;
-        assert_eq!(state.headless_action(true, true).unwrap(), VerifyExisting);
-        assert!(state.headless_action(false, true).is_err());
-        assert!(state.headless_action(true, false).is_err());
+        assert_eq!(state.headless_action(true, false, None).unwrap(), Skip);
+        assert_eq!(state.headless_action(false, true, None).unwrap(), Skip);
+        assert_eq!(state.headless_action(true, true, None).unwrap(), Probe);
+        state.pending_headless = Some(PendingHeadless::Deferred);
+        assert_eq!(
+            state.headless_action(true, true, None).unwrap(),
+            VerifyExisting
+        );
+        assert!(state.headless_action(false, true, None).is_err());
+        assert!(state.headless_action(true, false, None).is_err());
         state.verified(None);
-        assert_eq!(state.headless_action(true, true).unwrap(), Probe);
+        assert_eq!(state.headless_action(true, true, None).unwrap(), Probe);
+    }
+
+    #[test]
+    fn macos_unconfirmed_launch_can_only_resume_the_same_running_app_once() {
+        let mut state = Recovery::default();
+        assert!(!state.resume_started(7));
+        state.pending_headless = Some(PendingHeadless::Deferred);
+        assert!(state.resume_started(7));
+        assert!(!state.resume_started(7));
+        assert!(state.headless_action(true, true, None).is_err());
+        assert!(state.headless_action(true, true, Some(8)).is_err());
+        assert!(state.headless_action(false, true, Some(7)).is_err());
+        assert!(state.headless_action(true, false, Some(7)).is_err());
+        assert_eq!(
+            state.headless_action(true, true, Some(7)).unwrap(),
+            HeadlessAction::VerifyExisting
+        );
+        state.verified(None);
+        assert!(!state.resume_started(7));
     }
 
     #[test]
