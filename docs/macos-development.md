@@ -30,15 +30,15 @@ xcrun --sdk macosx --show-sdk-path
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 npm ci --ignore-scripts
 npm run build:plugin-runtime-deps
-npm run smoke:rust:macos -- v1.2.3.5
+npm run smoke:rust:macos -- v1.2.3.11
 target="$(rustc -vV | awk '/^host:/ { print $2 }')"
 node scripts/check-macos-mcp.mjs "rust/app/target/$target/debug/bundle/macos/TernDock.app" --smoke
 cargo test --locked --target "$target" --manifest-path rust/app/Cargo.toml
-npm run pack:rust:macos -- v1.2.3.5
+npm run pack:rust:macos -- v1.2.3.11
 ```
 
-- 启动检查使用当前 Mac 的原生架构和专用标识符 `app.terndock.smoke`。只有主窗口可见且 React 通过 WebView 桥报告就绪才接受成功，进程还须在 90 秒内正常退出。启动检查需要有图形登录会话。
-- 正式目录标识符为 `app.terndock.desktop`。默认输出 `release/macos/TernDock_1.2.3.5_universal.dmg`。需要单架构验证时可追加 `--arch=arm64` 或 `--arch=x64`。
+- 启动检查使用当前 Mac 的原生架构和专用标识符 `app.terndock.smoke`。只有主窗口可见且 React 通过 WebView 桥报告就绪才接受成功，进程还须在 90 秒内正常退出。启动检查需要有图形登录会话。先退出相同标识的交互测试副本，否则单实例插件只会唤起已有窗口，启动检查收不到新进程的就绪信号。
+- 正式目录标识符为 `app.terndock.desktop`。默认输出 `release/macos/TernDock_1.2.3.11_universal.dmg`。需要单架构验证时可追加 `--arch=arm64` 或 `--arch=x64`。
 - [打包脚本](../scripts/package-macos.mjs) 先对客户端和应用执行本机临时签名，核对 Info.plist、执行权限、架构和签名，再生成并只读挂载 DMG 复核。其中没有 Developer ID 签名、公证、线上发布或自动更新。
 - 本地临时签名随构建变化。升级后若系统询问 TernDock 能否读取 `app.terndock.credentials`，请先核对请求来源并在系统弹窗中授权。等待钥匙串时主机列表可能暂时显示 0 条。此时不要重建、导入或清空主机。先完成系统授权，再核对主机和已配对设备。
 - [macOS 工作流](../.github/workflows/verify-macos.yml) 供手动触发。默认执行原生启动和终端测试，可勾选构建通用测试镜像。工作流没有写入 Releases 的权限，执行前要确保分支含全部对应源码。
@@ -85,11 +85,12 @@ Sunshine 无头主机的连接条件及黑屏排查见 [macOS 串流说明](feat
 | 安装 | 为避免碰到在用配置，另用隔离标识构建同源通用 DMG，挂载、复制、卸载镜像后启动。覆盖同版本 QA 副本后核对设备标识、主题及语言。 | 未覆盖正式应用，未验证跨版本升级、凭据迁移和正常退出后的所有会话。 |
 | Windows 实机 | RDP 本地登录后，Mac 锁屏期间经 MCP 向远端搜索框输入中英文、拖选并删除，以读回画面确认。 | 补测时使用 Mac 拼音输入 zhongwen 并空格选词。操作者确认候选框跟随，远端读回“中文”，光标紧贴末字。右下角、跨屏和多种输入法仍需验证。 |
 | 窗口与剪贴板 | 修复后安装隔离版，保持同步开启。实测 RDP 从 2800×1658 到 3840×2160 再回到 2800×1658。切换到主机库后通过 MCP 在后台输入中英文，读回并清空。原进程存活，无新增崩溃记录。 | 全屏通过系统占位窗口退出。Esc、物理 Command 组合键、跨应用图文复制和长时稳定性仍需验证。 |
-| Sunshine 原生界面 | 在隔离版新建同地址 Sunshine 主机，双击后转到 RDP，核对请求并配对。通过“开始串流”连接虚拟屏，MCP 读到实际 1920×1080 Windows 锁屏画面。 | 工具栏 60 FPS 是设定值。窗口捕获服务曾间歇报错，MCP 仍可使用。 |
-| Sunshine 协议 | 通过 RDP 辅助配对，发现 VS Code。直接启动未获确认，初次临时虚拟屏校验失败。重新查询显示器后连接 Desktop，收到 1920×1080 硬解帧。手动重连成功，观察约四分钟，多次采样约 26–27 fps。撤销测试配对后，主机拒绝旧证书。 | 使用隔离测试程序调用原生串流接口。该轮只验证协议和解码。音画同步、游戏操控、持续 60 fps、重建或 VS Code 可用性还需单独核对。 |
+| Sunshine 原生界面 | 在隔离版新建同地址 Sunshine 主机，双击后转到 RDP，核对请求并配对。通过“开始串流”连接虚拟屏，MCP 读到实际 1920×1080 Windows 锁屏画面。通过 Sunshine 解锁后，RDP 断开并显示切换提示。实测 VS Code 空白文档的中英文输入、拖选、替换、撤销、拖动窗口和恢复最大化。用户及测试端确认前台可见。 | 工具栏 60 FPS 是设定值。窗口捕获服务曾间歇报错，MCP 仍可使用。 |
+| 远程应用 | 基地版返回 5 个入口。通过“更多 → 远程应用”从 Desktop 切到 Visual Studio Code，首次采集确认失败。刷新发现应用已运行，继续使用后出现独立窗口，MCP 写入并读回中英文，关闭测试文档。 | 窗口里也能看见 Windows 任务栏和其他程序，不具备单应用隔离。以上为自动恢复修复前的观察。 |
+| Sunshine 协议 | 通过 RDP 辅助配对，发现 VS Code。直接启动未获确认，初次临时虚拟屏校验失败。重新查询显示器后连接 Desktop，收到 1920×1080 硬解帧。手动重连成功，观察约四分钟，多次采样约 26–27 fps。撤销测试配对后，主机拒绝旧证书。 | 使用隔离测试程序调用原生串流接口。该轮只验证协议和解码。音画同步、游戏操控、持续 60 fps、重建还需单独核对。 |
 | 本机隔离服务 | WKWebView 经应用桥接验证 SSH 中文回显和 PTY 调整、SFTP 中文目录及二进制往返。RFB 双屏测试切换 0→1→0，每次核对画布像素。 | SSH 为回环服务，VNC 使用协议测试端。未验证生产主机或长时运行。 |
 | 同步 | 使用本机 WebDAV、S3 服务验证错误凭据拒绝、加密上传、下载解密、删除。OAuth 回调测试取消、错误 state 和重试。 | 本地构建无云端 OAuth 配置，未登录真实 GitHub、Google Drive 或 OneDrive 账户。 |
-| 自动回归 | 桌面测试、类型检查、同步合并测试、Rust 应用及 VideoToolbox 软硬解测试、MCP 隔离启动与最小化探测通过。 | 桌面测试 693 项通过，1 项 Windows 专属打包测试跳过。Rust 应用测试 103 项通过。独立剪贴板并发探测通过。 |
+| 自动回归 | 桌面测试、类型检查、同步合并测试、Rust 应用及 VideoToolbox 软硬解测试、MCP 隔离启动与最小化探测通过。 | 桌面测试 693 项通过，1 项 Windows 专属打包测试跳过。Rust 应用测试 104 项、串流测试 14 项通过。独立剪贴板并发探测通过。 |
 
 ## 原生验收清单
 
