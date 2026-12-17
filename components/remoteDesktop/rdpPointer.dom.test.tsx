@@ -315,6 +315,32 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     }
   });
 
+  await t.test('Mac Command releases a missing shortcut keyup before Ctrl without dropping Shift', async () => {
+    await render({ keyboardGrabActive: false, mapCmdToCtrl: true });
+    events.length = 0;
+    const target = env.document.querySelector('textarea')!;
+    const platform = Object.getOwnPropertyDescriptor(env.window.navigator, 'platform');
+    Object.defineProperty(env.window.navigator, 'platform', { configurable: true, value: 'MacIntel' });
+    try {
+      for (const [phase, code, key, metaKey] of [
+        ['keydown', 'MetaLeft', 'Meta', true], ['keydown', 'ShiftLeft', 'Shift', true],
+        ['keydown', 'KeyC', 'c', true], ['keyup', 'MetaLeft', 'Meta', false],
+        ['keyup', 'ShiftLeft', 'Shift', false], ['keyup', 'KeyC', 'c', false],
+      ] as const) {
+        await dispatchDomEvent(target, new env.window.KeyboardEvent(phase, {
+          bubbles: true, cancelable: true, code, key, metaKey,
+        }));
+      }
+      assert.deepEqual(events.filter(([kind]) => kind === 'keyDown' || kind === 'keyUp'), [
+        ['keyDown', 0x1d], ['keyDown', 0x2a], ['keyDown', 0x2e],
+        ['keyUp', 0x2e], ['keyUp', 0x1d], ['keyUp', 0x2a],
+      ]);
+    } finally {
+      if (platform) Object.defineProperty(env.window.navigator, 'platform', platform);
+      else Reflect.deleteProperty(env.window.navigator, 'platform');
+    }
+  });
+
   await t.test('RDP local keyboard accepts insertText without a scancode and leaves IME to compositionend', async () => {
     await render({ keyboardGrabActive: false });
     const ime = env.document.querySelector('textarea')!;

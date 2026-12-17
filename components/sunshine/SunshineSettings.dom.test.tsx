@@ -214,6 +214,43 @@ test('Windows player clicks return input to the video after closing a session pa
   assert.deepEqual(fullscreen.mock.calls.map(c => c.arguments[1]), [true, false]);
 });
 
+test('macOS cannot refocus the remote desktop behind a rebuild confirmation', async t => {
+  const { default: SunshinePane } = await import('./SunshinePane');
+  Object.defineProperty(window, 'netcatty', { value: { sunshineWebInput: true }, configurable: true });
+  t.after(() => { Reflect.deleteProperty(window, 'netcatty'); });
+  const render = mount(t);
+  const listeners = new Set<(event: SunshineEvent) => void>();
+  t.mock.method(sunshine, 'subscribe', (_id: string, cb: (event: SunshineEvent) => void) => {
+    listeners.add(cb);
+    return () => listeners.delete(cb);
+  });
+  t.mock.method(sunshine, 'start', async () => {});
+  t.mock.method(sunshine, 'displays', async () => ({ displays: [] }));
+  t.mock.method(sunshine, 'layout', async () => {});
+  t.mock.method(HTMLElement.prototype, 'getBoundingClientRect', () => new window.DOMRect(0, 0, 960, 540));
+  const input = t.mock.method(sunshine, 'manualInput', async () => {});
+  const command = t.mock.method(sunshine, 'command', async () => {});
+  await render(<SunshinePane sessionId="repair" isVisible isFocused resumeExisting onCloseSession={() => {}}
+    host={{ id: 'pc', label: 'PC', hostname: 'pc.invalid', username: '', port: 22, protocol: 'ssh', os: 'windows', tags: [] }} />);
+  await act(async () => {
+    for (const cb of listeners) {
+      cb({ type: 'ready', sessionId: 'repair', hostId: 'pc' });
+      cb({ type: 'stats', sessionId: 'repair', hostId: 'pc', blackDesktop: true });
+    }
+  });
+  const surface = document.querySelector('[data-section="sunshine-video"]')!;
+  assert.ok(surface.querySelector('textarea'));
+  await click(byText('Rebuild desktop stream'));
+  assert.ok(byText('Confirm rebuild'));
+  await press(surface);
+  assert.equal(input.mock.callCount(), 0);
+  assert.equal(surface.querySelector('textarea'), null);
+  await key(document.body, 'Escape');
+  assert.equal(command.mock.callCount(), 0);
+  assert.ok(surface.querySelector('textarea'));
+  assert.ok(byText('Rebuild desktop stream'));
+});
+
 test('a detached player follows native fullscreen and exits it before returning to the tab', async t => {
   const { default: SunshinePane } = await import('./SunshinePane');
   let nativeChange: (active: boolean) => void = () => assert.fail('missing native window listener');
@@ -331,7 +368,7 @@ test('toolbar shortcuts update session preferences and view only preserves the o
   const updates: SunshineConfig[] = [];
   const actions: string[] = [];
   t.mock.method(sunshine, 'displays', async () => ({ displays: [{ id: 'v1', name: 'Test' }], currentId: 'v1' }));
-  function Toolbar({ playing }: { playing: boolean }) {
+  function Toolbar({ playing, mac = false }: { playing: boolean; mac?: boolean }) {
     const [panel, setPanel] = useState<SunshinePanel>(null);
     const [config, setConfig] = useState(() => normalizeSunshineConfig({}));
     return <SunshineToolbar
@@ -341,6 +378,7 @@ test('toolbar shortcuts update session preferences and view only preserves the o
         setConfig(current => ({ ...current, ...patch }));
       }} displays={[]} playing={playing} reconfiguring={!playing} reconnectSeconds={8} onCancelReconnect={() => actions.push('cancel')}
       stats={{ sessionId: 'test', hostId: 'host', type: 'stats', audioOutput: { device: 'USB Headset', state: 'playing' },
+        ...(mac ? { decodedFps: 26.2, submittedFps: 0 } : { receivedFps: 60, fps: 59 }),
         bitrate: 30, targetBitrate: 45, hostMaxBitrate: 60, requestedBitrate: 125 }}
       fullscreen detached={false} revealed={playing} notice="" panel={panel}
       setPanel={setPanel} onHover={noop} onFullscreen={noop} onMove={noop} onClose={noop}
@@ -365,6 +403,11 @@ test('toolbar shortcuts update session preferences and view only preserves the o
   assert.match(numbers, /Actual 30.0 Mbps/);
   assert.match(numbers, /Target 45.0 Mbps/);
   assert.match(numbers, /Host cap 60.0 Mbps/);
+  assert.match(numbers, /Received 60\.0 FPSDisplayed 59\.0 FPS/);
+  await render(<Toolbar playing mac />);
+  const macStats = document.querySelector('[aria-label="Hide statistics"]')!.textContent!;
+  assert.match(macStats, /Decoded 26\.2 FPSSubmitted 0\.0 FPS/);
+  assert.doesNotMatch(macStats, /Displayed/);
   await click(toolbarButton('Screenshot'));
   await click(toolbarButton('Block AI screen reading and control'));
   await click(toolbarButton('Volume'));

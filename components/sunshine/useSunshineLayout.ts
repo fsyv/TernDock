@@ -109,7 +109,7 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
     const mutations = new MutationObserver(schedule);
     mutations.observe(document.documentElement, {
       subtree: true, childList: true, attributes: true,
-      attributeFilter: ['style', 'hidden', 'inert', 'data-state', 'aria-modal', 'data-native-view-occluder'],
+      attributeFilter: ['style', 'hidden', 'inert', 'data-state', 'data-composing', 'aria-modal', 'data-native-view-occluder'],
     });
     // A minimized WebView may not deliver another animation frame until
     // restored. Release local focus immediately while the decoder stays live.

@@ -21,3 +21,5 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
     "std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationResponse",
     "UNNotificationRequest", "UNNotificationContent", "UNNotificationTrigger",
 ] }
+dispatch2 = "0.3"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }

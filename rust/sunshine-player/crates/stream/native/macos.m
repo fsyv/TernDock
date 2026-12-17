@@ -12,6 +12,7 @@
     CMVideoFormatDescriptionRef format;
     VTDecompressionSessionRef decoder;
     CVPixelBufferRef latest;
+    uint64_t decoded, lastEnqueued, submitted;
     BOOL scheduled;
     BOOL closing;
     BOOL hardware;
@@ -42,10 +43,12 @@
 }
 - (void)present {
     CVPixelBufferRef frame;
+    uint64_t sequence;
     @synchronized (self) {
         scheduled = NO;
         if (closing || !_display.superlayer || !_viewport.superlayer || !latest) return;
         frame = CVPixelBufferRetain(latest);
+        sequence = decoded;
     }
     if (_display.status == AVQueuedSampleBufferRenderingStatusFailed) [_display flush];
     CMVideoFormatDescriptionRef desc = NULL;
@@ -56,7 +59,16 @@
         CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, true);
         CFMutableDictionaryRef item = (CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
         CFDictionarySetValue(item, kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);
-        if (_display.readyForMoreMediaData) [_display enqueueSampleBuffer:sample];
+        if (_display.readyForMoreMediaData) {
+            [_display enqueueSampleBuffer:sample];
+            // Resizing or moving a window can enqueue the same frame again.
+            @synchronized (self) {
+                if (sequence != lastEnqueued) {
+                    lastEnqueued = sequence;
+                    submitted++;
+                }
+            }
+        }
         CFRelease(sample);
     }
     if (desc) CFRelease(desc);
@@ -67,6 +79,7 @@
         if (closing) return;
         CVPixelBufferRelease(latest);
         latest = CVPixelBufferRetain(image);
+        decoded++;
         if (scheduled) return;
         scheduled = YES;
     }
@@ -76,6 +89,11 @@
 
 void *td_media_new(void) {
     return (__bridge_retained void *)[TDStream new];
+}
+
+uint64_t td_media_submitted(void *ptr) {
+    TDStream *stream = (__bridge TDStream *)ptr;
+    @synchronized (stream) { return stream->submitted; }
 }
 
 void td_media_free(void *ptr) {
@@ -259,6 +277,35 @@ int td_media_decode(void *ptr, const uint8_t *sps, size_t ns, const uint8_t *pps
     }
 }
 
+static CIContext *td_image_context(void) {
+    static CIContext *context;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ context = [CIContext context]; });
+    return context;
+}
+
+// VideoToolbox may publish compressed surfaces. Reduce on the GPU and read
+// one pixel, without locking the decoder buffer or encoding a screenshot.
+bool td_media_is_black(void *ptr) {
+    @autoreleasepool {
+        TDStream *stream = (__bridge TDStream *)ptr;
+        CVPixelBufferRef frame = [stream copyFrame];
+        if (!frame) return false;
+        CIImage *image = [CIImage imageWithCVPixelBuffer:frame];
+        CVPixelBufferRelease(frame);
+        if (!image || CGRectIsEmpty(image.extent)) return false;
+        CIImage *maximum = [image imageByApplyingFilter:@"CIAreaMaximum"
+            withInputParameters:@{kCIInputExtentKey: [CIVector vectorWithCGRect:image.extent]}];
+        if (!maximum) return false;
+        uint8_t rgba[4] = {0};
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        [td_image_context() render:maximum toBitmap:rgba rowBytes:4
+            bounds:CGRectMake(0, 0, 1, 1) format:kCIFormatRGBA8 colorSpace:space];
+        CGColorSpaceRelease(space);
+        return rgba[3] == 255 && rgba[0] <= 8 && rgba[1] <= 8 && rgba[2] <= 8;
+    }
+}
+
 uint8_t *td_media_snapshot(void *ptr, size_t *size) {
     @autoreleasepool {
         TDStream *stream = (__bridge TDStream *)ptr;
@@ -266,7 +313,7 @@ uint8_t *td_media_snapshot(void *ptr, size_t *size) {
         if (!frame) return NULL;
         CIImage *image = [CIImage imageWithCVPixelBuffer:frame];
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        NSData *png = [[CIContext context] PNGRepresentationOfImage:image format:kCIFormatRGBA8 colorSpace:space options:@{}];
+        NSData *png = [td_image_context() PNGRepresentationOfImage:image format:kCIFormatRGBA8 colorSpace:space options:@{}];
         CGColorSpaceRelease(space);
         CVPixelBufferRelease(frame);
         if (!png.length || png.length > 64*1024*1024) return NULL;

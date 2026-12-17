@@ -226,6 +226,26 @@ impl Session {
         self.send(json!({"type":"focus","active":layout.visible && layout.focused,"visible":layout.visible}))
     }
 
+    fn close_if_current(self: &Arc<Self>) {
+        // An old worker or stop command must never close a replacement player
+        // that has already taken over the same session ID.
+        let state = self.app.state::<Streams>();
+        let mut sessions = state.sessions.lock().unwrap();
+        if !sessions.get(&self.id).is_some_and(|s| Arc::ptr_eq(s, self)) {
+            return;
+        }
+        sessions.remove(&self.id);
+        drop(sessions);
+        self.stop();
+        self.emit(json!({"type":"closed"}));
+        let popup = self.view.lock().unwrap().detached.clone();
+        if let Some(popup) = popup
+            && let Some(peer) = self.app.get_webview_window(&popup)
+        {
+            let _ = peer.destroy();
+        }
+    }
+
     fn stop(&self) {
         let mut view = self.view.lock().unwrap();
         view.ready = false;
@@ -649,27 +669,7 @@ pub async fn sunshine(
             .await
             .map_err(error)?;
         }
-        "stop" => {
-            // A failed player can be replaced under the same tab ID between
-            // the owner check above and this command acquiring the lock.
-            let mut sessions = state.sessions.lock().unwrap();
-            if !sessions
-                .get(id)
-                .is_some_and(|current| Arc::ptr_eq(current, &session))
-            {
-                return Ok(Value::Null);
-            }
-            sessions.remove(id);
-            drop(sessions);
-            session.stop();
-            session.emit(json!({"type":"closed"}));
-            let popup = session.view.lock().unwrap().detached.clone();
-            if let Some(popup) = popup
-                && let Some(peer) = app.get_webview_window(&popup)
-            {
-                let _ = peer.destroy();
-            }
-        }
+        "stop" => session.close_if_current(),
         "detach" => windows::detach(&window, session)?,
         "reattach" => windows::reattach(&window, &session)?,
         "activate" => {
@@ -695,10 +695,14 @@ pub async fn sunshine(
         "sync" | "configure" => {
             configuration::apply(&session, &window, action == "configure", input).await?;
         }
-        #[cfg(windows)]
         "rebuildDesktop" => {
             let view = session.view.lock().unwrap();
-            if view.owner != window.label() || !view.ready || view.stopped || view.input.get("appId").is_some() {
+            if view.owner != window.label()
+                || !view.ready
+                || view.stopped
+                || view.input["config"]["viewOnly"] != false
+                || view.input.get("appId").is_some()
+            {
                 return Err("当前不是活动桌面串流。".into());
             }
             let generation = view.desktop_generation;

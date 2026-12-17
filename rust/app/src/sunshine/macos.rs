@@ -180,6 +180,34 @@ enum Next {
     Interrupted,
 }
 
+// A launch GET has side effects. A malformed or lost response is not
+// evidence that the app failed to start, and must not trigger another launch.
+fn launch_failure(reason: &deskferry_sunshine::Error) -> Value {
+    use deskferry_sunshine::Error;
+    let code = match reason {
+        Error::DisplayDeferred { .. } => "DISPLAY_CONFIG_DEFERRED",
+        Error::NoActiveDisplay { .. } => "NO_ACTIVE_DISPLAY",
+        Error::VirtualTopology { .. } => "DISPLAY_UNAVAILABLE",
+        Error::NoAppToResume => "NO_APP_TO_RESUME",
+        Error::Network { source, .. } if source.is_connect() => "START_FAILED",
+        Error::Timeout(_) | Error::Network { .. } | Error::Response(_) => {
+            return json!({
+                "type":"error", "startCode":"START_UNCONFIRMED",
+                "message":"无法确认串流是否已启动。已停止自动重试，请检查主机上的 Sunshine 会话后重新连接。"
+            });
+        }
+        _ => "START_FAILED",
+    };
+    json!({"type":"error","startCode":code,"message":reason.to_string()})
+}
+
+impl super::View {
+    fn has_played_app(&self) -> bool {
+        // connection_id is minted on ready and survives reconnecting.
+        !self.stopped && self.input["appId"].is_u64() && !self.connection_id.is_nil()
+    }
+}
+
 impl Session {
     fn current(&self) -> bool {
         !self.view.lock().unwrap().stopped && self.app.state::<AppLock>().require_unlocked().is_ok()
@@ -215,9 +243,6 @@ impl Session {
                 }
                 Err(reason) => return Err(reason),
             };
-            if retries > 0 && input.get("appId").is_some() && prepared.info.current_app.is_none() {
-                return Err("应用已结束，请从远程应用中重新打开。".into());
-            }
             let id = (
                 prepared.info.id.clone(),
                 prepared.info.capture_output_id.clone(),
@@ -225,6 +250,15 @@ impl Session {
             );
             if identity.get_or_insert_with(|| id.clone()) != &id {
                 return Err("Sunshine 主机、固定输出或应用入口已改变，请重新打开会话。".into());
+            }
+            if retries > 0 && input.get("appId").is_some() && prepared.info.current_app.is_none() {
+                // Only an authenticated, identity-checked idle host can end an
+                // app window. A failed first launch must remain actionable.
+                if self.view.lock().unwrap().has_played_app() {
+                    self.close_if_current();
+                    break;
+                }
+                return Err("应用已结束，请从远程应用中重新打开。".into());
             }
             let started = Instant::now();
             let result = self.play(
@@ -296,7 +330,24 @@ impl Session {
                 options.fps = fps.min(480);
             }
         }
-        let plan = capture::prepare(&host, &config, &mut options, recovery)?;
+        let plan = match capture::prepare(&host, &config, &mut options, recovery) {
+            Ok(plan) => plan,
+            Err(message) => {
+                self.notify_player(
+                    json!({"type":"error","startCode":"DISPLAY_UNAVAILABLE","message":message}),
+                );
+                return Ok(Next::Closed);
+            }
+        };
+        let watch_desktop = host.info.capture_output_id.is_none()
+            && self.view.lock().unwrap().input.get("appId").is_none()
+            && matches!(
+                plan,
+                capture::Plan::Default
+                    | capture::Plan::Headless(_)
+                    | capture::Plan::ResumeHeadless(_)
+            );
+        let mut black = deskferry_stream::BlackWatch::default();
         let requested_mbps = if config["autoBitrate"] == true {
             let quality = match config["quality"].as_str() {
                 Some("smooth") => 0.65,
@@ -321,7 +372,10 @@ impl Session {
             Err(deskferry_sunshine::Error::DisplayDeferred {
                 recoverable: true, ..
             }) if config["autoReconnect"] == true => return Ok(Next::Interrupted),
-            Err(reason) => return Err(reason.to_string()),
+            Err(reason) => {
+                self.notify_player(launch_failure(&reason));
+                return Ok(Next::Closed);
+            }
         };
         if !self.current() {
             return Ok(Next::Closed);
@@ -360,9 +414,27 @@ impl Session {
         if !self.current() {
             return Ok(Next::Closed);
         }
-        let returning = plan.verify(&host.client, || {
+        let returning = match plan.verify(&host.client, || {
             !self.current() || output.ended.load(Ordering::Acquire)
-        })?;
+        }) {
+            Ok(returning) => returning,
+            Err(_)
+                if self.current()
+                    && matches!(plan, capture::Plan::Headless(_))
+                    && config["autoReconnect"] == true
+                    && recovery.resume_started(host.app_id) =>
+            {
+                self.notify_player(json!({"type":"status",
+                    "message":"正在重新核对临时虚拟屏和运行中的应用…"}));
+                return Ok(Next::Interrupted);
+            }
+            Err(message) => {
+                self.notify_player(
+                    json!({"type":"error","startCode":"DISPLAY_UNAVAILABLE","message":message}),
+                );
+                return Ok(Next::Closed);
+            }
+        };
         let deadline = Instant::now() + Duration::from_secs(15);
         while output.video.lock().unwrap().count == 0 {
             if !self.current() {
@@ -372,7 +444,9 @@ impl Session {
                 return Ok(Next::Interrupted);
             }
             if Instant::now() > deadline {
-                return Err("VideoToolbox 未收到可解码的 H.264 首帧。".into());
+                self.notify_player(json!({"type":"error","startCode":"NO_FIRST_FRAME",
+                    "message":"VideoToolbox 未收到可解码的 H.264 首帧。"}));
+                return Ok(Next::Closed);
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -383,10 +457,12 @@ impl Session {
         self.notify_player(json!({"type":"ready","desktopGeneration":desktop_generation}));
         self.place()?;
         let mut controls = controls::Controls::default();
-        let mut stats = Instant::now() - Duration::from_secs(1);
+        let mut stats = Instant::now();
         let mut previous_bytes = None;
-        let mut count = 0;
-        let mut size = output.video.lock().unwrap().size;
+        let initial = *output.video.lock().unwrap();
+        let mut count = initial.count;
+        let mut submitted = output.surface.submitted_frames();
+        let mut size = initial.size;
         let mut last_frame = Instant::now();
         while self.current() {
             if output.ended.load(Ordering::Acquire) {
@@ -397,6 +473,7 @@ impl Session {
                 // The next approval must refer to the newly decoded desktop.
                 self.notify_player(json!({"type":"desktopPreempt"}));
                 controls.release(&mut link)?;
+                black = Default::default();
                 desktop_generation += 1;
                 self.notify_player(json!({"type":"ready","desktopGeneration":desktop_generation}));
                 size = video.size;
@@ -404,23 +481,36 @@ impl Session {
             }
             if stats.elapsed() >= Duration::from_secs(1) {
                 let elapsed = stats.elapsed();
-                let fps = ((video.count - count) as f64 / elapsed.as_secs_f64()).round();
+                let decoded_fps = (video.count - count) as f64 / elapsed.as_secs_f64();
+                let enqueued = output.surface.submitted_frames();
+                let submitted_fps = (enqueued - submitted) as f64 / elapsed.as_secs_f64();
+                submitted = enqueued;
                 if video.count != count {
                     last_frame = Instant::now();
                 }
                 if last_frame.elapsed() >= Duration::from_secs(12) {
                     return Ok(Next::Interrupted);
                 }
+                let new_frame = video.count != count;
                 count = video.count;
                 stats = Instant::now();
                 let net = link.network_stats().map_err(error)?;
                 let bitrate = net.video_mbps(previous_bytes, elapsed);
                 previous_bytes = Some(net.video_bytes);
+                if watch_desktop
+                    && config["viewOnly"] == false
+                    && new_frame
+                    && black.sample(bitrate.is_some_and(|rate| rate > 3.0), || {
+                        output.surface.is_black()
+                    })
+                {
+                    let _ = link.request_keyframe();
+                }
                 let audio_output = (config["audio"] == true)
                     .then(|| json!({"state":output.surface.audio_status()}));
                 self.notify_player(json!({"type":"stats","width":size.0,"height":size.1,"codec":"H.264",
-                    "audioOutput":audio_output,
-                    "hardware":video.hardware,"fps":fps,"receivedFps":fps,"decodeMs":video.decode_ms,
+                    "audioOutput":audio_output,"blackDesktop":black.confirmed(),
+                    "hardware":video.hardware,"decodedFps":decoded_fps,"submittedFps":submitted_fps,"decodeMs":video.decode_ms,
                     "loss":net.video_frame_loss_percent,"latency":net.control_rtt_ms,"bitrate":bitrate,
                     "targetBitrate":requested_mbps,"requestedBitrate":requested_mbps}));
             }
@@ -436,6 +526,50 @@ impl Session {
             match msg["type"].as_str() {
                 Some("stop") => break,
                 Some("reconnect") => return Ok(Next::Restart),
+                Some("rebuildDesktop") => {
+                    // Consent only covers the desktop and generation that showed the prompt.
+                    let stale = || {
+                        if !self.current() || output.ended.load(Ordering::Acquire) {
+                            return true;
+                        }
+                        let view = self.view.lock().unwrap();
+                        !view.ready
+                            || view.desktop_generation != desktop_generation
+                            || view.input["config"]["viewOnly"] != false
+                            || view.input.get("appId").is_some()
+                            || output.video.lock().unwrap().size != size
+                    };
+                    if !watch_desktop
+                        || !black.confirmed()
+                        || msg["generation"].as_u64() != Some(desktop_generation)
+                        || stale()
+                        || !output.surface.is_black()
+                    {
+                        self.notify_player(
+                            json!({"type":"status","message":"桌面状态已变化，已取消重建。"}),
+                        );
+                        continue;
+                    }
+                    controls.release(&mut link)?;
+                    let apps = host.client.apps().map_err(error)?;
+                    let mut desktops = apps.iter().filter(|app| app.is_desktop());
+                    if desktops.next().map(|app| app.id) != Some(host.app_id)
+                        || desktops.next().is_some()
+                        || stale()
+                        || !output.surface.is_black()
+                    {
+                        self.notify_player(
+                            json!({"type":"status","message":"主机桌面已变化，已取消重建。"}),
+                        );
+                        continue;
+                    }
+                    self.notify_player(json!({"type":"desktopPreempt"}));
+                    // Ending video is expected while cancel_checked waits for the host to go idle.
+                    host.client
+                        .cancel_checked(&host.info.id, host.app_id, || !self.current())?;
+                    *recovery = Default::default();
+                    return Ok(Next::Restart);
+                }
                 Some("configure") => {
                     let next = msg["config"].take();
                     let result = validate(&next);
@@ -453,6 +587,9 @@ impl Session {
                     self.notify_player(json!({"type":"configReply","requestId":msg["requestId"],
                         "ok":result.is_ok(),"error":result.as_ref().err()}));
                     if result.is_ok() && self.view.lock().unwrap().input["config"] == next {
+                        if next["viewOnly"] != config["viewOnly"] {
+                            black = Default::default();
+                        }
                         config = next;
                         if reopen {
                             return Ok(Next::Restart);
@@ -478,6 +615,59 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn macos_idle_host_only_finishes_a_previously_playing_remote_app() {
+        let mut view = super::super::View {
+            input: json!({"appId": 7}),
+            ..Default::default()
+        };
+        assert!(!view.has_played_app());
+        assert!(view.accept_player_event(&json!({"type":"ready"})));
+        assert!(view.accept_player_event(&json!({"type":"reconnecting"})));
+        assert!(view.has_played_app());
+        view.input = json!({});
+        assert!(!view.has_played_app());
+        view.input = json!({"appId": 7});
+        view.stopped = true;
+        assert!(!view.has_played_app());
+    }
+
+    #[test]
+    fn macos_launch_classification_preserves_remote_app_recovery_hints() {
+        use deskferry_sunshine::Error;
+        for reason in [
+            Error::Response("launch"),
+            Error::Response("sessionUrl0"),
+            Error::Timeout("resume"),
+        ] {
+            let event = launch_failure(&reason);
+            assert_eq!(event["type"], "error");
+            assert_eq!(event["startCode"], "START_UNCONFIRMED");
+        }
+        for (reason, code) in [
+            (
+                Error::NoActiveDisplay { stage: "launch" },
+                "NO_ACTIVE_DISPLAY",
+            ),
+            (Error::NoAppToResume, "NO_APP_TO_RESUME"),
+            (
+                Error::VirtualTopology { stage: "resume" },
+                "DISPLAY_UNAVAILABLE",
+            ),
+            (
+                Error::DisplayDeferred {
+                    stage: "launch",
+                    recoverable: false,
+                },
+                "DISPLAY_CONFIG_DEFERRED",
+            ),
+        ] {
+            let event = launch_failure(&reason);
+            assert_eq!(event["startCode"], code);
+            assert_eq!(event["message"], reason.to_string());
+        }
+    }
+
     #[test]
     fn macos_config_rejects_unimplemented_codecs_and_reopens_only_on_transport_changes() {
         let mut cfg = json!({"width":1920,"height":1080,"fps":60,"bitrate":20,"codec":"auto"});

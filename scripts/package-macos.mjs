@@ -52,6 +52,7 @@ export function verifyMacBundle(app, plan, output = readCommand, checkAccess = a
   const expected = {
     CFBundleIdentifier: plan.identifier,
     CFBundleName: "TernDock",
+    CFBundleIconFile: "icon.icns",
     CFBundleShortVersionString: plan.shortVersion,
     CFBundleVersion: plan.buildVersion,
     CFBundleExecutable: "terndock",
@@ -60,6 +61,14 @@ export function verifyMacBundle(app, plan, output = readCommand, checkAccess = a
     if (output("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", plist]) !== value) {
       throw new Error("Unexpected " + key + " in " + app);
     }
+  }
+  // Check the installed icon too. A valid signature alone cannot guarantee
+  // that Finder can decode a Retina representation from the named resource.
+  const icon = join(contents, "Resources/icon.icns");
+  const info = output("/usr/bin/sips", ["-g", "format", "-g", "pixelWidth", "-g", "pixelHeight", icon]);
+  if (!/^\s*format: icns\s*$/m.test(info) || !/^\s*pixelWidth: 1024\s*$/m.test(info)
+      || !/^\s*pixelHeight: 1024\s*$/m.test(info)) {
+    throw new Error("Unexpected macOS app icon in " + app);
   }
   const executable = join(contents, "MacOS/terndock");
   const verify = (file, archs) => {

@@ -7,6 +7,16 @@ use tauri::{Manager, WebviewWindow, ipc::Response};
 #[cfg(windows)]
 mod windows;
 
+#[cfg(target_os = "macos")]
+use netcatty_macos_login::pasteboard::on_main as access;
+#[cfg(target_os = "macos")]
+pub(crate) use netcatty_macos_login::pasteboard::text as read_text;
+
+#[cfg(not(target_os = "macos"))]
+fn access<T>(work: impl FnOnce() -> T) -> T {
+    work()
+}
+
 fn describe(paths: impl IntoIterator<Item = PathBuf>) -> Vec<Value> {
     let mut seen = HashSet::new();
     paths
@@ -31,19 +41,18 @@ fn describe(paths: impl IntoIterator<Item = PathBuf>) -> Vec<Value> {
 
 #[cfg(not(windows))]
 fn clipboard_files() -> Vec<Value> {
-    let Ok(mut clipboard) = arboard::Clipboard::new() else {
-        return Vec::new();
-    };
-    let files = describe(clipboard.get().file_list().unwrap_or_default());
+    let paths = access(|| arboard::Clipboard::new().and_then(|mut c| c.get().file_list()));
+    let files = describe(paths.unwrap_or_default());
     if !files.is_empty() {
         return files;
     }
-    uri_files(&clipboard.get_text().unwrap_or_default())
+    uri_files(&read_text().unwrap_or_default())
 }
 
 #[cfg(windows)]
 pub(crate) use windows::bootstrap_reader;
 
+#[cfg(not(target_os = "macos"))]
 fn read_text() -> Result<String, String> {
     let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
     match clipboard.get_text() {
@@ -53,16 +62,16 @@ fn read_text() -> Result<String, String> {
     }
 }
 
+pub(crate) fn write_text(value: String) -> Result<(), String> {
+    access(|| arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(value)))
+        .map_err(|error| error.to_string())
+}
+
 pub(crate) async fn text(value: Option<String>) -> Result<Option<String>, String> {
     if let Some(value) = value {
-        return tauri::async_runtime::spawn_blocking(move || {
-            arboard::Clipboard::new()
-                .and_then(|mut clipboard| clipboard.set_text(value))
-                .map(|_| None)
-                .map_err(|error| error.to_string())
-        })
-        .await
-        .map_err(|error| error.to_string())?;
+        return tauri::async_runtime::spawn_blocking(move || write_text(value).map(|_| None))
+            .await
+            .map_err(|error| error.to_string())?;
     }
     #[cfg(windows)]
     let result = String::from_utf8(windows::read(windows::TEXT).await?)
@@ -83,8 +92,23 @@ fn uri_files(text: &str) -> Vec<Value> {
     )
 }
 
-fn png(clipboard: &mut arboard::Clipboard) -> Option<Vec<u8>> {
-    let raw = clipboard.get_image().ok()?;
+fn read_image() -> Option<arboard::ImageData<'static>> {
+    #[cfg(not(target_os = "macos"))]
+    return arboard::Clipboard::new().ok()?.get_image().ok();
+    #[cfg(target_os = "macos")]
+    {
+        let bytes = netcatty_macos_login::pasteboard::image_bytes()?;
+        let rgba = image::load_from_memory(&bytes).ok()?.into_rgba8();
+        Some(arboard::ImageData {
+            width: rgba.width() as usize,
+            height: rgba.height() as usize,
+            bytes: rgba.into_raw().into(),
+        })
+    }
+}
+
+fn png() -> Option<Vec<u8>> {
+    let raw = read_image()?;
     let width = u32::try_from(raw.width).ok()?;
     let height = u32::try_from(raw.height).ok()?;
     if width == 0
@@ -115,10 +139,9 @@ pub async fn clipboard_data(window: WebviewWindow, operation: String) -> Result<
         match operation.as_str() {
             #[cfg(not(windows))]
             "files" => Ok(json!(clipboard_files())),
-            "hasImage" => Ok(json!(arboard::Clipboard::new().ok().and_then(|mut clipboard| clipboard.get_image().ok())
+            "hasImage" => Ok(json!(read_image()
                 .is_some_and(|image| image.width > 0 && image.height > 0))),
-            "image" => Ok(arboard::Clipboard::new().ok().and_then(|mut clipboard| {
-                let bytes = png(&mut clipboard)?;
+            "image" => Ok(png().and_then(|bytes| {
                 let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
                 let name = format!("netcatty-paste-{timestamp}.png");
                 window.state::<crate::temp_dirs::TempDirs>().with_directory(|directory| {
@@ -140,9 +163,7 @@ pub async fn clipboard_image_png(window: WebviewWindow) -> Result<Response, Stri
         window
             .state::<crate::app_lock::AppLock>()
             .require_unlocked()?;
-        let bytes = arboard::Clipboard::new()
-            .ok()
-            .and_then(|mut clipboard| png(&mut clipboard));
+        let bytes = png();
         Ok(Response::new(bytes.unwrap_or_default()))
     })
     .await

@@ -16,7 +16,6 @@ pub(super) struct Controls {
     agent: State,
     focus: bool,
     pad: bool,
-    clipboard: Option<arboard::Clipboard>,
     previous: Option<[u8; 32]>,
     next_poll: Option<Instant>,
 }
@@ -72,7 +71,6 @@ impl Controls {
 
     fn blur(&mut self, link: &Connection) {
         self.focus = false;
-        self.clipboard = None;
         self.previous = None;
         self.next_poll = None;
         let _ = link.set_clipboard_owner(false);
@@ -100,26 +98,24 @@ impl Controls {
             return Ok(());
         }
         self.next_poll = Some(Instant::now() + Duration::from_millis(250));
-        if self.clipboard.is_none() {
+        if self.previous.is_none() {
             // Focus establishes a baseline. Never send pre-existing local text
             // or remote changes received before this view had input ownership.
-            let Ok(mut clipboard) = arboard::Clipboard::new() else {
+            let Ok(text) = crate::clipboard::read_text() else {
                 return Ok(());
             };
-            self.previous = clipboard.get_text().ok().as_deref().map(digest);
-            self.clipboard = Some(clipboard);
+            self.previous = Some(digest(&text));
             output.clipboard.lock().unwrap().take();
             let _ = link.set_clipboard_owner(true);
             return Ok(());
         }
-        let clipboard = self.clipboard.as_mut().unwrap();
         let incoming = output.clipboard.lock().unwrap().take();
         if let Some(text) = incoming {
             let hash = digest(&text);
-            if self.previous != Some(hash) && clipboard.set_text(text).is_ok() {
+            if self.previous != Some(hash) && crate::clipboard::write_text(text).is_ok() {
                 self.previous = Some(hash);
             }
-        } else if let Ok(text) = clipboard.get_text() {
+        } else if let Ok(text) = crate::clipboard::read_text() {
             let hash = digest(&text);
             if self.previous.replace(hash) != Some(hash)
                 && !text.is_empty()
@@ -275,9 +271,7 @@ impl Controls {
             Some("paste" | "ctrlAltDel") if cfg["viewOnly"] == false => {
                 self.preempt(session, link)?;
                 if msg["type"] == "paste" {
-                    let text = arboard::Clipboard::new()
-                        .and_then(|mut c| c.get_text())
-                        .map_err(error);
+                    let text = crate::clipboard::read_text();
                     text.and_then(|text| Action::parse(json!({"type":"text","text":text})))
                         .and_then(|event| event.send(link, size))
                         .map(|_| "已键入剪贴板文本。".into())

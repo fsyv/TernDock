@@ -148,6 +148,10 @@ export function anchorRemoteIme(
   if (input) positionRemoteImeInput(input, container, anchor.current);
 }
 
+export const remoteImeClassName = 'pointer-events-none absolute z-10 h-7 min-w-12 max-w-[min(15rem,100%)] field-sizing-content resize-none overflow-hidden '
+  + 'rounded-md border border-border bg-popover px-2 py-0 text-sm leading-6 text-popover-foreground '
+  + 'opacity-0 shadow-md outline-none data-[composing=true]:opacity-100';
+
 export function remoteImeProps(
   state: RefObject<{ isVisible: boolean; isFocused: boolean; viewOnly: boolean; keyboardGrabActive: boolean }>,
   container: RefObject<HTMLElement | null>,
@@ -160,9 +164,7 @@ export function remoteImeProps(
     rows: 1,
     cols: 10,
     wrap: 'off',
-    className: 'pointer-events-none absolute z-10 h-7 min-w-12 max-w-[min(15rem,100%)] field-sizing-content resize-none overflow-hidden '
-      + 'rounded-md border border-border bg-popover px-2 py-0 text-sm leading-6 text-popover-foreground '
-      + 'opacity-0 shadow-md outline-none data-[composing=true]:opacity-100',
+    className: remoteImeClassName,
     onCompositionStart({ currentTarget }) {
       if (!container.current || !canCommit(currentTarget)) return;
       positionRemoteImeInput(currentTarget, container.current, anchor.current);

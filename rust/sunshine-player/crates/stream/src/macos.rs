@@ -6,6 +6,7 @@ use std::{ffi::c_void, ptr::NonNull, slice, sync::Mutex, time::Instant};
 unsafe extern "C" {
     fn td_screen_mode(parent: isize, mode: *mut u32) -> bool;
     fn td_media_new() -> *mut c_void;
+    fn td_media_submitted(media: *mut c_void) -> u64;
     fn td_media_free(media: *mut c_void);
     fn td_media_place(
         media: *mut c_void,
@@ -15,6 +16,7 @@ unsafe extern "C" {
         count: usize,
         scaling: i32,
     );
+    fn td_media_is_black(media: *mut c_void) -> bool;
     fn td_media_snapshot(media: *mut c_void, size: *mut usize) -> *mut u8;
     fn td_media_decode(
         media: *mut c_void,
@@ -77,6 +79,15 @@ impl Media {
 
     pub fn hide(&self) {
         self.place(0, [0; 4], &[], "fit");
+    }
+
+    /// Unique frames enqueued to the display layer, not monitor refreshes.
+    pub fn submitted_frames(&self) -> u64 {
+        unsafe { td_media_submitted(self.raw.as_ptr()) }
+    }
+
+    pub fn is_black(&self) -> bool {
+        unsafe { td_media_is_black(self.raw.as_ptr()) }
     }
 
     pub fn snapshot(&self) -> Option<Vec<u8>> {
@@ -307,6 +318,12 @@ mod tests {
                     prefer_hardware || !hardware,
                     "software decoder was requested"
                 );
+                assert_eq!(
+                    media.submitted_frames(),
+                    0,
+                    "a detached decoder has no display"
+                );
+                assert_eq!(media.is_black(), expected == [0, 0, 0]);
                 assert_snapshot_color(&media.snapshot().unwrap(), expected);
                 eprintln!(
                     "VideoToolbox prefer_hardware={prefer_hardware} hardware={hardware} RGB {expected:?} passed"
