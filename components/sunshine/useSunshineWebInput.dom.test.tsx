@@ -90,6 +90,7 @@ test('manual Sunshine IPC is scoped to the clicked macOS pane and releases on bl
   await renderer.render(<Probe />);
   const node = renderer.container.firstElementChild!;
   node.getBoundingClientRect = () => new env.window.DOMRect(0, 0, 960, 540);
+  Object.defineProperties(node, { clientWidth: { value: 960 }, clientHeight: { value: 540 } });
   const pointer = (type: string) => dispatchDomEvent(node, new env.window.MouseEvent(type, { clientX: 480, clientY: 270 }));
   await pointer('pointermove');
   const top = (x: number, buttons = 0) => dispatchDomEvent(node,
@@ -117,7 +118,17 @@ test('manual Sunshine IPC is scoped to the clicked macOS pane and releases on bl
     }
   }
   await dispatchDomEvent(editor, new env.window.KeyboardEvent('keydown', { code: 'KeyA' }));
+  assert.equal(editor.style.left, '480px');
+  assert.equal(editor.style.top, '286px');
+  await dispatchDomEvent(editor, new env.window.CompositionEvent('compositionstart'));
+  await dispatchDomEvent(editor, new env.window.KeyboardEvent('keydown', { code: 'Space', key: ' ' }));
   await dispatchDomEvent(editor, new env.window.CompositionEvent('compositionend', { data: '测试' }));
+  await dispatchDomEvent(editor, new env.window.KeyboardEvent('keyup', { code: 'Space' }));
+  await dispatchDomEvent(editor, new env.window.KeyboardEvent('keydown', { code: 'Space', keyCode: 229 }));
+  await dispatchDomEvent(editor, new env.window.KeyboardEvent('keyup', { code: 'Space' }));
+  for (const phase of ['keydown', 'keyup']) {
+    await dispatchDomEvent(editor, new env.window.KeyboardEvent(phase, { code: 'Space', key: ' ' }));
+  }
   await dispatchDomEvent(env.window, new env.window.Event('blur'));
   const events = sent.mock.calls.map(call => {
     assert.equal(call.arguments[0], 'fixture');
@@ -129,7 +140,9 @@ test('manual Sunshine IPC is scoped to the clicked macOS pane and releases on bl
     { type: 'key', vk: 27, modifiers: 0, down: true }, { type: 'key', vk: 27, modifiers: 0, down: false },
     { type: 'key', vk: 119, modifiers: 0, down: true }, { type: 'key', vk: 119, modifiers: 0, down: false },
     { type: 'key', vk: 122, modifiers: 0, down: true }, { type: 'key', vk: 122, modifiers: 0, down: false },
-    { type: 'key', vk: 65, modifiers: 0, down: true }, { type: 'text', text: '测试' }, { type: 'blur' },
+    { type: 'key', vk: 65, modifiers: 0, down: true }, { type: 'text', text: '测试' },
+    { type: 'key', vk: 32, modifiers: 0, down: true }, { type: 'key', vk: 32, modifiers: 0, down: false },
+    { type: 'blur' },
   ]);
   await renderer.render(<Probe viewOnly detached />);
   await top(center);

@@ -3,6 +3,7 @@ import type { SunshineConfig } from '../../domain/sunshine';
 import { signedDelta, sunshineKey, sunshinePad, sunshinePoint, type SunshineWebInput } from '../../domain/sunshineWebInput';
 import { usesSunshineWebInput } from '../../infrastructure/sunshine/availability';
 import { sunshine } from '../../infrastructure/sunshine/bridge';
+import { anchorRemoteIme, positionRemoteImeInput, resetRemoteIme, shouldSkipImeKeyDown } from '../remoteDesktop/remoteDesktopImeInput';
 import { useSunshineText } from './useSunshineText';
 
 interface Options {
@@ -35,8 +36,13 @@ export function useSunshineWebInput(options: Options) {
     editor.spellcheck = false;
     editor.autocapitalize = 'off';
     editor.tabIndex = -1;
-    Object.assign(editor.style, { position: 'absolute', width: '1px', height: '1px', opacity: '0', pointerEvents: 'none' });
+    editor.wrap = 'off';
+    editor.setAttribute('autocorrect', 'off');
+    const anchor = { current: null as { x: number; y: number } | null };
+    const heldKeys = new Set<string>();
+    Object.assign(editor.style, { position: 'absolute', width: 'min(240px, 100%)', height: '24px', overflow: 'hidden', opacity: '0', pointerEvents: 'none' });
     node.appendChild(editor);
+    positionRemoteImeInput(editor, node, null);
     let active = false;
     let frame = 0;
     let previous = '';
@@ -65,6 +71,8 @@ export function useSunshineWebInput(options: Options) {
       pendingLock = undefined;
       absoluteFallback = false;
       if (!active) return;
+      heldKeys.clear();
+      resetRemoteIme(editor);
       pressed = 0;
       move = undefined;
       active = false;
@@ -150,12 +158,15 @@ export function useSunshineWebInput(options: Options) {
     }, { signal });
     node.addEventListener('contextmenu', event => event.preventDefault(), { signal });
     node.addEventListener('pointerdown', event => {
+      if ((event.target as Element).closest('[data-sunshine-overlay]')) return;
       if (event.button < 0 || event.button > 2) return;
       const position = point(event);
       if (!locked() && !position) return;
       event.preventDefault();
       latest.current.onFocus?.();
       if (viewOnly) return;
+      // WKWebView asks for caret bounds as soon as the editor takes focus.
+      if (!locked()) anchorRemoteIme(event, node, editor, anchor);
       if (lockMouse && !canLock()) {
         release();
         editor.focus({ preventScroll: true });
@@ -210,19 +221,38 @@ export function useSunshineWebInput(options: Options) {
       send({ type: 'scroll', vertical: signedDelta(-event.deltaY * factor), horizontal: signedDelta(event.deltaX * factor) });
     }, { signal, passive: false });
     const key = (event: KeyboardEvent) => {
-      if (!active || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
-      if ((event.metaKey || event.code.startsWith('Meta')) && !latest.current.config.remoteKeys) return;
-      const action = sunshineKey(event, event.type === 'keydown');
+      if (!active) return;
+      const down = event.type === 'keydown';
+      // A candidate key may lose its composing flag before keyup. Release
+      // only keys we actually forwarded, even if the IME now owns focus.
+      if (down) {
+        if (event.defaultPrevented || shouldSkipImeKeyDown({
+          keyboardGrabActive: false,
+          isComposing: event.isComposing || editor.dataset.composing === 'true',
+          key: event.key, keyCode: event.keyCode,
+        })) return;
+        if ((event.metaKey || event.code.startsWith('Meta')) && !latest.current.config.remoteKeys) return;
+      } else if (!heldKeys.delete(event.code)) return;
+      const action = sunshineKey(event, down);
       if (!action) return;
       event.preventDefault();
       event.stopPropagation();
-      if (!event.repeat) send(action);
+      if (down) {
+        if (event.repeat || heldKeys.has(event.code)) return;
+        heldKeys.add(event.code);
+      }
+      send(action);
     };
     editor.addEventListener('keydown', key, { signal });
     editor.addEventListener('keyup', key, { signal });
+    editor.addEventListener('compositionstart', () => {
+      if (!active) return;
+      positionRemoteImeInput(editor, node, anchor.current);
+      editor.dataset.composing = 'true';
+    }, { signal });
     editor.addEventListener('compositionend', event => {
       if (active && event.data) send({ type: 'text', text: event.data });
-      editor.value = '';
+      resetRemoteIme(editor);
     }, { signal });
     editor.addEventListener('blur', release, { signal });
     window.addEventListener('blur', release, { signal });
