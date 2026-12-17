@@ -180,6 +180,27 @@ enum Next {
     Interrupted,
 }
 
+// A launch GET has side effects. A malformed or lost response is not
+// evidence that the app failed to start, and must not trigger another launch.
+fn launch_failure(reason: &deskferry_sunshine::Error) -> Value {
+    use deskferry_sunshine::Error;
+    let code = match reason {
+        Error::DisplayDeferred { .. } => "DISPLAY_CONFIG_DEFERRED",
+        Error::NoActiveDisplay { .. } => "NO_ACTIVE_DISPLAY",
+        Error::VirtualTopology { .. } => "DISPLAY_UNAVAILABLE",
+        Error::NoAppToResume => "NO_APP_TO_RESUME",
+        Error::Network { source, .. } if source.is_connect() => "START_FAILED",
+        Error::Timeout(_) | Error::Network { .. } | Error::Response(_) => {
+            return json!({
+                "type":"error", "startCode":"START_UNCONFIRMED",
+                "message":"无法确认串流是否已启动。已停止自动重试，请检查主机上的 Sunshine 会话后重新连接。"
+            });
+        }
+        _ => "START_FAILED",
+    };
+    json!({"type":"error","startCode":code,"message":reason.to_string()})
+}
+
 impl Session {
     fn current(&self) -> bool {
         !self.view.lock().unwrap().stopped && self.app.state::<AppLock>().require_unlocked().is_ok()
@@ -296,7 +317,15 @@ impl Session {
                 options.fps = fps.min(480);
             }
         }
-        let plan = capture::prepare(&host, &config, &mut options, recovery)?;
+        let plan = match capture::prepare(&host, &config, &mut options, recovery) {
+            Ok(plan) => plan,
+            Err(message) => {
+                self.notify_player(
+                    json!({"type":"error","startCode":"DISPLAY_UNAVAILABLE","message":message}),
+                );
+                return Ok(Next::Closed);
+            }
+        };
         let watch_desktop = host.info.capture_output_id.is_none()
             && self.view.lock().unwrap().input.get("appId").is_none()
             && matches!(
@@ -330,7 +359,10 @@ impl Session {
             Err(deskferry_sunshine::Error::DisplayDeferred {
                 recoverable: true, ..
             }) if config["autoReconnect"] == true => return Ok(Next::Interrupted),
-            Err(reason) => return Err(reason.to_string()),
+            Err(reason) => {
+                self.notify_player(launch_failure(&reason));
+                return Ok(Next::Closed);
+            }
         };
         if !self.current() {
             return Ok(Next::Closed);
@@ -369,9 +401,17 @@ impl Session {
         if !self.current() {
             return Ok(Next::Closed);
         }
-        let returning = plan.verify(&host.client, || {
+        let returning = match plan.verify(&host.client, || {
             !self.current() || output.ended.load(Ordering::Acquire)
-        })?;
+        }) {
+            Ok(returning) => returning,
+            Err(message) => {
+                self.notify_player(
+                    json!({"type":"error","startCode":"DISPLAY_UNAVAILABLE","message":message}),
+                );
+                return Ok(Next::Closed);
+            }
+        };
         let deadline = Instant::now() + Duration::from_secs(15);
         while output.video.lock().unwrap().count == 0 {
             if !self.current() {
@@ -381,7 +421,9 @@ impl Session {
                 return Ok(Next::Interrupted);
             }
             if Instant::now() > deadline {
-                return Err("VideoToolbox 未收到可解码的 H.264 首帧。".into());
+                self.notify_player(json!({"type":"error","startCode":"NO_FIRST_FRAME",
+                    "message":"VideoToolbox 未收到可解码的 H.264 首帧。"}));
+                return Ok(Next::Closed);
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -545,6 +587,42 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn macos_launch_classification_preserves_remote_app_recovery_hints() {
+        use deskferry_sunshine::Error;
+        for reason in [
+            Error::Response("launch"),
+            Error::Response("sessionUrl0"),
+            Error::Timeout("resume"),
+        ] {
+            let event = launch_failure(&reason);
+            assert_eq!(event["type"], "error");
+            assert_eq!(event["startCode"], "START_UNCONFIRMED");
+        }
+        for (reason, code) in [
+            (
+                Error::NoActiveDisplay { stage: "launch" },
+                "NO_ACTIVE_DISPLAY",
+            ),
+            (Error::NoAppToResume, "NO_APP_TO_RESUME"),
+            (
+                Error::VirtualTopology { stage: "resume" },
+                "DISPLAY_UNAVAILABLE",
+            ),
+            (
+                Error::DisplayDeferred {
+                    stage: "launch",
+                    recoverable: false,
+                },
+                "DISPLAY_CONFIG_DEFERRED",
+            ),
+        ] {
+            let event = launch_failure(&reason);
+            assert_eq!(event["startCode"], code);
+            assert_eq!(event["message"], reason.to_string());
+        }
+    }
+
     #[test]
     fn macos_config_rejects_unimplemented_codecs_and_reopens_only_on_transport_changes() {
         let mut cfg = json!({"width":1920,"height":1080,"fps":60,"bitrate":20,"codec":"auto"});
