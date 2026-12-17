@@ -1,3 +1,4 @@
+import { pendingCommandKeys } from './commandChord';
 import React, {
   forwardRef,
   useCallback,
@@ -1623,6 +1624,12 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         const trackedKey = e.code || e.key;
         const tracked = pressedKeysRef.current.get(trackedKey);
         if (tracked) {
+          for (const key of pendingCommandKeys(trackedKey, pressedKeysRef.current.keys())) {
+            const held = pressedKeysRef.current.get(key);
+            if (!held) continue;
+            pressedKeysRef.current.delete(key);
+            sendKeyRaw(held.keysym, held.keycode, false);
+          }
           pressedKeysRef.current.delete(trackedKey);
           e.preventDefault();
           sendKeyRaw(tracked.keysym, tracked.keycode, false);

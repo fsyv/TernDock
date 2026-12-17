@@ -1,3 +1,4 @@
+import { pendingCommandKeys } from '../remoteDesktop/commandChord';
 import { useEffect, useRef, type RefObject } from 'react';
 import type { SunshineConfig } from '../../domain/sunshine';
 import { signedDelta, sunshineKey, sunshinePad, sunshinePoint, type SunshineWebInput } from '../../domain/sunshineWebInput';
@@ -232,7 +233,15 @@ export function useSunshineWebInput(options: Options) {
           key: event.key, keyCode: event.keyCode,
         })) return;
         if ((event.metaKey || event.code.startsWith('Meta')) && !latest.current.config.remoteKeys) return;
-      } else if (!heldKeys.delete(event.code)) return;
+      } else {
+        for (const code of pendingCommandKeys(event.code, heldKeys)) {
+          heldKeys.delete(code);
+          const up = sunshineKey({ code, shiftKey: event.shiftKey, ctrlKey: event.ctrlKey,
+            altKey: event.altKey, metaKey: true }, false);
+          if (up) send(up);
+        }
+        if (!heldKeys.delete(event.code)) return;
+      }
       const action = sunshineKey(event, down);
       if (!action) return;
       event.preventDefault();

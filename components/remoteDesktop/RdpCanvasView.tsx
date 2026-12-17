@@ -1,3 +1,4 @@
+import { pendingCommandKeys } from './commandChord';
 import React, {
   forwardRef,
   useCallback,
@@ -2221,6 +2222,12 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         const scancode = pressedScancodes.current.get(code) ?? null;
         if (!isLockKey && scancode === null) return;
         e.preventDefault();
+        for (const key of pendingCommandKeys(code, pressedScancodes.current.keys())) {
+          const held = pressedScancodes.current.get(key);
+          if (held === undefined) continue;
+          pressedScancodes.current.delete(key);
+          applyDeviceEvents(mod => [mod.DeviceEvent.keyReleased(held)]);
+        }
         dispatchRdpKeyboardInput(lockKeySync, sessionRef.current, e, {
           phase: 'keyup',
           viewOnly: propsRef.current.viewOnly,
