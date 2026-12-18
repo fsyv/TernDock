@@ -35,6 +35,7 @@ body:
       label: How did you install TernDock?
       options:
         - GitHub Release (Windows installer)
+        - GitHub Release (macOS DMG)
         - Built from source
         - Other
     validations:

@@ -51,7 +51,7 @@ export const buildIssueUrl = (appInfo: AppInfo) => {
   const installSource =
     appInfo.version === "0.0.0"
       ? "Built from source"
-      : "GitHub Release (Windows installer)";
+      : appInfo.platform === "darwin" ? "GitHub Release (macOS DMG)" : "GitHub Release (Windows installer)";
   params.set("install_source", installSource);
 
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "unknown";
