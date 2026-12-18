@@ -100,7 +100,7 @@ interface SettingsApplicationTabProps {
 
 export default function SettingsApplicationTab({ updateState, checkNow, openReleasePage, installUpdate, startDownload, isUpdateDemoMode }: SettingsApplicationTabProps) {
   const { t } = useI18n();
-  const { openExternal, getApplicationInfo } = useApplicationBackend();
+  const { openExternal, getApplicationInfo, manualUpdates } = useApplicationBackend();
   const [appInfo, setAppInfo] = useState<AppInfo>({ name: "TernDock", version: "" });
 
   useEffect(() => {
@@ -142,6 +142,8 @@ export default function SettingsApplicationTab({ updateState, checkNow, openRele
     }
 
     const result = await checkNow();
+    // Manual installs show a persistent status and actionable link below the button.
+    if (manualUpdates) return;
 
     if (result?.error) {
       toast.error(t('update.error'));
@@ -174,7 +176,7 @@ export default function SettingsApplicationTab({ updateState, checkNow, openRele
                   {appInfo.version ? appInfo.version : " "}
                 </span>
                 {/* Update badge - reflects auto-download state */}
-                {updateState.latestRelease && (updateState.hasUpdate || updateState.autoDownloadStatus === 'downloading' || updateState.autoDownloadStatus === 'ready') && (
+                {!manualUpdates && updateState.latestRelease && (updateState.hasUpdate || updateState.autoDownloadStatus === 'downloading' || updateState.autoDownloadStatus === 'ready') && (
                   <button
                     onClick={() => updateState.autoDownloadStatus === 'ready' ? installUpdate() : updateState.autoDownloadStatus === 'downloading' ? undefined : startDownload()}
                     className={cn(
@@ -218,7 +220,25 @@ export default function SettingsApplicationTab({ updateState, checkNow, openRele
               }
             </Button>
           </SettingsAnchor>
-          {updateState.latestRelease && (updateState.hasUpdate || updateState.autoDownloadStatus === 'ready' || updateState.autoDownloadStatus === 'downloading') && (
+          {manualUpdates && (
+            <div className="mt-3 space-y-2 text-sm" role="status">
+              {updateState.manualCheckStatus === 'up-to-date' && (
+                <p className="text-muted-foreground">{t('settings.update.upToDate')}</p>
+              )}
+              {updateState.manualCheckStatus === 'error' && (
+                <p className="text-destructive">{t('settings.update.error')}</p>
+              )}
+              {updateState.hasUpdate && updateState.latestRelease && (
+                <p>{t('settings.update.available', { version: updateState.latestRelease.version })}</p>
+              )}
+              {(updateState.hasUpdate || updateState.manualCheckStatus === 'error') && (
+                <Button variant="outline" size="sm" onClick={openReleasePage}>
+                  {t('settings.update.manualDownload')}
+                </Button>
+              )}
+            </div>
+          )}
+          {!manualUpdates && updateState.latestRelease && (updateState.hasUpdate || updateState.autoDownloadStatus === 'ready' || updateState.autoDownloadStatus === 'downloading') && (
             <div className="mt-3 space-y-2 text-sm">
               {updateState.latestRelease.body && (
                 <p className="max-h-36 overflow-auto whitespace-pre-wrap break-words text-muted-foreground">

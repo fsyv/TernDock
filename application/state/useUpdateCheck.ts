@@ -51,9 +51,10 @@ export interface UseUpdateCheckResult {
  * - Provides manual check capability
  */
 export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?: boolean; onNeedsSave?: () => void }): UseUpdateCheckResult {
-  // An unsigned desktop build can point at Releases without advertising a
-  // Windows package from the latest release or polling an absent updater.
-  const enabled = options?.enabled !== false && netcattyBridge.get()?.updateSource !== 'manual';
+  const enabled = options?.enabled !== false;
+  // Manual installs support an explicit check, never polling or native updater IPC.
+  const manual = netcattyBridge.get()?.updateSource === 'manual';
+  const automatic = enabled && !manual;
   // Accept auto-update toggle from the caller (e.g. useSettingsState) so it
   // reacts immediately in the same window. Falls back to reading localStorage
   // when no caller provides the value (e.g. in non-settings contexts).
@@ -134,7 +135,7 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
   // after the download started (e.g. Settings) immediately reflect the
   // current state instead of showing stale 'idle'.
   useEffect(() => {
-    if (!enabled) return;
+    if (!automatic) return;
     const bridge = netcattyBridge.get();
     void bridge?.getUpdateStatus?.().then((snapshot) => {
       if (!snapshot || snapshot.status === 'idle') return;
@@ -168,12 +169,12 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
         };
       });
     });
-  }, [enabled]);
+  }, [automatic]);
 
   // Subscribe to electron-updater auto-download IPC events.
   // These fire automatically when autoDownload=true in the main process.
   useEffect(() => {
-    if (!enabled) return;
+    if (!automatic) return;
     const bridge = netcattyBridge.get();
 
     const cleanupNotAvailable = bridge?.updateSource === 'native'
@@ -263,7 +264,7 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
       cleanupError?.();
       cleanupNeedsSave?.();
     };
-  }, [enabled]);
+  }, [automatic]);
 
   const performCheck = useCallback(async (currentVersion: string): Promise<UpdateCheckResult | null> => {
     
@@ -366,6 +367,34 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
     // Prevent concurrent checks (performCheck owns isCheckingRef)
     if (isCheckingRef.current) {
       return null;
+    }
+
+    if (manual) {
+      isCheckingRef.current = true;
+      setUpdateState(prev => ({
+        ...prev, isChecking: true, manualCheckStatus: 'checking',
+        hasUpdate: false, latestRelease: null, error: null,
+      }));
+      let result: UpdateCheckResult;
+      try {
+        const info = await netcattyBridge.get()?.getAppInfo?.();
+        const arch = info?.arch === 'aarch64' ? 'arm64' : info?.arch === 'x86_64' ? 'x64' : null;
+        if (!arch || !info?.version || info.version === '0.0.0') throw new Error('Unknown build');
+        result = await checkForUpdates(info.version, arch);
+      } catch (error) {
+        result = {
+          currentVersion: currentVersionRef.current, latestRelease: null, hasUpdate: false,
+          error: error instanceof Error ? error.message : 'Update check failed',
+        };
+      } finally {
+        isCheckingRef.current = false;
+      }
+      setUpdateState(prev => ({
+        ...prev, ...result, isChecking: false, error: result.error || null,
+        manualCheckStatus: result.error ? 'error' : result.hasUpdate ? 'available' : 'up-to-date',
+        lastCheckedAt: result.error ? prev.lastCheckedAt : Date.now(),
+      }));
+      return result;
     }
 
     // Cancel any pending startup auto-check to avoid racing with
@@ -487,7 +516,7 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
     }
 
     return result;
-  }, [enabled, performCheck]);
+  }, [enabled, manual, performCheck]);
 
   const dismissUpdate = useCallback(() => {
     if (updateState.latestRelease?.version) {
@@ -517,12 +546,13 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
   }, [updateState.latestRelease]);
 
   const installUpdate = useCallback(() => {
-    if (!enabled) return;
+    if (!automatic) return;
     netcattyBridge.get()?.installUpdate?.();
-  }, [enabled]);
+  }, [automatic]);
 
   const startDownload = useCallback(async () => {
     if (!enabled) return;
+    if (manual) return openReleasePage();
     if (autoDownloadStatusRef.current === 'downloading' || autoDownloadStatusRef.current === 'ready') return;
     const bridge = netcattyBridge.get();
     try {
@@ -564,11 +594,11 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
         downloadError: 'Download failed',
       }));
     });
-  }, [enabled, openReleasePage]);
+  }, [enabled, manual, openReleasePage]);
 
   // Startup check with delay - runs once on mount
   useEffect(() => {
-    if (!enabled) return;
+    if (!automatic) return;
     
     // In demo mode, trigger check immediately after a short delay
     if (IS_UPDATE_DEMO_MODE) {
@@ -586,11 +616,11 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
     
     // Normal mode: wait for version to be loaded, then check
     // This is handled by the version-dependent effect below
-  }, [enabled, performCheck]);
+  }, [automatic, performCheck]);
 
   // Normal mode startup check - depends on currentVersion
   useEffect(() => {
-    if (!enabled) return;
+    if (!automatic) return;
     // Skip in demo mode (handled above)
     if (IS_UPDATE_DEMO_MODE || netcattyBridge.get()?.updateSource === 'native') {
       return;
@@ -693,7 +723,7 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
         hasCheckedOnStartupRef.current = false;
       }
     };
-  }, [enabled, updateState.currentVersion, autoUpdateEnabled, performCheck]);
+  }, [automatic, updateState.currentVersion, autoUpdateEnabled, performCheck]);
 
   return {
     updateState,

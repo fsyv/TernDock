@@ -78,9 +78,10 @@ export function compareVersions(a: string, b: string): number {
  * Check for updates via GitHub API (compares version strings).
  * Used by useUpdateCheck for the notification banner.
  */
-export async function checkForUpdates(currentVersion: string): Promise<UpdateCheckResult> {
+export async function checkForUpdates(currentVersion: string, macArch?: 'arm64' | 'x64'): Promise<UpdateCheckResult> {
   try {
     const response = await fetch(GITHUB_API_URL, {
+      ...(macArch && { signal: AbortSignal.timeout(15000), cache: 'no-store' as const }),
       headers: { Accept: 'application/vnd.github.v3+json' },
     });
 
@@ -89,6 +90,9 @@ export async function checkForUpdates(currentVersion: string): Promise<UpdateChe
     }
 
     const data = await response.json();
+    if (macArch && (!/^v[0-9]+(?:\.[0-9]+){2,3}$/.test(data.tag_name) || data.draft || data.prerelease)) {
+      throw new Error('Invalid stable release');
+    }
     const latestVersion = (data.tag_name as string).replace(/^v/i, '');
 
     const latestRelease: ReleaseInfo = {
@@ -106,6 +110,12 @@ export async function checkForUpdates(currentVersion: string): Promise<UpdateChe
     };
 
     const hasUpdate = compareVersions(latestVersion, currentVersion) > 0;
+
+    if (macArch && hasUpdate && !latestRelease.assets.some(({ name }) =>
+      name === `TernDock_${latestVersion}_${macArch}.dmg` || name === `TernDock_${latestVersion}_universal.dmg`
+    )) {
+      throw new Error('No compatible macOS installer in this release');
+    }
 
     return { hasUpdate, currentVersion, latestRelease };
   } catch (error) {

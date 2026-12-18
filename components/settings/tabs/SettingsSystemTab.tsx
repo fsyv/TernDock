@@ -754,7 +754,7 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
                   )}
                   {updateState.manualCheckStatus === 'error' && (
                     <p className="text-sm text-destructive">
-                      {updateState.error || t('settings.update.error')}
+                      {(!manualUpdates && updateState.error) || t('settings.update.error')}
                     </p>
                   )}
                 </>
@@ -763,12 +763,7 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
               {/* Action buttons */}
               <div className="flex items-center gap-2 pt-1">
                 {/* Checking spinner — shown when isChecking OR manualCheckStatus=checking, but no active download */}
-                {manualUpdates ? (
-                  <Button variant="outline" size="sm" onClick={openReleasePage}>
-                    <ExternalLink size={14} className="mr-1.5" />
-                    {t('settings.update.manualDownload')}
-                  </Button>
-                ) : (updateState.autoDownloadStatus === 'idle' || updateState.autoDownloadStatus === 'error') &&
+                {(updateState.autoDownloadStatus === 'idle' || updateState.autoDownloadStatus === 'error') &&
                   (updateState.isChecking || updateState.manualCheckStatus === 'checking') ? (
                   <Button variant="outline" size="sm" disabled>
                     <RefreshCw size={14} className="mr-1.5 animate-spin" />
@@ -803,7 +798,7 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
                 )}
 
                 {/* Download button — shown when update found and no download in progress */}
-                {updateState.autoDownloadStatus === 'idle' &&
+                {!manualUpdates && updateState.autoDownloadStatus === 'idle' &&
                   updateState.manualCheckStatus === 'available' && (
                   <Button variant="outline" size="sm" onClick={startDownload}>
                     <Download size={14} className="mr-1.5" />
@@ -813,7 +808,7 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
 
                 {/* Open releases — fallback for unsupported platforms or check errors */}
                 {updateState.autoDownloadStatus === 'idle' &&
-                  (updateState.manualCheckStatus === 'available' || updateState.manualCheckStatus === 'error' || (updateState.manualCheckStatus === 'idle' && updateState.hasUpdate)) && (
+                  (manualUpdates || updateState.manualCheckStatus === 'available' || updateState.manualCheckStatus === 'error' || (updateState.manualCheckStatus === 'idle' && updateState.hasUpdate)) && (
                   <Button variant="ghost" size="sm" onClick={openReleasePage}>
                     <ExternalLink size={14} className="mr-1.5" />
                     {t('settings.update.manualDownload')}
