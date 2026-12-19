@@ -199,6 +199,7 @@ fn app_info(app: tauri::AppHandle) -> serde_json::Value {
         "name": package.name,
         "version": version,
         "platform": platform,
+        "arch": std::env::consts::ARCH,
     })
 }
 

@@ -45,5 +45,6 @@ export const useApplicationBackend = () => {
     return status ?? null;
   }, []);
 
-  return { openExternal, getApplicationInfo, checkSshAgent };
+  const manualUpdates = netcattyBridge.get()?.updateSource === 'manual';
+  return { openExternal, getApplicationInfo, checkSshAgent, manualUpdates };
 };
