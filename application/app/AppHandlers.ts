@@ -1,3 +1,4 @@
+import { isDesktopProtocol, isHostChoice } from '../../domain/protocols/builtins';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type React from 'react';
 import type { Host, HostProtocol, TerminalSession } from '../../types';
@@ -12,6 +13,9 @@ import { getAvailablePaneMagnificationController } from '../../domain/paneMagnif
 import { sanitizeHostIconFields } from '../../domain/hostIcon';
 import { resolveEffectiveTerminalProtocol } from '../../domain/terminalProtocol';
 import { isPluginHostProtocol } from '../../domain/pluginConnection';
+import { desktopPluginId } from '../../domain/nativeDesktop';
+import { openNativeDesktop } from '../state/nativeDesktops';
+import { toast as desktopToast } from '../../components/ui/toast';
 import {
   applyHostDefaultConnectProtocol,
   resolveHostDefaultConnectProtocol,
@@ -214,7 +218,7 @@ export function handleTrayPanelConnectImpl(getCtx: AppContextGetter, hostId: str
 
     // The tray must use the same availability check and credential policy
     // as double-clicking a host in the vault.
-    if (resolveHostDefaultConnectProtocol(effectiveHost) === 'sunshine') {
+    if (desktopPluginId(effectiveHost) || resolveHostDefaultConnectProtocol(effectiveHost) === 'sunshine') {
       return handleConnectToHostImpl(getCtx, host);
     }
 
@@ -964,7 +968,7 @@ export function stampRemoteDesktopSessionEndTimes(
     });
     if (!matchingLog || matchingLog.endTime) continue;
     const protocol = session?.protocol ?? matchingLog.protocol;
-    if (protocol !== 'sunshine' && !isRemoteDesktopProtocol(protocol)) continue;
+    if (!isDesktopProtocol(protocol)) continue;
     void Promise.resolve(updateLog(matchingLog.id, { endTime: now })).catch(() => {});
     stamped += 1;
   }
@@ -1439,6 +1443,10 @@ export function handleCreateLocalTerminalImpl(
 }
 
 export function handleConnectToHostImpl(getCtx: AppContextGetter, host: Host, hidden = false) {
+  if (desktopPluginId(host)) {
+    if (!hidden) void openNativeDesktop(host).catch(cause => desktopToast.error(String(cause)));
+    return null;
+  }
   const { addConnectionLog, connectToHost, discoveredShells, identities, keys, resolveEffectiveHost, resolveHostAuth, resolveShellSetting, setProtocolSelectHost, systemInfoRef, terminalSettings } = getCtx();
 {
     const { username, hostname: localHost } = systemInfoRef.current;
@@ -1687,7 +1695,7 @@ export function handleProtocolSelectImpl(
       if (
         rememberDefault &&
         typeof updateHosts === 'function' &&
-        (protocol === 'ssh' || protocol === 'mosh' || protocol === 'et' || protocol === 'rdp' || protocol === 'vnc' || protocol === 'telnet' || protocol === 'sunshine')
+        isHostChoice(protocol)
       ) {
         updateHosts((prev: Host[]) =>
           prev.map((h) =>

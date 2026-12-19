@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  canUseDirectSessionWriteFallback,
   composeSendTargetAfterToolbarToggle,
   flipComposeSendTarget,
   resolveTerminalBroadcastTargetIds,
@@ -176,5 +177,39 @@ test('sensitive prompts stay fail-closed on every screen unless bypassed (#4107)
         }
       }
     }
+  }
+});
+
+test("canUseDirectSessionWriteFallback blocks restored disconnected sessions", () => {
+  assert.equal(
+    canUseDirectSessionWriteFallback({
+      status: "disconnected",
+      restoreState: "restored-disconnected",
+    }),
+    false,
+  );
+});
+
+test("canUseDirectSessionWriteFallback allows connected sessions", () => {
+  assert.equal(canUseDirectSessionWriteFallback({ status: "connected" }), true);
+});
+
+test("canUseDirectSessionWriteFallback preserves existing connecting fallback writes", () => {
+  assert.equal(canUseDirectSessionWriteFallback({ status: "connecting" }), true);
+});
+
+test("canUseDirectSessionWriteFallback blocks remote desktop sessions", () => {
+  assert.equal(canUseDirectSessionWriteFallback({ status: "connected", protocol: "sunshine" }), false);
+  assert.equal(canUseDirectSessionWriteFallback({ status: "connected", protocol: "rdp" }), false);
+  assert.equal(canUseDirectSessionWriteFallback({ status: "connected", protocol: "vnc" }), false);
+});
+
+test("desktop protocols never receive terminal broadcast, including direct targets", () => {
+  const sessions = [session("source"), session("peer"), ...(["sunshine", "rdp", "vnc"] as const)
+    .map(protocol => ({ id: protocol, protocol }))];
+  for (const directTargetSessionIds of [undefined, ["peer", "vnc", "rdp", "sunshine"]]) {
+    assert.deepEqual(resolveTerminalBroadcastTargetIds({
+      sessions, sourceSessionId: "source", globalBroadcastEnabled: true, directTargetSessionIds,
+    }), ["peer"]);
   }
 });

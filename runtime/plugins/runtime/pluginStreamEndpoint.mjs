@@ -198,6 +198,9 @@ export function createPluginStreamEndpoint(transport, options = {}) {
         if (state.availableBytes === state.windowBytes) {
           state.closed = true;
           outgoing.delete(state.streamId);
+          // Reader disposal may race an already credited EOF. Treat its late
+          // cancellation just like one arriving after the final credit.
+          rememberRetiredStreamId(retiredOutgoing, state.streamId);
         }
       } catch (error) {
         state.closed = true;

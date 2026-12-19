@@ -10,10 +10,11 @@ import { PluginAuthorRow } from '../../plugins/PluginAuthorRow';
 import { SettingCard, SettingRow, SettingsSection, Toggle } from '../settings-ui';
 import { PluginLogSettings } from './PluginLogSettings';
 
-type Manager = ReturnType<typeof usePluginManager>;
+type Manager = Omit<ReturnType<typeof usePluginManager>, 'desktopAction'>;
 
-export function PluginSettingsLanding({ manager, settingsAvailable, settingsError, managerButtonRef, updates, onManage, onOpenDetail }: {
+export function PluginSettingsLanding({ manager, hasDesktop, settingsAvailable, settingsError, managerButtonRef, updates, onManage, onOpenDetail }: {
   manager: Manager;
+  hasDesktop?: boolean;
   settingsAvailable: ReadonlySet<string>;
   settingsError?: string;
   managerButtonRef?: React.Ref<HTMLButtonElement>;
@@ -45,7 +46,7 @@ export function PluginSettingsLanding({ manager, settingsAvailable, settingsErro
         <PluginLogSettings />
       </SettingCard>
     </SettingsSection>
-    <SettingsSection title={`${t('settings.plugins.manager.installed')} · ${manager.plugins.length}`} actions={<>
+    {(!hasDesktop || manager.plugins.length > 0 || manager.error) && <SettingsSection title={`${t('settings.plugins.manager.installed')} · ${manager.plugins.length}`} actions={<>
       {updates && <Button className="focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" variant="outline" size="sm" disabled={updates.busy || manager.busy || !manager.available || !manager.statusKnown || manager.plugins.length === 0} onClick={() => void updates.check()}>{t(updates.busy ? 'settings.plugins.landing.checkingUpdates' : 'settings.plugins.landing.checkUpdates')}</Button>}
       <Button className="focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" variant="ghost" size="icon" disabled={manager.busy} aria-label={t('settings.plugins.landing.refresh')} onClick={() => void manager.refresh({ clearError: true }).catch(() => {})}><RefreshCw size={16} /></Button>
     </>}>
@@ -56,7 +57,7 @@ export function PluginSettingsLanding({ manager, settingsAvailable, settingsErro
       {manager.error && <p role="alert" className="text-sm text-destructive">{manager.error}</p>}
       {!manager.statusKnown && !manager.error && <p role="status" className="text-sm text-muted-foreground">{t('settings.plugins.landing.loading')}</p>}
       {manager.statusKnown && !manager.available && <p role="status" className="text-sm text-muted-foreground">{t('settings.plugins.landing.unavailable')}</p>}
-      {manager.statusKnown && manager.available && manager.plugins.length === 0 && <p className="text-sm text-muted-foreground">{t('settings.plugins.landing.empty')}</p>}
+      {manager.statusKnown && manager.available && !hasDesktop && manager.plugins.length === 0 && <p className="text-sm text-muted-foreground">{t('settings.plugins.landing.empty')}</p>}
       {manager.plugins.length > 0 && <>
         <Input aria-label={t('settings.plugins.landing.search')} placeholder={t('settings.plugins.landing.search')} value={search} onChange={(event) => setSearch(event.target.value)} />
         {visible.length === 0 ? <p role="status" className="text-sm text-muted-foreground">{t('settings.plugins.market.noResults')}</p> : <SettingCard divided>
@@ -96,6 +97,6 @@ export function PluginSettingsLanding({ manager, settingsAvailable, settingsErro
           })}
         </SettingCard>}
       </>}
-    </SettingsSection>
+    </SettingsSection>}
   </>;
 }

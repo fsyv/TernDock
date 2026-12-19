@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { registerAppHandlers, stabilizeAppHandlers, type StableAppHandlerCache } from './appHandlersBridge';
 import { windowRoute } from '../windowRoute';
+import { watchNativeDesktops } from '../state/nativeDesktops';
 import { publishAppLocalUi } from './appLocalUiStore';
 import { activeTabStore, toEditorTabId, fromEditorTabId, isEditorTabId } from '../state/activeTabStore';
 import { useAutoSync } from '../state/useAutoSync';
@@ -129,6 +130,7 @@ import { RemoteApplications } from '../../components/sunshine/RemoteApplications
 export function AppSideEffects() {
   const settings = useAppSettingsRuntime();
   const { locked: appLockLocked } = useAppLockChrome();
+  useEffect(() => appLockLocked ? undefined : watchNativeDesktops(), [appLockLocked]);
   const { t } = useI18n();
   const pluginViewTabs = usePluginViewTabs();
 

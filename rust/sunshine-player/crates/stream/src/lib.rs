@@ -19,15 +19,13 @@ pub mod macos;
 mod macos_audio;
 mod microphone;
 pub use clipboard_agent::{AGENT_CLIPBOARD_OUTGOING_LIMIT, AgentClipboard, AgentClipboardKind};
-pub use gamepad::{GamepadState, Rumble, TriggerRumble};
-pub use microphone::{
-    MIC_BITRATE, MIC_CHANNELS, MIC_FRAME_SAMPLES, MIC_OPUS_MAX_BYTES, MIC_SAMPLE_RATE,
-    MicrophoneInfo,
+pub use microphone::MicrophoneInfo;
+pub use terndock_desktop_media::{
+    AudioConfig, Frame, GamepadState, MIC_BITRATE, MIC_CHANNELS, MIC_FRAME_SAMPLES,
+    MIC_OPUS_MAX_BYTES, MIC_SAMPLE_RATE, Rumble, TriggerRumble, VideoConfig,
 };
 
-pub const VIDEO_H264: i32 = 0x0001;
-pub const VIDEO_HEVC: i32 = 0x0100;
-pub const VIDEO_AV1: i32 = 0x1000;
+pub use terndock_desktop_media::{VIDEO_AV1, VIDEO_H264, VIDEO_HEVC};
 pub const HOST_CURSOR_SHAPE: u32 = 0x40;
 pub const KEY_FLAG_NON_NORMALIZED: u8 = 0x01;
 
@@ -80,37 +78,6 @@ impl Default for StreamOptions {
             video_fec_percentage: None,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct VideoConfig {
-    pub format: i32,
-    pub width: u32,
-    pub height: u32,
-    pub fps: u32,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Frame<'a> {
-    pub data: &'a [u8],
-    pub number: u32,
-    pub keyframe: bool,
-    pub presentation_ms: u32,
-    pub receive_ms: u64,
-    pub enqueue_ms: u64,
-    pub host_processing_tenths_ms: u16,
-    pub color_space: u8,
-    pub hdr_active: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AudioConfig {
-    pub sample_rate: u32,
-    pub channels: u8,
-    pub streams: u8,
-    pub coupled_streams: u8,
-    pub samples_per_frame: u32,
-    pub mapping: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug)]

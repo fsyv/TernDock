@@ -587,6 +587,7 @@ name = "deskferry-stream"
 version = "0.1.0"
 dependencies = [
  "deskferry-sunshine",
+ "terndock-desktop-media",
 ]
 
 [[package]]
@@ -2714,20 +2715,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "terndock-desktop-media"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "cpal",
+ "opus",
+ "rtrb",
+ "serde",
+ "windows-sys 0.61.2",
+ "winit",
+]
+
+[[package]]
 name = "terndock-stream"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "cc",
- "cpal",
  "deskferry-stream",
  "deskferry-sunshine",
  "image",
- "opus",
  "raw-window-handle",
- "rtrb",
  "serde",
  "serde_json",
+ "terndock-desktop-media",
  "windows-sys 0.61.2",
  "winit",
  "zeroize",

@@ -1,4 +1,7 @@
 import React from "react";
+import { Monitor } from "lucide-react";
+import { useNativeDesktops } from "../../application/state/nativeDesktops";
+import { desktopPluginId } from "../../domain/nativeDesktop";
 import { hasSunshine } from "../../domain/sunshine";
 import { SunshineBadge } from "./SunshineBadge";
 
@@ -21,6 +24,15 @@ export interface HostRemoteDesktopIndicatorsProps {
   onConnectRemoteDesktop?: (host: Host, protocol: RemoteDesktopProtocol) => void;
 }
 
+export function NativeDesktopBadge({ id, size }: { id: string; size: number }) {
+  const desktop = useNativeDesktops().find(p => p.id === id);
+  const { resolvedLocale } = useI18n();
+  const label = desktop?.manifest?.name || (resolvedLocale?.startsWith("zh") ? "桌面扩展未启用" : "Desktop extension disabled");
+  return <span role="img" aria-label={label} title={label} className={desktop ? "text-primary" : "text-muted-foreground"}>
+    <Monitor size={size} />
+  </span>;
+}
+
 export const HostRemoteDesktopIndicators: React.FC<HostRemoteDesktopIndicatorsProps> = ({
   host,
   size = 14,
@@ -28,6 +40,8 @@ export const HostRemoteDesktopIndicators: React.FC<HostRemoteDesktopIndicatorsPr
   onConnectRemoteDesktop,
 }) => {
   const { t } = useI18n();
+  const id = desktopPluginId(host);
+  if (id) return <NativeDesktopBadge id={id} size={size} />;
   const isStandaloneRdp = isRdpProtocol(host.protocol);
   const isStandaloneVnc = isVncProtocol(host.protocol);
   const companionRdp = !isStandaloneRdp && hasCompanionRdp(host);

@@ -1,13 +1,12 @@
 import { Plug } from "lucide-react";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useI18n } from "../application/i18n/I18nProvider";
 import { formatHostPort } from "../domain/host";
-import { hasSunshine } from "../domain/sunshine";
+import { hostChoices, isValidPort } from "../domain/protocols/builtins";
 import { isSunshineAvailable } from "../infrastructure/sunshine/availability";
 import { useSunshineText } from "./sunshine/useSunshineText";
 import { isPluginHostProtocol } from "../domain/pluginConnection";
 import {
-  getHostProtocolPort,
   resolveHostDefaultConnectProtocol,
 } from "../domain/remoteDesktop";
 import { cn } from "../lib/utils";
@@ -60,99 +59,19 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
 
     if (pluginOption) options.push(pluginOption);
 
-    const sshEnabled =
-      host.protocol === "ssh" ||
-      host.protocol === "mosh" ||
-      host.protocol === "et" ||
-      !host.protocol ||
-      host.protocols?.some((p) => p.protocol === "ssh" && p.enabled);
-    if (sshEnabled || (sshEnabled !== false && !hasSunshine(host))) {
+    for (const choice of hostChoices(host)) {
+      const enabled = choice.protocol !== "sunshine" || isSunshineAvailable();
       options.push({
-        protocol: "ssh",
-        port: getHostProtocolPort(host, "ssh"),
-        label: "SSH",
-        description: `ssh ${host.hostname}`,
-        enabled: true,
-      });
-    }
-
-    if (host.moshEnabled || host.protocols?.some((p) => p.protocol === "mosh" && p.enabled)) {
-      const moshConfig = host.protocols?.find((p) => p.protocol === "mosh");
-      options.push({
-        protocol: "mosh",
-        port: moshConfig?.port || host.port || 22,
-        label: "Mosh",
-        description: `mosh ${host.hostname}`,
-        enabled: true,
-      });
-    }
-
-    if (host.etEnabled || host.protocols?.some((p) => p.protocol === "et" && p.enabled)) {
-      options.push({
-        protocol: "et",
-        port: host.port || 22,
-        label: "EternalTerminal",
-        description: `et ${host.hostname}`,
-        enabled: true,
-      });
-    }
-
-    if (hasSunshine(host)) {
-      options.push({
-        protocol: "sunshine",
-        port: getHostProtocolPort(host, "sunshine"),
-        label: "Sunshine",
-        description: isSunshineAvailable() ? host.hostname : text("当前客户端不支持 Sunshine", "Sunshine is unavailable on this client"),
-        enabled: isSunshineAvailable(),
-      });
-    }
-
-    if (host.protocol === "rdp" || host.rdpConfig?.enabled) {
-      const viaSsh = host.protocol !== "rdp" && host.rdpConfig?.tunnelViaHostSsh === true;
-      options.push({
-        protocol: "rdp",
-        port: getHostProtocolPort(host, "rdp"),
-        label: "RDP",
-        description: viaSsh ? `rdp ${host.hostname} · via SSH` : `rdp ${host.hostname}`,
-        enabled: true,
-      });
-    }
-
-    if (host.protocol === "vnc" || host.vncConfig?.enabled) {
-      const viaSsh = host.protocol !== "vnc" && host.vncConfig?.tunnelViaHostSsh === true;
-      options.push({
-        protocol: "vnc",
-        port: getHostProtocolPort(host, "vnc"),
-        label: "VNC",
-        description: viaSsh ? `vnc ${host.hostname} · via SSH` : `vnc ${host.hostname}`,
-        enabled: true,
-      });
-    }
-
-    if (
-      host.telnetEnabled ||
-      host.protocol === "telnet" ||
-      host.protocols?.some((p) => p.protocol === "telnet" && p.enabled)
-    ) {
-      options.push({
-        protocol: "telnet",
-        port: getHostProtocolPort(host, "telnet"),
-        label: "Telnet",
-        description: `telnet ${host.hostname}`,
-        enabled: true,
+        ...choice,
+        enabled,
+        description: enabled ? choice.description : text("当前客户端不支持 Sunshine", "Sunshine is unavailable on this client"),
       });
     }
 
     return options;
   }, [host, text]);
 
-  const [ports, setPorts] = useState<Record<HostProtocol, number>>(() => {
-    const initial: Record<string, number> = {};
-    protocolOptions.forEach((opt) => {
-      initial[opt.protocol] = opt.port;
-    });
-    return initial as Record<HostProtocol, number>;
-  });
+  const [ports, setPorts] = useState<Partial<Record<HostProtocol, string>>>({});
 
   const [selectedProtocol, setSelectedProtocol] = useState<HostProtocol>(() => {
     if (isPluginHostProtocol(host.protocol)) {
@@ -166,53 +85,43 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
   });
   const [rememberDefault, setRememberDefault] = useState(false);
 
-  const canConnect = protocolOptions.some(option => option.protocol === selectedProtocol && option.enabled);
+  const selected = protocolOptions.find(option => option.protocol === selectedProtocol);
+  const draft = ports[selectedProtocol] ?? String(selected?.port ?? "");
+  const port = /^\d+$/.test(draft) ? Number(draft) : NaN;
+  const canConnect = !!selected?.enabled && isValidPort(port);
   const canRememberDefault =
     !isPluginHostProtocol(host.protocol) && protocolOptions.filter(option => option.enabled).length >= 2;
 
-  const handlePortChange = (protocol: HostProtocol, value: string) => {
-    const port = parseInt(value, 10);
-    if (!isNaN(port) && port > 0 && port <= 65535) {
-      setPorts((prev) => ({ ...prev, [protocol]: port }));
-    }
-  };
-
-  const handleContinue = () => {
-    if (!canConnect) return;
-    const fallbackPort =
-      protocolOptions.find((opt) => opt.protocol === selectedProtocol)?.port || 22;
-    onSelect(selectedProtocol, ports[selectedProtocol] || fallbackPort, rememberDefault);
-  };
+  const handleContinue = useCallback(() => {
+    if (canConnect) onSelect(selectedProtocol, port, rememberDefault);
+  }, [canConnect, onSelect, selectedProtocol, port, rememberDefault]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onCancel();
-      } else if (canConnect && event.key === "Enter" && !event.isComposing) {
+      } else if (event.key === "Enter" && !event.repeat) {
         const target = event.target as HTMLElement | null;
         if (target?.tagName === "BUTTON") return;
         event.preventDefault();
-        const fallbackPort =
-          protocolOptions.find((opt) => opt.protocol === selectedProtocol)?.port || 22;
-        onSelect(selectedProtocol, ports[selectedProtocol] || fallbackPort, rememberDefault);
+        handleContinue();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [canConnect, onCancel, onSelect, ports, protocolOptions, rememberDefault, selectedProtocol]);
+  }, [handleContinue, onCancel]);
 
-  const hostEndpoint = isPluginHostProtocol(selectedProtocol)
+  const hostEndpoint = isPluginHostProtocol(selectedProtocol) || !canConnect
     ? host.hostname
-    : formatHostPort(
-      host.hostname,
-      ports[selectedProtocol] || host.port || 22,
-    );
+    : formatHostPort(host.hostname, port);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center" onClick={onCancel}>
       <div
-        className="w-[560px] max-w-[90vw] bg-background border border-border rounded-2xl animate-in fade-in-0 zoom-in-95 duration-200"
+        role="dialog" aria-modal="true" aria-labelledby="protocol-select-title"
+        className="w-[560px] max-w-[90vw] max-h-[90vh] overflow-y-auto bg-background border border-border rounded-2xl animate-in fade-in-0 zoom-in-95 duration-200"
         style={{
           boxShadow:
             "0 25px 50px -12px rgba(0, 0, 0, 0.25), 0 12px 24px -8px rgba(0, 0, 0, 0.15)",
@@ -223,7 +132,7 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <Plug size={18} className="shrink-0 text-foreground" />
             <div className="min-w-0">
-              <h2 className="text-base font-semibold truncate">
+              <h2 id="protocol-select-title" className="text-base font-semibold truncate">
                 {t("quickConnect.connectTitle", {
                   host: host.label?.trim() || host.hostname,
                 })}
@@ -246,65 +155,70 @@ const ProtocolSelectDialog: React.FC<ProtocolSelectDialogProps> = ({
                     idle: "bg-secondary text-muted-foreground",
                   }
                   : getProtocolVisualStyle(option.protocol as ProtocolVisualKey);
+                const showPort = option.enabled && !isPluginHostProtocol(option.protocol);
                 return (
-                  <button
-                    key={option.protocol}
-                    type="button"
-                    aria-pressed={isSelected}
-                    data-state={isSelected ? "active" : "inactive"}
-                    data-protocol={option.protocol}
-                    disabled={!option.enabled}
-                    className={cn(getProtocolOptionCardClass(isSelected), !option.enabled && "cursor-not-allowed opacity-60")}
-                    onClick={() => setSelectedProtocol(option.protocol)}
-                  >
-                    <div className="flex items-center gap-3">
-                      <div
-                        className={cn(
-                          "h-10 w-10 rounded-lg flex items-center justify-center transition-colors",
-                          isSelected ? visual.selected : visual.idle,
-                        )}
-                      >
-                        {visual.icon}
-                      </div>
-                      <div>
+                  <div key={option.protocol} className="relative">
+                    <button
+                      type="button"
+                      aria-pressed={isSelected}
+                      data-state={isSelected ? "active" : "inactive"}
+                      data-protocol={option.protocol}
+                      disabled={!option.enabled}
+                      className={cn(getProtocolOptionCardClass(isSelected), showPort && "pr-36", !option.enabled && "cursor-not-allowed opacity-60")}
+                      onClick={() => setSelectedProtocol(option.protocol)}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
                         <div
-                          className={
-                            isSelected
-                              ? PROTOCOL_OPTION_TITLE_SELECTED_CLASS
-                              : PROTOCOL_OPTION_TITLE_IDLE_CLASS
-                          }
+                          className={cn(
+                            "h-10 w-10 shrink-0 rounded-lg flex items-center justify-center transition-colors",
+                            isSelected ? visual.selected : visual.idle,
+                          )}
                         >
-                          {option.label}
+                          {visual.icon}
                         </div>
-                        <div
-                          className={
-                            isSelected
-                              ? PROTOCOL_OPTION_SUBTITLE_SELECTED_CLASS
-                              : PROTOCOL_OPTION_SUBTITLE_IDLE_CLASS
-                          }
-                        >
-                          {option.description}
+                        <div className="min-w-0 break-words">
+                          <div
+                            className={
+                              isSelected
+                                ? PROTOCOL_OPTION_TITLE_SELECTED_CLASS
+                                : PROTOCOL_OPTION_TITLE_IDLE_CLASS
+                            }
+                          >
+                            {option.label}
+                          </div>
+                          <div
+                            className={
+                              isSelected
+                                ? PROTOCOL_OPTION_SUBTITLE_SELECTED_CLASS
+                                : PROTOCOL_OPTION_SUBTITLE_IDLE_CLASS
+                            }
+                          >
+                            {option.description}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    {option.enabled && !isPluginHostProtocol(option.protocol) && (
-                      <div className="flex items-center gap-2">
+                    </button>
+                    {showPort && (
+                      <label className="absolute right-4 top-1/2 -translate-y-1/2 flex items-center gap-2">
                         <span className="text-xs text-muted-foreground">{t("protocolSelect.port")}</span>
                         <Input
                           type="number"
-                          value={ports[option.protocol] || option.port}
-                          onChange={(e) => handlePortChange(option.protocol, e.target.value)}
-                          onClick={(e) => {
-                            e.stopPropagation();
+                          aria-label={option.label + " " + t("protocolSelect.port")}
+                          aria-invalid={isSelected && !canConnect}
+                          value={ports[option.protocol] ?? String(option.port)}
+                          onFocus={() => setSelectedProtocol(option.protocol)}
+                          onChange={event => {
+                            const value = event.currentTarget.value;
                             setSelectedProtocol(option.protocol);
+                            setPorts(previous => ({ ...previous, [option.protocol]: value }));
                           }}
-                          className="w-16 h-7 text-xs text-center"
+                          className="w-20 h-7 px-1 text-xs text-center aria-invalid:border-destructive"
                           min={1}
                           max={65535}
                         />
-                      </div>
+                      </label>
                     )}
-                  </button>
+                  </div>
                 );
               })}
             </div>

@@ -1,4 +1,5 @@
 mod logs;
+mod native;
 mod ai_context;
 mod ai_models;
 mod ai_sidebar;
@@ -93,6 +94,7 @@ pub(crate) struct Plugins {
     scopes: setting_scopes::ScopeCatalogs,
     providers: terminal_providers::Providers,
     logs: logs::Logs,
+    native: native::Native,
     views: views::Views,
     context_keys: Mutex<Map<String, Value>>,
     badges: crate::plugin_view_badges::ViewBadges,
@@ -102,11 +104,12 @@ pub(crate) struct Plugins {
 impl Plugins {
     pub(crate) fn load(app: &AppHandle) -> Result<Self, String> {
         let directory = app.path().app_data_dir().map_err(error)?.join("plugins");
-        Ok(Self {
+        let host = Self {
             store: PackageStore::open(
                 directory.clone(),
                 app.package_info().version.to_string(),
                 vec![
+                    "desktop.native".into(),
                     "appearance.theme-packs".into(),
                     "views.host-drawn".into(),
                     "views.vault-pages".into(),
@@ -151,11 +154,17 @@ impl Plugins {
             scopes: setting_scopes::ScopeCatalogs::default(),
             providers: terminal_providers::Providers::default(),
             logs: logs::Logs::load(&directory),
+            native: native::Native::default(),
             views: views::Views::default(),
             context_keys: Mutex::default(),
             badges: crate::plugin_view_badges::ViewBadges::default(),
             started: AtomicBool::new(false),
-        })
+        };
+        // Store lock acquired, no live guests yet. Snapshot only previous runs.
+        if let Ok(cache) = app.path().app_cache_dir() {
+            crate::webview_profile::recover_plugin_cache(&cache.join("plugin-runtime"));
+        }
+        Ok(host)
     }
 
     pub(crate) fn renderer_ready(app: &AppHandle) {
@@ -187,6 +196,7 @@ impl Plugins {
     pub(crate) fn close_windows(app: &AppHandle) {
         if let Some(host) = app.try_state::<Self>() {
             host.started.store(false, Ordering::Release);
+            host.native.stop(None);
             host.permissions.cancel_all();
             host.interactions.cancel(None);
             host.release_plugin_ai(app, None);
@@ -238,6 +248,7 @@ impl Plugins {
 
     pub(crate) fn lock(app: &AppHandle) {
         if let Some(host) = app.try_state::<Self>() {
+            host.native.stop(None);
             host.permissions.cancel_all();
             host.scopes.close(app, None);
             host.interactions.cancel(None);
@@ -270,6 +281,9 @@ impl Plugins {
 
     async fn ensure(&self, app: &AppHandle, plugin: InstalledPlugin) -> Result<Arc<Guest>, String> {
         app.state::<AppLock>().require_unlocked()?;
+        if plugin.manifest["main"]["native"].is_object() {
+            return Err("Native desktop extensions require explicit launch".into());
+        }
         if !plugin.enabled {
             return Err("Plugin is disabled".into());
         }
@@ -289,6 +303,7 @@ impl Plugins {
     }
 
     async fn stop(&self, app: &AppHandle, id: &str) {
+        self.native.stop_and_wait(id).await;
         self.permissions.revoke(id);
         self.interactions.cancel(Some(id));
         self.release_plugin_ai(app, Some(id));
@@ -318,6 +333,10 @@ impl Plugins {
     fn installed(&self, plugin: InstalledPlugin) -> Value {
         let running = self.guests.lock().unwrap().contains_key(&plugin.id);
         let mut detail = json!(plugin);
+        if plugin.manifest["main"]["native"].is_object() {
+            detail["runtime"] = self.native.status(&plugin.id);
+            detail["otherVersions"] = json!(self.store.older_versions(&plugin.id).unwrap_or_default());
+        }
         if running {
             detail["runtime"] =
                 json!({"status":"running","kind":"browser","lastError":null,"quarantinedAt":null});
@@ -899,6 +918,7 @@ pub(crate) async fn plugins_request(
     let _mutation = host.mutation.lock().await;
     app.state::<AppLock>().require_unlocked()?;
     let result = match op.as_str() {
+        "native" => host.native_action(app, &request, window.label()).await?,
         "collectSidecars" => return host.collect_sidecars(),
         "applySidecars" => return host.apply_sidecars(app, &request),
         "permissionMode" => {
@@ -978,6 +998,9 @@ pub(crate) async fn plugins_request(
         "enabled" | "revoke" => {
             let id = field(&request, "pluginId")?;
             let enabled = op == "enabled" && request["enabled"] == true;
+            if enabled && host.store.get(id)?.is_some_and(|p| p.manifest["main"]["native"].is_object()) {
+                return Err("请在扩展管理中确认本机程序权限".into());
+            }
             let plugin = host.store.set_enabled(id, enabled)?;
             if !enabled {
                 host.stop(app, id).await;
@@ -1003,6 +1026,10 @@ pub(crate) async fn plugins_request(
         "uninstall" => {
             let id = field(&request, "pluginId")?;
             host.stop(app, id).await;
+            if request["clearNative"] == true
+                && host.store.get(id)?.is_some_and(|p| p.manifest["main"]["native"].is_object()) {
+                host.clear_native(id)?;
+            }
             json!(host.store.uninstall(id)?)
         }
         "updateSetting" | "resetSetting" => {

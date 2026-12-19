@@ -692,6 +692,31 @@ export type MenuContribution = {
 
 export type MenuLocation = "commandPalette" | "application" | "host/context" | "terminal/context" | "terminal/toolbar" | "statusBar";
 
+export type NativeDesktopCapability = "lan" | "input" | "audio" | "clipboard";
+
+export type NativeDesktopEntrypoint = {
+  api: 1;
+  platform: "windows-x86_64";
+  kind: "desktop";
+  defaultPort: number;
+  hostInstaller?: boolean;
+  capabilities: Array<NativeDesktopCapability>;
+};
+
+export type NativeDesktopOpen = {
+  api: 1;
+  operation: "probe" | "connect";
+  address: string;
+  port: number;
+  dataDir: string;
+  capabilities: Array<NativeDesktopCapability>;
+};
+
+export type NativeDesktopReady = {
+  api: 1;
+  ready: true;
+};
+
 export type NetworkCredentialLeaseFeature = "network.credential-lease";
 
 export type NonResourceScopedPermission = "storage" | "ai.invoke" | "ai.agent.use" | "ai.agent.actions" | "context.selected.list" | "context.selected.read" | "runtime.advanced" | "settings.read" | "settings.write" | "commands" | "menus" | "views" | "ui.interact" | "clipboard.read" | "clipboard.write" | "terminal.metadata" | "terminal.output" | "terminal.input" | "terminal.decorate" | "terminal.complete" | "terminal.intercept.input" | "terminal.intercept.output" | "vault.metadata" | "vault.write" | "vault.credentials" | "vault.hostExec" | "portForward.read" | "portForward.manage" | "snippets.read" | "snippets.write" | "workspace.read" | "workspace.navigate" | "sftp.read" | "sftp.write" | "secrets" | "provider.terminal" | "provider.connection" | "provider.authentication" | "provider.sync" | "provider.importer" | "terminal.selection.read" | "terminal.input.propose" | "network.hostStream";
@@ -1262,6 +1287,7 @@ export type PluginEngines = {
 };
 
 export type PluginEntrypoints = {
+  native?: NativeDesktopEntrypoint;
   browser?: RelativePackagePath;
   node?: RelativePackagePath;
   data?: "theme";

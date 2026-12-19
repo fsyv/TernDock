@@ -48,13 +48,6 @@ test("connecting seeds progress once and hop/phase changes do not snap it back",
   const tickerSource = readFileSync(new URL("./connectionTicker.ts", import.meta.url), "utf8");
   assert.match(tickerSource, /setValue\(advanceIndeterminateConnectionProgress\)/);
   assert.doesNotMatch(effectsSource, /setProgressValue\(5\)/);
-
-  const starterSource = readFileSync(
-    new URL("./runtime/createTerminalSessionStarters.ts", import.meta.url),
-    "utf8",
-  );
-  assert.match(starterSource, /advanceMonotonicConnectionProgress/);
-  assert.match(starterSource, /resolveHopConnectionProgress/);
 });
 
 test("connection progress logs keep only the newest lines", () => {

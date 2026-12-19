@@ -55,9 +55,15 @@ export function usePluginManager() {
   }, [refresh]);
   return {
     plugins, available, statusKnown, busy, error, credentialStorageAvailable, refresh,
+    desktopAction: (plugin: NetcattyInstalledPlugin, action: 'enable' | 'installer' | 'rollback' | 'probe' | 'stop' | 'connect' | 'clear' | 'remove',
+      options?: { version?: string; address?: string; port?: number }) => run(async (bridge) => {
+      if (!bridge.nativeDesktop || !bridge.uninstallPlugin) throw new Error('Desktop extensions unavailable');
+      if (action === 'remove' || action === 'clear') return bridge.uninstallPlugin(plugin.id, action === 'clear');
+      return bridge.nativeDesktop(plugin.id, action, { ...options, archiveSha256: plugin.archiveSha256 });
+    }, true),
     importPackage: () => run(async (bridge) => {
       if (!bridge.selectFile || !bridge.installPluginPackage) throw new Error('Plugin import unavailable');
-      const path = await bridge.selectFile('Import plugin package', undefined, [{ name: 'Netcatty plugin', extensions: ['ncpkg'] }]);
+      const path = await bridge.selectFile('TernDock', undefined, [{ name: 'TernDock extension', extensions: ['ncpkg'] }]);
       if (path) await bridge.installPluginPackage(path, { enable: false });
     }),
     setEnabled: (id: string, enabled: boolean) => run(async (bridge) => {

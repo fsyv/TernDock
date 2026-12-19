@@ -1,6 +1,7 @@
 import type { Host } from './models';
 import { DEFAULT_SUNSHINE_PORT, getSunshinePort } from './sunshine';
 import { formatHostPort } from './host';
+import { desktopPluginId, desktopPort } from './nativeDesktop';
 import { DEFAULT_RDP_PORT, DEFAULT_VNC_PORT, splitWindowsUserDomain } from './remoteDesktop';
 
 /**
@@ -66,11 +67,15 @@ export interface VaultHostRowSubtitleOptions {
 /** Row subtitle shared by the vault tree rows and host cards. */
 export const getVaultHostRowSubtitle = (
   host: Pick<Host, 'protocol' | 'localShellName' | 'username' | 'hostname'>
-    & Partial<Pick<Host, 'port' | 'rdpConfig' | 'vncConfig' | 'sunshineConfig'>>,
+    & Partial<Pick<Host, 'port' | 'rdpConfig' | 'vncConfig' | 'sunshineConfig' | 'pluginConnection'>>,
   options?: VaultHostRowSubtitleOptions,
 ): string => {
   if (host.protocol === 'local') {
     return getLocalShellHostSubtitle(host, options?.localFallback);
+  }
+  if (desktopPluginId(host)) {
+    const port = desktopPort(host);
+    return port ? formatHostPort(host.hostname, port) : host.hostname;
   }
   if (host.protocol === 'sunshine' || (host.sunshineConfig?.enabled && host.sunshineConfig.defaultConnect)) {
     const hostname = (host.hostname ?? '').trim();

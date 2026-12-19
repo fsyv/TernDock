@@ -2,35 +2,14 @@ use std::ffi::c_void;
 
 use super::{Connection, StreamError, with_sink};
 
-pub(crate) const SLOTS: usize = 4;
+pub(crate) use terndock_desktop_media::GAMEPAD_SLOTS as SLOTS;
+use terndock_desktop_media::{GamepadSink, GamepadState, Rumble, TriggerRumble};
 
-/// Standard XInput state. Axes preserve the full signed XInput range, including
-/// positive upward Y. Triggers are unsigned values between 0 and 255.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct GamepadState {
-    pub buttons: u16,
-    pub left_trigger: u8,
-    pub right_trigger: u8,
-    pub left_x: i16,
-    pub left_y: i16,
-    pub right_x: i16,
-    pub right_y: i16,
-}
-
-/// Motor speeds persist until the host changes them or both are set to zero.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Rumble {
-    pub slot: u8,
-    pub low_frequency: u16,
-    pub high_frequency: u16,
-}
-
-/// Host request intended for clients with explicit trigger-motor support.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TriggerRumble {
-    pub slot: u8,
-    pub left: u16,
-    pub right: u16,
+impl GamepadSink for Connection {
+    type Error = StreamError;
+    fn send(&mut self, slot: u8, state: Option<GamepadState>) -> Result<(), Self::Error> {
+        self.send_gamepad(slot, state)
+    }
 }
 
 impl Connection {

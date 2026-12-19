@@ -1,3 +1,4 @@
+import { sftpProvider } from "../../protocols/sftp";
 import { runTransferAndWaitForOwner, TransferOwnerChangedError, type TransferOwnerObservation } from "./waitForTransferOwner";
 import type { Host, Identity, KnownHost, SSHKey, TerminalSettings, TransferTask } from "../../../domain/models";
 import { validateTransferResumeSource } from "../../../domain/sftpTransferCenter";
@@ -167,35 +168,12 @@ export async function openTransferSftpSession(
       terminalSettings: deps.terminalSettings,
       jumpHostsOverride: options?.jumpHosts,
     });
-    // Shared transport path: open an SFTP channel on the already-authenticated
-    // terminal connection. The transport registry lease keeps the conn alive
-    // after the shell tab closes until this sftpId is closed.
-    if (
-      !wantDedicated
-      && options?.sourceSessionId
-      && bridge.openSftpForSession
-    ) {
-      try {
-        const sftpId = await bridge.openSftpForSession(options.sourceSessionId, credentials);
-        if (sftpId) return sftpId;
-      } catch {
-        // Fall through to vault credentials.
-      }
-    }
-
-    // Restart/resume owns an independent SSH dial. Normal pooled transfer opens
-    // leave reuseTransport enabled so the main-process registry can reuse an
-    // authenticated endpoint even when no terminal tab exists.
-    // No SFTP-page host-key dialog owns this session id. An untrusted key must
-    // fail the transfer immediately instead of sitting on the verifier TTL.
-    const openOpts = wantDedicated
-      ? { ...credentials, reuseTransport: false as const, hostKeyUnattended: true as const }
-      : { ...credentials, hostKeyUnattended: true as const };
-
-    // The main-process auth driver owns method ordering, fallback, MFA and
-    // retry. A renderer-side key-then-password retry performs a second full SSH
-    // dial and can repeat interactive authentication.
-    return bridge.openSftp(openOpts);
+    return sftpProvider.open({
+      bridge,
+      sourceSessionId: options?.sourceSessionId,
+      openOptions: credentials,
+      purpose: wantDedicated ? "resume" : "transfer",
+    });
   });
 }
 
@@ -552,16 +530,6 @@ export function resolveResumeHosts(
   };
 }
 
-async function openSessionBackedSftp(sessionId: string): Promise<string> {
-  const bridge = netcattyBridge.get();
-  if (!bridge?.openSftpForSession) {
-    throw new Error("Session-backed SFTP open is unavailable");
-  }
-  const sftpId = await bridge.openSftpForSession(sessionId);
-  if (!sftpId) throw new Error("Could not open SFTP on the existing server session");
-  return sftpId;
-}
-
 /**
  * Open a hard-reconnect SFTP channel the same way the transfer pool does:
  * prefer a live terminal session, otherwise open with transport reuse so we
@@ -578,7 +546,7 @@ async function openRemoteEndpoint(
       sourceSessionId: sessionId,
     });
   }
-  if (sessionId) return openSessionBackedSftp(sessionId);
+  if (sessionId) return sftpProvider.openSession(netcattyBridge.get(), sessionId);
   throw new Error("No remote host or session for dedicated resume");
 }
 

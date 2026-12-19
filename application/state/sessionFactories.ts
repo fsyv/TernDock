@@ -1,8 +1,8 @@
 import type { Host, SerialConfig, TerminalSession } from "../../domain/models";
+import { terminalSessionPort } from "../../domain/protocols/builtins";
 import { getSunshinePort, normalizeSunshineConfig } from "../../domain/sunshine";
 import {
-  DEFAULT_RDP_PORT,
-  DEFAULT_VNC_PORT,
+  getHostProtocolPort,
   isRemoteDesktopProtocol,
   sanitizeRdpConfig,
   sanitizeVncConfig,
@@ -140,27 +140,7 @@ export const createHostTerminalSession = (
   }
 
   if (isRemoteDesktopProtocol(host.protocol)) {
-    const protocol = host.protocol;
-    const sanitizedRdp = protocol === "rdp" ? sanitizeRdpConfig(host.rdpConfig) : undefined;
-    const sanitizedVnc = protocol === "vnc" ? sanitizeVncConfig(host.vncConfig) : undefined;
-    const defaultPort = protocol === "rdp" ? DEFAULT_RDP_PORT : DEFAULT_VNC_PORT;
-    const resolvedPort =
-      (protocol === "rdp" ? sanitizedRdp?.port : sanitizedVnc?.port)
-      ?? host.port
-      ?? defaultPort;
-    return {
-      id: sessionId,
-      hostId: host.id,
-      hostLabel: host.label || host.hostname,
-      hostname: host.hostname,
-      username: host.username ?? "",
-      status: "connecting",
-      protocol,
-      port: resolvedPort,
-      ...(sanitizedRdp ? { rdpConfig: sanitizedRdp } : {}),
-      ...(sanitizedVnc ? { vncConfig: sanitizedVnc } : {}),
-      ...(host.ephemeral ? { ephemeralHost: true } : {}),
-    };
+    return createRemoteDesktopSession(sessionId, host, host.protocol);
   }
 
   return {
@@ -174,7 +154,7 @@ export const createHostTerminalSession = (
     pluginConnection: host.pluginConnection == null
       ? undefined
       : structuredClone(host.pluginConnection),
-    port: host.port,
+    port: terminalSessionPort(host),
     moshEnabled: host.moshEnabled,
     etEnabled: host.etEnabled,
     charset: host.charset,
@@ -216,10 +196,7 @@ export const createRemoteDesktopSession = (
   const isCompanion = host.protocol !== protocol;
   const sanitizedRdp = protocol === "rdp" ? sanitizeRdpConfig(host.rdpConfig) : undefined;
   const sanitizedVnc = protocol === "vnc" ? sanitizeVncConfig(host.vncConfig) : undefined;
-  const defaultPort = protocol === "rdp" ? DEFAULT_RDP_PORT : DEFAULT_VNC_PORT;
-  const resolvedPort = isCompanion
-    ? ((protocol === "rdp" ? sanitizedRdp?.port : sanitizedVnc?.port) ?? defaultPort)
-    : ((protocol === "rdp" ? sanitizedRdp?.port : sanitizedVnc?.port) ?? host.port ?? defaultPort);
+  const resolvedPort = getHostProtocolPort(host, protocol);
   const baseLabel = host.label || host.hostname;
   const hostLabel = isCompanion ? `${baseLabel} (${protocol.toUpperCase()})` : baseLabel;
 
@@ -228,7 +205,9 @@ export const createRemoteDesktopSession = (
     hostId: host.id,
     hostLabel,
     hostname: host.hostname,
-    username: (protocol === "rdp" ? sanitizedRdp?.username : sanitizedVnc?.username) ?? host.username ?? "",
+    username: isCompanion
+      ? (sanitizedRdp?.username ?? sanitizedVnc?.username ?? host.username ?? "")
+      : (host.username || sanitizedRdp?.username || sanitizedVnc?.username || ""),
     status: "connecting",
     protocol,
     port: resolvedPort,

@@ -730,7 +730,12 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       }));
       try {
         session.invokeExtension(new mod.Extension('initiate_file_copy', metadata));
-        const stagedMessage = `Ready to paste ${files.length} file${files.length > 1 ? 's' : ''} on remote (Ctrl+V)`;
+        const stagedMessage = tr(
+          t,
+          'remoteDesktop.clipboard.readyToPaste',
+          'Ready to transfer {count} file(s). Open the destination folder on the remote desktop and press Ctrl+V.',
+          { count: files.length },
+        );
         emitClipboardTransfer({
           id: transferId,
           direction: 'upload',
@@ -762,7 +767,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           error: errMessage,
         });
       }
-    }, [emitClipboardTransfer]);
+    }, [emitClipboardTransfer, t]);
 
     const focusInput = useCallback(() => {
       // Only an actual focus change should request lock-state synchronization.

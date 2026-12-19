@@ -374,6 +374,8 @@ const codebuddySettings = process.argv.includes("--codebuddy-settings") ? await 
 const codebuddyHome = externalMcpClients?.home ?? path.join(profile, "CodeBuddy 用户配置");
 if (codebuddySettings) await codebuddySettings.prepareCodebuddySettings(codebuddyHome);
 const vaultRestore = process.argv.includes("--vault-restore");
+const protocolPorts = process.argv.includes("--protocol-ports-only");
+const loopbackPlugin = process.argv.includes("--plugin-loopback-only");
 const cleanInstall = process.argv.includes("--clean-install");
 const syncUi = process.argv.find(arg => arg.startsWith("--sync-ui="))?.split("=")[1];
 if (syncUi) assert(["webdav", "s3"].includes(syncUi));
@@ -394,6 +396,8 @@ if (installedProfile) {
   assert.match(token, /^[a-f\d-]{36}$/i);
   assert.equal(await readFile(path.join(installedProfile, ".acceptance-profile"), "utf8"), token);
 }
+if (protocolPorts) assert(qaId && installedProfile && process.env.NETCATTY_TEST_EXECUTABLE);
+if (loopbackPlugin) assert(qaId && installedProfile && process.env.NETCATTY_TEST_LOOPBACK_PACKAGE);
 if (cleanInstall) assert(installedProfile && process.env.NETCATTY_TEST_EXECUTABLE);
 const sftpRelay = process.argv.includes("--sftp-relay");
 if (mimoModels) assert(process.env.NETCATTY_TEST_MIMO_BINARY, "Set NETCATTY_TEST_MIMO_BINARY to the native MiMo CLI");
@@ -471,10 +475,10 @@ if (copilotModels) {
     }
   }
 }
-if (cleanInstall || browserSsh || plugins || pluginByteStreams) {
+if (cleanInstall || browserSsh || plugins || pluginByteStreams || loopbackPlugin) {
   delete appLaunch.env.WEBVIEW2_USER_DATA_FOLDER;
 }
-if (browserSsh || plugins || pluginByteStreams) {
+if (browserSsh || plugins || pluginByteStreams || loopbackPlugin) {
   appLaunch.env.TMP = profile;
   appLaunch.env.TEMP = profile;
 }
@@ -923,7 +927,7 @@ async function connectWebView(route = "", matchesTarget = (url) => /^https?:\/\/
       userGesture: true,
     });
     if (result.exceptionDetails) {
-      throw new Error(result.result.description || result.result.value || result.exceptionDetails.text);
+      throw new Error(result.exceptionDetails.exception?.description || result.result.description || result.result.value || result.exceptionDetails.text);
     }
     return result.result.value;
   };
@@ -978,6 +982,19 @@ windowsChecks: try {
     await checkWebDav(evaluate, profile);
     await checkS3(evaluate, profile);
     await checkOAuthCallback(evaluate);
+    break windowsChecks;
+  }
+  if (loopbackPlugin || protocolPorts) {
+    if (protocolPorts) {
+      const { checkProtocolPorts } = await import("./check-windows-protocol-ports.mjs");
+      await checkProtocolPorts(evaluate, eventually, request);
+    } else {
+      const { checkLoopbackPlugin } = await import("./check-windows-loopback-plugin.mjs");
+      await checkLoopbackPlugin(evaluate, eventually, request, process.env.NETCATTY_TEST_LOOPBACK_PACKAGE);
+    }
+    void evaluate("netcatty.setCloseToTray(false).then(() => netcatty.windowClose())").catch(() => {});
+    assert.deepEqual(await Promise.race([ended, delay(8000).then(() => null)]), { code: 0, signal: null });
+    assert.deepEqual(missingCallbacks, [], "late callback from a disposed connection");
     break windowsChecks;
   }
   if (cleanInstall) {

@@ -1432,6 +1432,7 @@ export const esVaultMessages: Messages = {
   'remoteDesktop.clipboard.dropBlockedDisabled': 'La transferencia de archivos por portapapeles está desactivada en este host',
   'remoteDesktop.clipboard.dropFolderUnsupported': 'Las carpetas no son compatibles por el portapapeles RDP. Usa SFTP o comprímelas en un archivo .zip.',
   'remoteDesktop.clipboard.stagedPill': '{count} archivo(s) · Ctrl+V',
+  'remoteDesktop.clipboard.readyToPaste': 'Archivos preparados: {count}. Abre la carpeta de destino en el escritorio remoto y pulsa Ctrl+V.',
   'remoteDesktop.clipboard.sendLocalFiles': 'Enviar archivos locales...',
   'remoteDesktop.clipboard.uploading': 'Enviando por portapapeles',
   'remoteDesktop.clipboard.downloading': 'Recibiendo por portapapeles',

@@ -1,5 +1,8 @@
 *.sh text eol=lf
 scripts/ironrdp-web-patches/*.patch text eol=lf
+# Plugin codegen checks its outputs byte for byte on all platforms.
+packages/plugin-contract/src/generated/*.ts text eol=lf
+runtime/plugins/generated/plugin-contract.schema.json text eol=lf
 # Catalog signatures cover the exact fixture bytes.
 test-support/plugins/fixtures/static-distribution/*.json text eol=lf
 test-support/plugins/fixtures/static-distribution/assets/*.md text eol=lf

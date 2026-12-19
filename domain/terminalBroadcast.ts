@@ -1,6 +1,7 @@
+import { isDesktopProtocol } from './protocols/builtins';
 import type { TerminalSession } from './models';
 
-type BroadcastSession = Pick<TerminalSession, 'id' | 'workspaceId' | 'hiddenFromTabs'>;
+type BroadcastSession = Pick<TerminalSession, 'id' | 'workspaceId' | 'hiddenFromTabs' | 'protocol'>;
 
 /**
  * The fail-closed password-prompt heuristic pauses broadcasting while an
@@ -49,6 +50,7 @@ export function resolveTerminalBroadcastTargetIds({
    */
   includeGlobalPeersWithoutToolbar?: boolean;
 }): string[] {
+  sessions = sessions.filter(session => !isDesktopProtocol(session.protocol));
   if (directTargetSessionIds) {
     const directTargetIds = new Set(directTargetSessionIds);
     return sessions
@@ -78,4 +80,13 @@ export function resolveTerminalBroadcastTargetIds({
       && session.id !== sourceSessionId
     ))
     .map((session) => session.id);
+}
+
+type DirectWriteSessionState = Pick<TerminalSession, "status" | "protocol"> & {
+  restoreState?: TerminalSession["restoreState"];
+};
+
+export function canUseDirectSessionWriteFallback(session: DirectWriteSessionState): boolean {
+  if (isDesktopProtocol(session.protocol)) return false;
+  return session.restoreState !== "restored-disconnected";
 }

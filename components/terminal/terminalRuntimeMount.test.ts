@@ -128,19 +128,7 @@ test('terminal Provider snapshots use the selected ET or Mosh transport througho
   assert.match(terminalSource, /protocol: effectiveTerminalProtocol,\s*status,/);
 });
 
-test('session launch paths use the same effective protocol as Provider snapshots', () => {
-  assert.match(
-    terminalSource,
-    /if \(effectiveTerminalProtocol === 'mosh'\)[\s\S]*?starters\.startMosh\(term\);[\s\S]*?if \(effectiveTerminalProtocol === 'et'\)/,
-  );
-  assert.match(
-    terminalSource,
-    /else if \(effectiveTerminalProtocol === 'mosh'\)[\s\S]*?sessionStarters\.startMosh\(term\);[\s\S]*?else if \(effectiveTerminalProtocol === 'et'\)/,
-  );
-  assert.match(
-    effectsSource,
-    /else if \(effectiveTerminalProtocol === "mosh"\)[\s\S]*?sessionStarters\.startMosh\(term, bootStartOptions\)[\s\S]*?else if \(effectiveTerminalProtocol === "et"\)/,
-  );
+test('Mosh waits for a ready shell before running startup commands', () => {
   assert.match(
     terminalSource,
     /useState\(\(\) => effectiveTerminalProtocol !== 'mosh'\)/,

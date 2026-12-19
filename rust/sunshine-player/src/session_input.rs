@@ -219,7 +219,7 @@ impl Session {
                 modifiers,
                 flags,
             } => {
-                let _ = connection.key_with_flags(virtual_key & 0xff, pressed, modifiers, flags);
+                let _ = connection.key_with_flags(u16::from(virtual_key), pressed, modifiers, flags);
             }
         }
     }

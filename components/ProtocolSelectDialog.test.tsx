@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import React from "react";
+import React, { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nProvider } from "../application/i18n/I18nProvider";
 import type { Host } from "../types";
 import ProtocolSelectDialog from "./ProtocolSelectDialog";
-import { installDomEnvironment } from "./test-support/renderReactDom";
+import { createDomRenderer, installDomEnvironment } from "./test-support/renderReactDom";
 import {
   PROTOCOL_OPTION_CARD_IDLE_CLASS,
   PROTOCOL_OPTION_CARD_SELECTED_CLASS,
@@ -151,4 +151,43 @@ test("protocol select dialog lists companion RDP and VNC protocols with remember
   const rdpStart = markup.lastIndexOf("<button", markup.indexOf('data-protocol="rdp"'));
   const rdpEnd = markup.indexOf("</button>", markup.indexOf('data-protocol="rdp"'));
   assert.match(markup.slice(rdpStart, rdpEnd), /aria-pressed="true"/);
+});
+
+test("changing a port never dials a previous value and keyboard focus selects its protocol", async () => {
+  const dom = installDomEnvironment();
+  const view = await createDomRenderer(dom.document);
+  const calls: unknown[][] = [];
+  try {
+    await view.render(<I18nProvider locale="en">
+      <ProtocolSelectDialog host={host({moshEnabled:false,etEnabled:false})}
+        onSelect={(...args) => calls.push(args)} onCancel={() => undefined} />
+    </I18nProvider>);
+    const [ssh, telnet] = view.container.querySelectorAll<HTMLInputElement>('input[type=number]');
+    const submit = [...view.container.querySelectorAll("button")].at(-1)!;
+    const port = async (value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(telnet, value);
+        telnet.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+    };
+    const enter = () => telnet.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await act(async () => telnet.focus());
+    for (const draft of ["", "65536", "2.5", "1e2"]) {
+      await port(draft);
+      assert.equal(telnet.value, draft);
+      assert.equal(submit.disabled, true);
+      submit.click();
+      enter();
+      assert.deepEqual(calls, []);
+    }
+    await port("2323");
+    assert.equal(ssh.value, "22");
+    assert.equal(submit.disabled, false);
+    assert.equal(telnet.closest("button"), null);
+    enter();
+    assert.deepEqual(calls, [["telnet", 2323, false]]);
+  } finally {
+    await view.unmount();
+    dom.cleanup();
+  }
 });

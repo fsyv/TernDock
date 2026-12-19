@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -341,6 +342,16 @@ test("real local PTY smoke: executes single-line and multi-line startup commands
   timeout: 15000,
   skip: process.platform === "win32" ? "POSIX /bin/sh smoke test" : false,
 }, async () => {
+  // node-pty 1.1.0 ships both Darwin helpers as 0644. Only the test
+  // dependency uses this helper. The app itself spawns PTYs in Rust.
+  if (process.platform === "darwin") {
+    const root = path.dirname(createRequire(import.meta.url).resolve("node-pty/package.json"));
+    const helper = path.join(root, "prebuilds", `darwin-${process.arch}`, "spawn-helper");
+    if (fs.existsSync(helper)) {
+      const mode = fs.statSync(helper).mode;
+      if (!(mode & 0o100)) fs.chmodSync(helper, (mode & 0o777) | 0o100);
+    }
+  }
   const tempDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "netcatty-local-startup-")));
 
   const runRealLocalPtyScenario = async (startupCommand: string | undefined, expectedMarker?: string) => {
@@ -352,6 +363,7 @@ test("real local PTY smoke: executes single-line and multi-line startup commands
     });
 
     let proc: pty.IPty | null = null;
+    let startupError: string | undefined;
     let output = "";
     const dataListeners = new Set<(chunk: string) => void>();
     const exitListeners = new Set<(evt: { exitCode?: number }) => void>();
@@ -396,6 +408,7 @@ test("real local PTY smoke: executes single-line and multi-line startup commands
     const ctx = createStarterContext({
       host,
       terminalSettings: { startupCommandDelayMs: 120 },
+      setError: (message: string) => { startupError = message; },
       terminalBackend,
       startupCommand: undefined,
       promptLineBreakStateRef: undefined,
@@ -403,6 +416,7 @@ test("real local PTY smoke: executes single-line and multi-line startup commands
 
     try {
       await createTerminalSessionStarters(ctx as never).startLocal(createTermStub() as never);
+      assert.ok(proc, startupError || "PTY did not start");
 
       if (expectedMarker) {
         const deadline = Date.now() + 8000;

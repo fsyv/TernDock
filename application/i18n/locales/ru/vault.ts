@@ -1454,6 +1454,7 @@ export const ruVaultMessages: Messages = {
   'remoteDesktop.clipboard.dropBlockedDisabled': 'Передача файлов через буфер обмена отключена для этого хоста',
   'remoteDesktop.clipboard.dropFolderUnsupported': 'Папки не поддерживаются буфером обмена RDP. Используйте SFTP или упакуйте их в .zip.',
   'remoteDesktop.clipboard.stagedPill': 'Файлов: {count} · Ctrl+V',
+  'remoteDesktop.clipboard.readyToPaste': 'Подготовлено файлов: {count}. Откройте папку назначения на удалённом рабочем столе и нажмите Ctrl+V.',
   'remoteDesktop.clipboard.sendLocalFiles': 'Выбрать локальные файлы...',
   'remoteDesktop.clipboard.uploading': 'Отправка через буфер обмена',
   'remoteDesktop.clipboard.downloading': 'Получение через буфер обмена',

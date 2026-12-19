@@ -964,3 +964,112 @@ test("runtime peer ui file binding RPCs support inline, streamed chunking, and r
     ["revoke", "fb_test_token_1234567890"],
   ]);
 });
+
+async function startLifecyclePeer(t, plugin, { pluginId = "com.example.lifecycle", handlers, onIncomingStream } = {}) {
+  const { startPluginRuntime } = await import("../../runtime/plugins/runtime/runtimePeer.mjs");
+  const { port1, port2 } = new MessageChannel();
+  const host = new PluginRpcRouter({ pluginId, send(message) { port1.postMessage(message); }, handlers, onIncomingStream });
+  port1.on("message", (message) => host.accept(message));
+  const peer = await startPluginRuntime({
+    port: port2, config: { pluginId, pluginVersion: "1.0.0", netcattyVersion: "1.0.0",
+      apiVersion: "0.1.0-internal", enabledFeatures: [] },
+    loadPlugin: async () => ({ default: plugin }),
+  });
+  t.after(async () => {
+    try { await peer.dispose(); } finally { host.close(); port1.close(); port2.close(); }
+  });
+  await host.request("plugin.initialize", { netcattyVersion: "1.0.0", apiVersion: "0.1.0-internal", supportedFeatures: [] });
+  return host;
+}
+
+test("a concurrent activation has a single owner and a stopped plugin cannot be invoked", {timeout: 4000}, async t => {
+  const calls = [];
+  let resume;
+  const pending = new Promise(resolve => { resume = resolve; });
+  const host = await startLifecyclePeer(t, {
+    async activate(context) {
+      calls.push("started");
+      context.subscriptions.add({ dispose() { calls.push("early"); } });
+      await pending;
+      return { dispose() { calls.push("late"); } };
+    },
+    deactivate() { calls.push("stopped"); },
+  });
+  const first = host.request("plugin.activate", {});
+  const second = host.request("plugin.activate", {});
+  const settled = Promise.allSettled([first, second]);
+  await host.request("plugin.deactivate", {});
+  assert.deepEqual(calls, ["started", "stopped", "early"]);
+  resume();
+  assert.deepEqual((await settled).map(result => result.reason?.data?.pluginCode), ["cancelled", "cancelled"]);
+  await assert.rejects(host.request("plugin.activate", {}), /deactivated/);
+  await host.request("plugin.deactivate", {});
+  assert.deepEqual(calls, ["started", "stopped", "early", "late"]);
+});
+
+test("failed activation rolls back subscriptions and redacts private exception text", {timeout: 4000}, async t => {
+  let closed = 0;
+  const host = await startLifecyclePeer(t, {
+    activate(context) {
+      context.subscriptions.add({ dispose() { closed++; } });
+      throw new Error("broken setup");
+    },
+  });
+  await assert.rejects(host.request("plugin.activate", {}), /Plugin operation failed/);
+  assert.equal(closed, 1);
+  await assert.rejects(host.request("plugin.activate", {}), /deactivated/);
+});
+
+test("SDK-only connection example reads settings, echoes split UTF-8 bytes, and releases both streams", {timeout: 10000}, async t => {
+  const plugin = (await import("../../examples/plugins/loopback/host.js")).default;
+  const pluginId = "org.terndock.loopback";
+  const chunks = [];
+  const closed = Promise.withResolvers();
+  const ready = Promise.withResolvers();
+  const echoed = Promise.withResolvers();
+  const host = await startLifecyclePeer(t, plugin, {
+    pluginId,
+    handlers: {
+      "settings.get": ({ settingId }) => {
+        assert.equal(settingId, pluginId + ".greeting");
+        return { found: true, value: "欢迎" };
+      },
+    },
+    onIncomingStream({ streamId, bind }) {
+      assert.equal(streamId, "out-1");
+      bind({
+        onChunk(chunk, release) {
+          chunks.push(Buffer.from(chunk.bytes));
+          release();
+          if (chunks.length === 3) echoed.resolve();
+        },
+        onClose() { closed.resolve(); },
+      });
+      ready.resolve();
+      return true;
+    },
+  });
+  await host.request("plugin.activate", {});
+  const invoke = (operation, payload) => host.request("provider.invoke", {
+    providerId: pluginId + ".terminal", kind: "connection", operation, requestId: "test-" + operation, payload, deadlineMs: 4000,
+  });
+  const opened = invoke("open", {
+    operationId: "op-1", configuration: {}, inputStreamId: "in-1", outputStreamId: "out-1",
+    columns: 80, rows: 24, windowBytes: 1024,
+  });
+  await ready.promise;
+  const input = await host.streams.openOutgoing("in-1", 1024);
+  assert.deepEqual((await opened).result, { connectionId: "op-1", status: "connected" });
+  const bytes = Buffer.from("中文");
+  await input.write(bytes.subarray(0, 2));
+  await input.write(bytes.subarray(2));
+  await echoed.promise;
+  assert.equal(Buffer.concat(chunks).toString(), "欢迎\r\n中文");
+  const payload = { connectionId: "op-1", operationId: "ctl-1" };
+  assert.equal((await invoke("getStatus", payload)).result.status, "connected");
+  assert.equal((await invoke("close", payload)).status, "ok");
+  await closed.promise;
+  assert.equal((await invoke("getStatus", payload)).result.status, "closed");
+  await assert.rejects(input.write(bytes), /closed|cancel/i);
+  await host.request("plugin.deactivate", {});
+});

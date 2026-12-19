@@ -25,7 +25,7 @@ export async function checkSunshinePairTab(evaluate, rdpId, profile) {
     await evaluate(`(() => {
       document.querySelector('[data-tab-id="vault"]').click();
       const key = 'netcatty_hosts_v1', oldValue = localStorage.getItem(key);
-      const newValue = JSON.stringify([...JSON.parse(oldValue || '[]'), ${JSON.stringify(host)}]);
+      const newValue = JSON.stringify([...JSON.parse(oldValue || '[]').filter(item => item.id !== 'test-sunshine'), ${JSON.stringify(host)}]);
       localStorage.setItem(key, newValue);
       window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea:localStorage }));
     })()`);
@@ -35,7 +35,7 @@ export async function checkSunshinePairTab(evaluate, rdpId, profile) {
       return Boolean(button);
     })()`), "Sunshine fixture host");
     const section = '[data-section="sunshine-pair"]';
-    const pin = `document.querySelector('${section} .font-mono')?.textContent`;
+    const pin = `document.querySelector('${section} button[aria-label*="PIN"]')?.previousElementSibling?.textContent`;
     await until(async () => server.challenges === 1 && await evaluate(`/^\\d{4}$/.test(${pin})`), "inline PIN");
     const requestName = `document.querySelector('${section} [data-testid="sunshine-pair-request"]')?.textContent`;
     assert.match(server.requestName, /^TernDock-[0-9A-F]{8}$/);

@@ -1127,6 +1127,7 @@ test("stale startSSH chain progress does not overwrite replacement reconnect UI"
   const started = new Promise<void>((resolve) => { releaseStartEntered = resolve; });
   const awaitingUserInput: boolean[] = [];
   const chainProgress: unknown[] = [];
+  let progress = 10;
   const isBootActiveRef = { current: true };
   const bootEpochRef = { current: 1 };
   const terminalBackend = {
@@ -1166,12 +1167,19 @@ test("stale startSSH chain progress does not overwrite replacement reconnect UI"
     isBootActiveRef,
     bootEpochRef,
     setIsConnectionAwaitingUserInput: (value: boolean) => { awaitingUserInput.push(value); },
+    setProgressValue: (advance: (value: number) => number) => { progress = advance(progress); },
     setChainProgress: (value: unknown) => { chainProgress.push(value); },
     terminalBackend,
   });
 
   void createTerminalSessionStarters(ctx as never).startSSH(createTermStub() as never);
   await started;
+  assert.ok(chainProgressListener);
+  chainProgressListener("session-1", 1, 2, "jump", "connecting");
+  assert.equal(progress, 50);
+  chainProgressListener("session-1", 2, 2, "target", "connecting");
+  chainProgressListener("session-1", 1, 2, "jump", "forwarding");
+  assert.equal(progress, 90, "late progress must not rewind the indicator");
   awaitingUserInput.length = 0;
   chainProgress.length = 0;
   bootEpochRef.current += 1;
@@ -3733,109 +3741,12 @@ test("local session keeps timestamp anchors for preserved scrollback when reusin
   assert.deepEqual(disposedMarkerLines, []);
 });
 
-test("session data waits for prior terminal writes before evaluating prompt line breaks", { timeout: 3000 }, async () => {
-  const writes: string[] = [];
-  const writeCallbacks: Array<() => void> = [];
-  let didWritePrompt: () => void = noop;
-  const promptWritten = new Promise<void>((resolve) => { didWritePrompt = resolve; });
-  let onData: ((data: string) => void) | null = null;
-  let cursorX = 0;
-  let lineText = "";
-
-  const terminalBackend = createMockTerminalBackend({
-    onSessionData: (_id: string, cb: (data: string) => void) => {
-      onData = cb;
-      return noop;
-    },
-  });
-
-  const promptState = createPromptLineBreakState();
-  promptState.lastPromptText = "$ ";
-  promptState.pendingCommand = true;
-
-  const ctx = {
-    host: {
-      id: "local-host",
-      label: "Local",
-      hostname: "local",
-      username: "",
-      protocol: "local",
-    },
-    keys: [],
-    resolvedChainHosts: [],
-    sessionId: "session-1",
-    terminalSettings: { forcePromptNewLine: true },
-    terminalBackend,
-    promptLineBreakStateRef: { current: promptState },
-    sessionRef: { current: null },
-    hasConnectedRef: { current: false },
-    hasRunStartupCommandRef: { current: false },
-    disposeDataRef: { current: null },
-    disposeExitRef: { current: null },
-    fitAddonRef: { current: null },
-    serializeAddonRef: { current: null },
-    pendingAuthRef: { current: null },
-    updateStatus: noop,
-    setStatus: noop,
-    setError: noop,
-    setNeedsAuth: noop,
-    setAuthRetryMessage: noop,
-    setAuthPassword: noop,
-    setProgressLogs: noop,
-    setProgressValue: noop,
-    setChainProgress: noop,
-  };
-
-  const term = {
-    get buffer() {
-      return {
-        active: {
-          get cursorX() {
-            return cursorX;
-          },
-          cursorY: 0,
-          baseY: 0,
-          getLine(line: number) {
-            if (line !== 0) return undefined;
-            return {
-              isWrapped: false,
-              translateToString() {
-                return lineText;
-              },
-            };
-          },
-        },
-      };
-    },
-    write: (data: string, callback?: () => void) => {
-      writes.push(data);
-      if (callback) writeCallbacks.push(callback);
-      if (writes.length === 2) didWritePrompt();
-    },
-    writeln: noop,
-    scrollToBottom: noop,
-  };
-
-  await createTerminalSessionStarters(ctx as never).startLocal(term as never);
-
-  assert.notEqual(onData, null);
-  onData?.("hello");
-  onData?.("$ ");
-
-  assert.deepEqual(writes, ["hello"]);
-
-  cursorX = 5;
-  lineText = "hello";
-  writeCallbacks.shift()?.();
-
-  await promptWritten;
-  assert.deepEqual(writes, ["hello", "\r\n$ "]);
-});
-
-test("prompt line break display insertion does not mutate captured session log data", async () => {
+test("prompt line breaks wait for prior terminal writes and leave raw session logs unchanged", { timeout: 3000 }, async () => {
   const writes: string[] = [];
   const capturedLogData: string[] = [];
   const writeCallbacks: Array<() => void> = [];
+  let didWritePrompt: () => void = noop;
+  const promptWritten = new Promise<void>((resolve) => { didWritePrompt = resolve; });
   let onData: ((data: string) => void) | null = null;
   let cursorX = 0;
   let lineText = "";
@@ -3909,6 +3820,7 @@ test("prompt line break display insertion does not mutate captured session log d
     write: (data: string, callback?: () => void) => {
       writes.push(data);
       if (callback) writeCallbacks.push(callback);
+      if (writes.length === 2) didWritePrompt();
     },
     writeln: noop,
     scrollToBottom: noop,
@@ -3920,10 +3832,13 @@ test("prompt line break display insertion does not mutate captured session log d
   onData?.("hello");
   onData?.("$ ");
 
+  assert.deepEqual(writes, ["hello"]);
+
   cursorX = 5;
   lineText = "hello";
   writeCallbacks.shift()?.();
 
+  await promptWritten;
   assert.deepEqual(writes, ["hello", "\r\n$ "]);
   assert.deepEqual(capturedLogData, ["hello", "$ "]);
 });

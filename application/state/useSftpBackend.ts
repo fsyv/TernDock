@@ -1,12 +1,11 @@
+import { sftpProvider } from "../protocols/sftp";
 import { useCallback } from "react";
 import { netcattyBridge } from "../../infrastructure/services/netcattyBridge";
 import type { RemoteFile, SftpFilenameEncoding } from "../../types";
 
 export const useSftpBackend = () => {
   const openSftp = useCallback(async (options: NetcattySSHOptions) => {
-    const bridge = netcattyBridge.get();
-    if (!bridge?.openSftp) throw new Error("SFTP bridge unavailable");
-    return bridge.openSftp(options);
+    return sftpProvider.open({ bridge: netcattyBridge.get(), openOptions: options });
   }, []);
 
   const closeSftp = useCallback(async (sftpId: string) => {

@@ -1240,6 +1240,7 @@ export const zhTWVaultMessages: Messages = {
   'remoteDesktop.clipboard.dropBlockedDisabled': '此主機未啟用剪貼簿檔案傳輸',
   'remoteDesktop.clipboard.dropFolderUnsupported': 'RDP 剪貼簿不支援直接傳送資料夾，請改用 SFTP 或壓縮為 .zip 後再傳送。',
   'remoteDesktop.clipboard.stagedPill': '{count} 個檔案 · Ctrl+V',
+  'remoteDesktop.clipboard.readyToPaste': '已備妥 {count} 個檔案。請在遠端開啟目的資料夾，按 Ctrl+V 貼上。',
   'remoteDesktop.clipboard.sendLocalFiles': '選擇本機檔案傳送...',
   'remoteDesktop.clipboard.uploading': '正在透過剪貼簿傳送',
   'remoteDesktop.clipboard.downloading': '正在透過剪貼簿接收',

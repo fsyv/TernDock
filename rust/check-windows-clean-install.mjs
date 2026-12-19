@@ -75,7 +75,7 @@ export async function checkCleanInstall({ evaluate, connectWebView, eventually, 
       }
     }
     const fields = [
-      ["Label \\(e.g., Production Server\\)|名称（例如：Production Server）", label],
+      ["Name [(]optional, defaults to address[)]|名称（可选，默认使用地址）", label],
       ["IP or Hostname|IP 或 主机名", "127.0.0.1"],
       ["22", String(fixture.address().port)],
       ["Username|用户名", user],
@@ -84,7 +84,7 @@ export async function checkCleanInstall({ evaluate, connectWebView, eventually, 
     for (const [placeholder, value] of fields) {
       await eventually(() => evaluate(`(() => {
         const input = [...document.querySelectorAll("input")].find(node =>
-          new RegExp(${encode("^(" + placeholder + ")$")}).test(node.placeholder));
+          node.getClientRects().length && new RegExp(${encode("^(" + placeholder + ")$")}).test(node.placeholder));
         if (!input || !input.getClientRects().length) return false;
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${encode(value)});
         input.dispatchEvent(new Event("input", { bubbles: true }));

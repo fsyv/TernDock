@@ -9,11 +9,11 @@ use std::{
     time::Duration,
 };
 
+use crate::AudioConfig;
 use cpal::{
     FromSample, I24, SampleFormat, SizedSample, Stream, StreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
-use deskferry_stream::AudioConfig;
 use opus::MSDecoder;
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -82,7 +82,7 @@ impl AudioOutput {
         let config = config.clone();
         let controls = self.controls.clone();
         std::thread::Builder::new()
-            .name("sunshine-output".into())
+            .name("desktop-output".into())
             .spawn(move || {
                 let host = cpal::default_host();
                 loop {
@@ -118,7 +118,7 @@ impl AudioOutput {
         Ok(())
     }
 
-    /// Called by Moonlight's audio decoder thread. An empty packet requests Opus loss concealment.
+    /// An empty packet requests Opus loss concealment.
     pub fn submit(&self, owner: u64, packet: &[u8]) {
         let active = lock(&self.active);
         if let Some(current) = active.as_ref().filter(|s| s.owner == owner)

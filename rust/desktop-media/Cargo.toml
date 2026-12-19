@@ -1,0 +1,31 @@
+[package]
+name = "terndock-desktop-media"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Wire-neutral frame, sound and gamepad types require no platform SDK.
+[features]
+default = []
+input = ["dep:winit"]
+gamepad = ["dep:windows-sys", "windows-sys/Win32_UI_Input_XboxController"]
+microphone = ["dep:cpal", "dep:opus", "dep:rtrb"]
+audio = ["dep:cpal", "dep:opus", "dep:rtrb", "dep:serde"]
+video = ["dep:cc", "dep:serde"]
+
+[dependencies]
+winit = { version = "0.30", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+cpal = { version = "0.17.3", optional = true }
+opus = { version = "0.4", optional = true }
+rtrb = { version = "0.4", optional = true }
+windows-sys = { version = "0.61", features = ["Win32_Foundation"], optional = true }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+cc = { version = "1", optional = true }

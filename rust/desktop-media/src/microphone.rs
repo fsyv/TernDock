@@ -10,12 +10,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::{MIC_BITRATE, MIC_CHANNELS, MIC_FRAME_SAMPLES, MIC_OPUS_MAX_BYTES, MIC_SAMPLE_RATE};
 use cpal::{
     FromSample, I24, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
-};
-use deskferry_stream::{
-    MIC_BITRATE, MIC_CHANNELS, MIC_FRAME_SAMPLES, MIC_OPUS_MAX_BYTES, MIC_SAMPLE_RATE,
 };
 use opus::{Application, Bitrate, Channels, Encoder, Signal};
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -114,7 +112,7 @@ impl Microphone {
         })?;
         let capture_state = state.clone();
         let encoder = thread::Builder::new()
-            .name(String::from("deskferry-microphone"))
+            .name(String::from("terndock-microphone"))
             .spawn(move || encode_packets(encoding, consumer, publisher, &capture_state))
             .map_err(|error| {
                 MicrophoneError(format!(

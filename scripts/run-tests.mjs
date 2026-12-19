@@ -26,7 +26,8 @@ const UNIT_ROOT_FILES = ["vite.config.test.ts"];
 // Paths use forward slashes here on every platform. Match RDP as a prefix
 // of a component or module, so e.g. clipboardPaste isn't a desktop test.
 const DESKTOP_TEST_GROUPS = [
-  /remoteDesktop|sunshine|vnc|(?:^|[/.])rdp/i,
+  /remoteDesktop|nativeDesktop|sunshine|vnc|(?:^|[/.])rdp/i,
+  /^(?:application|domain)\/protocols\/|\/(?:sessionFactories|terminalProtocol|terminalBroadcast|createTerminalSessionStarters)(?:\.|$)/,
   /sessionRestore|sessionSnapshot|closedTabHistory|pluginConnection|useExternalMcp|ExternalMcpCard/,
   /\/(workspace|terminalSelection|sftpColumnVisibility|localeParityLocales)\.test\./,
   /\/(ExternalEditorSettingsSection|sessionLog(?:Close|Quit)\.integration|tauriFullscreen|useAppStartupEffects\.transferQuit|prepare-rust-windows-resources|windows-release)\.test\./,
@@ -34,6 +35,7 @@ const DESKTOP_TEST_GROUPS = [
 ];
 
 const PLUGIN_RUNTIME_DOMAIN_TESTS = [
+  "packages/plugin-sdk/src/providers.test.ts",
   "domain/pluginRuntimePolicy.test.cjs",
   "domain/pluginPermissionDescriptions.test.cjs",
   "domain/pluginThemePack.test.cjs",
@@ -166,7 +168,7 @@ function main() {
   }
 
   const baseArgs = ["--test"];
-  if (suite === "unit" || suite === "desktop") {
+  if (suite !== "plugin-runtime" || files.some(file => /\.tsx?$/.test(file))) {
     baseArgs.push("--import", "tsx");
   }
   baseArgs.push(...extraNodeTestArgs);

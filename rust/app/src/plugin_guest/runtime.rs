@@ -1,7 +1,6 @@
 use std::{
     borrow::Cow,
     collections::HashMap,
-    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -20,6 +19,7 @@ use uuid::Uuid;
 
 use crate::{
     app_lock::AppLock,
+    webview_profile::TemporaryProfile,
     plugins::{package::VerifiedPackage, store::InstalledPlugin},
 };
 
@@ -28,7 +28,7 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) struct Guest {
     window: WebviewWindow,
     peer: Arc<Peer>,
-    _profile: tempfile::TempDir,
+    _profile: TemporaryProfile,
 }
 
 pub(super) struct Peer {
@@ -81,16 +81,8 @@ impl Guest {
             "environment": environment,
         });
         let media = rendered_html(&nonce, &configuration);
-        let root: PathBuf = app
-            .path()
-            .app_cache_dir()
-            .map_err(error)?
-            .join("plugin-runtime");
-        std::fs::create_dir_all(&root).map_err(error)?;
-        let profile = tempfile::Builder::new()
-            .prefix("browser-")
-            .tempdir_in(root)
-            .map_err(error)?;
+        let root = app.path().app_cache_dir().map_err(error)?.join("plugin-runtime");
+        let profile = TemporaryProfile::create(&root, "browser-")?;
         let allowed_page = page.clone();
         let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External("about:blank".parse().unwrap()))
             .visible(false)

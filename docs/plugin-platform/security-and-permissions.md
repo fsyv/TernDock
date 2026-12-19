@@ -1,7 +1,29 @@
 # Plugin security and permission boundary
 
-Status: unreleased plugin platform; browser plugins remain sandboxed. Advanced
-utility packages remain restricted to developer mode.
+Browser plugins remain sandboxed. Advanced utility packages remain restricted
+to developer mode. Native desktop extensions have a separate trust model.
+
+## Native desktop extensions on Windows x64
+
+Import a local signed package in **Settings → Plugins → Desktop extensions**.
+Installation, update and version switching leave it disabled. Review the
+publisher and requested capabilities before enabling it. Enabling runs the
+client's startup check. A companion Host installer, if present, requires a
+separate user action.
+
+The app pins the native publisher key, verifies the signed file list and
+SHA-256 hashes, and reopens the selected archive before launching its client.
+The signature covers this package. Windows executable signing is separate.
+The program runs as the current Windows user, outside the browser sandbox.
+Capability labels describe its intended use and do not restrict OS access.
+Only enable native software you trust.
+
+The desktop bridge accepts a local IPv4 address and port for connections.
+It does not forward vault credentials or expose these sessions as MCP
+desktops. Disabling or removing an extension closes its client sessions.
+An independently installed Host has its own controls, profile and uninstaller.
+
+## Browser plugin permissions
 
 Declared capabilities that the platform exposes default to **Allow**. Installing
 or enabling a plugin does not open a permission checklist. In Settings, each

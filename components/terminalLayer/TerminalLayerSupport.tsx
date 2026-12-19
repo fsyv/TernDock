@@ -13,7 +13,9 @@ import { useAIState } from '../../application/state/useAIState';
 import { useAISessionsStore } from '../../application/state/aiSessionsStore';
 import { useVncOffice } from '../../application/state/useVncOffice';
 import { useStoredBoolean } from '../../application/state/useStoredBoolean';
-import { selectedHost } from '../../infrastructure/sunshine/applications';
+import { DesktopSessionPane } from '../protocols/DesktopSessionPane';
+import { desktopPresentation } from '../../domain/protocols/presentation';
+import { isDesktopProtocol } from '../../domain/protocols/builtins';
 import { isSavedVaultHost } from '../../domain/ephemeralHosts';
 import {
   buildAITerminalSessionInfo,
@@ -32,7 +34,6 @@ import {
 import {
   hasCompanionRdp,
   hasCompanionVnc,
-  isRemoteDesktopProtocol,
   type RemoteDesktopProtocol,
 } from '../../domain/remoteDesktop';
 import {
@@ -84,11 +85,6 @@ export type SidePanelTab = SidePanelTool;
 const LazyAIChatSidePanel = lazy(() =>
   import('../AIChatSidePanel').then((module) => ({ default: module.AIChatSidePanel })),
 );
-const LazyRemoteDesktopPane = lazy(() =>
-  import('../remoteDesktop/RemoteDesktopPane').then((module) => ({ default: module.RemoteDesktopPane })),
-);
-const LazySunshinePane = lazy(() => import('../sunshine/SunshinePane'));
-
 // AIChatSidePanel (along with vendor-ai, globalAgentRuntime, and capability
 // tool specs) is loaded on demand via LazyAIChatSidePanel when the user opens
 // the AI side panel, avoiding ~15-20 MiB of V8 heap on terminal-only sessions.
@@ -1083,7 +1079,7 @@ const getPaneRenderedWorkspaceRect = (props: Pick<TerminalPaneProps, 'session' |
   const workspace = props.workspaceById.get(workspaceId);
   if (!workspace) return null;
   if (
-    props.session.protocol !== 'sunshine' && !isRemoteDesktopProtocol(props.session.protocol)
+    !isDesktopProtocol(props.session.protocol)
     && resolveTerminalHibernateEnabledForProtocol(props.terminalSettings, props.host.protocol)
     && activeTabStore.getActiveTabId() !== workspaceId
   ) {
@@ -1485,9 +1481,6 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
   onEndSessionDrag,
   onDropWorkspacePane,
 }) => {
-  const savedHost = hostMap.get(session.hostId) ?? host;
-  const streamHost = useMemo(() => session.sunshineApp
-    ? selectedHost(savedHost, session.sunshineApp) : savedHost, [savedHost, session.sunshineApp]);
   const layoutSuppressActive = useTerminalLayoutSuppressActive();
   const deferPaneLayoutUpdate = isResizing || layoutSuppressActive;
 
@@ -1524,8 +1517,8 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
     setPaneVisible(session.id, isVisible);
   }, [session.id, isVisible]);
   useEffect(() => () => removePaneVisible(session.id), [session.id]);
-  const isSunshine = session.protocol === 'sunshine';
-  const isRemoteDesktop = isSunshine || isRemoteDesktopProtocol(session.protocol);
+  const desktop = isDesktopProtocol(session.protocol) ? session.protocol : null;
+  const isRemoteDesktop = desktop !== null;
   const inActiveWorkspace = !!activeWorkspaceId;
   const isFocusMode = paneState.mode === 'focus';
   const isSplitViewVisible = paneState.mode === 'split';
@@ -1824,6 +1817,13 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
     onTerminalFontSizeChange?.(session.id, nextFontSize);
   }, [onTerminalFontSizeChange, session.id]);
 
+  const surface = desktop && desktopPresentation(desktop, {
+    poppedOut: session.poppedOut,
+    visible: isVisible,
+    obscured: isCoveredByMagnification,
+    split: paneState.mode === 'split',
+    focused: isFocusedPane,
+  });
   const companionVnc = !isRemoteDesktop && hasCompanionVnc(host);
   const companionRdp = !isRemoteDesktop && hasCompanionRdp(host);
   const showCompanionQuickActions = Boolean(
@@ -1892,52 +1892,30 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
       onClick={handlePaneClick}
       onFocusCapture={handlePaneClick}
     >
-      {isSunshine ? (
-        !session.poppedOut && (
-          <LazyLoadBoundary name="Sunshine" resetKey={session.id}>
-            <Suspense fallback={<div className="h-full w-full bg-black" aria-hidden="true" />}>
-              <LazySunshinePane
-                sessionId={session.id}
-                host={streamHost}
-                isVisible={isVisible && !isCoveredByMagnification}
-                isFocused={paneState.mode !== 'split' || isFocusedPane}
-                resumeExisting={session.status === 'connected'}
-                restoredDisconnected={session.restoreState === 'restored-disconnected'}
-                onStatusChange={(status) => handleRemoteDesktopStatusChange(session.id, status)}
-                onCloseSession={onCloseSession}
-                onFocus={handlePaneClick}
-              />
-            </Suspense>
-          </LazyLoadBoundary>
+      {desktop ? (
+        surface && (
+          <DesktopSessionPane
+            {...surface}
+            protocol={desktop}
+            session={session}
+            onFocus={handlePaneClick}
+            host={host}
+            chainHosts={chainHosts}
+            keys={keys}
+            identities={identities}
+            knownHosts={knownHosts}
+            inWorkspace={keepsWorkspacePresentation}
+            onStatusChange={handleRemoteDesktopStatusChange}
+            onCloseSession={onCloseSession}
+            onPopOut={onCopySessionToNewWindow}
+            officePicker={picker}
+            onOpenOfficeTerminal={session.protocol === 'vnc' && sshTarget && onSplitSession ? openOfficeTerminal : undefined}
+            onOpenSftp={sshTarget ? handleOpenCompanionSftp : undefined}
+            isSftpOpen={sshTarget ? isRemoteDesktopSftpOpen : false}
+            onAskAi={hasRemoteDesktopAskAi ? handleRemoteDesktopAskAi : undefined}
+            onTerminalDataCapture={onTerminalDataCapture}
+          />
         )
-      ) : isRemoteDesktopProtocol(session.protocol) ? (
-        <LazyLoadBoundary name="Remote desktop" resetKey={session.id}>
-          <Suspense fallback={<div className="h-full w-full bg-black" aria-hidden="true" />}>
-            <LazyRemoteDesktopPane
-              sessionId={session.id}
-              restoredDisconnected={session.restoreState === 'restored-disconnected'}
-              workspaceId={session.workspaceId}
-              protocol={session.protocol}
-              host={host}
-              chainHosts={chainHosts}
-              keys={keys}
-              identities={identities}
-              knownHosts={knownHosts}
-              isVisible={isVisible && !isCoveredByMagnification}
-              isFocused={paneState.mode === 'split' ? isFocusedPane : true}
-              inWorkspace={keepsWorkspacePresentation}
-              onStatusChange={handleRemoteDesktopStatusChange}
-              onCloseSession={onCloseSession}
-              onPopOut={onCopySessionToNewWindow}
-              officePicker={picker}
-              onOpenOfficeTerminal={session.protocol === 'vnc' && sshTarget && onSplitSession ? openOfficeTerminal : undefined}
-              onOpenSftp={sshTarget ? handleOpenCompanionSftp : undefined}
-              isSftpOpen={sshTarget ? isRemoteDesktopSftpOpen : false}
-              onAskAi={hasRemoteDesktopAskAi ? handleRemoteDesktopAskAi : undefined}
-              onTerminalDataCapture={onTerminalDataCapture}
-            />
-          </Suspense>
-        </LazyLoadBoundary>
       ) : (
         <>
           {showCompanionQuickActions && (
@@ -2292,8 +2270,7 @@ const terminalPanesHostPropsAreEqual = (
   return prev.sessions.every((session) => {
     const isLocalOrRemoteDesktop =
       next.sessionHostsMap.get(session.id)?.protocol === 'local'
-      || session.protocol === 'sunshine'
-      || isRemoteDesktopProtocol(session.protocol);
+      || isDesktopProtocol(session.protocol);
     const isInVisibleSplitWorkspace = activeWorkspace?.viewMode !== 'focus'
       && session.workspaceId === activeWorkspace?.id;
     if (!isLocalOrRemoteDesktop && !isInVisibleSplitWorkspace) return true;

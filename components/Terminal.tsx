@@ -61,7 +61,7 @@ import { resolveHostSshConnectionTimeouts } from "../domain/sshConnectionTimeout
 import { CONNECTION_PROGRESS_START, capConnectionProgressLogs } from "./terminal/connectionProgress";
 import { supportsZmodemTerminalDragDrop } from "../lib/zmodemDragDrop";
 import { resolveHostAuth, resolveHostAutofillPassword } from "../domain/sshAuth";
-import { resolveEffectiveTerminalProtocol } from "../domain/terminalProtocol";
+import { resolveEffectiveTerminalProtocol, terminalLaunch } from "../domain/terminalProtocol";
 import { MULTILINE_PASTE_CONFIRM_MIN_LINES_DEFAULT } from "../domain/terminalPasteConfirm";
 import { isPluginHostProtocol } from "../domain/pluginConnection";
 import { clearTerminalBootEpoch, setTerminalBootEpoch } from "../domain/terminalBootEpoch";
@@ -1390,19 +1390,8 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     onStartSession: (term) => {
       const starters = sessionStartersRef.current;
       if (!starters) return;
-      if (effectiveTerminalProtocol.startsWith('plugin:')) {
-        starters.startPluginConnection(term);
-        return;
-      }
-      if (effectiveTerminalProtocol === 'mosh') {
-        starters.startMosh(term);
-        return;
-      }
-      if (effectiveTerminalProtocol === 'et') {
-        starters.startEt(term);
-        return;
-      }
-      starters.startSSH(term);
+      const { starter } = terminalLaunch(effectiveTerminalProtocol);
+      void starters[starter](term);
     },
     setStatus: (next) => setStatus(next),
     setProgressLogs,
@@ -4365,23 +4354,9 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       finishReconnectPreparation();
       xtermRuntimeRef.current?.resetConnectionInputState(host);
       resetKittyKeyboardModeStateForSession(terminalSettingsRef);
-      if (effectiveTerminalProtocol.startsWith("plugin:")) {
-        sessionStarters.startPluginConnection(term);
-      } else if (host.protocol === "serial") {
-        sessionStarters.startSerial(term);
-      } else if (effectiveTerminalProtocol === 'local') {
-        sessionStarters.startLocal(term);
-      } else if (host.protocol === "telnet") {
-        sessionStarters.startTelnet(term);
-      } else if (effectiveTerminalProtocol === 'mosh') {
-        // Defensive: xterm.write may fire after another cleanup raced us.
-        prepareMoshReadySubscription();
-        sessionStarters.startMosh(term);
-      } else if (effectiveTerminalProtocol === 'et') {
-        sessionStarters.startEt(term);
-      } else {
-        sessionStarters.startSSH(term);
-      }
+      const { starter } = terminalLaunch(effectiveTerminalProtocol);
+      if (starter === 'startMosh') prepareMoshReadySubscription();
+      void sessionStarters[starter](term);
     };
 
     // Chain the whole preparation through xterm.write callbacks so everything

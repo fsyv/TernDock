@@ -75,7 +75,7 @@ import {
   shouldRunConnectionTimeout,
 } from './connectionTimeouts';
 import { resolveHostSshConnectionTimeouts } from '../../domain/sshConnectionTimeouts';
-import { resolveEffectiveTerminalProtocol } from '../../domain/terminalProtocol';
+import { resolveEffectiveTerminalProtocol, terminalLaunch } from '../../domain/terminalProtocol';
 import { isPluginHostProtocol } from '../../domain/pluginConnection';
 
 type TerminalEffectsContext = Record<string, any>;
@@ -877,38 +877,8 @@ export function useTerminalEffects(ctx: TerminalEffectsContext) {
           return;
         }
 
-        const bootStillActive = () => !disposed && isBootActiveRef.current;
-        if (effectiveTerminalProtocol.startsWith("plugin:")) {
-          setBackendConnectingStatus();
-          setProgressLogs(["Initializing plugin connection..."]);
-          await sessionStarters.startPluginConnection(term, bootStartOptions);
-          if (!bootStillActive()) return;
-        } else if (effectiveTerminalProtocol === "serial") {
-          setBackendConnectingStatus();
-          setProgressLogs(["Initializing serial connection..."]);
-          await sessionStarters.startSerial(term, bootStartOptions);
-          if (!bootStillActive()) return;
-        } else if (effectiveTerminalProtocol === "local") {
-          setBackendConnectingStatus();
-          setProgressLogs(["Initializing local shell..."]);
-          await sessionStarters.startLocal(term, bootStartOptions);
-          if (!bootStillActive()) return;
-        } else if (effectiveTerminalProtocol === "telnet") {
-          setBackendConnectingStatus();
-          setProgressLogs(["Initializing Telnet connection..."]);
-          await sessionStarters.startTelnet(term, bootStartOptions);
-          if (!bootStillActive()) return;
-        } else if (effectiveTerminalProtocol === "mosh") {
-          setBackendConnectingStatus();
-          setProgressLogs(["Initializing Mosh connection..."]);
-          await sessionStarters.startMosh(term, bootStartOptions);
-          if (!bootStillActive()) return;
-        } else if (effectiveTerminalProtocol === "et") {
-          setBackendConnectingStatus();
-          setProgressLogs(["Initializing EternalTerminal connection..."]);
-          await sessionStarters.startEt(term, bootStartOptions);
-          if (!bootStillActive()) return;
-        } else {
+        const { starter, progress } = terminalLaunch(effectiveTerminalProtocol);
+        if (starter === 'startSSH') {
           const resolvedAuth = resolveHostAuth({ host, keys, identities });
           const hasPassword = !!resolvedAuth.password;
           const hasKey = !!resolvedAuth.keyId;
@@ -924,12 +894,10 @@ export function useTerminalEffects(ctx: TerminalEffectsContext) {
             setStatus("disconnected");
             return;
           }
-
-          setBackendConnectingStatus();
-          setProgressLogs(["Initializing secure channel..."]);
-          await sessionStarters.startSSH(term, bootStartOptions);
-          if (!bootStillActive()) return;
         }
+        setBackendConnectingStatus();
+        setProgressLogs([progress]);
+        await sessionStarters[starter](term, bootStartOptions);
       } catch (err) {
         if (disposed || !isBootActiveRef.current) return;
         logger.error("Failed to initialize terminal", err);

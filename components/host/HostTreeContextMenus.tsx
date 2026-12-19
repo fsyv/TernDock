@@ -5,6 +5,8 @@ import { showApps } from '../../infrastructure/sunshine/applications';
 import { hasSunshine, sunshineConnection } from '../../domain/sunshine';
 import { isSunshineAvailable } from '../../infrastructure/sunshine/availability';
 import { useSunshineText } from '../sunshine/useSunshineText';
+import { useNativeDesktops } from '../../application/state/nativeDesktops';
+import { desktopPluginId, isLanAddress, withNativeDesktop } from '../../domain/nativeDesktop';
 import {
   RdpProtocolIcon,
   SystemRdpClientIcon,
@@ -65,6 +67,8 @@ export const CompanionRemoteDesktopMenuItems: React.FC<{
   const { t } = useI18n();
   const text = useSunshineText();
   const enabled = getHostEnabledProtocols(host);
+  const desktops = useNativeDesktops();
+  const nativeAvailable = onConnect && !isPluginHostProtocol(host.protocol) && isLanAddress(host.hostname) && desktops.length > 0;
   const showSunshine = Boolean(onConnect) && hasSunshine(host);
   const showRdp = Boolean(onConnectRemoteDesktop) && (hasCompanionRdp(host) || (showSunshine && host.protocol === 'rdp'));
   const showVnc = Boolean(onConnectRemoteDesktop) && (hasCompanionVnc(host) || (showSunshine && host.protocol === 'vnc'));
@@ -74,9 +78,13 @@ export const CompanionRemoteDesktopMenuItems: React.FC<{
     Boolean(onConnect) &&
     (showRdp || showVnc || showSunshine) && enabled.includes('ssh') &&
     (promptsOnConnect || defaultProto !== 'ssh');
-  if (!showRdp && !showVnc && !showSunshine && !showDirectSsh) return null;
+  if (!nativeAvailable && !showRdp && !showVnc && !showSunshine && !showDirectSsh) return null;
   return (
     <>
+      {nativeAvailable && desktops.map(p => <ContextMenuItem key={p.id} onClick={() =>
+        onConnect(withNativeDesktop(host, p.id, p.manifest!.main.native!.defaultPort))}>
+        <Monitor size={15} className="mr-2 text-primary" />{text('连接', 'Connect to')} {p.manifest!.name}
+      </ContextMenuItem>)}
       {showSunshine && isSunshineAvailable() && onConnect && (promptsOnConnect || defaultProto !== 'sunshine') && (
         <ContextMenuItem onClick={() => onConnect(sunshineConnection(host))}>
           <Sun size={15} className="mr-2 text-amber-500" /> {text("连接 Sunshine 桌面", "Connect to Sunshine desktop")}
@@ -213,7 +221,7 @@ export const HostTreeHostContextMenuContent: React.FC<
           <Copy className="mr-2 h-4 w-4" /> {t('terminal.statusbar.copyHostname.label')}
         </ContextMenuItem>
       ) : null}
-      {host.protocol !== 'sunshine' && <ContextMenuItem onClick={() => onCopyCredentials(host)}>
+      {host.protocol !== 'sunshine' && !desktopPluginId(host) && <ContextMenuItem onClick={() => onCopyCredentials(host)}>
         <Server className="mr-2 h-4 w-4" /> {t('vault.hosts.copyCredentials')}
       </ContextMenuItem>}
       <ContextMenuItem

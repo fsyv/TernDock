@@ -38,7 +38,8 @@ foreach ($name in $runtimeDlls) {
     }
 }
 
-$ffmpegDir = $env:DESKFERRY_FFMPEG_DIR
+$ffmpegDir = $env:TERNDOCK_FFMPEG_DIR
+if (!$ffmpegDir) { $ffmpegDir = $env:DESKFERRY_FFMPEG_DIR }
 if (!$ffmpegDir) {
     & (Join-Path $PSScriptRoot 'prepare-native.ps1')
     $ffmpegDir = Join-Path $project '.deps\ffmpeg-8.1.2-full_build-shared'
@@ -72,6 +73,8 @@ try {
     $dllNames = $ffmpegDlls + 'libcrypto-3-x64.dll' + $runtimeDlls
     & (Join-Path $PSScriptRoot 'stage-native-notices.ps1') -StageDir $stage -FfmpegDir $runtime `
         -OpenSslRoot $OpenSslRoot -DllNames $dllNames
+
+    & (Join-Path $PSScriptRoot 'verify-player.ps1') -StageDir $stage
 
     if (!(Test-Path -LiteralPath $bundle)) {
         New-Item -ItemType Directory -Path $bundle | Out-Null

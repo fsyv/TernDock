@@ -1,19 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
 import test from 'node:test';
-import ts from 'typescript';
-import { isRemoteDesktopProtocol } from '../../domain/remoteDesktop';
-import { canUseDirectSessionWriteFallback } from './terminalLayerSessionRouting';
-
-// Exercise the actual workspace send callback without constructing terminals.
-const source = readFileSync(new URL('../TerminalLayer.tsx', import.meta.url), 'utf8');
-const start = source.indexOf('  const handleComposeSend =');
-const end = source.indexOf('  const sessionLogConfig =', start);
-assert.ok(start >= 0 && end > start);
-const code = ts.transpileModule(source.slice(start, end) + '\nglobalThis.send = handleComposeSend;', {
-  compilerOptions: { target: ts.ScriptTarget.ES2022 },
-}).outputText;
+import { sendTerminalText, sendWorkspaceText } from '../../application/protocols/compose';
+import type { HostProtocol } from '../../domain/models';
 
 type Status = 'connected' | 'connecting' | 'disconnected';
 type Executor = (text: string, executeImmediately: boolean, options?: { broadcast?: boolean; sensitive?: boolean; preferBracketedPaste?: boolean }) => boolean | Promise<boolean>;
@@ -25,29 +13,24 @@ function setup(
   broadcastPasswordBypass = false,
   restoredDisconnected = new Set<string>(),
   composeSendToAll?: boolean,
-  protocols: Array<string | undefined> = [],
+  protocols: Array<HostProtocol | undefined> = [],
 ) {
   const writes: string[] = [];
   const context = {
-    send: undefined as unknown as (text: string) => Promise<boolean>,
-    useCallback: (callback: unknown) => callback,
-    activeWorkspaceRef: { current: { id: 'workspace', focusedSessionId: '0' } },
-    sessionsRef: { current: statuses.map((status, index) => ({
+    activeWorkspace: { id: 'workspace', focusedSessionId: '0' },
+    sessions: statuses.map((status, index) => ({
       id: String(index), workspaceId: 'workspace', status,
       protocol: protocols[index],
-      restoreState: restoredDisconnected.has(String(index)) ? 'restored-disconnected' : undefined,
-    })) },
+      restoreState: restoredDisconnected.has(String(index)) ? 'restored-disconnected' as const : undefined,
+    })),
     isBroadcastEnabled: () => broadcast,
     isComposeSendToAll: composeSendToAll === undefined ? undefined : () => composeSendToAll,
     isTerminalSensitiveInputActive: (id: string) => sensitive.has(id),
-    broadcastPasswordBypassRef: { current: broadcastPasswordBypass },
-    snippetExecutorsRef: { current: executors },
-    canUseDirectSessionWriteFallback,
-    isRemoteDesktopProtocol,
-    terminalBackend: { writeToSession: (id: string) => writes.push(id) },
+    broadcastPasswordBypass,
+    executors,
+    write: (id: string) => writes.push(id),
   };
-  runInNewContext(code, context);
-  return { send: context.send, writes };
+  return { send: (text: string) => sendWorkspaceText(text, context), writes };
 }
 
 for (const broadcast of [false, true]) {
@@ -225,16 +208,16 @@ test('executor waking into a sensitive prompt does not record history', async ()
   assert.equal(await setup(['connected'], false, executors, sensitive).send('command'), false);
 });
 
-test('workspace compose skips VNC and RDP remote desktop sessions', async () => {
+test('workspace compose skips all desktop protocols', async () => {
   const { send, writes } = setup(
-    ['connected', 'connected', 'connected'],
+    ['connected', 'connected', 'connected', 'connected'],
     false,
     new Map(),
     new Set(),
     false,
     new Set(),
     true,
-    ['ssh', 'rdp', 'vnc'],
+    ['ssh', 'rdp', 'vnc', 'sunshine'],
   );
   assert.equal(await send('uname -a'), true);
   assert.deepEqual(writes, ['0']);
@@ -253,33 +236,23 @@ test('workspace compose skips VNC and RDP remote desktop sessions', async () => 
   assert.deepEqual(rdpOnly.writes, []);
 });
 
-const soloSource = readFileSync(new URL('../terminal/TerminalView.tsx', import.meta.url), 'utf8');
-const soloStart = soloSource.indexOf('onSend={async (text) => {');
-const soloEnd = soloSource.indexOf('\n            }}', soloStart);
-assert.ok(soloStart >= 0 && soloEnd > soloStart);
-const soloCode = ts.transpileModule('globalThis.send = ' + soloSource.slice(
-  soloStart + 'onSend={'.length, soloEnd + '\n            }'.length,
-), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-
 for (const result of [true, false, Promise.resolve(true), Promise.resolve(false)]) {
   test(`solo send uses executor acknowledgement (${typeof result})`, async () => {
     const context = {
-      send: undefined as unknown as (text: string) => Promise<boolean>,
       sessionId: 'a', sessionRef: { current: 'a' },
       executeSnippetCommand: () => result,
       isTerminalSensitiveInputActive: () => false,
       composeSendToAll: undefined as boolean | undefined,
       isBroadcastEnabled: false,
     };
-    runInNewContext(soloCode, context);
-    assert.equal(await context.send('command'), await result);
+    const send = (text: string) => sendTerminalText(text, context);
+    assert.equal(await send('command'), await result);
   });
 }
 
 test('solo compose send uses the compose-bar target while toolbar broadcast stays on', async () => {
   const calls: Array<boolean | undefined> = [];
   const context = {
-    send: undefined as unknown as (text: string) => Promise<boolean>,
     sessionId: 'a', sessionRef: { current: 'a' },
     executeSnippetCommand: (_text: string, _noAutoRun?: boolean, options?: { broadcast?: boolean; preferBracketedPaste?: boolean }) => {
       assert.equal(options?.preferBracketedPaste, true);
@@ -290,29 +263,28 @@ test('solo compose send uses the compose-bar target while toolbar broadcast stay
     composeSendToAll: false,
     isBroadcastEnabled: true,
   };
-  runInNewContext(soloCode, context);
-  assert.equal(await context.send('command'), true);
+  const send = (text: string) => sendTerminalText(text, context);
+  assert.equal(await send('command'), true);
   context.composeSendToAll = true;
   context.isBroadcastEnabled = false;
-  assert.equal(await context.send('command'), true);
+  assert.equal(await send('command'), true);
   assert.deepEqual(calls, [false, true]);
 });
 
 test('solo missing sessions and sensitive input are excluded; rejection propagates to the compose handler', async () => {
   const context = {
-    send: undefined as unknown as (text: string) => Promise<boolean>,
     sessionId: 'a', sessionRef: { current: null as string | null },
     executeSnippetCommand: async () => true,
     isTerminalSensitiveInputActive: () => false,
     composeSendToAll: undefined as boolean | undefined,
     isBroadcastEnabled: false,
   };
-  runInNewContext(soloCode, context);
-  assert.equal(await context.send('command'), false);
+  const send = (text: string) => sendTerminalText(text, context);
+  assert.equal(await send('command'), false);
   context.sessionRef.current = 'a';
   context.isTerminalSensitiveInputActive = () => true;
-  assert.equal(await context.send('secret'), false);
+  assert.equal(await send('secret'), false);
   context.isTerminalSensitiveInputActive = () => false;
   context.executeSnippetCommand = async () => { throw new Error('failed'); };
-  await assert.rejects(context.send('command'), /failed/);
+  await assert.rejects(send('command'), /failed/);
 });

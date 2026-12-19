@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { sendTerminalText } from '../../application/protocols/compose';
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type { Terminal as XTerm } from '@xterm/xterm';
 import { ChevronsLeft, GripVertical, Minimize2, Network, PanelLeft, X as XIcon } from 'lucide-react';
@@ -1475,39 +1476,10 @@ function TerminalViewInner({ ctx, isPaneMagnified = false }: { ctx: TerminalView
             contextChipsEnabled={isVisible && terminalSettings?.contextChipsEnabled !== false}
             key={sessionId}
             sessionId={sessionId}
-            onSend={async (text) => {
-              if (sessionRef.current) {
-                const sensitive = isTerminalSensitiveInputActive(sessionId);
-                // A bypassed fan-out (#3488) can deliver the payload into a
-                // peer's sensitive prompt even when this source session is
-                // non-sensitive (#3491): that payload is the peer's
-                // password/MFA input, so the send must stay history-
-                // ineligible, like the workspace compose path does.
-                let anyRecipientSensitive = false;
-                let broadcastRecipientIds: readonly string[] = [];
-                const sent = await executeSnippetCommand(text, false, {
-                  preferBracketedPaste: true,
-                  // Explicit target: active-only stays local while toolbar
-                  // broadcast (keystrokes) can remain on, and send-to-all
-                  // still fans out when the toolbar switch is off.
-                  broadcast: composeSendToAll ?? Boolean(isBroadcastEnabled),
-                  onBroadcastDelivered: (sessionIds) => {
-                    broadcastRecipientIds = sessionIds;
-                    if (sessionIds.some((id) => isTerminalSensitiveInputActive(id))) {
-                      anyRecipientSensitive = true;
-                    }
-                  },
-                });
-                // A lagging peer can reach its password prompt by delivery
-                // time; re-check the recorded recipients after the send.
-                if (broadcastRecipientIds.some((id) => isTerminalSensitiveInputActive(id))) {
-                  anyRecipientSensitive = true;
-                }
-                return sent && !sensitive && !anyRecipientSensitive
-                  && !isTerminalSensitiveInputActive(sessionId);
-              }
-              return false;
-            }}
+            onSend={text => sendTerminalText(text, {
+              sessionRef, sessionId, isTerminalSensitiveInputActive, executeSnippetCommand,
+              composeSendToAll, isBroadcastEnabled,
+            })}
             onSnippetClick={(snippet) => void executeSnippet(snippet)}
             snippets={snippets}
             onClose={() => {

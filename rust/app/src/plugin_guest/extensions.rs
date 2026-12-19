@@ -100,6 +100,8 @@ pub(super) fn validate(name: &str, value: &Value) -> Result<(), String> {
             let base = crate::plugins::package::contract_schema()?;
             [
                 "ProviderRequest",
+                "NativeDesktopOpen",
+                "NativeDesktopReady",
                 "ProviderResult",
             "SecretLeaseRef",
             "PluginNetworkAuthorization",
@@ -107,6 +109,9 @@ pub(super) fn validate(name: &str, value: &Value) -> Result<(), String> {
                 "ConnectionValidateResult",
                 "ConnectionProbeResult",
                 "ConnectionOpenResult",
+                "ConnectionControlPayload",
+                "ConnectionResizePayload",
+                "ConnectionSignalPayload",
                 "ConnectionStatusResult",
                 "ConnectionControlResult",
                 "ImporterDetectResult",

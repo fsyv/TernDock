@@ -3,6 +3,8 @@ import { applyGroupDefaults, resolveGroupDefaults } from "./groupConfig";
 import { materializeHostProxyProfile } from "./proxyProfiles";
 import { sanitizePluginConnection } from "./pluginConnection";
 import { resolveHostDefaultLocalShell, type ResolveDefaultLocalShellContext } from "./localShellHost";
+import { isRemoteDesktopProtocol, sanitizeRdpConfig, sanitizeVncConfig } from "./remoteDesktop";
+import { isValidPort } from "./protocols/builtins";
 import { canServeAsSshJumpHost } from "./terminalProtocol";
 
 type LocalOs = Host["os"];
@@ -17,6 +19,7 @@ interface ResolveEffectiveHostOptions {
 }
 
 interface ResolveTerminalSessionHostOptions {
+  validProxyProfileIds?: ReadonlySet<string>;
   session: TerminalSession;
   hosts: Host[];
   groupConfigs: GroupConfig[];
@@ -154,23 +157,69 @@ const overlaySessionLocalShell = (
   };
 };
 
+// Vault hydration supplies credentials and live preferences. Only the initial
+// launch uses the saved default protocol. Reconnects must keep the chosen
+// service port, including when a transport reads its own nested config.
+function sessionEndpoint(host: Host, session: TerminalSession): Host {
+  const { protocol, port } = session;
+  if (isRemoteDesktopProtocol(protocol)) {
+    const companion = session.remoteDesktopCompanion === true;
+    const config = protocol === "rdp" ? host.rdpConfig : host.vncConfig;
+    if (!companion && host.protocol === protocol && host.port === port && config?.port === port) {
+      return host;
+    }
+    const endpoint = isValidPort(port) ? { port } : {};
+    const base = companion ? host : { ...host, protocol, ...endpoint };
+    // Keep the SSH endpoint and credentials on a companion. Direct sessions
+    // still pick up live display settings from the host editor.
+    if (protocol === "rdp") {
+      return { ...base, rdpConfig: sanitizeRdpConfig({
+        ...(host.rdpConfig ?? session.rdpConfig),
+        ...(companion ? session.rdpConfig : undefined),
+        ...endpoint,
+      }) };
+    }
+    return { ...base, vncConfig: sanitizeVncConfig({
+      ...(host.vncConfig ?? session.vncConfig),
+      ...(companion ? session.vncConfig : undefined),
+      ...endpoint,
+    }) };
+  }
+  if (protocol === "sunshine") {
+    const config = host.sunshineConfig ?? session.sunshineConfig;
+    if (isValidPort(port) && config?.port !== port) {
+      return { ...host, sunshineConfig: { ...config, port } };
+    }
+    return config === host.sunshineConfig ? host : { ...host, sunshineConfig: config };
+  }
+  if (protocol === "telnet" && isValidPort(port) && host.telnetPort !== port) {
+    host = { ...host, telnetPort: port };
+  }
+  return host.sunshineConfig?.defaultConnect
+    ? { ...host, sunshineConfig: { ...host.sunshineConfig, defaultConnect: false } }
+    : host;
+}
+
 export function resolveTerminalSessionHost({
   session,
   hosts,
   groupConfigs,
   proxyProfiles,
+  validProxyProfileIds,
   localOs,
   defaultLocalShell,
 }: ResolveTerminalSessionHostOptions): Host {
   const vaultHost = hosts.find((host) => host.id === session.hostId);
-  if (!vaultHost) return buildFallbackHostFromSession(session, localOs);
+  if (!vaultHost) return sessionEndpoint(buildFallbackHostFromSession(session, localOs), session);
 
-  const existingHost = resolveEffectiveTerminalHost({
+  const existingHost = sessionEndpoint(resolveEffectiveTerminalHost({
     host: vaultHost,
     groupConfigs,
     proxyProfiles,
+    validProxyProfileIds,
     defaultLocalShell,
-  });
+  }), session);
+  if (isRemoteDesktopProtocol(session.protocol)) return existingHost;
 
   const protocol = session.protocol ?? existingHost.protocol;
   const pluginConnection = sanitizePluginConnection(session.pluginConnection, protocol)

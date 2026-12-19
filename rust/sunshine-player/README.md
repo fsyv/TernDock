@@ -26,6 +26,7 @@
 ```powershell
 pwsh -File rust/sunshine-player/scripts/build-player.ps1
 $env:PATH = "$(Resolve-Path rust/sunshine-player/target/bundle);$env:PATH"
+cargo test --manifest-path rust/desktop-media/Cargo.toml --locked --all-features --release --target x86_64-pc-windows-msvc
 cargo test --manifest-path rust/sunshine-player/Cargo.toml --locked --workspace --release --target x86_64-pc-windows-msvc
 node rust/check-sunshine-recovery.mjs
 node --test --import tsx domain/sunshine.test.ts application/AppHandlers.sunshine.test.ts components/HostDetailsPanel.sunshine.test.tsx application/state/useSunshineSession.test.tsx

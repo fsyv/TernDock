@@ -101,6 +101,13 @@ test("Sunshine bundle excludes and preserves obsolete files and survives failed 
   mkdirSync(scripts);
   copyFileSync(join(import.meta.dirname, "../rust/sunshine-player/scripts/build-player.ps1"),
     join(scripts, "build-player.ps1"));
+  write(join(scripts, "verify-player.ps1"), `
+    param($StageDir)
+    if ((Get-Content -LiteralPath (Join-Path $StageDir 'terndock-stream.exe') -Raw) -ne 'player') {
+      throw 'The check must run on the staged player'
+    }
+    if ($env:FAIL_VERIFY) { throw 'Player did not start' }
+  `);
   write(join(scripts, "stage-native-notices.ps1"), `
     param($StageDir, $FfmpegDir, $OpenSslRoot, [string[]]$DllNames)
     if ($DllNames.Count -ne 8 -or $env:FAIL_NOTICES) { throw 'Notices failed' }
@@ -115,7 +122,7 @@ test("Sunshine bundle excludes and preserves obsolete files and survives failed 
   write(join(bundle, "avcodec-61.dll"), "previous");
   write(join(bundle, "avcodec-62.dll"), "old");
   write(join(bundle, "custom/file.txt"), "local");
-  function run(fail, runtime = "") {
+  function run(fail, runtime = "", failVerify = false) {
     return spawnSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-Command", `
       $env:PATH = ''
       function cargo { $global:LASTEXITCODE = 0 }
@@ -123,11 +130,14 @@ test("Sunshine bundle excludes and preserves obsolete files and survives failed 
     `], {
       cwd: root, encoding: "utf8", timeout: 15000,
       env: { ...process.env, DESKFERRY_FFMPEG_DIR: root, TERNDOCK_FFMPEG_RUNTIME: runtime,
-        FAIL_NOTICES: fail ? "true" : "" },
+        FAIL_NOTICES: fail ? "true" : "", FAIL_VERIFY: failVerify ? "true" : "" },
     });
   }
   const failure = run(true);
   assert.match(failure.stderr, /Notices failed/);
+  const brokenRuntime = run(false, "", true);
+  assert.notEqual(brokenRuntime.status, 0);
+  assert.match(brokenRuntime.stderr, /Player did not start/);
   assert.equal(readFileSync(join(bundle, "avcodec-62.dll"), "utf8"), "old");
   const success = run(false);
   assert.equal(success.status, 0, success.stderr);

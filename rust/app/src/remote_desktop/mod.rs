@@ -2,12 +2,14 @@ pub(super) mod clipboard_files;
 #[cfg(windows)]
 pub(super) mod keyboard;
 pub(super) mod probe;
+mod provider;
 mod rdp;
 pub(super) mod rdpdr;
 pub(super) mod recordings;
 pub(super) mod system_client;
 mod vnc;
 
+use provider::Provider;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -70,9 +72,7 @@ pub struct Config {
 
 impl Config {
     fn port(&self) -> u16 {
-        self.port
-            .filter(|port| *port > 0)
-            .unwrap_or(if self.protocol == "rdp" { 3389 } else { 5900 })
+        Provider::resolve(&self.protocol).map_or(0, |provider| provider.port(self.port))
     }
 
     fn handshake_timeout(&self) -> Duration {
@@ -184,7 +184,12 @@ impl RemoteDesktops {
     }
 
     #[cfg(any(windows, target_os = "macos"))]
-    pub(crate) fn match_target(&self, origin: &str, id: &str, protocol: Option<&str>) -> Option<DesktopTarget> {
+    pub(crate) fn match_target(
+        &self,
+        origin: &str,
+        id: &str,
+        protocol: Option<&str>,
+    ) -> Option<DesktopTarget> {
         let sessions = self.0.lock().ok()?;
         // The original renderer registers screenshots under the tab ID and
         // opens each transport as tabId:connectAttempt:nonce.
@@ -202,13 +207,11 @@ impl RemoteDesktops {
                             })
                         }))
         };
-        let mut candidates = sessions
-            .iter()
-            .filter(|((owner, _), session)| {
-                (owner == origin || (origin == "main" && owner.starts_with("session-window-")))
-                    && protocol.is_none_or(|value| value == session.config.protocol)
-                    && belongs_to_tab(session)
-            });
+        let mut candidates = sessions.iter().filter(|((owner, _), session)| {
+            (owner == origin || (origin == "main" && owner.starts_with("session-window-")))
+                && protocol.is_none_or(|value| value == session.config.protocol)
+                && belongs_to_tab(session)
+        });
         let ((owner, _), session) = candidates.next()?;
         candidates.next().is_none().then(|| DesktopTarget {
             owner: owner.clone(),
@@ -337,12 +340,8 @@ pub async fn start_remote_desktop(
     if config.hostname.is_empty() {
         return Err("Remote desktop hostname is required".into());
     }
-    if !matches!(config.protocol.as_str(), "rdp" | "vnc") {
-        return Err(format!(
-            "Unsupported remote desktop protocol: {}",
-            config.protocol
-        ));
-    }
+    let provider = Provider::resolve(&config.protocol)
+        .ok_or_else(|| format!("Unsupported remote desktop protocol: {}", config.protocol))?;
     let origin = app_origin(&window)?;
     let id = config
         .session_id
@@ -391,11 +390,7 @@ pub async fn start_remote_desktop(
         let _control = control;
         let serve = async {
             let mut ws = authorize(listener, &session, &origin, &ticket).await?;
-            let result = if session.config.protocol == "vnc" {
-                vnc::run(&mut ws, &session).await
-            } else {
-                rdp::run(&mut ws, &session).await
-            };
+            let result = provider.run(&mut ws, &session).await;
             let _ = timeout(Duration::from_secs(1), ws.close(None)).await;
             result
         };
