@@ -1,3 +1,5 @@
+import { sftpProvider } from "../../application/protocols/sftp";
+
 const REMOTE_CLIPBOARD_IMAGE_DIR = ".netcatty-paste-images";
 
 type ClipboardImageFile = {
@@ -104,15 +106,13 @@ export async function handleRemoteClipboardImageUpload({
   }
   if (!image?.path || !image.name) return { ok: false, reason: "no-image" };
 
-  let sftpId: string | undefined;
   try {
     const remoteCwd = await getRemoteCwd();
     const targetPath = buildRemoteClipboardImagePath(remoteCwd, image.name);
     if (!targetPath) return { ok: false, reason: "no-cwd" };
     const transferId = createTransferId();
 
-    sftpId = await bridge.openSftpForSession(sessionId);
-    const transferResult = await bridge.startStreamTransfer({
+    const transferResult = await sftpProvider.withSession(bridge, sessionId, sftpId => bridge.startStreamTransfer({
       transferId,
       sourcePath: image.path,
       targetPath,
@@ -120,7 +120,7 @@ export async function handleRemoteClipboardImageUpload({
       targetType: "sftp",
       targetSftpId: sftpId,
       totalBytes: image.size,
-    });
+    }));
     if (!transferResult || transferResult.error) return { ok: false, reason: "upload-failed" };
 
     const pastedPath = quoteRemotePathForShell(targetPath);
@@ -131,9 +131,6 @@ export async function handleRemoteClipboardImageUpload({
     term?.focus?.();
     return { ok: true, remotePath: targetPath, pastedPath };
   } finally {
-    if (sftpId && bridge.closeSftp) {
-      await bridge.closeSftp(sftpId).catch(() => undefined);
-    }
     if (bridge.deleteTempFile) {
       await bridge.deleteTempFile(image.path).catch(() => undefined);
     }

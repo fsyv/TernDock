@@ -1,3 +1,4 @@
+use crate::webview_profile::TemporaryProfile;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -173,51 +174,10 @@ struct Browser {
     temporary_profile: Option<TemporaryProfile>,
 }
 
-struct TemporaryProfile(Option<tempfile::TempDir>);
-
-impl TemporaryProfile {
-    fn new() -> Result<Self, String> {
-        tempfile::Builder::new()
-            .prefix("netcatty-ssh-browser-")
-            .tempdir()
-            .map(|directory| Self(Some(directory)))
-            .map_err(|error| error.to_string())
-    }
-
-    fn path(&self) -> Option<&Path> {
-        self.0.as_ref().map(tempfile::TempDir::path)
-    }
-}
-
-impl Drop for TemporaryProfile {
-    fn drop(&mut self) {
-        let Some(directory) = self.0.take() else {
-            return;
-        };
-        let path = directory.path().to_path_buf();
-        drop(directory);
-        // The native browser can still be releasing files after Webview::close returns.
-        tauri::async_runtime::spawn(async move {
-            for delay in [150, 350, 800, 1_500, 2_500] {
-                tokio::time::sleep(Duration::from_millis(delay)).await;
-                let result = tokio::fs::remove_dir_all(&path).await;
-                if result.is_ok()
-                    || result.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-                {
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                    if matches!(tokio::fs::try_exists(&path).await, Ok(false)) {
-                        return;
-                    }
-                }
-            }
-        });
-    }
-}
-
 impl Browser {
     fn new(options: OpenOptions, tunnel: Option<BrowserTunnel>) -> Result<Self, String> {
         let (profile, temporary_profile) = if tunnel.is_some() {
-            let directory = TemporaryProfile::new()?;
+            let directory = TemporaryProfile::create(&std::env::temp_dir(), "netcatty-ssh-browser-")?;
             (*Uuid::new_v4().as_bytes(), Some(directory))
         } else {
             let digest = ring::digest::digest(&ring::digest::SHA256, options.host_id.as_bytes());
@@ -903,7 +863,7 @@ impl Panel {
             let directory = browser
                 .temporary_profile
                 .as_ref()
-                .and_then(TemporaryProfile::path)
+                .map(TemporaryProfile::path)
                 .map(Path::to_path_buf);
             let tab = browser.tab(tab_id).ok_or("Browser tab not found")?;
             (

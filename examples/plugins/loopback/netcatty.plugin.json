@@ -1,0 +1,54 @@
+{
+  "manifestVersion": 1,
+  "id": "org.terndock.loopback",
+  "name": "loopback",
+  "displayName": {
+    "en": "Local echo",
+    "zh-CN": "本地回显"
+  },
+  "version": "0.1.0",
+  "publisher": "terndock",
+  "license": "GPL-3.0-or-later",
+  "description": "Local terminal provider and settings example. No network or shell.",
+  "engines": {
+    "netcatty": ">=0.0.0",
+    "api": ">=0.1.0-internal.1 <0.2.0"
+  },
+  "main": {
+    "browser": "host.js"
+  },
+  "activationEvents": [
+    "onProvider:org.terndock.loopback.terminal"
+  ],
+  "permissions": {
+    "required": [
+      "provider.connection",
+      "settings.read"
+    ],
+    "optional": []
+  },
+  "contributes": {
+    "providers": [
+      {
+        "id": "org.terndock.loopback.terminal",
+        "kind": "connection",
+        "label": {
+          "en": "Local echo",
+          "zh-CN": "本地回显"
+        }
+      }
+    ],
+    "settings": [
+      {
+        "id": "org.terndock.loopback.greeting",
+        "label": {
+          "en": "Welcome text",
+          "zh-CN": "欢迎语"
+        },
+        "scope": "application",
+        "control": "text",
+        "default": "TernDock"
+      }
+    ]
+  }
+}

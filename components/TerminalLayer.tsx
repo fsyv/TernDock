@@ -1,3 +1,4 @@
+import { sendWorkspaceText } from '../application/protocols/compose';
 import { subscribeHostBrowserPanelRequests } from '../application/state/hostBrowserPanelRequests';
 import { openHostBrowserPanelUrl } from '../application/hostBrowser';
 import { captureTerminalBroadcastInput, isTerminalBroadcastInputCurrent, markTerminalBroadcastUserInput } from "./terminal/runtime/terminalPacedBroadcast";
@@ -23,11 +24,6 @@ import {
 import { createPromptHostnameSessionSignalController } from '../application/state/promptHostnameSessionSignalController';
 import { collectSessionIds } from '../domain/workspace';
 import { isPluginHostProtocol } from '../domain/pluginConnection';
-import {
-  isRemoteDesktopProtocol,
-  sanitizeRdpConfig,
-  sanitizeVncConfig,
-} from '../domain/remoteDesktop';
 import { isSameSftpHostSelection } from '../domain/sftpTerminalIdentity';
 
 import { cn, normalizeLineEndings } from '../lib/utils';
@@ -115,7 +111,7 @@ import {
 import { resolveAiNoteArtifactPanelIntent } from './terminalLayer/aiNoteArtifactPanelIntent';
 import {
   canUseDirectSessionWriteFallback,
-} from './terminalLayer/terminalLayerSessionRouting';
+} from '../domain/terminalBroadcast';
 import {
   DEFAULT_TERMINAL_SIDE_PANEL_AUTO_OPEN_TAB,
   resolveSessionSidePanelAutoOpen,
@@ -1325,43 +1321,12 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
   const sessionHostsMap = useMemo(() => {
     const map = new Map<string, Host>();
     for (const session of sessions) {
-      if (session.remoteDesktopCompanion === true && isRemoteDesktopProtocol(session.protocol)) {
-        const vaultHost = hosts.find((candidate) => candidate.id === session.hostId);
-        if (vaultHost) {
-          const effectiveVaultHost = resolveEffectiveTerminalHost({
-            host: vaultHost,
-            groupConfigs,
-            proxyProfiles,
-            validProxyProfileIds: proxyProfileIdSet,
-            defaultLocalShell,
-          });
-          const mergedRdp = session.protocol === 'rdp'
-            ? sanitizeRdpConfig({
-                ...(effectiveVaultHost.rdpConfig ?? {}),
-                ...(session.rdpConfig ?? {}),
-                ...(session.port ? { port: session.port } : {}),
-              })
-            : undefined;
-          const mergedVnc = session.protocol === 'vnc'
-            ? sanitizeVncConfig({
-                ...(effectiveVaultHost.vncConfig ?? {}),
-                ...(session.vncConfig ?? {}),
-                ...(session.port ? { port: session.port } : {}),
-              })
-            : undefined;
-          map.set(session.id, {
-            ...effectiveVaultHost,
-            ...(mergedRdp ? { rdpConfig: mergedRdp } : {}),
-            ...(mergedVnc ? { vncConfig: mergedVnc } : {}),
-          });
-          continue;
-        }
-      }
       const hostForSession = resolveTerminalSessionHost({
         session,
         hosts,
         groupConfigs,
         proxyProfiles,
+        validProxyProfileIds: proxyProfileIdSet,
         localOs: detectLocalOs(navigator.userAgent || navigator.platform),
         defaultLocalShell,
       });
@@ -1410,7 +1375,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
         && (passwordBypass || !isTerminalSensitiveInputActive(target.sessionId)));
     }
     const targetSessionIds = resolveTerminalBroadcastTargetIds({
-      sessions: sessionsRef.current.filter((session) => session.protocol !== 'sunshine' && !isRemoteDesktopProtocol(session.protocol)),
+      sessions: sessionsRef.current,
       sourceSessionId,
       globalBroadcastEnabled: isGlobalBroadcastEnabled,
       directTargetSessionIds: options?.kittyKeyboardTargetSessionIds,
@@ -2675,107 +2640,16 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     toast.info(t('scripts.recording.started'));
   }, [getActiveTerminalSessionId, t]);
 
-  const handleComposeSend = useCallback(async (text: string) => {
-    const activeWorkspace = activeWorkspaceRef.current;
-    if (!activeWorkspace) return false;
-    let recordHistory = false;
-    // Any recipient at a sensitive prompt turns the fan-out into a secret
-    // delivery: the payload is that peer's password/MFA input and must not be
-    // recallable from compose history, even if the focused session itself is
-    // non-sensitive.
-    let anyRecipientSensitive = false;
-    const pendingSends: Promise<boolean>[] = [];
-    const payload = text + '\r';
-    // Compose Enter follows the compose-bar target. Toolbar broadcast stays
-    // the keystroke switch and is only the fallback when no compose target
-    // has been published (older callers).
-    const composeSendToAll = isComposeSendToAll
-      ? isComposeSendToAll(activeWorkspace.id) === true
-      : Boolean(isBroadcastEnabled?.(activeWorkspace.id));
-    const focusedSessionId = activeWorkspace.focusedSessionId;
-    const broadcastPasswordBypass = broadcastPasswordBypassRef.current;
-    const focusedSensitive = focusedSessionId
-      ? isTerminalSensitiveInputActive(focusedSessionId)
-      : false;
-
-    if (composeSendToAll && (broadcastPasswordBypass || !focusedSensitive)) {
-      const allSessionIds = sessionsRef.current
-        .filter((session) => session.workspaceId === activeWorkspace.id && session.protocol !== 'sunshine' && !isRemoteDesktopProtocol(session.protocol))
-        .map((session) => session.id);
-      for (const sid of allSessionIds) {
-        const recipientSensitive = isTerminalSensitiveInputActive(sid);
-        if (!broadcastPasswordBypass && recipientSensitive) continue;
-        const executor = snippetExecutorsRef.current.get(sid);
-        if (executor) {
-          pendingSends.push(Promise.resolve(executor(text, false, {
-            broadcast: false,
-            preferBracketedPaste: true,
-            // Preserve both prompt snapshots across an asynchronous wake: the
-            // peer may clear its prompt classification before the actual write.
-            ...(focusedSensitive || recipientSensitive ? { sensitive: true } : {}),
-          })).then(
-            (sent) => {
-              // A lagging peer can reach its password prompt by delivery time;
-              // anything it receives there is its secret input, so mark the
-              // whole fan-out as history-ineligible.
-              if (sent && (recipientSensitive || isTerminalSensitiveInputActive(sid))) anyRecipientSensitive = true;
-              return sent && (broadcastPasswordBypass || !isTerminalSensitiveInputActive(sid));
-            },
-          ));
-        } else {
-          const session = sessionsRef.current.find((candidate) => candidate.id === sid);
-          if (!session || !canUseDirectSessionWriteFallback(session)) continue;
-          // Keep the source-sensitive marker when the #3488 bypass let a
-          // password-prompt payload through, so interceptors stay skipped.
-          // A non-sensitive focused pane can still fan into a sensitive peer
-          // (its password/MFA input): mark the peer's write sensitive too,
-          // like the broadcast dispatcher does for its executor writes.
-          terminalBackend.writeToSession(sid, payload, {
-            sensitive: focusedSensitive || recipientSensitive,
-          });
-          if (recipientSensitive) anyRecipientSensitive = true;
-          recordHistory = recordHistory || session.status === 'connected';
-        }
-      }
-    } else {
-      const workspaceSessions = sessionsRef.current.filter(
-        (session) => session.workspaceId === activeWorkspace.id && session.protocol !== 'sunshine' && !isRemoteDesktopProtocol(session.protocol),
-      );
-      const validFocusedId = focusedSessionId && workspaceSessions.some((session) => session.id === focusedSessionId)
-        ? focusedSessionId
-        : undefined;
-      const targetId = validFocusedId ?? workspaceSessions[0]?.id;
-      if (targetId) {
-        const executor = snippetExecutorsRef.current.get(targetId);
-        if (executor) {
-          const sensitive = isTerminalSensitiveInputActive(targetId);
-          // Explicitly local: an omitted broadcast option falls back to the
-          // toolbar switch, which can still be on while compose is active-only.
-          pendingSends.push(Promise.resolve(executor(text, false, {
-            broadcast: false,
-            preferBracketedPaste: true,
-          })).then(
-            (sent) => sent && !sensitive && !isTerminalSensitiveInputActive(targetId),
-          ));
-        } else {
-          const session = sessionsRef.current.find((candidate) => candidate.id === targetId);
-          if (!session || !canUseDirectSessionWriteFallback(session)) return false;
-          recordHistory = session.status === 'connected' && !isTerminalSensitiveInputActive(targetId);
-          terminalBackend.writeToSession(targetId, payload, {
-            sensitive: isTerminalSensitiveInputActive(targetId),
-          });
-        }
-      }
-    }
-    const results = await Promise.allSettled(pendingSends);
-    const delivered = recordHistory || results.some((result) => result.status === 'fulfilled' && result.value);
-    // A bypassed send typed at a sensitive prompt (#3488), or delivered into
-    // any recipient's sensitive prompt, was delivered but must not be
-    // recallable from compose history via ArrowUp, so report no history
-    // eligibility for it.
-    if (focusedSensitive || anyRecipientSensitive) return false;
-    return delivered;
-  }, [isBroadcastEnabled, isComposeSendToAll, terminalBackend]);
+  const handleComposeSend = useCallback((text: string) => sendWorkspaceText(text, {
+    activeWorkspace: activeWorkspaceRef.current,
+    sessions: sessionsRef.current,
+    executors: snippetExecutorsRef.current,
+    isBroadcastEnabled,
+    isComposeSendToAll,
+    isTerminalSensitiveInputActive,
+    broadcastPasswordBypass: broadcastPasswordBypassRef.current,
+    write: (id, data, options) => terminalBackend.writeToSession(id, data, options),
+  }), [isBroadcastEnabled, isComposeSendToAll, terminalBackend]);
 
   const sessionLogConfig = useMemo(
     () => ({

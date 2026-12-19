@@ -1,5 +1,6 @@
 mod brand_icon;
 mod manifest;
+mod native;
 mod paths;
 
 use std::collections::BTreeMap;
@@ -158,6 +159,13 @@ fn from_bytes(bytes: Arc<[u8]>) -> Result<VerifiedPackage, String> {
         return Err("Plugin package is missing netcatty.plugin.json".into());
     }
     let manifest = manifest::parse(&read_file(&mut index, MANIFEST_PATH, MANIFEST_BYTES)?)?;
+    if manifest["main"].get("native").is_some() {
+        runtime_kind(&manifest)?;
+        let signature = read_file(&mut index, "signature.ed25519", 64)
+            .map_err(|_| "桌面扩展缺少有效签名，已停止安装")?;
+        native::verify(&manifest, &entries, &signature)
+            .map_err(|_| "桌面扩展签名或文件校验失败。请从可信来源重新获取安装包。")?;
+    }
     let companions = manifest::companions(&manifest);
     verify_manifest_assets(&manifest, &companions, &entries, &mut index)?;
     let mut content = Context::new(&SHA256);
@@ -292,6 +300,8 @@ fn verify_manifest_assets<R: Read + std::io::Seek>(
                 Some("bat" | "cmd" | "com" | "exe" | "ps1")
             ))
             && !companions.contains_key(path.as_str())
+            && !(manifest["main"]["native"].is_object()
+                && matches!(path.as_str(), "client.exe" | "host-setup.exe"))
         {
             return Err(format!(
                 "Executable file is not declared as a companion: {path}"

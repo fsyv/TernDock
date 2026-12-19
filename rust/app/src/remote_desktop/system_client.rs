@@ -484,12 +484,9 @@ async fn open_client(
     options.connection.protocol.make_ascii_lowercase();
     let config = &options.connection;
     let protocol = config.protocol.as_str();
-    if !matches!(protocol, "rdp" | "vnc") {
-        return Err(format!(
-            "Unsupported protocol for system client: {protocol}"
-        ));
-    }
-    let port = config.port();
+    let provider = super::Provider::resolve(protocol)
+        .ok_or_else(|| format!("Unsupported protocol for system client: {protocol}"))?;
+    let port = provider.port(config.port);
     let mut address = Address::new(&config.hostname, port)?;
     let id = format!("rd-sys-{}", Uuid::new_v4());
     let state = window.state::<SystemClients>();
@@ -520,13 +517,17 @@ async fn open_client(
         None
     };
     let launched = async {
-        if protocol == "rdp" {
-            let path = launch_rdp(window, &options, &address, tunnel.is_some()).await?;
-            return Ok(json!({ "ok": true, "filePath": path, "tunnelId": tunnel }));
+        match provider {
+            super::Provider::Rdp => {
+                let path = launch_rdp(window, &options, &address, tunnel.is_some()).await?;
+                Ok(json!({ "ok": true, "filePath": path, "tunnelId": tunnel }))
+            }
+            super::Provider::Vnc => {
+                let url = address.vnc_url(config.username.as_deref())?;
+                launch_default(url.clone()).await?;
+                Ok(json!({ "ok": true, "url": url, "tunnelId": tunnel }))
+            }
         }
-        let url = address.vnc_url(config.username.as_deref())?;
-        launch_default(url.clone()).await?;
-        Ok(json!({ "ok": true, "url": url, "tunnelId": tunnel }))
     }
     .await;
     if launched.is_err()

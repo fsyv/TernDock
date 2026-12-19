@@ -4,7 +4,7 @@ import { strict as assert } from 'node:assert';
 import { execFileSync, spawn } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createServer as httpServer } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
 import { dirname, join, resolve } from 'node:path';
@@ -34,7 +34,7 @@ function protectFixture(client, host) {
   return [...Buffer.from(encoded.toString(), 'base64')];
 }
 
-async function scenario({ player, identity, host, clientCert }, {
+async function scenario({ profile, identity, host, clientCert }, {
   name, current = app, code = deferred, next = current, driver = true, auto = true, expected, stall = false,
   explicitVirtual = false, headless = false, lostReply = false, malformed = false, recoverable = true,
   handoff = false, vddAfter = 1,
@@ -103,8 +103,9 @@ async function scenario({ player, identity, host, clientCert }, {
       assert.deepEqual(requests, []);
       return;
     }
-    const child = spawn(player, [], { windowsHide: true, timeout: stall ? 48_000 : 25_000,
-      env: { ...process.env, LOCALAPPDATA: dirname(player), PATH: dirname(binary) + ';' + process.env.PATH } });
+    // Match the installed launcher so Windows resolves the shipped DLLs beside the executable.
+    const child = spawn(binary, [], { cwd: dirname(binary), windowsHide: true, timeout: stall ? 48_000 : 25_000,
+      env: { ...process.env, LOCALAPPDATA: profile } });
     const closed = once(child, 'close');
     let output = '';
     child.stdout.on('data', data => { output += data; });
@@ -147,17 +148,15 @@ async function scenario({ player, identity, host, clientCert }, {
 await mkdir(target, { recursive: true });
 const profile = await mkdtemp(join(target, 'recovery-fixture-'));
 try {
-  const player = join(profile, 'terndock-stream.exe');
   const host = await selfSignedLoopbackCertificate(profile, 'host');
   const client = await selfSignedLoopbackCertificate(profile, 'player');
-  const fixture = { player, host, identity: protectFixture(client, host), clientCert: new X509Certificate(client.cert).raw };
+  const fixture = { profile, host, identity: protectFixture(client, host), clientCert: new X509Certificate(client.cert).raw };
   if (process.argv[2] === '--unlock-fixture') {
     const { unlockPeer } = await import('./check-sunshine-unlock-peer.mjs');
     await unlockPeer(fixture, app);
   } else if (process.argv[2] === '--handoff-fixture') {
     await scenario(fixture, { handoff: true });
   } else {
-    await copyFile(binary, player);
     await checkPlayer(fixture);
   }
 } finally {

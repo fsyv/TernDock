@@ -339,6 +339,10 @@ impl PackageStore {
             .as_str()
             .ok_or("Plugin manifest has no version")?;
         let source = canonical_source(options.source)?;
+        let native = manifest["main"]["native"].is_object();
+        if native && source.kind != "local" {
+            return Err("Native extensions require local import".into());
+        }
         let mut index = self.lock()?;
         if index
             .sources
@@ -358,6 +362,13 @@ impl PackageStore {
         });
         if record
             .versions
+            .values()
+            .any(|v| v.manifest["main"]["native"].is_object() != native)
+        {
+            return Err("Cannot switch between desktop and browser extensions".into());
+        }
+        if record
+            .versions
             .get(version)
             .is_some_and(|old| old.archive_sha256 != inspection.archive_sha256)
         {
@@ -375,7 +386,8 @@ impl PackageStore {
             },
         );
         record.active_version = version.into();
-        record.enabled = options.enable.unwrap_or(record.enabled);
+        // Local import never grants execution. A new native revision needs fresh consent.
+        record.enabled = !native && options.enable.unwrap_or(record.enabled);
         record.updated_at = now;
         let plugin = self.project(id, record, &source);
         next.sources.insert(id.into(), source);
@@ -404,6 +416,12 @@ impl PackageStore {
         Ok(view)
     }
 
+    pub(crate) fn older_versions(&self, id: &str) -> Result<Vec<String>, String> {
+        let index = self.lock()?;
+        let record = index.plugins.get(id).ok_or("Plugin is not installed")?;
+        Ok(record.versions.keys().filter(|v| *v != &record.active_version).cloned().collect())
+    }
+
     pub(crate) fn restore_active_version(
         &self,
         id: &str,
@@ -425,7 +443,7 @@ impl PackageStore {
             .ok_or("Previous plugin version is no longer installed")?;
         self.open_record(id, previous, version)?;
         record.active_version = previous.into();
-        record.enabled = true;
+        record.enabled = !version.manifest["main"]["native"].is_object();
         record.updated_at = now_ms();
         let view = self.project(id, record, &next.sources[id]);
         self.commit(&mut index, next)?;

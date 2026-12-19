@@ -1,3 +1,4 @@
+import { sftpProvider } from "../../protocols/sftp.ts";
 // Created: 2026-07-21
 // Purpose: Verify SFTP prefers live terminal session reuse before fresh auth.
 
@@ -20,8 +21,6 @@ import {
   invalidateSftpTabConnectRequest,
   isSftpHostKeySessionCurrent,
   isSftpTabConnectRequestCurrent,
-  openSftpConnectionOnce,
-  openSftpWithSessionPreference,
   rejectHostKeyVerificationRequest,
   registerOpenedSftpSession,
   resolveSftpPaneEndpointKey,
@@ -365,10 +364,10 @@ const openOptions = {
   port: 22,
 } as NetcattySSHOptions;
 
-test("openSftpWithSessionPreference opens session-backed SFTP before authing again", async () => {
+test("sftpProvider.open opens session-backed SFTP before authing again", async () => {
   const calls: string[] = [];
   let expectedEndpoint: NetcattySSHOptions | undefined;
-  const sftpId = await openSftpWithSessionPreference({
+  const sftpId = await sftpProvider.open({
     bridge: {
       openSftpForSession: async (sessionId: string, endpoint?: NetcattySSHOptions) => {
         calls.push(`openForSession:${sessionId}`);
@@ -389,9 +388,9 @@ test("openSftpWithSessionPreference opens session-backed SFTP before authing aga
   assert.equal(expectedEndpoint, openOptions);
 });
 
-test("openSftpWithSessionPreference falls back to normal SFTP when session reuse fails", async () => {
+test("sftpProvider.open falls back to normal SFTP when session reuse fails", async () => {
   const calls: string[] = [];
-  const sftpId = await openSftpWithSessionPreference({
+  const sftpId = await sftpProvider.open({
     bridge: {
       openSftpForSession: async (sessionId: string) => {
         calls.push(`openForSession:${sessionId}`);
@@ -414,7 +413,7 @@ test("strict source-session reuse never dials a different route after reuse fail
   const calls: string[] = [];
   let receivedOptions: NetcattySSHOptions | undefined;
   await assert.rejects(
-    openSftpWithSessionPreference({
+    sftpProvider.open({
       bridge: {
         openSftpForSession: async (sessionId: string, options?: NetcattySSHOptions) => {
           calls.push(`openForSession:${sessionId}`);
@@ -437,10 +436,10 @@ test("strict source-session reuse never dials a different route after reuse fail
   assert.equal(receivedOptions?.requireExactSourceSession, true);
 });
 
-test("openSftpWithSessionPreference tries session reuse for sudo SFTP before fresh auth", async () => {
+test("sftpProvider.open tries session reuse for sudo SFTP before fresh auth", async () => {
   const calls: string[] = [];
   let passedOptions: NetcattySSHOptions | undefined;
-  const sftpId = await openSftpWithSessionPreference({
+  const sftpId = await sftpProvider.open({
     bridge: {
       openSftpForSession: async (sessionId: string, options?: NetcattySSHOptions) => {
         calls.push(`openForSession:${sessionId}`);
@@ -466,9 +465,9 @@ test("openSftpWithSessionPreference tries session reuse for sudo SFTP before fre
   assert.equal(passedOptions?.password, "sudo-pass");
 });
 
-test("openSftpWithSessionPreference opens normal SFTP without a source session", async () => {
+test("sftpProvider.open opens normal SFTP without a source session", async () => {
   const calls: string[] = [];
-  const sftpId = await openSftpWithSessionPreference({
+  const sftpId = await sftpProvider.open({
     bridge: {
       openSftpForSession: async () => {
         calls.push("openForSession");
@@ -490,7 +489,7 @@ test("openSftpWithSessionPreference opens normal SFTP without a source session",
 test("one connect attempt never repeats a failed fresh SFTP dial after reuse fails", async () => {
   const calls: string[] = [];
   await assert.rejects(
-    openSftpConnectionOnce({
+    sftpProvider.open({
       bridge: {
         openSftpForSession: async () => {
           calls.push("openForSession");
@@ -769,4 +768,43 @@ test("automatic reconnect retries the source session then allows a fresh open", 
     "requireSourceSessionReuse" in resolveSftpReconnectOptions(pane),
     false,
   );
+});
+
+test("SFTP explicitly disabled reuse skips the source and cannot silently switch a pinned route", async () => {
+  const calls: string[] = [];
+  const request = {
+    bridge: {
+      openSftpForSession: async () => { calls.push("source"); return "source"; },
+      openSftp: async () => { calls.push("dial"); return "fresh"; },
+    },
+    sourceSessionId: "source",
+    openOptions: { ...openOptions, reuseTransport: false },
+  };
+  assert.equal(await sftpProvider.open(request), "fresh");
+  await assert.rejects(sftpProvider.open({ ...request, requireSourceSessionReuse: true }), /no longer available/);
+  assert.deepEqual(calls, ["dial"]);
+});
+
+for (const flag of ["requireExactSourceSession", "reuseExactSessionOnly"] as const) {
+  test("SFTP honors " + flag + " even without the caller's separate reuse hint", async () => {
+    const attempts: string[] = [];
+    const bridge = {
+      openSftp: async () => { attempts.push("dial"); return "fresh"; },
+      openSftpForSession: async (id: string) => { attempts.push(id); return ""; },
+    };
+    const options = { ...openOptions, [flag]: true, sourceSessionId: "bound" };
+    await assert.rejects(sftpProvider.open({ bridge, openOptions: options }), /no longer available/);
+    await assert.rejects(sftpProvider.open({
+      bridge, openOptions: options, sourceSessionId: "another",
+    }), /no longer available/);
+    assert.deepEqual(attempts, ["bound"]);
+  });
+}
+
+test("a session-only consumer needs no authority to dial a new SSH transport", async () => {
+  const id = await sftpProvider.open({
+    bridge: { openSftpForSession: async id => id + "-files" },
+    sourceSessionId: "bound", requireSourceSessionReuse: true, openOptions,
+  });
+  assert.equal(id, "bound-files");
 });

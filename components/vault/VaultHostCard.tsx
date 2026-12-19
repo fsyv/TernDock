@@ -3,6 +3,7 @@ import React from "react";
 
 import { hostCardFocusClassName } from "../../domain/hostClickBehavior";
 import { getVaultHostRowSubtitle } from "../../domain/localShellHost";
+import { desktopPluginId } from "../../domain/nativeDesktop";
 import type { Host } from "../../domain/models";
 import { isPluginHostProtocol } from "../../domain/pluginConnection";
 import { resolveHostDefaultConnectProtocol, type RemoteDesktopProtocol } from "../../domain/remoteDesktop";
@@ -123,7 +124,7 @@ export const VaultHostContextMenu: React.FC<VaultHostContextMenuProps> = ({
           <Copy className="mr-2 h-4 w-4" /> {t("terminal.statusbar.copyHostname.label")}
         </ContextMenuItem>
       ) : null}
-      {host.protocol !== "sunshine" && <ContextMenuItem onClick={() => onCopyCredentials(host)}>
+      {host.protocol !== "sunshine" && !desktopPluginId(host) && <ContextMenuItem onClick={() => onCopyCredentials(host)}>
         <ClipboardCopy className="mr-2 h-4 w-4" /> {t("vault.hosts.copyCredentials")}
       </ContextMenuItem>}
       <ContextMenuItem onClick={() => onTogglePinned(host.id)}>
@@ -214,7 +215,7 @@ export const VaultHostCard: React.FC<VaultHostCardProps> = ({
 
   const safeHost = sanitizeHost(host);
   const subtitle = getVaultHostRowSubtitle(safeHost, { localFallback: t("localShell.subtitle") });
-  const desktop = !isMultiSelectMode && resolveHostDefaultConnectProtocol(safeHost) === "sunshine";
+  const desktop = !isMultiSelectMode && (Boolean(desktopPluginId(safeHost)) || resolveHostDefaultConnectProtocol(safeHost) === "sunshine");
   const effectiveDistro = getEffectiveHostDistro(safeHost);
   const distroBadge = {
     text: (safeHost.os || "L")[0].toUpperCase(),

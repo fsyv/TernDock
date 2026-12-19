@@ -79,6 +79,7 @@ mod shell;
 mod ssh;
 mod stream_terminal;
 mod temp_dirs;
+mod webview_profile;
 mod terminal;
 mod terminal_popup;
 mod tool_outputs;

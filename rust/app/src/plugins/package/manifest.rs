@@ -507,6 +507,25 @@ pub(crate) fn runtime_kind(manifest: &Value) -> Result<&'static str, String> {
     let permissions = &manifest["permissions"];
     let contributions = &manifest["contributes"];
     let no_companions = items(&manifest["companionExecutables"]).next().is_none();
+    if let Some(native) = main.get("native") {
+        if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+            return Err("This extension requires Windows x64".into());
+        }
+        if main.as_object().is_none_or(|v| v.len() != 1)
+            || native["kind"] != "desktop"
+            || native["api"] != 1
+            || native["platform"] != "windows-x86_64"
+            || !no_companions
+            || !permissions.is_null()
+            || !contributions.is_null()
+            || items(&manifest["activationEvents"]).next().is_some()
+            || !strings(&manifest["features"]["required"]).any(|f| f == "desktop.native")
+            || !strings(&native["capabilities"]).any(|f| f == "lan")
+        {
+            return Err("Invalid native desktop extension declaration".into());
+        }
+        return Ok("native");
+    }
     if main["data"] == "theme"
         && main.as_object().is_some_and(|main| main.len() == 1)
         && contributions

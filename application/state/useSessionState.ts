@@ -1,3 +1,4 @@
+import { isDesktopProtocol } from '../../domain/protocols/builtins';
 import { MouseEvent,useCallback,useEffect,useMemo,useRef,useState } from 'react';
 import { isOfficeSshTarget } from '../../domain/vncOffice';
 import { flushSync } from 'react-dom';
@@ -650,7 +651,8 @@ export const useSessionState = ({
 
   const connectToHost = useCallback((host: Host, options?: { hidden?: boolean }) => {
     const hidden = options?.hidden === true;
-    if (resolveHostDefaultConnectProtocol(host) === "sunshine") {
+    const launchProtocol = resolveHostDefaultConnectProtocol(host);
+    if (launchProtocol === "sunshine") {
       if (!isSunshineAvailable()) return '';
       const current = sessionsRef.current.find(s => s.protocol === 'sunshine' && s.hostId === host.id);
       if (current?.sunshineApp && !host.sunshineApp && !hidden) {
@@ -668,16 +670,8 @@ export const useSessionState = ({
       }
       host = sunshineConnection(host);
     }
-    const isSshHost = !host.protocol || host.protocol === "ssh" || host.protocol === "mosh" || host.protocol === "et";
-    const defaultCompanionProto: RemoteDesktopProtocol | null = isSshHost
-      ? host.rdpConfig?.enabled && host.rdpConfig?.defaultConnect
-        ? "rdp"
-        : host.vncConfig?.enabled && host.vncConfig?.defaultConnect
-          ? "vnc"
-          : null
-      : null;
-    const newSession = defaultCompanionProto
-      ? createRemoteDesktopSession(crypto.randomUUID(), host, defaultCompanionProto)
+    const newSession = isRemoteDesktopProtocol(launchProtocol) && launchProtocol !== host.protocol
+      ? createRemoteDesktopSession(crypto.randomUUID(), host, launchProtocol)
       : createHostTerminalSession(crypto.randomUUID(), host);
     const sessionToAdd = hidden ? { ...newSession, hiddenFromTabs: true } : newSession;
     if (newSession.protocol === 'sunshine') openingStreams.current.set(host.id, newSession.id);
@@ -1537,7 +1531,7 @@ export const useSessionState = ({
   // orphanSessions changes with every session status update.
   const orphanSessionsRef = useRef(orphanSessions);
   orphanSessionsRef.current = orphanSessions;
-  const canUseGlobalBroadcast = orphanSessions.filter((s) => s.protocol !== 'sunshine' && !isRemoteDesktopProtocol(s.protocol)).length >= 2;
+  const canUseGlobalBroadcast = orphanSessions.filter((s) => !isDesktopProtocol(s.protocol)).length >= 2;
 
   // Losing the group must disarm broadcast before another tab can join it.
   // Compose-bar send target follows the toolbar switch back to active-only.

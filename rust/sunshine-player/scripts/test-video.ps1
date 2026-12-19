@@ -1,20 +1,14 @@
-[CmdletBinding()]
-param([string]$OpenSslRoot = $env:DESKFERRY_OPENSSL_ROOT)
-
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
-if (-not $OpenSslRoot) { $OpenSslRoot = $env:OPENSSL_ROOT_DIR }
-if (-not $OpenSslRoot -and $env:VCPKG_ROOT) { $OpenSslRoot = Join-Path $env:VCPKG_ROOT 'installed\x64-windows' }
-if (-not $OpenSslRoot) { throw 'Specify -OpenSslRoot for the prepared x64 OpenSSL toolchain.' }
-$sdk = $env:DESKFERRY_FFMPEG_DIR
-if (-not $sdk) { $sdk = Join-Path $project '.deps\ffmpeg-8.1.2-full_build-shared' }
+$sdk = $env:TERNDOCK_FFMPEG_DIR
+if (!$sdk) { $sdk = $env:DESKFERRY_FFMPEG_DIR }
+if (!$sdk) { $sdk = Join-Path $project '.deps\ffmpeg-8.1.2-full_build-shared' }
 $ffmpeg = Join-Path $sdk 'bin\ffmpeg.exe'
 $fixtures = Join-Path $project 'target\video-color-fixtures-generated'
 New-Item -ItemType Directory -Path $fixtures -Force | Out-Null
-$env:DESKFERRY_OPENSSL_ROOT = $OpenSslRoot
 $runtime = $env:TERNDOCK_FFMPEG_RUNTIME
 if (!$runtime) { $runtime = $sdk }
-$env:PATH = (Join-Path $runtime 'bin') + ';' + (Join-Path $OpenSslRoot 'bin') + ';' + $env:PATH
+$env:PATH = (Join-Path $runtime 'bin') + ';' + $env:PATH
 
 function Write-VideoFixture(
     [string]$Variable,
@@ -52,8 +46,10 @@ Write-VideoFixture 'DESKFERRY_HEVC_4K_FIXTURE' '4k-144.hevc' 'testsrc2=size=3840
 
 Push-Location -LiteralPath $project
 try {
-    & cargo test --locked --release --target x86_64-pc-windows-msvc --bin terndock-stream 'video::tests' -- --include-ignored --nocapture --test-threads=1
+    & cargo test --locked --release --target x86_64-pc-windows-msvc --manifest-path ../desktop-media/Cargo.toml --features video 'video::tests' -- --include-ignored --nocapture --test-threads=1
     if ($LASTEXITCODE -ne 0) { throw "Video tests failed with Cargo exit code $LASTEXITCODE." }
+    & cargo test --locked --release --target x86_64-pc-windows-msvc --manifest-path ../desktop-media/Cargo.toml --features video,gamepad --test public_api -- --include-ignored --nocapture --test-threads=1
+    if ($LASTEXITCODE -ne 0) { throw "Composed media test failed with Cargo exit code $LASTEXITCODE." }
 } finally {
     Pop-Location
 }

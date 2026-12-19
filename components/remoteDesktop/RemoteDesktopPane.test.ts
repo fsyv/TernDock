@@ -1,17 +1,21 @@
+import { desktopPresentation } from '../../domain/protocols/presentation';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const source = readFileSync(new URL('./RemoteDesktopPane.tsx', import.meta.url), 'utf8');
 
-test('RemoteDesktopPane keeps keyboard grab in visible solo and focus panes and honors split focus', () => {
-  const terminalLayerSource = readFileSync(new URL('../terminalLayer/TerminalLayerSupport.tsx', import.meta.url), 'utf8');
-  const paneProps = terminalLayerSource.match(/<LazyRemoteDesktopPane\b[\s\S]*?\/>/)?.[0];
-  assert.ok(paneProps, 'RemoteDesktopPane must be wired into the terminal layer');
-  assert.match(paneProps, /isVisible=\{isVisible && !isCoveredByMagnification\}/);
+test('desktop providers agree on focus, visibility and ownership in detached windows', () => {
+  const pane = { visible: true, obscured: false, split: false, focused: false };
+  for (const protocol of ['rdp', 'vnc', 'sunshine'] as const) {
+    assert.deepEqual(desktopPresentation(protocol, pane), { isVisible: true, isFocused: true });
+    assert.equal(desktopPresentation(protocol, { ...pane, split: true })?.isFocused, false);
+    assert.equal(desktopPresentation(protocol, { ...pane, split: true, focused: true })?.isFocused, true);
+    assert.equal(desktopPresentation(protocol, { ...pane, obscured: true })?.isVisible, false);
+    assert.equal(desktopPresentation(protocol, { ...pane, visible: false })?.isVisible, false);
+  }
+  assert.equal(desktopPresentation('sunshine', { ...pane, poppedOut: true }), null);
   assert.match(source, /ownsEscape=\{isVisible && isFocused\}/);
-  // Solo and focus modes have no split contention; only split siblings use the focus boolean.
-  assert.match(paneProps, /isFocused=\{paneState.mode === 'split' \? isFocusedPane : true\}/);
 });
 
 test('RemoteDesktopPane releases keyboard grab for an unfocused split sibling, hidden, disconnected, or view-only pane', () => {

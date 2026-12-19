@@ -46,6 +46,15 @@ unsafe extern "C" {
     fn df_video_close(video: *mut c_void);
 }
 
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Scaling {
+    #[default]
+    Fit,
+    Original,
+    Stretch,
+}
+
 pub struct Video(NonNull<c_void>);
 
 #[repr(C)]
@@ -67,7 +76,7 @@ pub struct DisplayCapabilities {
 #[derive(Clone, Copy, Debug)]
 pub struct FrameColor {
     pub hdr_active: bool,
-    /// The Moonlight colorspace ordinal (0 Rec.601, 1 Rec.709, 2 Rec.2020).
+    /// Color space (0 Rec.601, 1 Rec.709, 2 Rec.2020).
     pub color_space: u8,
 }
 
@@ -104,8 +113,7 @@ pub unsafe fn display_capabilities(
 }
 
 impl Video {
-    pub fn configure(&mut self, scaling: crate::settings::Scaling, gaming: bool) {
-        use crate::settings::Scaling;
+    pub fn configure(&mut self, scaling: Scaling, gaming: bool) {
         let mode = match scaling {
             Scaling::Fit => 0,
             Scaling::Original => 1,
@@ -247,7 +255,6 @@ mod tests {
     #[test]
     #[ignore = "requires Windows and a generated H.264 test pattern"]
     fn snapshots_keep_source_resolution_for_each_scale_and_decode_path() {
-        use crate::settings::Scaling;
         let stream = fixture("DESKFERRY_H264_FIXTURE");
         for hardware in [false, true] {
             let hwnd = test_window_size(960, 540);

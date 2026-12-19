@@ -23,6 +23,17 @@ class FakePort {
 
   postMessage(message, transfer = []) {
     this.messages.push({ message, transfer });
+    this.onPost?.(message);
+  }
+
+  waitForReply(id) {
+    return new Promise(resolve => {
+      this.onPost = message => {
+        if (message.id !== id) return;
+        this.onPost = undefined;
+        resolve(message);
+      };
+    });
   }
 
   start() {}
@@ -38,7 +49,7 @@ async function tick() {
   await new Promise((resolve) => setImmediate(resolve));
 }
 
-test("utility runtime dispatches dedicated terminal ports to the exact registered interceptor", async () => {
+test("utility runtime dispatches dedicated terminal ports to the exact registered interceptor", { timeout: 5000 }, async () => {
   const { startPluginRuntime } = await import("../../../runtime/plugins/runtime/runtimePeer.mjs");
   const control = new FakePort();
   const runtime = await startPluginRuntime({
@@ -70,6 +81,7 @@ test("utility runtime dispatches dedicated terminal ports to the exact registere
   await tick();
 
   const dataPort = new FakePort();
+  const attached = control.waitForReply(3);
   control.emit({
     jsonrpc: "2.0",
     id: 3,
@@ -82,7 +94,7 @@ test("utility runtime dispatches dedicated terminal ports to the exact registere
       },
     },
   }, [dataPort]);
-  await tick();
+  await attached;
   assert.equal(
     control.messages.some(({ message }) => (
       message.jsonrpc === "2.0"
@@ -119,7 +131,7 @@ test("utility runtime dispatches dedicated terminal ports to the exact registere
   await runtime.dispose();
 });
 
-test("utility runtime closes a terminal port when provider ownership or kind is invalid", async () => {
+test("utility runtime closes a terminal port when provider ownership or kind is invalid", { timeout: 5000 }, async () => {
   const { startPluginRuntime } = await import("../../../runtime/plugins/runtime/runtimePeer.mjs");
   const control = new FakePort();
   const runtime = await startPluginRuntime({
@@ -140,6 +152,7 @@ test("utility runtime closes a terminal port when provider ownership or kind is 
   control.emit({ jsonrpc: "2.0", id: 2, method: "plugin.activate", params: {} });
   await tick();
   const dataPort = new FakePort();
+  const attached = control.waitForReply(3);
   control.emit({
     jsonrpc: "2.0",
     id: 3,
@@ -152,7 +165,7 @@ test("utility runtime closes a terminal port when provider ownership or kind is 
       },
     },
   }, [dataPort]);
-  await tick();
+  await attached;
   assert.equal(dataPort.closed, true);
   assert.equal(
     control.messages.some(({ message }) => (
@@ -186,6 +199,7 @@ test("utility runtime closes the transferred terminal port when the provider bel
   control.emit({ jsonrpc: "2.0", id: 2, method: "plugin.activate", params: {} });
   await tick();
   const dataPort = new FakePort();
+  const attached = control.waitForReply(3);
   control.emit({
     jsonrpc: "2.0",
     id: 3,
@@ -198,7 +212,7 @@ test("utility runtime closes the transferred terminal port when the provider bel
       },
     },
   }, [dataPort]);
-  await tick();
+  await attached;
   assert.equal(dataPort.closed, true);
   assert.equal(
     control.messages.some(({ message }) => (
@@ -314,6 +328,7 @@ test("terminal ports convert synchronous throws to failures and stop using dispo
   await tick();
 
   const dataPort = new FakePort();
+  const attached = control.waitForReply(3);
   control.emit({
     jsonrpc: "2.0",
     id: 3,
@@ -326,7 +341,7 @@ test("terminal ports convert synchronous throws to failures and stop using dispo
       },
     },
   }, [dataPort]);
-  await tick();
+  await attached;
   const send = (sequence) => {
     const data = Uint8Array.from([sequence]).buffer;
     dataPort.emit(createTerminalInterceptorEnvelope({
@@ -381,6 +396,7 @@ test("the utility peer closes a port whose chunk bypasses the canonical terminal
   control.emit({ jsonrpc: "2.0", id: 2, method: "plugin.activate", params: {} });
   await tick();
   const dataPort = new FakePort();
+  const attached = control.waitForReply(3);
   control.emit({
     jsonrpc: "2.0",
     id: 3,
@@ -393,7 +409,7 @@ test("the utility peer closes a port whose chunk bypasses the canonical terminal
       },
     },
   }, [dataPort]);
-  await tick();
+  await attached;
   const data = Uint8Array.from(Buffer.from("unsafe")).buffer;
   dataPort.emit({
     frame: {

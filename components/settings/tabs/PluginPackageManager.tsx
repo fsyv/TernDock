@@ -55,7 +55,7 @@ export function PluginPackageDetails({ plugin }: { plugin: NetcattyInstalledPlug
   </div>;
 }
 
-export function PluginPackageManager({ manager, updates, onSelectionChange, initialSelectedId, detailActions }: { initialSelectedId?: string | null; manager: ReturnType<typeof usePluginManager>; updates?: ReturnType<typeof usePluginUpdateCheck>; onSelectionChange?: (id: string | null) => void; detailActions?: React.ReactNode }) {
+export function PluginPackageManager({ manager, updates, onSelectionChange, initialSelectedId, detailActions }: { initialSelectedId?: string | null; manager: Omit<ReturnType<typeof usePluginManager>, 'desktopAction'>; updates?: ReturnType<typeof usePluginUpdateCheck>; onSelectionChange?: (id: string | null) => void; detailActions?: React.ReactNode }) {
   const { t, resolvedLocale } = useI18n();
   const [selected, setSelected] = useState<string | null>(initialSelectedId ?? null);
   const [search, setSearch] = useState('');

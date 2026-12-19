@@ -1,3 +1,4 @@
+import { withSessionSftp } from "./sessionSftp";
 import { DirectoryPickerError, directoryEntries, type WindowsDirectoryShell } from '../../domain/directoryPicker';
 import { shouldProbeSessionCwd } from '../../domain/host';
 import { isAbsoluteDirectoryPath, sameDirectoryPath, type DirectoryPathFlavor } from '../../domain/directoryPath';
@@ -61,12 +62,13 @@ export function createTerminalDirectoryIO(bridge: NetcattyBridge, sessionId: str
   async function withSftp<T>(run: (id: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
     await checkRemote(signal);
     if (!bridge.openSftpForSession) throw new DirectoryPickerError('unavailable');
-    const id = await bridge.openSftpForSession(sessionId, {
+    return withSessionSftp(bridge, sessionId, async id => {
+      check(signal);
+      return run(id);
+    }, {
       hostname: endpoint.hostname, username: endpoint.username, port: endpoint.port,
       requireExactSourceSession: true, reuseExactSessionOnly: true, fileProtocol: 'sftp',
     });
-    try { check(signal); return await run(id); }
-    finally { await bridge.closeSftp(id).catch(() => {}); }
   }
   return {
     async home() {

@@ -1,3 +1,4 @@
+import { sftpProvider } from "../../protocols/sftp";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
 import { netcattyBridge } from "../../../infrastructure/services/netcattyBridge";
@@ -78,16 +79,6 @@ export interface SftpConnectOptions {
   onConnectionCreated?: (target: { tabId: string; connectionId: string }) => void;
 }
 
-type SftpOpenBridge = Pick<NetcattyBridge, "openSftp"> &
-  Partial<Pick<NetcattyBridge, "openSftpForSession">>;
-
-interface OpenSftpWithSessionPreferenceParams {
-  bridge: SftpOpenBridge | null | undefined;
-  sourceSessionId?: string;
-  requireSourceSessionReuse?: boolean;
-  openOptions: NetcattySSHOptions;
-}
-
 export function takeSftpConnectionMetadataForClose(params: {
   connectionId: string;
   sftpSessions: Map<string, string>;
@@ -157,34 +148,6 @@ export function createSftpConnectionId(
 ): string {
   return `${side}-${randomUUID()}`;
 }
-
-/** Open SFTP through an already-authenticated terminal session before retrying normal auth. */
-export async function openSftpWithSessionPreference({
-  bridge,
-  sourceSessionId,
-  requireSourceSessionReuse = false,
-  openOptions,
-}: OpenSftpWithSessionPreferenceParams): Promise<string> {
-  if (!bridge?.openSftp) throw new Error("SFTP bridge unavailable");
-  if (requireSourceSessionReuse && (!sourceSessionId || !bridge.openSftpForSession)) {
-    throw new Error("The requested terminal connection is no longer available");
-  }
-  if (sourceSessionId && bridge.openSftpForSession) {
-    try {
-      return await bridge.openSftpForSession(sourceSessionId, requireSourceSessionReuse
-        ? { ...openOptions, requireExactSourceSession: true }
-        : openOptions);
-    } catch (error) {
-      if (requireSourceSessionReuse) throw error;
-      // Fall through to the existing SFTP open path so users still get a usable
-      // file browser when the live SSH transport cannot provide an SFTP channel.
-    }
-  }
-  return bridge.openSftp(openOptions);
-}
-
-/** One complete SFTP connect attempt: optional shared-channel reuse, then one fresh dial. */
-export const openSftpConnectionOnce = openSftpWithSessionPreference;
 
 export function rejectHostKeyVerificationRequest(
   bridge: Partial<Pick<NetcattyBridge, "respondHostKeyVerification">> | null | undefined,
@@ -1109,7 +1072,7 @@ export const useSftpConnections = ({
           // The main-process SSH auth driver owns key/password/MFA fallback.
           // Keep one renderer connect entry so a failed fresh dial is never
           // immediately repeated after a shared-channel attempt fails.
-          const sftpId = await openSftpConnectionOnce({
+          const sftpId = await sftpProvider.open({
             bridge,
             sourceSessionId,
             requireSourceSessionReuse,

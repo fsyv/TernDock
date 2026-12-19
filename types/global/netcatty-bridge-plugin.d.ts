@@ -76,11 +76,12 @@ declare global {
     id: string;
     enabled: boolean;
     activeVersion: string | null;
+    otherVersions?: string[];
     manifest: import("@netcatty/plugin-contract").PluginManifest | null;
     archiveSha256?: string | null;
     runtime: {
       status: string;
-      kind: 'browser' | 'utility' | null;
+      kind: 'browser' | 'utility' | 'native' | null;
       lastError: string | null;
       quarantinedAt: number | null;
     };
@@ -198,12 +199,14 @@ declare global {
     getPluginPermissions?(pluginId: string): Promise<NetcattyPluginPermissionSnapshot>;
     revokePluginPermissions?(pluginId: string): Promise<NetcattyInstalledPlugin>;
     installPluginPackage?(archivePath: string, options?: { enable?: boolean }): Promise<NetcattyInstalledPlugin>;
+    nativeDesktop?(pluginId: string, action: 'enable' | 'connect' | 'installer' | 'probe' | 'stop' | 'rollback',
+      options?: { archiveSha256?: string | null; address?: string; port?: number; version?: string }): Promise<NetcattyInstalledPlugin>;
     prepareGitHubPlugin?(repository: string): Promise<NetcattyGitHubPluginPreview>;
     installGitHubPlugin?(token: string): Promise<NetcattyInstalledPlugin>;
     discardGitHubPlugin?(token: string): Promise<void>;
     setPluginEnabled?(pluginId: string, enabled: boolean): Promise<NetcattyInstalledPlugin>;
     restartPlugin?(pluginId: string): Promise<NetcattyInstalledPlugin>;
-    uninstallPlugin?(pluginId: string): Promise<boolean>;
+    uninstallPlugin?(pluginId: string, clearNative?: boolean): Promise<boolean>;
     setPluginTerminalTarget?(target: import("@netcatty/plugin-contract").HostTerminalTarget): Promise<boolean>;
     getPluginThemes?(): Promise<import("@netcatty/plugin-contract").ThemePackCatalog>;
     applyPluginTheme?(request: import("@netcatty/plugin-contract").ThemePackApplyRequest): Promise<import("@netcatty/plugin-contract").ThemePackCatalog>;

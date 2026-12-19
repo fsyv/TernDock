@@ -169,3 +169,18 @@ test("browser producer cancellation settles host receive credit without resuming
   assert.equal(host.incoming.size, 0);
   await endpoint.openWritable("after-cancel", 1024);
 });
+
+test("a receiver cancelling concurrently with EOF does not close the next connection", async () => {
+  const { createPluginStreamEndpoint } = await import("../../runtime/plugins/runtime/pluginStreamEndpoint.mjs");
+  const frames = [];
+  const endpoint = createPluginStreamEndpoint({ post(message) { frames.push(message.frame); } }, { maxStreams: 1 });
+  const first = await endpoint.openWritable("first", 1024);
+  await first.end();
+  const next = await endpoint.openWritable("next", 1024);
+  assert.equal(endpoint.accept({ frame: { streamId: "first", sequence: 1, kind: "cancel" } }), true);
+  assert.throws(() => endpoint.accept({ frame: { streamId: "unknown", sequence: 1, kind: "cancel" } }));
+  await next.write(Uint8Array.of(42));
+  assert.equal(frames.at(-1).streamId, "next");
+  assert.equal(frames.at(-1).kind, "chunk");
+  endpoint.close();
+});

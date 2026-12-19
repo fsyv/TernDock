@@ -1,4 +1,6 @@
-# Netcatty plugin contract and SDK
+# TernDock plugin contract and SDK
+
+[模块组合与独立连接示例](./composition.md)
 
 Status: internal preview (`0.1.0-internal.1`; legacy `0.1.0-internal` remains offered)
 Tracking issue: [#2269](https://github.com/binaricat/Netcatty/issues/2269)
@@ -11,7 +13,7 @@ extended before public release. Runtime loading and capability enforcement live
 in the host rather than the schema package. UI contributions, terminal
 Providers, terminal interceptors, and connection/authentication/importer
 Providers have now extended the same internal contract before public release.
-Synchronization Providers and signed distribution remain later phases.
+See [sync providers](./sync-providers.md) for synchronization support.
 
 ## Contract ownership
 

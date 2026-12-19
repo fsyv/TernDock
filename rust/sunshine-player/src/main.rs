@@ -1,12 +1,8 @@
 //! One Foundation Sunshine connection per process. The parent owns all chrome,
 //! persistence and lifetime. Never write diagnostics or credentials to stdout.
-mod audio;
 mod clipboard;
 mod desktop;
 mod embedded_input;
-mod gamepad;
-mod input;
-mod microphone;
 mod monitor;
 mod playback;
 mod recovery_log;
@@ -15,17 +11,11 @@ mod settings;
 mod stream;
 #[path = "../../windows-system-keys.rs"]
 mod system_keys;
-mod video;
 mod video_mode;
 
-use crate::audio::AudioOutput;
 use crate::clipboard::{
     ClipboardError, ClipboardPayload, ClipboardSync, CopyToken, HOST_PASTE_DELAY, LocalCopyPurpose,
 };
-use crate::gamepad::Gamepads;
-use crate::input::{InputEvent, InputRouter, MouseButton, PointerMode, VideoRect};
-use crate::microphone::Microphone;
-use crate::video::{FrameColor, Video};
 use crate::video_mode::Capability;
 use deskferry_stream::{
     AGENT_CLIPBOARD_OUTGOING_LIMIT, AgentClipboard, AgentClipboardKind, AudioConfig, Clipboard,
@@ -50,6 +40,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use stream::{Recovery, StreamEvent, StreamSink};
+use terndock_desktop_media::audio::AudioOutput;
+use terndock_desktop_media::gamepad::Gamepads;
+use terndock_desktop_media::input::{InputEvent, InputRouter, MouseButton, PointerMode, VideoRect};
+use terndock_desktop_media::microphone::Microphone;
+use terndock_desktop_media::video::{self, FrameColor, Video};
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
@@ -336,7 +331,9 @@ impl Session {
                 // A confirmation can arrive after the old stream has recovered.
                 if !self.ready
                     || self.settings.view_only
-                    || !self.recovery.matches_desktop(&self.settings.profile.display_id)
+                    || !self
+                        .recovery
+                        .matches_desktop(&self.settings.profile.display_id)
                     || self.capture_generation != generation
                     || !self.metrics.black.confirmed()
                     || self.switch_at.is_some()
@@ -453,6 +450,14 @@ fn run() -> Result<(), String> {
 }
 
 fn main() {
+    // The Windows loader resolves all native imports before reaching main.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--check-runtime")
+    {
+        emit(json!({"type":"runtimeReady"}));
+        return;
+    }
     if let Err(err) = run() {
         emit(json!({"type":"error","message":err}));
         std::process::exit(1);

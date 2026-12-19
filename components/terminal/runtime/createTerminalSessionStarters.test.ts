@@ -1127,6 +1127,7 @@ test("stale startSSH chain progress does not overwrite replacement reconnect UI"
   const started = new Promise<void>((resolve) => { releaseStartEntered = resolve; });
   const awaitingUserInput: boolean[] = [];
   const chainProgress: unknown[] = [];
+  let progress = 10;
   const isBootActiveRef = { current: true };
   const bootEpochRef = { current: 1 };
   const terminalBackend = {
@@ -1166,12 +1167,19 @@ test("stale startSSH chain progress does not overwrite replacement reconnect UI"
     isBootActiveRef,
     bootEpochRef,
     setIsConnectionAwaitingUserInput: (value: boolean) => { awaitingUserInput.push(value); },
+    setProgressValue: (advance: (value: number) => number) => { progress = advance(progress); },
     setChainProgress: (value: unknown) => { chainProgress.push(value); },
     terminalBackend,
   });
 
   void createTerminalSessionStarters(ctx as never).startSSH(createTermStub() as never);
   await started;
+  assert.ok(chainProgressListener);
+  chainProgressListener("session-1", 1, 2, "jump", "connecting");
+  assert.equal(progress, 50);
+  chainProgressListener("session-1", 2, 2, "target", "connecting");
+  chainProgressListener("session-1", 1, 2, "jump", "forwarding");
+  assert.equal(progress, 90, "late progress must not rewind the indicator");
   awaitingUserInput.length = 0;
   chainProgress.length = 0;
   bootEpochRef.current += 1;

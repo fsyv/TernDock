@@ -1311,6 +1311,7 @@ export const zhCNVaultMessages: Messages = {
   'remoteDesktop.clipboard.dropBlockedDisabled': '该主机未启用剪贴板文件传输',
   'remoteDesktop.clipboard.dropFolderUnsupported': 'RDP 剪贴板不支持直接发送文件夹，请改用 SFTP 或压缩为 .zip 后发送。',
   'remoteDesktop.clipboard.stagedPill': '{count} 个文件 · Ctrl+V',
+  'remoteDesktop.clipboard.readyToPaste': '已准备好 {count} 个文件。请在远端打开目标文件夹，按 Ctrl+V 粘贴。',
   'remoteDesktop.clipboard.sendLocalFiles': '选择本地文件发送...',
   'remoteDesktop.clipboard.uploading': '正在通过剪贴板发送',
   'remoteDesktop.clipboard.downloading': '正在通过剪贴板接收',

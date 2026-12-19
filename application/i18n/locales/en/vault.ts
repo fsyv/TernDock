@@ -1348,6 +1348,7 @@ export const enVaultMessages: Messages = {
   'remoteDesktop.clipboard.dropBlockedDisabled': 'Clipboard file transfer is disabled for this host',
   'remoteDesktop.clipboard.dropFolderUnsupported': 'Folders are not supported over RDP clipboard. Use SFTP or archive them as a .zip file.',
   'remoteDesktop.clipboard.stagedPill': '{count} file(s) · Ctrl+V',
+  'remoteDesktop.clipboard.readyToPaste': 'Ready to transfer {count} file(s). Open the destination folder on the remote desktop and press Ctrl+V.',
   'remoteDesktop.clipboard.sendLocalFiles': 'Send Local Files...',
   'remoteDesktop.clipboard.uploading': 'Sending via clipboard',
   'remoteDesktop.clipboard.downloading': 'Receiving via clipboard',

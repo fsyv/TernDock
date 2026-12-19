@@ -60,7 +60,7 @@ pub enum InputEvent {
         horizontal: bool,
     },
     Key {
-        virtual_key: u16,
+        virtual_key: u8,
         pressed: bool,
         modifiers: u8,
         flags: u8,
@@ -183,15 +183,15 @@ impl InputRouter {
         !self.buttons.is_empty()
     }
 
-    pub(crate) fn has_manual_input(&self) -> bool {
+    pub fn has_manual_input(&self) -> bool {
         !self.keys.is_empty() || self.has_active_drag()
     }
 
-    pub(crate) fn is_focused(&self) -> bool {
+    pub fn is_focused(&self) -> bool {
         self.focused
     }
 
-    pub(crate) fn control_held(&self) -> bool {
+    pub fn control_held(&self) -> bool {
         self.active_modifiers() & CTRL != 0
     }
 
@@ -316,7 +316,7 @@ impl InputRouter {
         releases
     }
 
-    pub(crate) fn release_buttons(&mut self) -> Vec<InputEvent> {
+    pub fn release_buttons(&mut self) -> Vec<InputEvent> {
         std::mem::take(&mut self.buttons)
             .into_iter()
             .map(|button| InputEvent::Button {
@@ -358,9 +358,9 @@ mod tests {
         InputEvent::Button { button, pressed }
     }
 
-    fn keystroke(vk: u16, pressed: bool, modifiers: u8) -> InputEvent {
+    fn keystroke(vk: u8, pressed: bool, modifiers: u8) -> InputEvent {
         InputEvent::Key {
-            virtual_key: 0x8000 | vk,
+            virtual_key: vk,
             pressed,
             modifiers,
             flags: 0,
@@ -488,7 +488,11 @@ mod tests {
         let mut router = window();
         for capture in [false, true] {
             router.set_capture_system_keys(capture);
-            for (key, vk) in [(KeyCode::Escape, 0x1b), (KeyCode::F8, 0x77), (KeyCode::F11, 0x7a)] {
+            for (key, vk) in [
+                (KeyCode::Escape, 0x1b),
+                (KeyCode::F8, 0x77),
+                (KeyCode::F11, 0x7a),
+            ] {
                 for down in [true, false] {
                     assert_eq!(router.key(key, down), Some(keystroke(vk, down, 0)));
                 }
@@ -586,8 +590,7 @@ impl WindowsKey {
 
     fn event(self, pressed: bool, modifiers: u8) -> InputEvent {
         InputEvent::Key {
-            // Moonlight uses the high bit for the GameStream keyboard namespace.
-            virtual_key: 0x8000 | u16::from(self.code),
+            virtual_key: self.code,
             pressed,
             modifiers: modifiers | if self.extended { EXTENDED } else { 0 },
             flags: 0,

@@ -49,6 +49,7 @@ import type {
 } from "@netcatty/plugin-contract";
 
 export type * from "@netcatty/plugin-contract";
+export { ProviderRegistry, providerCatalog } from "./providers.js";
 
 export interface Disposable {
   dispose(): void;

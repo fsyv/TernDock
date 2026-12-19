@@ -12,12 +12,12 @@ import type {
   VncScalingMode,
 } from './models/connection';
 import { isPluginHostProtocol } from './pluginConnection';
-import { getSunshinePort, hasSunshine, sunshineConnection } from './sunshine';
+import { sunshineConnection } from './sunshine';
 
-export type RemoteDesktopProtocol = 'vnc' | 'rdp';
+import { builtins, DEFAULT_RDP_PORT, DEFAULT_VNC_PORT, enabledChoices, enabledEditors, isValidPort, sshTransport, type CanvasProtocol, type EditableHostProtocol, type HostChoiceProtocol } from './protocols/builtins';
 
-export const DEFAULT_RDP_PORT = 3389;
-export const DEFAULT_VNC_PORT = 5900;
+export type RemoteDesktopProtocol = CanvasProtocol;
+export { DEFAULT_RDP_PORT, DEFAULT_VNC_PORT, type EditableHostProtocol };
 
 export const DEFAULT_RDP_WIDTH = 1920;
 export const DEFAULT_RDP_HEIGHT = 1080;
@@ -99,10 +99,6 @@ export const DEFAULT_VNC_CONFIG: Readonly<NormalizedVncConfig> = {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => (
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-);
-
-const isValidPort = (value: unknown): value is number => (
-  typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535
 );
 
 const readTrimmedString = (value: unknown): string | undefined => {
@@ -198,12 +194,6 @@ export const getAvailableRemoteDesktopProtocols = (
   return result;
 };
 
-export type EditableHostProtocol = 'ssh' | 'rdp' | 'vnc' | 'telnet' | 'sunshine';
-
-/**
- * List the built-in interactive protocols enabled on a host (SSH, RDP, VNC, Telnet).
- * Returns an empty list for local-shell, serial, and plugin-backed hosts.
- */
 export const getHostEnabledProtocols = (
   host?: Pick<Host, 'protocol' | 'telnetEnabled' | 'rdpConfig' | 'vncConfig' | 'sunshineConfig' | 'protocols'> | null,
 ): EditableHostProtocol[] => {
@@ -215,25 +205,7 @@ export const getHostEnabledProtocols = (
   ) {
     return [];
   }
-  const enabled: EditableHostProtocol[] = [];
-  const hasSsh =
-    !host.protocol ||
-    host.protocol === 'ssh' ||
-    host.protocol === 'mosh' ||
-    host.protocol === 'et' ||
-    Boolean(host.protocols?.some((p) => p.protocol === 'ssh' && p.enabled));
-  if (hasSsh) enabled.push('ssh');
-  if (hasSunshine(host)) enabled.push('sunshine');
-  if (host.protocol === 'rdp' || host.rdpConfig?.enabled === true) enabled.push('rdp');
-  if (host.protocol === 'vnc' || host.vncConfig?.enabled === true) enabled.push('vnc');
-  if (
-    host.protocol === 'telnet' ||
-    host.telnetEnabled === true ||
-    Boolean(host.protocols?.some((p) => p.protocol === 'telnet' && p.enabled))
-  ) {
-    enabled.push('telnet');
-  }
-  return enabled;
+  return enabledEditors(host);
 };
 
 /**
@@ -265,7 +237,7 @@ export const resolveHostDefaultConnectProtocol = (
 export const shouldPromptHostProtocolOnConnect = (
   host?: Pick<
     Host,
-    'protocol' | 'telnetEnabled' | 'rdpConfig' | 'vncConfig' | 'sunshineConfig' | 'protocols' | 'connectProtocolBehavior'
+    'protocol' | 'telnetEnabled' | 'rdpConfig' | 'vncConfig' | 'sunshineConfig' | 'protocols' | 'moshEnabled' | 'etEnabled' | 'connectProtocolBehavior'
   > | null,
 ): boolean => {
   if (!host) return false;
@@ -276,8 +248,7 @@ export const shouldPromptHostProtocolOnConnect = (
   ) {
     return false;
   }
-  const enabled = getHostEnabledProtocols(host);
-  if (enabled.length < 2) return false;
+  if (enabledChoices(host).length < 2) return false;
   if (host.connectProtocolBehavior === 'ask') return true;
   if (host.connectProtocolBehavior === 'default') return false;
   if (resolveHostDefaultConnectProtocol(host) === 'sunshine') return false;
@@ -293,15 +264,33 @@ export const shouldPromptHostProtocolOnConnect = (
   return effectiveProtocol === 'ssh' && Boolean(host.telnetEnabled);
 };
 
+// A transport may share an editor (Mosh and ET use SSH) and still be a
+// separate launch choice. Removing tabs must count only independent editors.
+export function hostProtocolSettings(host: Host) {
+  const ids = getHostEnabledProtocols(host);
+  const enabled = {
+    ssh: ids.includes("ssh"),
+    rdp: ids.includes("rdp"),
+    vnc: ids.includes("vnc"),
+    telnet: ids.includes("telnet"),
+    sunshine: ids.includes("sunshine"),
+  } satisfies Record<EditableHostProtocol, boolean>;
+  const editor = resolveHostDefaultConnectProtocol(host);
+  const choices = enabledChoices(host);
+  const behavior = shouldPromptHostProtocolOnConnect(host)
+    ? "ask" : editor === "ssh" ? sshTransport(host) : editor;
+  return { enabled, count: ids.length, choices, editor, behavior } as const;
+}
+
 /**
  * Update a host's default connect protocol while preserving all enabled protocols
  * (including SSH when switching an SSH + Telnet host's default to Telnet).
  */
 export const applyHostDefaultConnectProtocol = (
   host: Host,
-  protocol: EditableHostProtocol | 'mosh' | 'et',
+  protocol: HostChoiceProtocol,
 ): Host => {
-  const enabled = getHostEnabledProtocols(host);
+  const enabled = enabledChoices(host);
   const hasSsh = enabled.includes('ssh');
   const nextBehavior = enabled.length >= 2 ? ('default' as const) : undefined;
   const clearDesktopDefaults = {
@@ -319,14 +308,26 @@ export const applyHostDefaultConnectProtocol = (
   }
   host = clearSunshineDefault(host);
   if (protocol === 'ssh' || protocol === 'mosh' || protocol === 'et') {
-    const savedSshPort = host.protocols?.find((p) => p.protocol === 'ssh')?.port;
+    // Mosh and ET share the SSH editor. Move a previously enabled transport
+    // into the manual choices before changing the automatic launch flags.
+    let protocols = host.protocols ?? [];
+    for (const id of ['mosh', 'et'] as const) {
+      const choice = builtins[id].choice;
+      if (protocol === id || !choice.enabled(host) || protocols.some(p => p.protocol === id && p.enabled)) continue;
+      const previous = protocols.find(p => p.protocol === id);
+      const manual = { ...previous, protocol: id, enabled: true, port: choice.port(host) };
+      protocols = previous
+        ? protocols.map(p => p === previous ? manual : p)
+        : [...protocols, manual];
+    }
     return {
       ...host,
       ...clearDesktopDefaults,
       protocol: 'ssh',
-      ...(host.protocol === 'telnet' && savedSshPort ? { port: savedSshPort } : {}),
-      ...(protocol === 'mosh' ? { moshEnabled: true, etEnabled: false } : {}),
-      ...(protocol === 'et' ? { etEnabled: true, moshEnabled: false } : {}),
+      ...(protocols.length ? { protocols } : {}),
+      ...(host.protocol === 'telnet' ? { port: builtins.ssh.choice.port(host) } : {}),
+      moshEnabled: protocol === 'mosh',
+      etEnabled: protocol === 'et',
       connectProtocolBehavior: nextBehavior,
     };
   }
@@ -346,6 +347,7 @@ export const applyHostDefaultConnectProtocol = (
       ...clearDesktopDefaults,
       protocol: 'telnet',
       telnetEnabled: true,
+      telnetPort: builtins.telnet.choice.port(host),
       ...(nextProtocols ? { protocols: nextProtocols } : {}),
       connectProtocolBehavior: nextBehavior,
     };
@@ -389,21 +391,8 @@ export const applyHostDefaultConnectProtocol = (
 };
 
 // A companion desktop must never inherit the primary SSH port.
-export function getHostProtocolPort(host: Host, protocol: EditableHostProtocol): number {
-  switch (protocol) {
-    case 'rdp':
-      return (host.protocol === 'rdp' && host.port) || host.rdpConfig?.port || DEFAULT_RDP_PORT;
-    case 'vnc':
-      return (host.protocol === 'vnc' && host.port) || host.vncConfig?.port || DEFAULT_VNC_PORT;
-    case 'sunshine':
-      return getSunshinePort(host);
-    case 'telnet':
-      return host.protocols?.find(p => p.protocol === 'telnet')?.port
-        || host.telnetPort || (host.protocol === 'telnet' && host.port) || 23;
-    case 'ssh':
-      return host.protocols?.find(p => p.protocol === 'ssh')?.port
-        || (host.protocol !== 'telnet' && host.port) || 22;
-  }
+export function getHostProtocolPort(host: Host, protocol: HostChoiceProtocol): number {
+  return builtins[protocol].choice.port(host);
 }
 
 /**
@@ -491,6 +480,9 @@ export const buildHostForProtocolOverride = (
       ...host,
       ...clearDesktopDefaults,
       protocol: protocol === 'mosh' || protocol === 'et' ? 'ssh' : protocol,
+      ...((protocol === 'mosh' || protocol === 'et') && host.protocols ? {
+        protocols: host.protocols.map(entry => entry.protocol === protocol ? { ...entry, port } : entry),
+      } : {}),
       port,
       moshEnabled: protocol === 'mosh',
       etEnabled: protocol === 'et',
@@ -840,17 +832,9 @@ export const resolveRemoteDesktopConnectionSpec = (
   const vncConfig = protocol === 'vnc' ? normalizeVncConfig(host.vncConfig) : undefined;
   const activeConfig = protocol === 'rdp' ? rdpConfig! : vncConfig!;
 
-  const port = isCompanion
-    ? activeConfig.port
-    : (
-        (protocol === 'rdp' ? host.rdpConfig?.port : host.vncConfig?.port)
-        ?? (isValidPort(host.port) ? host.port : undefined)
-        ?? activeConfig.port
-      );
-
-  // Companion desktop sessions default to tunneling over the host's SSH connection
-  // unless explicitly opted out (`tunnelViaHostSsh === false`).
-  const tunnelViaHostSsh = isCompanion && activeConfig.tunnelViaHostSsh !== false;
+  const { choice } = builtins[protocol];
+  const port = choice.port(host);
+  const tunnelViaHostSsh = choice.viaSsh(host);
   const tunnelTargetHost = activeConfig.tunnelTargetHost?.trim() || '127.0.0.1';
   const hostHostname = host.hostname.trim();
   const targetHostname = tunnelViaHostSsh ? tunnelTargetHost : hostHostname;

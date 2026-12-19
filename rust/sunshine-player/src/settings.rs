@@ -22,14 +22,7 @@ pub enum Resolution {
     Remote,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum Scaling {
-    #[default]
-    Fit,
-    Original,
-    Stretch,
-}
+pub use terndock_desktop_media::video::Scaling;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]

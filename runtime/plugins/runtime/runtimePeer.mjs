@@ -1,6 +1,7 @@
 import {
   CancellationTokenSource,
   DisposableStore,
+  ProviderRegistry,
   PluginError,
   PLUGIN_ERROR_WIRE_CODES,
   pluginErrorToRpcError,
@@ -1130,14 +1131,7 @@ function createPluginContext(config, client, runtimeApi) {
         throw new PluginError("already_exists", `Plugin Provider is already registered: ${id}`);
       }
       const registration = Object.freeze({ kind: normalizedKind, handler: normalizedHandler });
-      runtimeApi.providerHandlers.set(id, registration);
-      return Object.freeze({
-        dispose() {
-          if (runtimeApi.providerHandlers.get(id) === registration) {
-            runtimeApi.providerHandlers.delete(id);
-          }
-        },
-      });
+      return runtimeApi.providerHandlers.register(id, registration);
     },
   };
   const terminals = {
@@ -1237,9 +1231,11 @@ export async function startPluginRuntime({
   let context;
   let activated = false;
   let deactivated = false;
+  let activation;
+  let shutdown;
   const runtimeApi = {
     commandHandlers: new Map(),
-    providerHandlers: new Map(),
+    providerHandlers: new ProviderRegistry(),
     aiToolBuckets: new Map(),
     aiToolExecutors: new Map(),
     settingsChanged: createEmitter(),
@@ -1257,9 +1253,33 @@ export async function startPluginRuntime({
     throw new Error("Plugin entrypoint must default-export a plugin with activate(context)");
   }
 
+  // An extension may be mid-activation when its last session closes. Stop
+  // dispatch immediately, then release late subscriptions exactly once.
+  function stopPlugin() {
+    if (shutdown) return shutdown;
+    deactivated = true;
+    activated = false;
+    shutdown = Promise.resolve().then(async () => {
+      try {
+        // Activation may be waiting on a host request which never resolves.
+        // A disposed subscription store also releases late activation results.
+        await plugin.deactivate?.();
+      } finally {
+        runtimeApi.commandHandlers.clear();
+        runtimeApi.providerHandlers.clear();
+        context?.subscriptions.dispose();
+      }
+    });
+    return shutdown;
+  }
+
   async function handleRequest(message, cancellationToken, ports = []) {
     const isTerminalAttachment = message.method === "plugin.terminal.interceptor.attach";
     if (!isTerminalAttachment) closeTransferredPorts(ports);
+    if (deactivated && message.method !== "plugin.deactivate") {
+      if (isTerminalAttachment) closeTransferredPorts(ports);
+      throw new PluginError("failed_precondition", "Plugin has been deactivated");
+    }
     if (message.method === "plugin.initialize") {
       if (context) throw new PluginError("failed_precondition", "Plugin is already initialized");
       context = createPluginContext(config, client, runtimeApi);
@@ -1272,26 +1292,31 @@ export async function startPluginRuntime({
     }
     if (message.method === "plugin.activate") {
       if (!context) throw new PluginError("failed_precondition", "Plugin must be initialized first");
-      if (!activated) {
+      if (!activation) {
         if (message.params?.environment && typeof message.params.environment === "object"
           && !Array.isArray(message.params.environment)) {
           runtimeApi.environment = normalizeRuntimeEnvironment(message.params.environment);
         }
-        const disposable = await plugin.activate(context);
-        if (disposable && typeof disposable.dispose === "function") context.subscriptions.add(disposable);
-        activated = true;
+        activation = Promise.resolve().then(async () => {
+          const disposable = await plugin.activate(context);
+          if (disposable && typeof disposable.dispose === "function") {
+            if (deactivated) disposable.dispose();
+            else context.subscriptions.add(disposable);
+          }
+          if (!deactivated) activated = true;
+        });
       }
+      try {
+        await activation;
+      } catch (error) {
+        await stopPlugin().catch(() => {});
+        throw error;
+      }
+      if (!activated) throw new PluginError("cancelled", "Plugin stopped during activation");
       return null;
     }
     if (message.method === "plugin.deactivate") {
-      if (!deactivated) {
-        deactivated = true;
-        try {
-          await plugin.deactivate?.();
-        } finally {
-          context?.subscriptions.dispose();
-        }
-      }
+      await stopPlugin();
       return null;
     }
     if (message.method === "plugin.terminal.interceptor.attach") {
@@ -1666,15 +1691,11 @@ export async function startPluginRuntime({
       runtimeApi.streams.close();
       for (const emitter of runtimeApi.viewMessages.values()) emitter.clear();
       cancellation.clear();
-      if (!deactivated) {
-        deactivated = true;
-        try {
-          await plugin.deactivate?.();
-        } finally {
-          context?.subscriptions.dispose();
-        }
+      try {
+        await stopPlugin();
+      } finally {
+        transport.close();
       }
-      transport.close();
     },
   };
 }

@@ -2,11 +2,7 @@ use std::ffi::c_void;
 
 use super::{Connection, StreamError};
 
-pub const MIC_SAMPLE_RATE: u32 = 48_000;
-pub const MIC_CHANNELS: u16 = 1;
-pub const MIC_FRAME_SAMPLES: usize = 960;
-pub const MIC_BITRATE: u32 = 64_000;
-pub const MIC_OPUS_MAX_BYTES: usize = 1275;
+use terndock_desktop_media::MIC_OPUS_MAX_BYTES;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MicrophoneInfo {

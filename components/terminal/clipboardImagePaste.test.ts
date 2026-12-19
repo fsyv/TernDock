@@ -284,3 +284,19 @@ test("remote clipboard image upload result maps to user-facing message keys", ()
     null,
   );
 });
+
+test("a vanished SFTP channel never starts a clipboard upload with an empty destination", async () => {
+  const calls: string[] = [];
+  await assert.rejects(handleRemoteClipboardImageUpload({
+    sessionId: "gone",
+    bridge: {
+      readClipboardImage: async () => ({ path: "/tmp/shot.png", name: "shot.png", mediaType: "image/png" }),
+      openSftpForSession: async () => "",
+      startStreamTransfer: async ({ transferId }) => { calls.push("upload"); return { transferId }; },
+      deleteTempFile: async path => { calls.push(path); return { success: true }; },
+    },
+    getRemoteCwd: async () => "/home/user",
+    terminalBackend: { writeToSession: () => calls.push("write") },
+  }), /no longer available/);
+  assert.deepEqual(calls, ["/tmp/shot.png"]);
+});

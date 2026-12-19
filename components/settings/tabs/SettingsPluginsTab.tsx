@@ -1,4 +1,5 @@
 import { PluginThirdPartyMarket } from './PluginThirdPartyMarket';
+import { DesktopExtensions, browserManager, browserPackages } from './DesktopExtensions';
 import { PluginGitHubInstall } from './PluginGitHubInstall';
 import { usePluginUpdateCheck } from '../../../application/state/usePluginUpdateCheck';
 import { usePluginManager } from '../../../application/state/usePluginManager';
@@ -46,7 +47,9 @@ function PluginManagementContent({ manager, updates, initialPluginId }: {
         <TabsContent forceMount hidden={pluginView !== 'marketplace'} value="marketplace" className="m-0 space-y-6"><PluginMarketplace installed={manager.plugins} toolbarContainer={pluginView === 'marketplace' ? catalogToolbar : undefined} noVault={manager.credentialStorageAvailable === false} onToggleEnabled={(pluginId, enabled) => manager.setEnabled(pluginId, enabled)} managerBusy={manager.busy} /></TabsContent>
         <TabsContent forceMount hidden={pluginView !== 'thirdparty'} value="thirdparty" className="m-0 space-y-6"><PluginThirdPartyMarket installed={manager.plugins} toolbarContainer={pluginView === 'thirdparty' ? catalogToolbar : undefined} noVault={manager.credentialStorageAvailable === false} onToggleEnabled={(pluginId, enabled) => manager.setEnabled(pluginId, enabled)} managerBusy={manager.busy} /></TabsContent>
         <TabsContent value="installed" className="m-0 space-y-6">
-        <PluginPackageManager manager={manager} updates={updates} initialSelectedId={selectedInstalled} onSelectionChange={(id) => { setSelectedInstalled(id); }} detailActions={selectedInstalled && <PluginSettingsEntry key={`settings:${selectedInstalled}`} pluginId={selectedInstalled} />} />
+        {!selectedInstalled && <DesktopExtensions manager={manager} />}
+        {(!manager.plugins.length || manager.plugins.some(p => !p.manifest?.main?.native) || manager.error) &&
+          <PluginPackageManager manager={browserManager(manager)} updates={updates} initialSelectedId={selectedInstalled} onSelectionChange={(id) => { setSelectedInstalled(id); }} detailActions={selectedInstalled && <PluginSettingsEntry key={`settings:${selectedInstalled}`} pluginId={selectedInstalled} />} />}
         </TabsContent>
         </Tabs>
     </div>
@@ -57,7 +60,8 @@ function PluginManagementContent({ manager, updates, initialPluginId }: {
 export default function SettingsPluginsTab() {
   const { locale } = useI18n();
   const manager = usePluginManager();
-  const updates = usePluginUpdateCheck(manager.plugins, () => manager.refresh());
+  const browserPlugins = useMemo(() => browserPackages(manager.plugins), [manager.plugins]);
+  const updates = usePluginUpdateCheck(browserPlugins, () => manager.refresh());
   const [open, setOpen] = useState(false);
   const [initialDetailId, setInitialDetailId] = useState<string | null>(null);
   const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null);
@@ -70,7 +74,8 @@ export default function SettingsPluginsTab() {
   return (
     <SettingsTabContent value="plugins">
       <SettingsAnchor anchorId="plugins-root" className="space-y-6">
-        <PluginSettingsLanding manager={manager} updates={updates} managerButtonRef={managerButton} settingsAvailable={settingsAvailable} settingsError={contributions.error?.message} onManage={(pluginId, element) => {
+        <DesktopExtensions manager={manager} landing />
+        <PluginSettingsLanding manager={browserManager(manager)} hasDesktop={browserPlugins.length !== manager.plugins.length} updates={updates} managerButtonRef={managerButton} settingsAvailable={settingsAvailable} settingsError={contributions.error?.message} onManage={(pluginId, element) => {
           opener.current = element;
           if (pluginId) setSettingsPluginId(pluginId);
           else { setInitialDetailId(null); setOpen(true); }

@@ -9,7 +9,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{Config, RemoteDesktops, display, rdp};
+use super::{Config, Provider, RemoteDesktops, display, rdp};
 use crate::{app_lock::AppLock, ssh::desktop::Stream, terminal::TerminalEvent};
 
 fn x224(mode: Option<&str>, routing: Option<&str>) -> Result<Vec<u8>, String> {
@@ -273,6 +273,7 @@ pub async fn test_remote_desktop(
     mut config: Config,
     output: Channel<TerminalEvent>,
 ) -> Value {
+    config.protocol.make_ascii_lowercase();
     let port = config.port();
     config.hostname = config.hostname.trim().to_owned();
     let id = config
@@ -288,10 +289,12 @@ pub async fn test_remote_desktop(
         report["error"] = json!(error);
         return report;
     }
-    if config.hostname.is_empty() || !matches!(config.protocol.as_str(), "rdp" | "vnc") {
+    let Some(provider) =
+        Provider::resolve(&config.protocol).filter(|_| !config.hostname.is_empty())
+    else {
         report["error"] = json!("Remote desktop probe requires an RDP or VNC hostname");
         return report;
-    }
+    };
     let state = window.state::<RemoteDesktops>();
     let key = (window.label().to_owned(), id.clone());
     let stop = Arc::new(CancellationToken::new());
@@ -327,10 +330,13 @@ pub async fn test_remote_desktop(
         emit("tcp-connected", Some(format!("{rtt} ms")));
         if config.banner_check != Some(false) {
             let banner = async {
-                if config.protocol == "rdp" {
-                    probe_rdp(&mut upstream.stream, &config, &mut report, emit).await
-                } else {
-                    probe_vnc(&mut upstream.stream, &config, &mut report, emit).await
+                match provider {
+                    Provider::Rdp => {
+                        probe_rdp(&mut upstream.stream, &config, &mut report, emit).await
+                    }
+                    Provider::Vnc => {
+                        probe_vnc(&mut upstream.stream, &config, &mut report, emit).await
+                    }
                 }
             };
             timeout(limit, banner)

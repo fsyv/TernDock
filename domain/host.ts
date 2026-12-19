@@ -301,15 +301,7 @@ export const resolveTelnetPassword = (
     ? host.telnetPassword
     : host.password;
 
-export const resolveTelnetPort = (
-  host: Pick<Host, 'protocol' | 'telnetPort' | 'port'>,
-): number => {
-  if (host.telnetPort !== undefined && host.telnetPort !== null) return host.telnetPort;
-  if (host.protocol === 'telnet' && host.port !== undefined && host.port !== null) {
-    return host.port;
-  }
-  return 23;
-};
+export { resolveTelnetPort } from './protocols/builtins';
 
 export const normalizePrimaryTelnetState = (host: Host): Host =>
   host.protocol === 'telnet' && !host.telnetEnabled

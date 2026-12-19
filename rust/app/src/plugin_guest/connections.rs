@@ -388,30 +388,7 @@ pub async fn control_plugin_connection(
         return Ok(Value::Null);
     }
     host.assert_extension(window.app_handle(), &session.plugin, &session.revision)?;
-    let mut data = json!({"connectionId": session.connection_id});
-    let definition = match operation.as_str() {
-        "close" | "reconnect" => "ConnectionControlResult",
-        "resize" => {
-            for name in ["columns", "rows"] {
-                let length = payload[name]
-                    .as_u64()
-                    .filter(|value| (1..=16_384).contains(value))
-                    .ok_or("Plugin connection dimensions are invalid")?;
-                data[name] = json!(length);
-            }
-            "ConnectionControlResult"
-        }
-        "signal" => {
-            let signal = field(&payload, "signal")?;
-            if !matches!(signal, "interrupt" | "terminate" | "kill" | "eof" | "break") {
-                return Err("Invalid plugin terminal signal".into());
-            }
-            data["signal"] = json!(signal);
-            "ConnectionControlResult"
-        }
-        "getStatus" => "ConnectionStatusResult",
-        _ => return Err("Unknown plugin connection control".into()),
-    };
+    let (data, definition) = control_payload(&session.connection_id, &operation, &payload)?;
     let result = if operation == "close" {
         session.closing.cancel();
         let _ = session.writer.finish().await;
@@ -433,4 +410,57 @@ pub async fn control_plugin_connection(
     }?;
     validate(definition, &result)?;
     Ok(result)
+}
+
+fn control_payload(
+    connection: &str,
+    operation: &str,
+    payload: &Value,
+) -> Result<(Value, &'static str), String> {
+    // Only the host can assign operation and connection identities.
+    let mut data = json!({"connectionId": connection, "operationId": format!("connection:{}", Uuid::new_v4())});
+    let schema = match operation {
+        "close" | "reconnect" | "getStatus" => "ConnectionControlPayload",
+        "resize" => {
+            for name in ["columns", "rows"] {
+                data[name] = json!(payload[name].as_u64().ok_or("Invalid terminal size")?);
+            }
+            "ConnectionResizePayload"
+        }
+        "signal" => {
+            data["signal"] = json!(field(payload, "signal")?);
+            "ConnectionSignalPayload"
+        }
+        _ => return Err("Unknown plugin connection control".into()),
+    };
+    validate(schema, &data)?;
+    let result = if operation == "getStatus" {
+        "ConnectionStatusResult"
+    } else {
+        "ConnectionControlResult"
+    };
+    Ok((data, result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controls_have_distinct_host_owned_ids_and_only_operation_fields() {
+        let args = json!({"connectionId":"other","operationId":"stale","columns":80,"rows":24,"signal":"interrupt"});
+        let mut ids = HashSet::new();
+        for action in ["resize", "signal", "getStatus", "reconnect", "close"] {
+            let (wire, result) = control_payload("mine", action, &args).unwrap();
+            assert_eq!(wire["connectionId"], "mine");
+            assert_ne!(wire["operationId"], "stale");
+            assert!(ids.insert(wire["operationId"].as_str().unwrap().to_owned()));
+            assert_eq!(wire.get("columns").is_some(), action == "resize");
+            assert_eq!(wire.get("signal").is_some(), action == "signal");
+            assert_eq!(result == "ConnectionStatusResult", action == "getStatus");
+        }
+        assert!(control_payload("mine", "resize", &json!({"columns":0,"rows":24})).is_err());
+        assert!(control_payload("mine", "signal", &json!({"signal":"unknown"})).is_err());
+        assert!(control_payload("mine", "open", &args).is_err());
+    }
 }

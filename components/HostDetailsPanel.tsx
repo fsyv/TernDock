@@ -1,3 +1,4 @@
+import { isDesktopProtocol, type HostChoiceProtocol } from '../domain/protocols/builtins';
 import {
   Check,
   FileText,
@@ -86,13 +87,11 @@ import {
   applyHostDefaultConnectProtocol,
   DEFAULT_RDP_PORT,
   DEFAULT_VNC_PORT,
-  getHostEnabledProtocols,
+  hostProtocolSettings,
   hasValidRdpFixedResolution,
-  isRemoteDesktopProtocol,
   resolveHostDefaultConnectProtocol,
   sanitizeRdpConfig,
   sanitizeVncConfig,
-  shouldPromptHostProtocolOnConnect,
   type RdpResolutionDraft,
   type EditableHostProtocol,
 } from "../domain/remoteDesktop";
@@ -100,6 +99,8 @@ import { getSunshinePort, hasSunshine, normalizeSunshineConfig } from "../domain
 import { sunshine } from "../infrastructure/sunshine/bridge";
 import { isSunshineAvailable } from "../infrastructure/sunshine/availability";
 import { PluginConnectionSection } from "./PluginConnectionSection";
+import { NativeDesktopHost } from "./NativeDesktopHost";
+import { desktopPluginId, desktopPort, isLanAddress } from "../domain/nativeDesktop";
 import { useHostConnectionTest } from "../application/state/useHostConnectionTest";
 import { HostConnectionTestDialog } from "./host-details/HostConnectionTestDialog";
 import { RemoteDesktopOptionsSection } from "./host-details/RemoteDesktopOptionsSection";
@@ -642,32 +643,19 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     });
   };
   const pluginProtocolActive = isPluginHostProtocol(form.protocol);
-  const isRemoteDesktopPrimary = isRemoteDesktopProtocol(form.protocol) || form.protocol === "sunshine";
+  const isRemoteDesktopPrimary = isDesktopProtocol(form.protocol);
   const hasHostname = form.hostname.trim().length > 0;
-  const canSaveHost = pluginProtocolActive
+  const canSaveHost = desktopPluginId(form)
+    ? isLanAddress(form.hostname) && Number.isInteger(desktopPort(form)) && desktopPort(form) > 0 && desktopPort(form) <= 65535
+    : pluginProtocolActive
     ? pluginConnectionValid && Boolean(sanitizePluginConnection(form.pluginConnection, form.protocol))
     : hasHostname;
 
-  const enabledProtocols: Record<EditableHostProtocol, boolean> = useMemo(() => {
-    const list = getHostEnabledProtocols(form);
-    return {
-      ssh: list.includes("ssh"),
-      rdp: list.includes("rdp"),
-      vnc: list.includes("vnc"),
-      telnet: list.includes("telnet"),
-      sunshine: list.includes("sunshine"),
-    };
-  }, [form]);
-  const enabledProtocolCount = Object.values(enabledProtocols).filter(Boolean).length;
+  const protocolSettings = useMemo(() => hostProtocolSettings(form), [form]);
+  const { enabled: enabledProtocols, count: enabledProtocolCount } = protocolSettings;
   const isCurrentTabEnabled = enabledProtocols[activeProtocolTab];
   const canConnectAfterSave = !pluginProtocolActive && isCurrentTabEnabled && !!onSaveAndConnect
     && (activeProtocolTab !== "sunshine" || isSunshineAvailable());
-  const defaultConnectProtocol = resolveHostDefaultConnectProtocol(form);
-  const effectiveConnectBehavior: "ask" | EditableHostProtocol =
-    enabledProtocolCount >= 2 && shouldPromptHostProtocolOnConnect(form)
-      ? "ask"
-      : defaultConnectProtocol;
-
   // Keep a new host's stream preferences across tab switches, out of other protocols' saved data.
   const [sunshineDraft, setSunshineDraft] = useState<Host["sunshineConfig"]>();
   const handleSwitchOnlyProtocol = useCallback(
@@ -953,11 +941,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     ],
   );
 
-  const handleSetDefaultProtocol = useCallback((proto: EditableHostProtocol) => {
-    setForm((prev) => applyHostDefaultConnectProtocol(prev, proto));
-  }, []);
-
-  const handleSetConnectBehavior = useCallback((choice: "ask" | EditableHostProtocol) => {
+  const handleSetConnectBehavior = useCallback((choice: "ask" | HostChoiceProtocol) => {
     if (choice === "ask") {
       setForm((prev) => ({
         ...prev,
@@ -1132,6 +1116,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
       const pluginConnection = sanitizePluginConnection(cleaned.pluginConnection, cleaned.protocol);
       if (!pluginConnection) return;
       cleaned = stripBuiltInConnectionFieldsForPluginHost({ ...cleaned, pluginConnection });
+      if (desktopPluginId(cleaned)) cleaned.username = "";
     }
     if (isRemoteDesktopPrimary) {
       const sanitizedRdp = cleaned.protocol === "rdp"
@@ -1792,7 +1777,8 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
           {labelField}
         </HostDetailsSection>}
 
-        {activeProtocolTab !== "sunshine" && <PluginConnectionSection
+        {(desktopPluginId(form) || (!initialData && !pluginProtocolActive && activeProtocolTab === "ssh")) && <NativeDesktopHost form={form} setForm={setForm} isNew={!initialData}/>}
+        {!desktopPluginId(form) && activeProtocolTab !== "sunshine" && <PluginConnectionSection
           form={form}
           setForm={setForm}
           t={t}
@@ -1844,13 +1830,10 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
           getDistroOptionLabel={getDistroOptionLabel}
           onSelectPrimaryProtocol={handleSwitchOnlyProtocol}
           activeProtocolTab={activeProtocolTab}
-          enabledProtocols={enabledProtocols}
-          defaultConnectProtocol={defaultConnectProtocol}
-          effectiveConnectBehavior={effectiveConnectBehavior}
+          protocolSettings={protocolSettings}
           onSelectProtocolTab={handleSelectProtocolTab}
           onEnableSecondaryProtocol={handleEnableSecondaryProtocol}
           onSwitchOnlyProtocol={handleSwitchOnlyProtocol}
-          onSetDefaultProtocol={handleSetDefaultProtocol}
           onSetConnectBehavior={handleSetConnectBehavior}
           onRemoveProtocol={handleRemoveProtocol}
           onCreateIdentity={onCreateIdentity}

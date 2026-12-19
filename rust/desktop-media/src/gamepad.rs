@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use deskferry_stream::{Connection, GamepadState, Rumble, StreamError};
+use crate::{GAMEPAD_SLOTS as SLOTS, GamepadSink, GamepadState, Rumble};
 use windows_sys::Win32::{
     Foundation::{ERROR_DEVICE_NOT_CONNECTED, ERROR_SUCCESS},
     UI::Input::XboxController::{
@@ -19,7 +19,6 @@ use windows_sys::Win32::{
     },
 };
 
-const SLOTS: usize = 4;
 const UNCONNECTED_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const STANDARD_BUTTONS: u16 = XINPUT_GAMEPAD_DPAD_UP
     | XINPUT_GAMEPAD_DPAD_DOWN
@@ -37,13 +36,13 @@ const STANDARD_BUTTONS: u16 = XINPUT_GAMEPAD_DPAD_UP
     | XINPUT_GAMEPAD_Y;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct GamepadChange {
+pub struct GamepadChange {
     pub slot: u8,
     pub state: Option<GamepadState>,
 }
 
 #[derive(Default)]
-pub(crate) struct Gamepads {
+pub struct Gamepads {
     sampled: [Option<GamepadState>; SLOTS],
     acknowledged: [Option<GamepadState>; SLOTS],
     last_probe: [Option<Instant>; SLOTS],
@@ -54,7 +53,7 @@ pub(crate) struct Gamepads {
 impl Gamepads {
     /// Poll the four XInput slots for the focused session. Unacknowledged
     /// changes are retried on the next poll.
-    pub(crate) fn poll(&mut self) -> impl Iterator<Item = GamepadChange> + use<> {
+    pub fn poll(&mut self) -> impl Iterator<Item = GamepadChange> + use<> {
         self.accepts_rumble = true;
         let now = Instant::now();
         let changes: [Option<GamepadChange>; SLOTS] = std::array::from_fn(|slot| {
@@ -77,7 +76,7 @@ impl Gamepads {
         changes.into_iter().flatten()
     }
 
-    pub(crate) fn acknowledge(&mut self, change: GamepadChange) {
+    pub fn acknowledge(&mut self, change: GamepadChange) {
         if let Some(slot) = self.acknowledged.get_mut(usize::from(change.slot)) {
             *slot = change.state;
         }
@@ -85,7 +84,7 @@ impl Gamepads {
 
     /// A held control still belongs to the user after its packet was sent.
     /// Apply XInput's radial dead zones only to arbitration, never to the stream.
-    pub(crate) fn has_manual_input(&self) -> bool {
+    pub fn has_manual_input(&self) -> bool {
         let moved = |x: i16, y: i16, deadzone: u16| {
             i64::from(x).pow(2) + i64::from(y).pow(2) > i64::from(deadzone).pow(2)
         };
@@ -104,7 +103,7 @@ impl Gamepads {
 
     /// On focus loss, clear remote buttons and axes and stop local motors.
     /// A physically connected controller remains attached to the remote session.
-    pub(crate) fn suspend(&mut self, stream: &mut Connection) -> Result<(), StreamError> {
+    pub fn suspend<S: GamepadSink>(&mut self, stream: &mut S) -> Result<(), S::Error> {
         let _ = self.stop_motors();
         let changes: [Option<GamepadChange>; SLOTS] = std::array::from_fn(|slot| {
             let neutral = GamepadState::default();
@@ -118,7 +117,7 @@ impl Gamepads {
         self.forward(stream, changes.into_iter().flatten())
     }
 
-    pub(crate) fn rumble(&mut self, effect: Rumble) -> io::Result<()> {
+    pub fn rumble(&mut self, effect: Rumble) -> io::Result<()> {
         let slot = usize::from(effect.slot);
         if slot >= SLOTS || !self.accepts_rumble || self.acknowledged[slot].is_none() {
             return Ok(());
@@ -127,21 +126,21 @@ impl Gamepads {
     }
 
     /// Call when replacing or dropping the connected remote session.
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         let _ = self.stop_motors();
         self.sampled.fill(None);
         self.acknowledged.fill(None);
         self.last_probe.fill(None);
     }
 
-    pub(crate) fn forward(
+    pub fn forward<S: GamepadSink>(
         &mut self,
-        stream: &mut Connection,
+        stream: &mut S,
         changes: impl IntoIterator<Item = GamepadChange>,
-    ) -> Result<(), StreamError> {
+    ) -> Result<(), S::Error> {
         let mut first_error = None;
         for change in changes {
-            match stream.send_gamepad(change.slot, change.state) {
+            match stream.send(change.slot, change.state) {
                 Ok(()) => self.acknowledge(change),
                 Err(error) => {
                     first_error.get_or_insert(error);
@@ -297,6 +296,41 @@ mod tests {
     #[test]
     fn disconnected_controller_does_not_reuse_nonzero_state() {
         assert_eq!(decode_state(ERROR_DEVICE_NOT_CONNECTED, raw()), None);
+    }
+
+    #[test]
+    fn focus_loss_neutralizes_each_active_slot_and_retries_only_failed_releases() {
+        #[derive(Default)]
+        struct Peer(Vec<(u8, Option<GamepadState>)>);
+        impl GamepadSink for Peer {
+            type Error = u8;
+            fn send(&mut self, slot: u8, state: Option<GamepadState>) -> Result<(), u8> {
+                self.0.push((slot, state));
+                if self.0.len() == 1 { Err(slot) } else { Ok(()) }
+            }
+        }
+
+        let mut pads = Gamepads::default();
+        let pressed = GamepadState {
+            buttons: XINPUT_GAMEPAD_A,
+            ..Default::default()
+        };
+        pads.acknowledged = [
+            Some(pressed),
+            None,
+            Some(pressed),
+            Some(GamepadState::default()),
+        ];
+        pads.accepts_rumble = true;
+        let mut peer = Peer::default();
+        assert_eq!(pads.suspend(&mut peer), Err(0));
+        assert!(!pads.accepts_rumble);
+        pads.suspend(&mut peer).unwrap();
+        pads.suspend(&mut peer).unwrap();
+        let idle = Some(GamepadState::default());
+        assert_eq!(peer.0, [(0, idle), (2, idle), (0, idle)]);
+        pads.reset();
+        assert_eq!(pads.acknowledged, [None; SLOTS]);
     }
 
     #[test]

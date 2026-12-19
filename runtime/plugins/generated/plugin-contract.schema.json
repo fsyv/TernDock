@@ -3584,9 +3584,118 @@
       },
       "additionalProperties": false
     },
+    "NativeDesktopCapability": {
+      "enum": [
+        "lan",
+        "input",
+        "audio",
+        "clipboard"
+      ]
+    },
+    "NativeDesktopEntrypoint": {
+      "description": "Signed local package. client.exe receives one Content-Length framed native.open request on stdin. EOF revokes the session. Optional host-setup.exe is interactive only.",
+      "type": "object",
+      "required": [
+        "api",
+        "platform",
+        "kind",
+        "defaultPort",
+        "capabilities"
+      ],
+      "properties": {
+        "api": {
+          "const": 1
+        },
+        "platform": {
+          "const": "windows-x86_64"
+        },
+        "kind": {
+          "const": "desktop"
+        },
+        "defaultPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "hostInstaller": {
+          "type": "boolean"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NativeDesktopCapability"
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "NativeDesktopOpen": {
+      "type": "object",
+      "required": [
+        "api",
+        "operation",
+        "dataDir",
+        "capabilities",
+        "address",
+        "port"
+      ],
+      "properties": {
+        "api": {
+          "const": 1
+        },
+        "operation": {
+          "enum": [
+            "probe",
+            "connect"
+          ]
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "dataDir": {
+          "type": "string",
+          "minLength": 1
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NativeDesktopCapability"
+          },
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "NativeDesktopReady": {
+      "type": "object",
+      "required": [
+        "api",
+        "ready"
+      ],
+      "properties": {
+        "api": {
+          "const": 1
+        },
+        "ready": {
+          "const": true
+        }
+      },
+      "additionalProperties": false
+    },
     "PluginEntrypoints": {
       "type": "object",
       "properties": {
+        "native": {
+          "$ref": "#/$defs/NativeDesktopEntrypoint"
+        },
         "browser": {
           "$ref": "#/$defs/RelativePackagePath"
         },

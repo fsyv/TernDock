@@ -1,3 +1,4 @@
+import { builtins, isDesktopProtocol, isHostChoice } from '../domain/protocols/builtins';
 import React, { useEffect, useRef, useState } from "react";
 import { Building2, ChevronDown, Eye, EyeOff, FileKey, FolderLock, Key, KeyRound, MapPin, Plug, Plus, Shapes, Shield, Sun, Terminal, Trash2, User, UserCheck, X } from "lucide-react";
 import type { Host, Identity } from "../types";
@@ -9,8 +10,8 @@ import {
   DEFAULT_RDP_PORT,
   DEFAULT_VNC_PORT,
   formatVncDisplayNumber,
+  hostProtocolSettings,
   isRdpProtocol,
-  isRemoteDesktopProtocol,
   isVncProtocol,
   parseVncPortOrDisplay,
   type EditableHostProtocol,
@@ -126,13 +127,10 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
   labelField,
   onSelectPrimaryProtocol,
   activeProtocolTab,
-  enabledProtocols,
-  defaultConnectProtocol,
-  effectiveConnectBehavior,
+  protocolSettings,
   onSelectProtocolTab,
   onEnableSecondaryProtocol,
   onSwitchOnlyProtocol,
-  onSetDefaultProtocol,
   onSetConnectBehavior,
   onRemoveProtocol,
   onSunshinePaired,
@@ -154,49 +152,27 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
     form.protocol === "rdp" || form.protocol === "vnc" || form.protocol === "telnet" || form.protocol === "sunshine"
       ? form.protocol
       : "ssh";
-  const resolvedEnabledProtocols: Record<EditableHostProtocol, boolean> =
-    enabledProtocols ?? {
-      ssh:
-        !form.protocol
-        || form.protocol === "ssh"
-        || form.protocol === "mosh"
-        || form.protocol === "et"
-        || Boolean(form.protocols?.some((p: { protocol?: string; enabled?: boolean }) => p.protocol === "ssh" && p.enabled)),
-      rdp: form.protocol === "rdp" || form.rdpConfig?.enabled === true,
-      vnc: form.protocol === "vnc" || form.vncConfig?.enabled === true,
-      telnet: form.protocol === "telnet" || form.telnetEnabled === true,
-      sunshine: form.protocol === "sunshine" || form.sunshineConfig?.enabled === true,
-    };
-  const resolvedDefaultProtocol: EditableHostProtocol =
-    defaultConnectProtocol ?? fallbackPrimary;
-  const resolvedConnectBehavior: "ask" | EditableHostProtocol =
-    effectiveConnectBehavior ?? resolvedDefaultProtocol;
+  const {
+    enabled: resolvedEnabledProtocols, editor: resolvedDefaultProtocol, count: enabledCount,
+    choices: launchChoices, behavior: resolvedConnectBehavior,
+  }: ReturnType<typeof hostProtocolSettings> = protocolSettings ?? hostProtocolSettings(form);
   const currentTab: EditableHostProtocol =
     activeProtocolTab ?? fallbackPrimary;
   const protocols = ["sunshine", "ssh", "rdp", "vnc", "telnet"] as const;
-  const enabledProtocolList = protocols.filter((proto) => resolvedEnabledProtocols[proto]);
   const additionalProtocols = protocols.filter((proto) => !resolvedEnabledProtocols[proto] && (
     proto === "sunshine" ? isSunshineAvailable() : proto === "ssh" || form.protocol === "sunshine" || resolvedEnabledProtocols.ssh
   ));
-  const enabledCount = enabledProtocolList.length;
   const showAllTabs = isNewHost && enabledCount === 1 && isSunshineAvailable();
   const onlyEnabledTabs = !showAllTabs && resolvedEnabledProtocols.sunshine;
   const isCurrentTabEnabled = resolvedEnabledProtocols[currentTab];
   const isRdpPrimary = isRdpProtocol(form.protocol);
   const isVncPrimary = isVncProtocol(form.protocol);
-  const isRemoteDesktopPrimary = isRemoteDesktopProtocol(form.protocol) || form.protocol === "sunshine";
+  const isRemoteDesktopPrimary = isDesktopProtocol(form.protocol);
   const isCompanionRdpTab = currentTab === "rdp" && resolvedEnabledProtocols.ssh && isCurrentTabEnabled;
   const isCompanionVncTab = currentTab === "vnc" && resolvedEnabledProtocols.ssh && isCurrentTabEnabled;
   const isStandaloneRdpTab = currentTab === "rdp" && !resolvedEnabledProtocols.ssh && isCurrentTabEnabled;
   const isStandaloneVncTab = currentTab === "vnc" && !resolvedEnabledProtocols.ssh && isCurrentTabEnabled;
   const isTelnetTab = currentTab === "telnet" && isCurrentTabEnabled;
-  const protocolLabels: Record<EditableHostProtocol, string> = {
-    sunshine: "Sunshine",
-    ssh: "SSH",
-    rdp: "RDP",
-    vnc: "VNC",
-    telnet: "Telnet",
-  };
   const canAddCurrentAsSecondary =
     !isCurrentTabEnabled
     && Boolean(onEnableSecondaryProtocol)
@@ -400,7 +376,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
           {!isCurrentTabEnabled ? (
             <div className="rounded-lg border border-dashed border-border/60 bg-transparent px-3 py-5 text-center space-y-3">
               <p className="text-xs text-muted-foreground">
-                {t("hostDetails.protocol.notEnabledDesc", { protocol: protocolLabels[currentTab] })}
+                {t("hostDetails.protocol.notEnabledDesc", { protocol: builtins[currentTab].choice.label })}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <Button
@@ -418,8 +394,8 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                 >
                   <Plus size={14} />
                   {canAddCurrentAsSecondary
-                    ? t("hostDetails.protocol.addProtocol", { protocol: protocolLabels[currentTab] })
-                    : t("hostDetails.protocol.switchOnly", { protocol: protocolLabels[currentTab] })}
+                    ? t("hostDetails.protocol.addProtocol", { protocol: builtins[currentTab].choice.label })
+                    : t("hostDetails.protocol.switchOnly", { protocol: builtins[currentTab].choice.label })}
                 </Button>
                 {canAddCurrentAsSecondary && onSwitchOnlyProtocol ? (
                   <Button
@@ -429,7 +405,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                     className="h-9 px-3 text-xs font-medium text-muted-foreground hover:text-foreground"
                     onClick={() => onSwitchOnlyProtocol(currentTab)}
                   >
-                    {t("hostDetails.protocol.switchOnly", { protocol: protocolLabels[currentTab] })}
+                    {t("hostDetails.protocol.switchOnly", { protocol: builtins[currentTab].choice.label })}
                   </Button>
                 ) : null}
               </div>
@@ -1237,7 +1213,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                         data-add-protocol={protocol} className="h-8 w-full justify-start gap-2"
                         onClick={() => { setAddOpen(false); onEnableSecondaryProtocol(protocol); }}>
                         {protocol === "sunshine" ? <Sun size={14} className="text-amber-500" /> : <Plus size={14} />}
-                        {protocolLabels[protocol]}
+                        {builtins[protocol].choice.label}
                       </Button>
                     ))}
                   </PopoverContent>
@@ -1253,7 +1229,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
               >
                 <Trash2 size={12} />
                 {t("hostDetails.protocol.removeProtocol", {
-                  protocol: protocolLabels[currentTab],
+                  protocol: builtins[currentTab].choice.label,
                 })}
               </Button>
               )}
@@ -1261,7 +1237,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
           )}
         </HostDetailsSection>
 
-        {enabledCount >= 2 && (
+        {launchChoices.length >= 2 && (
         <HostDetailsSection
           icon={<Plug size={14} className="text-muted-foreground" />}
           title={t("hostDetails.section.connectBehavior")}
@@ -1270,12 +1246,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
             <Select
               value={resolvedConnectBehavior}
               onValueChange={(value) => {
-                const next = value as "ask" | EditableHostProtocol;
-                if (onSetConnectBehavior) {
-                  onSetConnectBehavior(next);
-                } else if (next !== "ask" && onSetDefaultProtocol) {
-                  onSetDefaultProtocol(next);
-                }
+                if (value === "ask" || isHostChoice(value)) onSetConnectBehavior?.(value);
               }}
             >
               <SelectTrigger
@@ -1285,10 +1256,10 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {enabledProtocolList.map((proto) => (
+                {launchChoices.map((proto) => (
                   <SelectItem key={proto} value={proto} disabled={proto === "sunshine" && !isSunshineAvailable()}>
                     {t("hostDetails.protocol.connectOptionDefault", {
-                      protocol: protocolLabels[proto],
+                      protocol: builtins[proto].choice.label,
                     })}
                   </SelectItem>
                 ))}

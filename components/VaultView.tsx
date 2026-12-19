@@ -75,6 +75,7 @@ import {
   sanitizeHost,
   upsertHostById,
 } from "../domain/host";
+import { isHostChoice, sshTransport } from "../domain/protocols/builtins";
 import {
   applyHostDefaultConnectProtocol,
   buildHostForProtocolOverride,
@@ -718,10 +719,8 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
             { validProxyProfileIds: proxyProfileIdSet },
           );
       if (selected) {
-        const protocol = selected === "ssh"
-          ? effective.moshEnabled ? "mosh" : effective.etEnabled ? "et" : "ssh"
-          : selected;
-        connectViaProtocol(effective, protocol, getHostProtocolPort(effective, selected));
+        const protocol = selected === "ssh" ? sshTransport(effective) : selected;
+        connectViaProtocol(effective, protocol, getHostProtocolPort(effective, protocol));
       } else if (shouldPromptHostProtocolOnConnect(effective)) {
         setProtocolSelectHost(effective);
       } else if (effective.protocol === "telnet") {
@@ -740,13 +739,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
       if (protocolSelectHost) {
         if (
           rememberDefault &&
-          (protocol === "ssh" ||
-            protocol === "mosh" ||
-            protocol === "et" ||
-            protocol === "rdp" ||
-            protocol === "vnc" ||
-            protocol === "sunshine" ||
-            protocol === "telnet")
+          isHostChoice(protocol)
         ) {
           onUpdateHosts(
             hosts.map((h) =>
