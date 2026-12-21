@@ -43,7 +43,7 @@ function compose(draw: (pixels: Uint8Array) => void, mute: (on: boolean) => void
 3. 连接由宿主分配操作编号。插件打开双向流，返回连接 ID，以该 ID 处理尺寸、信号、状态和关闭。输入可能在任意字节处切分，禁止逐块把不完整的 UTF-8 转成字符串。写入必须等待流量控制。关闭、取消和禁用均要释放读写端。
 4. 变更通信字段时修改 [契约源文件](../../packages/plugin-contract/schema/plugin-contract.schema.json)，运行 `npm run generate:plugin-contract`，重新构建 SDK 和插件。详情见 [契约](./contract-and-sdk.md) 与 [权限](./security-and-permissions.md)。
 
-普通浏览器插件无法直接加载原生库。已有的 Windows 原生扩展通道要求指定发布者签名，原生程序拥有独立进程，不能将其视为浏览器沙箱。内建协议直接链接随本体分发，无需安装外部包，用户原有主机 ID 保持不变。
+普通浏览器插件无法直接加载原生库。[原生桌面接口](./native-desktop.md)要求指定发布者签名。原生程序在当前用户的独立进程中运行，拥有浏览器沙箱之外的权限。内建协议随本体分发，无需安装外部包，用户原有主机 ID 保持不变。
 
 ## 原生模块组合
 
