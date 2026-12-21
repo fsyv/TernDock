@@ -1257,13 +1257,18 @@ export function resolveRemoteDesktopDisconnectHint(
   protocol: RemoteDesktopProtocol,
   message: string | null,
   isMac: boolean,
-): 'macLocalNetwork' | 'otherUser' | null {
+): 'macLocalNetwork' | 'otherUser' | 'transportClosed' | null {
   if (protocol !== 'rdp' || !message) return null;
   if (isMac && /\bRDCleanPath error:\s*target unreachable \(code 103\)/i.test(message)) {
     return 'macLocalNetwork';
   }
   if (/\bAnother user connected to the server, forcing the disconnection of the current connection\b/i.test(message)) {
     return 'otherUser';
+  }
+  // An empty close reason does not distinguish a network change from a
+  // server-side disconnect. Keep explicit reasons and auth errors intact.
+  if (/^(?:read frame:\s*)?WebSocket Closed:\s*code:\s*100[56],\s*reason:\s*$/i.test(message.trim())) {
+    return 'transportClosed';
   }
   return null;
 }

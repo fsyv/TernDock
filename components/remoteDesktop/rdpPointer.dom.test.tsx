@@ -138,6 +138,22 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     await mouse('mousedown', 1);
   };
 
+  await t.test('closing a toolbar panel consumes only that press, with no capture or RDP button', async () => {
+    const bar = env.document.createElement('div');
+    bar.setAttribute('data-desktop-toolbar', '');
+    const trigger = bar.appendChild(env.document.createElement('button'));
+    trigger.setAttribute('aria-expanded', 'true');
+    env.document.body.append(bar);
+    env.document.addEventListener('pointerdown', () => trigger.setAttribute('aria-expanded', 'false'), { once: true });
+    await press();
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+    assert.equal(captured, null);
+    await mouse('pointerup', 0);
+    await mouse('mouseup', 0);
+    assert.deepEqual(events.filter(([type]) => type === 'down' || type === 'up'), []);
+    bar.remove();
+  });
+
   for (const remote of [false, true]) {
     await t.test(`select text or draw a marquee with keyboard grab ${remote ? 'on' : 'off'}`, async () => {
       await render({ keyboardGrabActive: remote });
@@ -494,6 +510,38 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     } finally {
       channel.fail = false;
     }
+  });
+
+  await t.test('RDP MCP sends long editor input in small, ordered bursts without splitting surrogate pairs', async () => {
+    // A single 81-character input lost or reordered characters on a Windows
+    // desktop even though the RDP transport accepted the transaction.
+    const text = 'a'.repeat(23) + '🚀' + '测'.repeat(23) + '🚀' + '0123456789'.repeat(3) + 'end';
+    const bursts: number[] = [];
+    let offset = 0;
+    events.length = 0;
+    channel.applied = () => {
+      bursts.push((events.length - offset) / 2);
+      offset = events.length;
+    };
+    try {
+      await ref.current!.performAiAction!({ type: 'type', text });
+      assert.deepEqual(bursts, [24, 24, 24, 9]);
+      assert.deepEqual(events, Array.from(text).flatMap(ch => [['textDown', ch], ['textUp', ch]]));
+    } finally {
+      channel.applied = () => {};
+    }
+  });
+
+  await t.test('RDP AI yields before the next text burst and stops on takeover', async () => {
+    const abort = new AbortController();
+    events.length = 0;
+    const prefix = '中🚀'.repeat(12);
+    const typing = ref.current!.performAiAction!({ type: 'type', text: prefix + '\r\nnever sent' },
+      { signal: abort.signal });
+    await Promise.resolve();
+    abort.abort();
+    await typing;
+    assert.deepEqual(events, Array.from(prefix).flatMap(ch => [['textDown', ch], ['textUp', ch]]));
   });
 
   await t.test('RDP AI never releases the new human input after a takeover', async () => {

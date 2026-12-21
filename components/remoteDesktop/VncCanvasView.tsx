@@ -1,4 +1,5 @@
 import { pendingCommandKeys } from './commandChord';
+import { useCanvasGesture } from './canvasGesture';
 import React, {
   forwardRef,
   useCallback,
@@ -1478,6 +1479,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       };
     }, [mapPointerCoords, releaseAllInputs, sendButtonChange]);
 
+    const canvasGesture = useCanvasGesture();
     const handleMouseDown = useCallback(
       (e: React.MouseEvent<HTMLCanvasElement>) => {
         automatedInput.current = false;
@@ -1705,6 +1707,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           onKeyUp={handleKeyUp}
         />
         <canvas
+          {...canvasGesture}
           ref={canvasRef}
           data-vnc-viewport={`${visibleRect.x},${visibleRect.y},${visibleRect.width},${visibleRect.height}`}
           data-remote-keyboard=""

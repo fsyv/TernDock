@@ -2353,8 +2353,9 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
                     <div className="flex items-start gap-2 text-destructive">
                       <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-destructive" />
                       <div className="min-w-0 break-words">
-                        <span title={hint === 'otherUser' ? displayError : undefined}>
-                          {hint === 'otherUser' ? t('remoteDesktop.disconnected.otherUser') : displayError}
+                        <span title={hint === 'otherUser' || hint === 'transportClosed' ? displayError : undefined}>
+                          {hint === 'otherUser' ? t('remoteDesktop.disconnected.otherUser')
+                            : hint === 'transportClosed' ? t('remoteDesktop.disconnected.transportClosed') : displayError}
                         </span>
                         {hint === 'macLocalNetwork' && (
                           <p className="mt-1.5 text-muted-foreground">

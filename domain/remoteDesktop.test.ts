@@ -50,6 +50,17 @@ test('Mac RDP restores a disconnected tab without taking over the console or pro
   assert.equal(initialRemoteDesktopAction({ ...missing, protocol: 'vnc' }, true, true), 'connect');
 });
 
+test('RDP explains an empty socket close without hiding explicit reasons or changing VNC', () => {
+  const raw = 'read frame: WebSocket Closed: code: 1005, reason:';
+  for (const isMac of [true, false]) {
+    assert.equal(resolveRemoteDesktopDisconnectHint('rdp', raw, isMac), 'transportClosed');
+    assert.equal(resolveRemoteDesktopDisconnectHint('rdp', raw.replace('1005', '1006'), isMac), 'transportClosed');
+    assert.equal(resolveRemoteDesktopDisconnectHint('vnc', raw, isMac), null);
+    assert.equal(resolveRemoteDesktopDisconnectHint('rdp', raw + ' Access denied', isMac), null);
+    assert.equal(resolveRemoteDesktopDisconnectHint('rdp', raw.replace('1005', '1008'), isMac), null);
+  }
+});
+
 test('RDP recognizes a displaced session on every client and restricts the local network hint to macOS', () => {
   const unreachable = 'received an RDCleanPath error: target unreachable (code 103)';
   const displaced = 'Another user connected to the server, forcing the disconnection of the current connection.';
