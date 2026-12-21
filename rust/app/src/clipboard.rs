@@ -52,6 +52,17 @@ fn clipboard_files() -> Vec<Value> {
 #[cfg(windows)]
 pub(crate) use windows::bootstrap_reader;
 
+/// Observe ownership changes without reading (or retaining) clipboard contents.
+#[cfg(windows)]
+pub(crate) fn revision() -> Option<u64> {
+    clipboard_win::raw::seq_num().map(|n| u64::from(n.get()))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn revision() -> Option<u64> {
+    Some(netcatty_macos_login::pasteboard::change_count())
+}
+
 #[cfg(not(target_os = "macos"))]
 fn read_text() -> Result<String, String> {
     let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;

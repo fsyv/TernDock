@@ -51,6 +51,9 @@ mod local_files;
 mod log_shutdown;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
+#[cfg(any(target_os = "macos", all(test, windows)))]
+#[cfg_attr(all(test, windows), allow(dead_code))]
+mod mac_native_plugins;
 #[cfg(any(windows, target_os = "macos"))]
 mod notifications;
 mod oauth_callback;
@@ -67,7 +70,8 @@ mod plugin_providers;
 mod plugin_themes;
 #[cfg(windows)]
 mod plugin_view_badges;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", allow(dead_code, unused_imports))]
 mod plugins;
 mod remote_desktop;
 mod scripts;
@@ -75,6 +79,8 @@ mod session_logs;
 mod session_window;
 #[cfg(any(windows, target_os = "macos"))]
 mod sunshine;
+#[cfg(any(windows, target_os = "macos"))]
+mod native_bridge;
 mod shell;
 mod ssh;
 mod stream_terminal;
@@ -242,6 +248,10 @@ fn desktop_window<'a>(
     let windows_build = serde_json::json!(netcatty_windows_webview::desktop::build_number());
     #[cfg(not(windows))]
     let windows_build = serde_json::Value::Null;
+    #[cfg(windows)]
+    let double_click = serde_json::json!(netcatty_windows_webview::desktop::double_click_metrics());
+    #[cfg(not(windows))]
+    let double_click = serde_json::Value::Null;
     #[cfg(any(windows, target_os = "macos"))]
     let catty_native_reviews = serde_json::json!(external_mcp::catty_vault_review_tools()
         .into_iter().chain(ai_capabilities::sftp_actions::review_tools())
@@ -307,7 +317,7 @@ fn desktop_window<'a>(
             }
         })
         .initialization_script(format!(
-            "const netcattyPluginHostAvailable = {plugin_host_available};\nconst netcattyWindowsBuild = {windows_build};\nconst netcattyCattyNativeReviews = {catty_native_reviews};\n{}",
+            "const netcattyPluginHostAvailable = {plugin_host_available};\nconst netcattyWindowsBuild = {windows_build};\nconst netcattyDoubleClick = {double_click};\nconst netcattyCattyNativeReviews = {catty_native_reviews};\n{}",
             include_str!("bridge.js")
         ))
 }
@@ -456,7 +466,7 @@ fn main() {
                     if let Some(window) = _webview.app_handle().get_webview_window(_webview.label()) {
                         remote_desktop::keyboard::release(&window);
                     }
-                    plugin_guest::Plugins::close_owner(_webview.app_handle(), _webview.label());
+                    plugin_guest::Plugins::close_owner(_webview.app_handle(), _webview.label(), plugin_guest::OwnerExit::PageLoad);
                     if _webview.label() == "main" {
                         sunshine::close_owner(_webview.app_handle(), "main");
                         deep_links::renderer_destroyed(_webview.app_handle());
@@ -484,7 +494,7 @@ fn main() {
             }
             if matches!(event, WindowEvent::Destroyed) {
                 #[cfg(windows)]
-                plugin_guest::Plugins::close_owner(window.app_handle(), window.label());
+                plugin_guest::Plugins::close_owner(window.app_handle(), window.label(), plugin_guest::OwnerExit::Destroyed);
                 #[cfg(windows)]
                 window
                     .state::<local_file_drag::LocalFileDrags>()
@@ -736,6 +746,14 @@ fn main() {
                 terminal::read_local_session_directory,
                 #[cfg(windows)]
                 plugin_guest::plugins_request,
+                #[cfg(target_os = "macos")]
+                mac_native_plugins::plugins_request,
+                #[cfg(windows)]
+                plugin_guest::native::integrated::native_host,
+                #[cfg(windows)]
+                plugin_guest::native::integrated::consent::native_host_consent,
+                #[cfg(windows)]
+                plugin_guest::native::lan::native_lan,
                 #[cfg(windows)]
                 plugin_guest::commit_plugin_host_stream,
                 #[cfg(windows)]
@@ -930,6 +948,13 @@ fn main() {
                     Err(error) => eprintln!("Plugin catalog could not load: {error}"),
                 }
             }
+            #[cfg(target_os = "macos")]
+            match mac_native_plugins::MacNativePlugins::load(app.handle()) {
+                Ok(host) => {
+                    app.manage(host);
+                }
+                Err(error) => eprintln!("Desktop extension store could not load: {error}"),
+            }
             let window = desktop_window(app.handle(), "main", "index.html")
                 .center()
                 .title("TernDock")
@@ -950,6 +975,8 @@ fn main() {
                     log_shutdown::close_after_log_shutdown(app_handle.clone(), "main".into());
                 }
                 WindowEvent::Destroyed => {
+                    #[cfg(target_os = "macos")]
+                    mac_native_plugins::stop_all(&app_handle);
                     #[cfg(windows)]
                     {
                         deep_links::renderer_destroyed(&app_handle);

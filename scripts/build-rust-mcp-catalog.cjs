@@ -77,7 +77,7 @@ function writeRustMcpCatalog(destination) {
     }
     const inputSchema = z.toJSONSchema(buildZodSchema(tool.inputShape), { io: 'input' });
     const description = name.startsWith('remote_desktop_')
-      ? tool.description.replaceAll('VNC or RDP', 'RDP, VNC or Sunshine')
+      ? tool.description.replaceAll('VNC or RDP', 'RDP, VNC, Sunshine or authorized desktop extension')
       : tool.description;
     return { info: { name, description, inputSchema }, vaultOperation, vaultWrite,
       globalRpc: globalMethods.get(name) };

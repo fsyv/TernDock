@@ -20,6 +20,16 @@ test("Copilot CLI remains an optional external tool on Windows", () => {
   }
 });
 
+test("local and release NSIS installers follow Windows language without a second prompt", () => {
+  const config = name => JSON.parse(readFileSync(new URL("../rust/app/" + name, import.meta.url), "utf8")).bundle.windows?.nsis;
+  const local = { ...config("tauri.conf.json"), ...config("tauri.windows.conf.json") };
+  const release = { ...local, ...config("tauri.release.windows.json") };
+  for (const settings of [local, release]) {
+    assert.deepEqual(settings.languages, ["English", "SimpChinese", "TradChinese", "Spanish", "Russian"]);
+    assert.equal(settings.displayLanguageSelector, false);
+  }
+});
+
 test("Windows revisions keep all three upstream components and use numeric Tauri metadata", () => {
   const release = windowsRelease("v1.2.3.1");
   assert.deepEqual(release, { upstreamTag: "v1.2.3", version: "1.2.3.1", tauriVersion: "1.2.3+1" });
@@ -63,11 +73,14 @@ test("both silent upgrades and interactive reinstall compare all Windows fields"
   const compare = 'nsis_tauri_utils::SemverCompare "${VERSION}" $ExistingVersion\r\n  Pop $VersionCompareResult';
   const template = [
     'SetCompressor /SOLID "lzma"',
+    '!insertmacro MUI_LANGUAGE "SimpChinese"', '!include "SimpChinese.nsh"',
     '!define VERSION "1.2.3+10"', '!define VERSIONWITHBUILD "1.2.3.10"',
     '!define MAINBINARYSRCPATH "C:\\app\\terndock.exe"', '!include "pages\\reinstall.nsh"', compare,
   ].join("\n");
   const release = windowsRelease("v1.2.3.10");
   const { script, page } = windowsInstallerScripts(template, compare, release);
+  assert.ok(script.includes('!insertmacro MUI_LANGUAGE "SimpChinese"'));
+  assert.ok(script.includes('!include "SimpChinese.nsh"'));
   assert.ok(script.includes('!define VERSION "1.2.3.10"'));
   assert.match(script, /SetCompressor \/SOLID "lzma"\s+SetCompressorDictSize 64/);
   assert.ok(script.includes('!define MAINBINARYSRCPATH "terndock.exe"'));

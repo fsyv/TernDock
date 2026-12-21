@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>TernDock 需要访问本地网络，以连接你选择的 SSH、SFTP、RDP、VNC 和 Sunshine 主机。</string>
+  <string>TernDock 需要访问本地网络，以连接你选择的 SSH、SFTP、RDP、VNC、Sunshine 和 TD Remote 主机。</string>
   <key>NSBonjourServices</key>
   <array><string>_nvstream._tcp</string></array>
   <key>NSGameControllerUsageDescription</key>

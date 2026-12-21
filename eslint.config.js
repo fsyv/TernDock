@@ -34,6 +34,7 @@ export default [
         ...globals.browser,
         netcattyCattyNativeReviews: "readonly",
         netcattyWindowsBuild: "readonly",
+        netcattyDoubleClick: "readonly",
         netcattyPluginHostAvailable: "readonly",
       },
     },

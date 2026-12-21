@@ -34,7 +34,8 @@ try {
   after(() => unlink(fixturePath));
   const env = { ...process.env, NETCATTY_TEST_PLUGIN_TUNNEL: fixturePath };
   delete env.NETCATTY_SSH_DEBUG;
-  const test = spawn("cargo", ["test", "--manifest-path", "rust/app/Cargo.toml", "--locked",
+  const profile = process.argv.includes("--release") ? ["--release"] : [];
+  const test = spawn("cargo", ["test", ...profile, "--manifest-path", "rust/app/Cargo.toml", "--locked",
     "--offline", "--jobs", "3", "approved_plugin_tunnel_forwards_bytes_without_starting_a_session",
     "--", "--ignored"], {
     cwd: new URL("../", import.meta.url), env, stdio: "inherit", windowsHide: true,

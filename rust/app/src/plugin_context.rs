@@ -1,9 +1,7 @@
 mod expression;
 
 use std::collections::HashSet;
-use std::sync::LazyLock;
 
-use regex::Regex;
 use serde_json::Value;
 
 pub(crate) fn evaluate(expression: &Value, context: &Value) -> bool {
@@ -16,11 +14,7 @@ pub(crate) fn evaluate(expression: &Value, context: &Value) -> bool {
 }
 
 pub(crate) fn assert_key(plugin_id: &str, key: &str) -> Result<(), String> {
-    static PLUGIN_ID: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$")
-            .unwrap()
-    });
-    if plugin_id.len() > 128 || !PLUGIN_ID.is_match(plugin_id) {
+    if !crate::plugins::valid_plugin_id(plugin_id) {
         return Err("Plugin ID is invalid".into());
     }
     let suffix = key

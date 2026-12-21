@@ -27,6 +27,11 @@ pub(super) async fn apply(
     {
         return Err("主机配置无效".into());
     }
+    // Reject unsupported profiles before enqueuing on the connection shared
+    // by sibling views or changing the view's last accepted preferences.
+    if session.adapter.is_some() {
+        super::native::profile::validate(&input["config"])?;
+    }
     // Do not let a vault sync or a second window race the current edit.
     // Placement, manual input and screenshots use independent paths.
     let _gate = session.configure_gate.lock().await;

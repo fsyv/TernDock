@@ -1,5 +1,5 @@
 mod logs;
-mod native;
+pub(crate) mod native;
 mod ai_context;
 mod ai_models;
 mod ai_sidebar;
@@ -99,7 +99,11 @@ pub(crate) struct Plugins {
     context_keys: Mutex<Map<String, Value>>,
     badges: crate::plugin_view_badges::ViewBadges,
     started: AtomicBool,
+    renderer_attached: AtomicBool,
 }
+
+#[derive(Clone, Copy)]
+pub(crate) enum OwnerExit { PageLoad, Destroyed }
 
 impl Plugins {
     pub(crate) fn load(app: &AppHandle) -> Result<Self, String> {
@@ -159,6 +163,7 @@ impl Plugins {
             context_keys: Mutex::default(),
             badges: crate::plugin_view_badges::ViewBadges::default(),
             started: AtomicBool::new(false),
+            renderer_attached: AtomicBool::new(false),
         };
         // Store lock acquired, no live guests yet. Snapshot only previous runs.
         if let Ok(cache) = app.path().app_cache_dir() {
@@ -171,16 +176,37 @@ impl Plugins {
         let Some(host) = app.try_state::<Self>() else {
             return;
         };
-        if app.state::<AppLock>().require_unlocked().is_err()
-            || host.started.swap(true, Ordering::AcqRel)
-        {
-            return;
+        host.renderer_attached.store(true, Ordering::Release);
+        Self::start_ready(app, false);
+    }
+
+    pub(crate) fn resume_after_unlock(app: &AppHandle) {
+        // The app lock may still be held by the password or Hello callback.
+        // Recheck it in the task, then restore only opted-in listeners.
+        if app.try_state::<Self>().is_some() {
+            Self::start_ready(app, true);
         }
+    }
+
+    fn start_ready(app: &AppHandle, unlocked: bool) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let host = app.state::<Self>();
             let _mutation = host.mutation.lock().await;
+            if !host.renderer_attached.load(Ordering::Acquire)
+                || app.state::<AppLock>().require_unlocked().is_err()
+            {
+                return;
+            }
+            let started = host.started.swap(true, Ordering::AcqRel);
+            if started && !unlocked {
+                return;
+            }
             if let Ok(plugins) = host.store.list() {
+                host.restore_desktops(&app, &plugins).await;
+                if started {
+                    return;
+                }
                 for plugin in plugins.into_iter().filter(startup_plugin) {
                     if let Err(error) = host.ensure(&app, plugin.clone()).await {
                         let _ = app.emit(
@@ -195,6 +221,7 @@ impl Plugins {
 
     pub(crate) fn close_windows(app: &AppHandle) {
         if let Some(host) = app.try_state::<Self>() {
+            host.renderer_attached.store(false, Ordering::Release);
             host.started.store(false, Ordering::Release);
             host.native.stop(None);
             host.permissions.cancel_all();
@@ -221,8 +248,9 @@ impl Plugins {
         }
     }
 
-    pub(crate) fn close_owner(app: &AppHandle, label: &str) {
+    pub(crate) fn close_owner(app: &AppHandle, label: &str, reason: OwnerExit) {
         if let Some(host) = app.try_state::<Self>() {
+            host.native.close_settings(label, reason);
             host.permissions.ready(label, false);
             host.extensions.close(Some(label));
             host.importers.close(Some(label));
@@ -302,8 +330,14 @@ impl Plugins {
         Ok(guest)
     }
 
-    async fn stop(&self, app: &AppHandle, id: &str) {
+    async fn stop(&self, app: &AppHandle, id: &str) -> Result<(), String> {
+        self.stop_runtime(app, id, false).await
+    }
+
+    async fn stop_runtime(&self, app: &AppHandle, id: &str, replacing_host: bool) -> Result<(), String> {
         self.native.stop_and_wait(id).await;
+        // Finish revoking every resource even if local storage is read-only.
+        let standby = if replacing_host { Ok(()) } else { self.clear_desktop_standby(id) };
         self.permissions.revoke(id);
         self.interactions.cancel(Some(id));
         self.release_plugin_ai(app, Some(id));
@@ -328,6 +362,8 @@ impl Plugins {
         if let Some(guest) = guest {
             guest.stop().await;
         }
+        standby?;
+        self.ensure_native_stopped(id)
     }
 
     fn installed(&self, plugin: InstalledPlugin) -> Value {
@@ -335,6 +371,7 @@ impl Plugins {
         let mut detail = json!(plugin);
         if plugin.manifest["main"]["native"].is_object() {
             detail["runtime"] = self.native.status(&plugin.id);
+            detail["capabilityHistory"] = self.store.capability_history(&plugin.id).unwrap_or_default();
             detail["otherVersions"] = json!(self.store.older_versions(&plugin.id).unwrap_or_default());
         }
         if running {
@@ -938,11 +975,14 @@ pub(crate) async fn plugins_request(
             if host.store.get(id)?.is_some() {
                 return Err("Uninstall the plugin before changing source".into());
             }
-            host.stop(app, id).await;
+            let source = host.store.source_binding(id)?
+                .filter(|source| source.id == expected)
+                .ok_or("Plugin source changed; review the reset again")?;
+            host.stop(app, id).await?;
             host.sync_secrets.clear(Some(id));
-            let source = host.store.source_binding(id)?.ok_or("Plugin source changed; review the reset again")?;
             host.store.reset_source(id, expected, || {
                 let _guard = host.io.lock().map_err(error)?;
+                host.clear_native(id)?;
                 host.clear_sidecars(id, &source)?;
                 for path in [host.vault_source_binding_path(id, &source.id), host.byte_stream_grants_path(id, &source.id)] {
                     match fs::remove_file(path) {
@@ -963,6 +1003,12 @@ pub(crate) async fn plugins_request(
             })?;
             Value::Null
         }
+        "previewLocal" if matches!(window.label(), "main" | "settings") => {
+            let path = PathBuf::from(field(&request, "archivePath")?);
+            let inspection = host.store.preview_local(&path)?.inspection;
+            host.store.supports(&inspection.manifest)?;
+            return Ok(json!({"manifest":inspection.manifest,"archiveSha256":inspection.archive_sha256}));
+        }
         "install" => {
             let path = PathBuf::from(field(&request, "archivePath")?);
             let previous = host.store.list()?;
@@ -970,10 +1016,29 @@ pub(crate) async fn plugins_request(
                 &path,
                 InstallOptions {
                     enable: request["enable"].as_bool(),
+                    expected_package: match request.get("reviewed") {
+                        Some(reviewed) => Some(crate::plugins::store::ExpectedPackage {
+                            sha256: field(reviewed, "archiveSha256")?.to_owned(),
+                            manifest: reviewed["manifest"].clone(),
+                        }),
+                        None => None,
+                    },
                     ..Default::default()
                 },
             )?;
-            host.stop(app, &plugin.id).await;
+            if plugin.manifest["main"]["native"].is_object()
+                && previous.iter().any(|old| {
+                    old.id == plugin.id && old.archive_sha256 == plugin.archive_sha256
+                })
+            {
+                return Ok(host.installed(plugin));
+            }
+            // Importing a signed replacement disables execution until its
+            // permissions are reviewed again. Keep the user's listener choice
+            // only across revisions of the same Host extension.
+            let replacing_host = previous.iter().any(|old|
+                native::replacing_host(old, &plugin));
+            host.stop_runtime(app, &plugin.id, replacing_host).await?;
             if startup_plugin(&plugin)
                 && let Err(error) = start_or_disable(&host, app, &plugin).await
             {
@@ -999,11 +1064,11 @@ pub(crate) async fn plugins_request(
             let id = field(&request, "pluginId")?;
             let enabled = op == "enabled" && request["enabled"] == true;
             if enabled && host.store.get(id)?.is_some_and(|p| p.manifest["main"]["native"].is_object()) {
-                return Err("请在扩展管理中确认本机程序权限".into());
+                return Err("请前往「设置 → 插件 → 桌面扩展」核对发布者并确认本机程序权限。".into());
             }
             let plugin = host.store.set_enabled(id, enabled)?;
             if !enabled {
-                host.stop(app, id).await;
+                host.stop(app, id).await?;
             }
             if op == "revoke" {
                 host.clear_vault_bindings(&plugin)?;
@@ -1019,15 +1084,27 @@ pub(crate) async fn plugins_request(
                 .store
                 .get(field(&request, "pluginId")?)?
                 .ok_or("Plugin is not installed")?;
-            host.stop(app, &plugin.id).await;
+            host.stop(app, &plugin.id).await?;
             host.ensure(app, plugin.clone()).await?;
             host.installed(plugin)
         }
         "uninstall" => {
             let id = field(&request, "pluginId")?;
-            host.stop(app, id).await;
+            let installed = host.store.get(id)?;
+            let remove_service = request.get("standbyArchiveSha256");
+            if let Some(expected) = remove_service {
+                native::verify_standby_removal(installed.as_ref(), window.label(), expected)?;
+            }
+            if installed.is_none() {
+                return Ok(json!(false));
+            }
+            host.stop(app, id).await?;
+            if remove_service.is_some() {
+                host.remove_standby_service(app, id).await?;
+                app.state::<AppLock>().require_unlocked()?;
+            }
             if request["clearNative"] == true
-                && host.store.get(id)?.is_some_and(|p| p.manifest["main"]["native"].is_object()) {
+                && installed.is_some_and(|p| p.manifest["main"]["native"].is_object()) {
                 host.clear_native(id)?;
             }
             json!(host.store.uninstall(id)?)
@@ -1125,9 +1202,11 @@ pub(crate) async fn plugin_catalog_request(
             &app.state::<TempDirs>(),
         )
         .await?;
+    let mut stopped = Ok(());
     for id in &outcome.disabled_plugins {
-        host.stop(app, id).await;
+        stopped = stopped.and(host.stop(app, id).await);
     }
+    stopped?;
     if !outcome.disabled_plugins.is_empty() {
         let _ = app.emit(
             "netcatty:plugins:contributions-changed",

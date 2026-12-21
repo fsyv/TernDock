@@ -102,6 +102,10 @@ struct VersionRecord {
 #[serde(rename_all = "camelCase")]
 struct Record {
     active_version: String,
+    // Replacements require separate consent. Keep a known-working version
+    // across process restarts until the new archive passes its first probe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_native_fallback: Option<String>,
     enabled: bool,
     installed_at: u64,
     updated_at: u64,
@@ -307,11 +311,13 @@ impl PackageStore {
         Ok(ids)
     }
 
-    pub(crate) fn install(
+    /// Decode a signed update only at the local import boundary. Installed
+    /// archives, marketplace packages and GitHub previews are always full ZIPs.
+    fn inspect_import(
         &self,
         path: &Path,
-        options: InstallOptions,
-    ) -> Result<InstalledPlugin, String> {
+        local: bool,
+    ) -> Result<(VerifiedPackage, Option<String>), String> {
         if !path.is_absolute() {
             return Err("Plugin package path must be absolute".into());
         }
@@ -322,7 +328,40 @@ impl PackageStore {
         {
             return Err("Plugin packages must use the .ncpkg extension".into());
         }
-        let package = package::inspect(path)?;
+        let bytes = package::read_archive(path)?;
+        if !package::delta::is_delta(&bytes) {
+            return Ok((package::from_bytes(bytes.into())?, None));
+        }
+        if !local {
+            return Err("桌面扩展增量包仅支持本地导入。".into());
+        }
+        let delta = package::delta::Delta::parse(&bytes)?;
+        let hash = delta.base_hash();
+        let id = {
+            let index = self.lock()?;
+            index.plugins.keys()
+                .find(|id| active_native_base(&index, id, &hash))
+                .cloned()
+                .ok_or("未找到与增量包匹配的已启用版本，请导入完整的 .ncpkg 文件。")?
+        };
+        // open_active revalidates the signature, manifest, compatibility and
+        // both indexed digests. The delta never names any path on disk.
+        let base = self.open_active(&id)?;
+        let package = delta.reconstruct(&base)?;
+        Ok((package, Some(hash)))
+    }
+
+    pub(crate) fn preview_local(&self, path: &Path) -> Result<VerifiedPackage, String> {
+        self.inspect_import(path, true).map(|(verified, _)| verified)
+    }
+
+    pub(crate) fn install(
+        &self,
+        path: &Path,
+        options: InstallOptions,
+    ) -> Result<InstalledPlugin, String> {
+        let source = canonical_source(options.source)?;
+        let (package, base) = self.inspect_import(path, source.kind == "local")?;
         let inspection = &package.inspection;
         if let Some(expected) = options.expected_package
             && (inspection.archive_sha256 != expected.sha256
@@ -338,12 +377,14 @@ impl PackageStore {
         let version = manifest["version"]
             .as_str()
             .ok_or("Plugin manifest has no version")?;
-        let source = canonical_source(options.source)?;
         let native = manifest["main"]["native"].is_object();
         if native && source.kind != "local" {
             return Err("Native extensions require local import".into());
         }
         let mut index = self.lock()?;
+        if base.as_deref().is_some_and(|hash| !active_native_base(&index, id, hash)) {
+            return Err("已安装版本或授权状态发生变化，请重新检查扩展。".into());
+        }
         if index
             .sources
             .get(id)
@@ -355,6 +396,7 @@ impl PackageStore {
         let now = now_ms();
         let record = next.plugins.entry(id.into()).or_insert_with(|| Record {
             active_version: version.into(),
+            pending_native_fallback: None,
             enabled: false,
             installed_at: now,
             updated_at: now,
@@ -377,6 +419,21 @@ impl PackageStore {
             ));
         }
         self.persist_archive(&package)?;
+        // Re-importing the same signed desktop archive can repair the cached
+        // copy, but must not revoke consent or interrupt a running session.
+        if native
+            && record.active_version == version
+            && record.versions.contains_key(version)
+        {
+            // The digest of any existing version was checked above.
+            return Ok(self.project(id, record, &source));
+        }
+        if native && record.enabled {
+            record.pending_native_fallback = Some(record.active_version.clone());
+        }
+        if native && record.pending_native_fallback.as_deref() == Some(version) {
+            record.pending_native_fallback = None;
+        }
         record.versions.insert(
             version.into(),
             VersionRecord {
@@ -408,6 +465,7 @@ impl PackageStore {
                 &record.active_version,
                 &record.versions[&record.active_version],
             )?;
+            record.pending_native_fallback = None;
         }
         record.enabled = enabled;
         record.updated_at = now_ms();
@@ -416,10 +474,65 @@ impl PackageStore {
         Ok(view)
     }
 
+    /// Older supervised services predate the machine-side receipt. Only pass
+    /// detached signatures from verified archives, never their executables.
+    #[cfg(windows)]
+    pub(crate) fn previous_broker_signatures(&self,id:&str)->Vec<u8>{
+        let versions={
+            let Ok(index)=self.lock() else{return vec![]};
+            let Some(record)=index.plugins.get(id) else{return vec![]};
+            record.versions.iter().rev().filter(|(v,r)|{
+                let native=&r.manifest["main"]["native"];
+                *v!=&record.active_version && native["kind"]=="host" &&
+                    native["api"]==2 && native["platform"]=="windows-x86_64"
+            }).take(8).map(|(v,r)|(v.clone(),r.clone())).collect::<Vec<_>>()
+        };
+        versions.into_iter().filter_map(|(v,r)|self.open_record(id,&v,&r).ok()?
+            .read_file("broker.ed25519",64).ok().filter(|s|s.len()==64)).flatten().collect()
+    }
+
+    pub(crate) fn capability_history(&self, id: &str) -> Result<Value, String> {
+        let index = self.lock()?;
+        let record = index.plugins.get(id).ok_or("Plugin is not installed")?;
+        let mut versions = serde_json::Map::new();
+        for (version, entry) in &record.versions {
+            if version != &record.active_version {
+                versions.insert(version.clone(), entry.manifest["main"]["native"]["capabilities"].clone());
+            }
+        }
+        Ok(json!({"versions":versions, "previous":record.pending_native_fallback}))
+    }
+
     pub(crate) fn older_versions(&self, id: &str) -> Result<Vec<String>, String> {
         let index = self.lock()?;
         let record = index.plugins.get(id).ok_or("Plugin is not installed")?;
         Ok(record.versions.keys().filter(|v| *v != &record.active_version).cloned().collect())
+    }
+
+    /// Called only while holding the plugin host's mutation lock. Never
+    /// auto-enable a previous release, choose an arbitrary older archive or
+    /// change the version after a failure of a running plugin's health check.
+    pub(crate) fn failed_native_enable(&self, plugin: &InstalledPlugin, error: String) -> String {
+        let previous = self.lock().ok().and_then(|index| {
+            let record = index.plugins.get(&plugin.id)?;
+            if record.enabled || record.active_version != plugin.active_version {
+                return None;
+            }
+            let active = record.versions.get(&record.active_version)?;
+            let prior = record.pending_native_fallback.as_deref()?;
+            let fallback = record.versions.get(prior)?;
+            let entry = &active.manifest["main"]["native"];
+            let old = &fallback.manifest["main"]["native"];
+            (prior != record.active_version && active.archive_sha256 == plugin.archive_sha256
+                && entry.is_object() && old.is_object()
+                && entry["kind"] == old["kind"] && entry["platform"] == old["platform"])
+                .then(|| prior.to_owned())
+        });
+        let Some(previous) = previous else { return error; };
+        match self.restore_active_version(&plugin.id, &plugin.active_version, &previous) {
+            Ok(_) => format!("{error}。已回退至 {previous}，请核对权限后重新启用。"),
+            Err(_) => format!("{error}。未能还原旧版，扩展仍已停用，请重新导入可信安装包。"),
+        }
     }
 
     pub(crate) fn restore_active_version(
@@ -443,6 +556,7 @@ impl PackageStore {
             .ok_or("Previous plugin version is no longer installed")?;
         self.open_record(id, previous, version)?;
         record.active_version = previous.into();
+        record.pending_native_fallback = None;
         record.enabled = !version.manifest["main"]["native"].is_object();
         record.updated_at = now_ms();
         let view = self.project(id, record, &next.sources[id]);
@@ -629,6 +743,15 @@ impl PackageStore {
         *current = next;
         Ok(())
     }
+}
+
+fn active_native_base(index: &Index, id: &str, hash: &str) -> bool {
+    index.sources.get(id).is_some_and(|source| source.kind == "local" && source.id == "local")
+        && index.plugins.get(id).is_some_and(|record| {
+            record.enabled && record.versions.get(&record.active_version).is_some_and(|version| {
+                version.archive_sha256 == hash && version.manifest["main"]["native"].is_object()
+            })
+        })
 }
 
 fn initial_theme_selection() -> Value {

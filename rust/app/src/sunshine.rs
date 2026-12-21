@@ -4,6 +4,9 @@ mod folders;
 mod hosts;
 #[cfg(target_os = "macos")]
 mod macos;
+mod native;
+#[cfg(target_os = "macos")]
+mod native_mac;
 #[cfg(windows)]
 mod player;
 #[cfg(windows)]
@@ -41,6 +44,8 @@ struct Session {
     id: String,
     root: String,
     host_id: String,
+    adapter: Option<tokio::sync::mpsc::Sender<Value>>,
+    adapter_stop: tokio_util::sync::CancellationToken,
     app: AppHandle,
     #[cfg(windows)]
     player: player::Control,
@@ -48,6 +53,7 @@ struct Session {
     #[cfg(target_os = "macos")]
     player: mpsc::Sender<Value>,
     view: Mutex<View>,
+    transfer_events: TransferEvents,
     placement: Mutex<()>,
     configure_gate: tokio::sync::Mutex<()>,
     desktop: desktop::Bridge,
@@ -56,10 +62,48 @@ struct Session {
 }
 
 #[derive(Default)]
+struct TransferEvents(Mutex<()>);
+
+impl TransferEvents {
+    // Call without the sessions or view lock. Keep snapshot/record and delivery
+    // ordered, but release the view before emit_checked reads the current owner.
+    fn send(&self, view: &Mutex<View>, update: Option<Value>, mut emit: impl FnMut(Value)) {
+        let _order = self.0.lock().unwrap();
+        let mut view = view.lock().unwrap();
+        if view.stopped {
+            return;
+        }
+        if let Some(event) = update {
+            view.adapter_transfers.record(&event);
+            drop(view);
+            emit(event);
+        } else {
+            let snapshot = view.adapter_transfers.clone();
+            drop(view);
+            for event in snapshot.replay() {
+                emit(event.clone());
+            }
+        }
+    }
+}
+
+#[derive(Default)]
 struct View {
+    adapter_link: Option<native::Link>,
+    adapter_surfaces: Option<Value>,
+    adapter_window: Option<Value>,
+    adapter_layout: Option<Value>,
+    adapter_microphone: Option<Value>,
+    adapter_transfers: crate::native_bridge::transfer::Transfers,
+    adapter_approval: native::Approval,
+    adapter_grant: Option<Value>,
+    adapter_video: Option<Value>,
+    adapter_pause: Option<Value>,
     owner: String,
     detached: Option<String>,
     window_geometry: Option<windows::Geometry>,
+    geometry_scope: Option<String>,
+    geometry_slot: usize,
     surface: Option<Surface>,
     layout: Option<(isize, Layout)>,
     displays: Option<Value>,
@@ -95,10 +139,7 @@ impl View {
                 // A retry may reach start() before the old child has exited.
                 self.stopped = kind == "error";
             }
-            Some(
-                "patch" | "release" | "stats" | "status"
-                | "focus" | "desktopPreempt",
-            ) => {}
+            Some("patch" | "release" | "stats" | "status" | "focus" | "desktopPreempt") => {}
             _ => return false,
         }
         true
@@ -183,6 +224,11 @@ impl Session {
     }
 
     fn send(&self, command: Value) -> Result<(), String> {
+        if let Some(tx) = &self.adapter {
+            return tx
+                .try_send(command)
+                .map_err(|_| "扩展会话已结束或正在忙，请稍后重试".to_owned());
+        }
         #[cfg(target_os = "macos")]
         return self
             .player
@@ -247,6 +293,7 @@ impl Session {
     }
 
     fn stop(&self) {
+        self.adapter_stop.cancel();
         let mut view = self.view.lock().unwrap();
         view.ready = false;
         view.stopped = true;
@@ -407,13 +454,30 @@ impl Session {
         if let Some(session) = sessions.get(&id).cloned() {
             let view = session.view.lock().unwrap();
             if session.host_id != host_id
+                || input["nativePluginId"] != view.input["nativePluginId"]
+                || input["nativeSurfaceId"] != view.input["nativeSurfaceId"]
+                || input["nativeParentSessionId"] != view.input["nativeParentSessionId"]
                 || (view.owner != window.label() && session.root != window.label())
             {
                 return Err("串流会话与主机不匹配".into());
             }
             if let Some((ready, displays)) = view.replay_if_running() {
+                let replay = [
+                    view.adapter_approval.pending().cloned(),
+                    view.adapter_grant.clone(),
+                    view.adapter_surfaces.clone(),
+                    view.adapter_window.clone(),
+                    view.adapter_video.clone(),
+                    view.adapter_pause.clone(),
+                    view.adapter_layout.clone(),
+                    view.adapter_microphone.clone(),
+                ];
                 drop(view);
                 drop(sessions);
+                for event in replay.into_iter().flatten() {
+                    session.emit(event)
+                }
+                session.transfer_events.send(&session.view, None, |event| session.emit(event));
                 if let Some(displays) = displays {
                     session.emit(displays);
                 }
@@ -433,16 +497,28 @@ impl Session {
         }
         // Take the snapshot under the insertion lock, then do the network
         // checks on the new worker. Two concurrent opens cannot both go first.
+        let adapter_link = native::surfaces::parent(&sessions, &input, &root)?;
+        let geometry_scope = input["nativeParentSessionId"].as_str().and_then(|parent| {
+            let view = sessions.get(parent)?.view.lock().unwrap();
+            windows::geometry_scope(&view, input["nativeSurfaceId"].as_str()?)
+        });
+        let mut occupied = std::collections::HashSet::new();
         let mut peers = Vec::new();
         for other in sessions.values().filter(|s| s.id != id) {
             let view = other.view.lock().unwrap();
             if view.stopped {
                 continue;
             }
-            if other.host_id == host_id {
+            if geometry_scope.is_some() && other.host_id == host_id && geometry_scope == view.geometry_scope {
+                occupied.insert(view.geometry_slot);
+            }
+            if other.host_id == host_id && adapter_link.is_none() {
                 return Err("此主机已在另一个窗口中连接".into());
             }
-            if hosts::same_machine(&input, &view.input) {
+            if input["nativePluginId"].is_null()
+                && view.input["nativePluginId"].is_null()
+                && hosts::same_machine(&input, &view.input)
+            {
                 if input["port"] == view.input["port"] {
                     return Err("该 Sunshine 端口已在串流，请使用独立的扩展屏端口。".into());
                 }
@@ -453,7 +529,16 @@ impl Session {
         let (player, receiver) = player::Control::new();
         #[cfg(target_os = "macos")]
         let (player, receiver) = mpsc::channel();
+        let (adapter, commands) = if !input["nativePluginId"].is_null() {
+            field(&input, "nativePluginId")?;
+            let (tx, rx) = tokio::sync::mpsc::channel(128);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         let session = Arc::new(Session {
+            adapter,
+            adapter_stop: Default::default(),
             app: window.app_handle().clone(),
             id: id.clone(),
             root: root.clone(),
@@ -462,9 +547,13 @@ impl Session {
             #[cfg(windows)]
             usb: Default::default(),
             desktop: Default::default(),
+            transfer_events: Default::default(),
             placement: Mutex::new(()),
             configure_gate: tokio::sync::Mutex::new(()),
             view: Mutex::new(View {
+                adapter_link,
+                geometry_scope,
+                geometry_slot: (0..=occupied.len()).find(|slot| !occupied.contains(slot)).unwrap_or(0),
                 owner: window.label().to_owned(),
                 detached,
                 layout,
@@ -474,7 +563,11 @@ impl Session {
         });
         sessions.insert(id.clone(), session.clone());
         thread::spawn(move || {
-            let result = session.supervise(receiver, peers);
+            let result = if let Some(commands) = commands {
+                tauri::async_runtime::block_on(native::run(&session, commands))
+            } else {
+                session.supervise(receiver, peers)
+            };
             session.view.lock().unwrap().ready = false;
             session.desktop.cancel();
             #[cfg(windows)]
@@ -620,6 +713,74 @@ pub async fn sunshine(
     if window.label() != owner && window.label() != session.root {
         return Err("无法访问其他窗口的串流".into());
     }
+    if session.adapter.is_some() {
+        match action.as_str() {
+            "paste" => {
+                native::paste(&session, window.label()).await?;
+                return Ok(Value::Null);
+            }
+            "nativeDiscover" | "openNativeSurface" => {
+                let target = if action == "openNativeSurface" {
+                    Some(field(&input, "id")?)
+                } else {
+                    None
+                };
+                native::surfaces::dispatch(&session, window.label(), target, &input)?;
+                return Ok(Value::Null);
+            }
+            "nativeTransfer" | "nativeDisplayLayout" | "nativeMicrophone" => {
+                native::extras::dispatch(&session, &window, &action, &input).await?;
+                return Ok(Value::Null);
+            }
+            "nativeShortcut" => {
+                native::shortcuts::request(&session, window.label(), field(&input, "chord")?)?;
+                return Ok(Value::Null);
+            }
+            "nativeWindow" => {
+                native::surfaces::window(&session, window.label(), &input)?;
+                return Ok(Value::Null);
+            }
+            "nativeDisplay" if window.label() == owner => {
+                let view = session.view.lock().unwrap();
+                let valid = view.ready
+                    && !view.stopped
+                    && view.input["nativeSurfaceId"].is_null()
+                    && !view.adapter_pause.as_ref().is_some_and(|p| p["paused"] == true)
+                    && view.displays.as_ref().and_then(|v| v["displays"].as_array())
+                        .is_some_and(|items| items.iter().any(|item| item["id"] == input["id"]));
+                drop(view);
+                if !valid {
+                    return Err("屏幕不可用，请检查主机显示器".into());
+                }
+                session.send(json!({"type":"selectDisplay","id":input["id"]}))?;
+                return Ok(Value::Null);
+            }
+            "nativeDecision" if window.label() == owner => {
+                let decision = &input["decision"];
+                if !matches!(decision["type"].as_str(), Some("approve" | "deny"))
+                    || decision.to_string().len() > 4096
+                {
+                    return Err("无效的设备确认".into());
+                }
+                session.send(decision.clone())?;
+                return Ok(Value::Null);
+            }
+            "desktopRequest"
+                if !session
+                    .view
+                    .lock()
+                    .unwrap()
+                    .adapter_grant
+                    .as_ref()
+                    .is_some_and(|v| v["permissions"]["assistant"] == true) =>
+            {
+                return Err("对端未授权 AI 访问此桌面".into());
+            }
+            "stop" | "layout" | "configure" | "sync" | "activate" | "detach" | "reattach"
+            | "desktopRequest" | "manualInput" | "screenshot" | "release" => (),
+            _ => return Err("此桌面扩展不支持该操作".into()),
+        }
+    }
     if matches!(
         action.as_str(),
         "usbStatus"
@@ -719,7 +880,28 @@ pub async fn sunshine(
 
 #[cfg(test)]
 mod tests {
-    use super::{View, json};
+    use super::{Mutex, TransferEvents, View, json};
+
+    #[test]
+    fn transfer_replay_and_completion_are_ordered_without_holding_the_view_during_emit() {
+        let view = Mutex::new(View::default());
+        let events = TransferEvents::default();
+        let pending = json!({"id": 1, "incoming": true, "state": "offered"});
+        let complete = json!({"id": 1, "incoming": true, "state": "complete"});
+        let mut delivered = Vec::new();
+        let mut emit = |event| {
+            assert!(view.try_lock().is_ok(), "emission can read the current owner");
+            assert!(events.0.try_lock().is_err(), "a competing update must wait for delivery");
+            delivered.push(event);
+        };
+        events.send(&view, Some(pending.clone()), &mut emit);
+        events.send(&view, None, &mut emit);
+        events.send(&view, Some(complete.clone()), &mut emit);
+        events.send(&view, None, &mut emit);
+        view.lock().unwrap().stopped = true;
+        events.send(&view, None, &mut emit);
+        assert_eq!(delivered, [pending.clone(), pending, complete.clone(), complete]);
+    }
 
     #[test]
     fn terminal_error_prevents_reuse_before_child_exit() {

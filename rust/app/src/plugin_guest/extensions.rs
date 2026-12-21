@@ -102,6 +102,8 @@ pub(super) fn validate(name: &str, value: &Value) -> Result<(), String> {
                 "ProviderRequest",
                 "NativeDesktopOpen",
                 "NativeDesktopReady",
+                "NativeDesktopVideo",
+                "NativeDesktopGrant",
                 "ProviderResult",
             "SecretLeaseRef",
             "PluginNetworkAuthorization",

@@ -856,10 +856,26 @@
   }
 
   const api = {
+    ...(typeof netcattyDoubleClick !== "undefined" && netcattyDoubleClick
+      ? { doubleClickMetrics: Object.freeze(netcattyDoubleClick) } : {}),
     sunshineAvailable: isWindows || isMac,
     ...(isMac ? { sunshineWebInput: true } : {}),
     ...(isMac ? { updateSource: "manual" } : {}),
     ...(isMac || isWindows ? {
+      // Only the native desktop manager is shared. On macOS the runtime
+      // returns nativeDesktopOnly and an empty contributions snapshot.
+      getPluginRuntimeStatus: () => plugins("status"),
+      getPluginContributions: (options) => plugins("contributions", options),
+      onPluginContributionsChanged: sharedEvent("netcatty:plugins:contributions-changed"),
+      listPlugins: () => plugins("list"),
+      previewLocalPlugin: (archivePath) => plugins("previewLocal", { archivePath }),
+      installPluginPackage: (archivePath, options) => plugins("install", { archivePath, enable: options?.enable === true,
+        ...(options?.reviewed ? { reviewed: options.reviewed } : {}) }),
+      nativeDesktop: (pluginId, action, options) => plugins("native", { ...options, pluginId, action }),
+      setPluginEnabled: (pluginId, enabled) => plugins("enabled", { pluginId, enabled }),
+      uninstallPlugin: (pluginId, clearNative, standbyArchiveSha256) => plugins("uninstall", {
+        pluginId, clearNative, ...(standbyArchiveSha256 === undefined ? {} : { standbyArchiveSha256 }),
+      }),
       showSystemNotification: (payload) => invoke("show_notification", { payload: payload ?? {} }),
       getSessionPwd: (sessionId, options) => invoke("session_pwd", { sessionId, options: options ?? null }),
       ptyGetChildProcesses: (sessionId) => invoke("pty_get_child_processes", { sessionId }),
@@ -1989,7 +2005,6 @@
       onFidoPromptTimeout: (callback) => subscribe("netcatty:fido-prompt-timeout", callback, undefined, ownWindowEvent()),
       onFidoPromptCancelled: (callback) => subscribe("netcatty:fido-prompt-cancelled", callback, undefined, ownWindowEvent()),
       respondFidoPrompt: (requestId, response, cancelled = false) => invoke("respond_fido_prompt", { requestId, response, cancelled }),
-      getPluginRuntimeStatus: () => plugins("status"),
       getPluginSourceBinding: (pluginId) => plugins("sourceBinding", { pluginId }),
       listPluginExtensionProviders: (options) => plugins("extensionProviders", options ?? {}),
       updatePluginCredentialCatalog: (entries) => plugins("credentialCatalog", { entries }),
@@ -2068,10 +2083,6 @@
       prepareGitHubPlugin: (repository) => pluginMarket("githubPrepare", { repository }),
       installGitHubPlugin: (token) => pluginMarket("githubInstall", { token }),
       discardGitHubPlugin: (token) => pluginMarket("githubDiscard", { token }),
-      listPlugins: () => plugins("list"),
-      installPluginPackage: (archivePath, options) => plugins("install", { archivePath, enable: options?.enable === true }),
-      nativeDesktop: (pluginId, action, options) => plugins("native", { ...options, pluginId, action }),
-      setPluginEnabled: (pluginId, enabled) => plugins("enabled", { pluginId, enabled }),
       restartPlugin: (pluginId) => plugins("restart", { pluginId }),
       getPluginLogStatus: () => plugins("logStatus"),
       configurePluginLogs: (settings) => plugins("logConfigure", settings),
@@ -2084,8 +2095,6 @@
       setPluginPermissionReady: (ready) => plugins("permissionReady", { ready }),
       respondPluginPermission: (response) => plugins("permissionResponse", response),
       onPluginPermission: (callback) => subscribe("netcatty:plugins:permission-prompt", callback, undefined, ownWindowEvent()),
-      uninstallPlugin: (pluginId, clearNative) => plugins("uninstall", { pluginId, clearNative }),
-      getPluginContributions: (options) => plugins("contributions", options),
       getPluginBrandIcon: (pluginId) => plugins("brandIcon", { pluginId }),
       getPluginContributionIcon: (pluginId, icon) => plugins("contributionIcon", { pluginId, icon }),
       openHostDrawnPluginView: (request) => plugins("viewOpen", request),
@@ -2097,7 +2106,6 @@
       onPluginViewClosed: (callback) => subscribe("netcatty:plugins:view-closed", callback, undefined, ownWindowEvent()),
       listPluginViewBadges: () => plugins("viewBadges"),
       onPluginViewBadgesChanged: (callback) => subscribe("netcatty:plugins:view-badges-changed", callback),
-      onPluginContributionsChanged: sharedEvent("netcatty:plugins:contributions-changed"),
       getPluginThemes: () => plugins("themes"),
       applyPluginTheme: (request) => plugins("applyTheme", request),
       onPluginThemesChanged: (callback) => subscribe("netcatty:plugins:themes-changed", () => callback()),

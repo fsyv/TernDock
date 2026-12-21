@@ -20,6 +20,10 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+pub(crate) mod integrated;
+pub(crate) mod lan;
+use integrated::HostControl;
+pub(crate) use integrated::open;
 
 #[derive(Default, Clone)]
 pub(super) struct Native {
@@ -27,8 +31,10 @@ pub(super) struct Native {
 }
 #[derive(Default)]
 struct State {
+    hosts: HashMap<String, HostControl>,
     processes: HashMap<Uuid, NativeProcess>,
     errors: HashMap<String, String>,
+    retries: HashMap<String, integrated::Recovery>,
 }
 
 struct NativeProcess {
@@ -36,6 +42,48 @@ struct NativeProcess {
     token: CancellationToken,
     pid: u32,
     endpoint: Option<(String, u16)>,
+}
+
+pub(super) fn replacing_host(old: &InstalledPlugin, next: &InstalledPlugin) -> bool {
+    old.id == next.id && [old, next].iter().all(|p| {
+        let entry = &p.manifest["main"]["native"];
+        entry["api"] == 2 && entry["kind"] == "host" && entry["platform"] == "windows-x86_64"
+    })
+}
+
+fn offers_standby(entry: &Value) -> bool {
+    entry["api"] == 2 && entry["kind"] == "host" && entry["platform"] == "windows-x86_64"
+        && entry["capabilities"].as_array().is_some_and(|items| items.iter().any(|c| c == "standby"))
+}
+
+pub(super) fn verify_standby_removal(
+    plugin: Option<&InstalledPlugin>, label: &str, expected: &Value,
+) -> Result<(), String> {
+    if label != "settings" || !plugin.is_some_and(|p| {
+        p.enabled && p.id == "terndock.host" && offers_standby(&p.manifest["main"]["native"])
+            && expected.as_str().is_some_and(|digest| !digest.is_empty() && digest == p.archive_sha256)
+    }) {
+        return Err("被控端状态或版本已变化，请重新打开设置并确认卸载选项。".into());
+    }
+    Ok(())
+}
+
+fn desktop_data_path(base: &std::path::Path, id: &str) -> Result<PathBuf, String> {
+    use std::os::windows::fs::MetadataExt;
+    if !crate::plugins::valid_plugin_id(id) {
+        return Err("无效的桌面扩展标识".into());
+    }
+    let desktop = base.join("desktop");
+    let dir = desktop.join(id);
+    for parent in [&desktop, &dir] {
+        match fs::symlink_metadata(parent) {
+            Ok(meta) if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 =>
+                return Err("桌面扩展目录不是本机普通目录，未访问其中的数据。".into()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => (),
+        }
+    }
+    Ok(dir)
 }
 
 impl State {
@@ -53,17 +101,30 @@ impl State {
 }
 
 fn address(value: &str) -> Result<String, String> {
-    value
-        .trim()
-        .parse::<Ipv4Addr>()
-        .ok()
-        .filter(|ip| ip.is_private() || ip.is_loopback() || ip.is_link_local())
-        .map(|ip| ip.to_string())
-        .ok_or_else(|| "请输入局域网 IPv4 地址，例如 192.168.1.10".into())
+    crate::native_bridge::desktop_address(value).map(|ip| ip.to_string())
 }
 impl Native {
+    pub(super) fn close_settings(&self, label: &str, reason: super::OwnerExit) {
+        for host in self
+            .state
+            .lock()
+            .unwrap()
+            .hosts
+            .values()
+            .filter(|h| h.label == label)
+        {
+            let _ = host.tx.try_send(json!({
+                "type":"settingsClosed",
+                "loading":matches!(reason, super::OwnerExit::PageLoad),
+            }));
+        }
+    }
     pub fn stop(&self, id: Option<&str>) {
         let mut state = self.state.lock().unwrap();
+        state.retries.retain(|owner, _| id.is_some_and(|key| key != owner));
+        state
+            .hosts
+            .retain(|owner, _| id.is_some_and(|key| key != owner));
         for process in state.processes.values() {
             if id.is_none_or(|id| process.owner == id) {
                 process.token.cancel();
@@ -77,7 +138,7 @@ impl Native {
         self.stop(Some(id));
         // On Windows the executable and DLL stay locked until the child is
         // reaped. Do not race uninstall, a data reset or a version switch.
-        let _ = timeout(Duration::from_secs(3), async {
+        let _ = timeout(Duration::from_secs(5), async {
             while self
                 .state
                 .lock()
@@ -101,15 +162,65 @@ impl Native {
     }
 }
 impl Plugins {
+    fn desktop_restore_enabled(&self, id: &str) -> bool {
+        let Ok(path) = self.native_path(id) else { return false };
+        matches!(path.join("desktop-standby.disabled").try_exists(), Ok(false))
+            && path.join("desktop-standby.json").is_file()
+    }
+    pub(super) async fn restore_desktops(&self, app: &AppHandle, plugins: &[InstalledPlugin]) {
+        for plugin in plugins {
+            let entry = &plugin.manifest["main"]["native"];
+            if plugin.enabled
+                && entry["api"] == 2
+                && entry["kind"] == "host"
+                && self.desktop_restore_enabled(&plugin.id)
+                && let Err(error) = integrated::manage(
+                    app.clone(),
+                    self,
+                    plugin.id.clone(),
+                    json!({"type":"status"}),
+                )
+                .await
+            {
+                integrated::retry_listener(app.clone(), self, &plugin.id);
+                let _ = app.emit(
+                    "netcatty:plugins:status-error",
+                    json!({"pluginId":plugin.id,"error":error}),
+                );
+            }
+        }
+    }
+    pub(super) fn clear_desktop_standby(&self, id: &str) -> Result<(), String> {
+        let dir = self.native_path(id)?;
+        for name in ["desktop-standby.json", "local-discovery.json"] {
+            let path = dir.join(name);
+            let Err(e) = fs::remove_file(path) else { continue };
+            if e.kind() == std::io::ErrorKind::NotFound { continue; }
+            let marker = dir.join("desktop-standby.disabled");
+            if let Err(block) = fs::File::create_new(marker).and_then(|f| f.sync_all())
+                && block.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                return Err(format!("未能取消自动待命配置，请检查目录权限。{e} / {block}"));
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn ensure_native_stopped(&self, id: &str) -> Result<(), String> {
+        if self.native.state.lock().unwrap().processes.values().any(|p| p.owner == id) {
+            return Err("扩展进程仍在释放资源，未删除数据。请稍后重试。".into());
+        }
+        Ok(())
+    }
     pub(super) fn clear_native(&self, id: &str) -> Result<(), String> {
-        let dir = self.native_path(id);
-        if dir.exists() {
+        self.ensure_native_stopped(id)?;
+        let dir = self.native_path(id)?;
+        if dir.try_exists().map_err(|e| e.to_string())? {
             fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
         }
         Ok(())
     }
-    fn native_path(&self, id: &str) -> PathBuf {
-        self.data.join("desktop").join(id)
+    fn native_path(&self, id: &str) -> Result<PathBuf, String> {
+        desktop_data_path(&self.data, id)
     }
     pub(super) async fn native_action(
         &self,
@@ -125,7 +236,7 @@ impl Plugins {
             .store
             .get(id)?
             .filter(|p| p.manifest["main"]["native"].is_object())
-            .ok_or("扩展尚未安装")?;
+            .ok_or("此主机需要的桌面扩展尚未安装。请前往「设置 → 插件 → 桌面扩展」导入签名包。")?;
         let op = field(req, "action")?;
         if op == "rollback" {
             let previous = field(req, "version")?;
@@ -136,22 +247,35 @@ impl Plugins {
                 self.store
                     .restore_active_version(id, &plugin.active_version, previous)?;
             self.native.stop_and_wait(id).await;
+            if !replacing_host(&plugin, &restored) { self.clear_desktop_standby(id)?; }
             return Ok(self.installed(restored));
         }
         if op == "stop" {
             self.native.stop_and_wait(id).await;
+            self.clear_desktop_standby(id)?;
             return Ok(self.installed(plugin));
         }
         if op == "enable" {
             if req["archiveSha256"] != plugin.archive_sha256 {
                 return Err("扩展已更新，请重新检查权限".into());
             }
-            self.run_native(app, &plugin, "probe", req).await?;
+            if let Err(error) = self.run_native(app, &plugin, "probe", req).await {
+                app.state::<AppLock>().require_unlocked()?;
+                return Err(self.store.failed_native_enable(&plugin, error));
+            }
             app.state::<AppLock>().require_unlocked()?;
-            return Ok(self.installed(self.store.set_enabled(id, true)?));
+            let enabled = self.store.set_enabled(id, true)?;
+            self.restore_desktops(app, std::slice::from_ref(&enabled)).await;
+            return Ok(self.installed(enabled));
         }
-        if !plugin.enabled || !matches!(op, "connect" | "installer" | "probe") {
-            return Err("请先在扩展管理中启用此扩展".into());
+        if !plugin.enabled {
+            return Err("此桌面扩展已停用。请前往「设置 → 插件 → 桌面扩展」重新启用。".into());
+        }
+        if !matches!(op, "connect" | "installer" | "probe") {
+            return Err("此桌面扩展不支持该操作".into());
+        }
+        if plugin.manifest["main"]["native"]["api"] == 2 && op != "probe" {
+            return Err("请从会话标签或扩展设置打开此功能".into());
         }
         self.run_native(app, &plugin, op, req).await?;
         Ok(self.installed(plugin))
@@ -169,7 +293,7 @@ impl Plugins {
         if installer && entry["hostInstaller"] != true {
             return Err("此扩展没有被控端安装包".into());
         }
-        let path = self.native_path(&id);
+        let path = self.native_path(&id)?;
         let port = match req.get("port") {
             None | Some(Value::Null) => entry["defaultPort"].as_u64().ok_or("缺少端口")?,
             Some(v) => v
@@ -191,7 +315,7 @@ impl Plugins {
             netcatty_windows_webview::processes::focus_child_window(_pid);
             return Ok(());
         }
-        let params = json!({"api":1,"operation":if op=="connect" {"connect"} else {"probe"},
+        let params = json!({"api":entry["api"],"operation":if op=="connect" {"connect"} else {"probe"},
             "address":target,
             "dataDir":path,"port":port,"capabilities":entry["capabilities"]});
         validate("NativeDesktopOpen", &params)?;
@@ -209,8 +333,15 @@ impl Plugins {
         } else {
             "client.exe"
         };
-        for asset in [name, "turbojpeg.dll"] {
-            if asset != name && (installer || !package.inspection.file_hashes.contains_key(asset)) {
+        let assets: &[&str] = if op == "probe" && offers_standby(entry) {
+            &["client.exe", "broker.exe", "broker.ed25519"]
+        } else if installer {
+            &["host-setup.exe"]
+        } else {
+            &["client.exe", "turbojpeg.dll"]
+        };
+        for &asset in assets {
+            if asset == "turbojpeg.dll" && !package.inspection.file_hashes.contains_key(asset) {
                 continue;
             }
             fs::write(
@@ -250,9 +381,8 @@ impl Plugins {
         command.creation_flags(0x08000000);
         let key = Uuid::new_v4();
         let token = CancellationToken::new();
-        let mut child = {
+        let mut child = app.state::<AppLock>().with_unlocked(|| {
             let mut state = self.native.state.lock().unwrap();
-            app.state::<AppLock>().require_unlocked()?;
             if state
                 .processes
                 .values()
@@ -274,8 +404,8 @@ impl Plugins {
                 },
             );
             state.errors.remove(&id);
-            child
-        };
+            Ok(child)
+        })?;
         if !installer {
             let handshake = async {
                 let request =
@@ -306,10 +436,16 @@ impl Plugins {
                     .await
                     .map_err(|e| e.to_string())?;
                 let reply: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                if op == "probe" && offers_standby(entry) && reply["error"]["code"] == -32011 {
+                    return Err("待命服务文件无法读取或发布者签名不匹配，请重新导入完整的 TD Host 扩展包。".into());
+                }
                 if reply["jsonrpc"] != "2.0" || reply["id"] != 1 || reply.get("error").is_some() {
                     return Err("扩展握手失败".to_string());
                 }
                 validate("NativeDesktopReady", &reply["result"])?;
+                if reply["result"]["api"] != params["api"] {
+                    return Err("扩展接口版本不匹配".into());
+                }
                 if op == "probe" && !child.wait().await.map_err(|e| e.to_string())?.success() {
                     return Err("扩展自检未通过".to_string());
                 }
@@ -368,6 +504,37 @@ impl Plugins {
 mod tests {
     use super::*;
     #[test]
+    fn desktop_cleanup_cannot_target_a_parent_directory_or_a_file() {
+        let data = tempfile::tempdir().unwrap();
+        for bad in [r"..\terndock.host", "terndock.host/", "..", "host", "A:b.c"] {
+            assert!(desktop_data_path(data.path(), bad).is_err());
+        }
+        let path = desktop_data_path(data.path(), "terndock.host").unwrap();
+        fs::create_dir(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"keep").unwrap();
+        assert!(desktop_data_path(data.path(), "terndock.host").is_err());
+        assert_eq!(fs::read(path).unwrap(), b"keep");
+    }
+    #[test]
+    fn removal_must_match_the_package_reviewed_in_local_settings() {
+        let mut plugin = InstalledPlugin {
+            id: "terndock.host".into(), source: Default::default(), enabled: true,
+            active_version: "1".into(), installed_at: 0, updated_at: 0,
+            manifest: json!({"main":{"native":{"api":2,"kind":"host",
+                "platform":"windows-x86_64","capabilities":["standby"]}}}),
+            archive_sha256: "b".repeat(64), package_relative_path: String::new(), runtime: Default::default(),
+        };
+        let digest = json!(plugin.archive_sha256);
+        assert!(verify_standby_removal(Some(&plugin), "settings", &digest).is_ok());
+        assert!(verify_standby_removal(Some(&plugin), "main", &digest).is_err());
+        assert!(verify_standby_removal(Some(&plugin), "settings", &json!("old")).is_err());
+        plugin.enabled = false;
+        assert!(verify_standby_removal(Some(&plugin), "settings", &digest).is_err());
+        plugin.enabled = true;
+        plugin.manifest["main"]["native"]["capabilities"] = json!([]);
+        assert!(verify_standby_removal(Some(&plugin), "settings", &digest).is_err());
+    }
+    #[test]
     fn duplicate_launch_reuses_only_the_same_live_endpoint() {
         let mut state = State::default();
         let token = CancellationToken::new();
@@ -401,6 +568,7 @@ mod tests {
             "0.0.0.0",
             "host.local",
             "192.168.0.1 --script",
+            "169.254.12.34",
             "8.8.8.8",
             "224.0.0.1",
         ] {

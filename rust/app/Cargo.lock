@@ -4427,6 +4427,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tempfile",
+ "terndock-desktop-media",
  "tokio",
  "tokio-native-tls",
  "tokio-rustls",

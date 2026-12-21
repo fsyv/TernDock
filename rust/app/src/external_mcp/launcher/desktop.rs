@@ -52,7 +52,7 @@ fn tools() -> Value {
         let mut info = tool.info.clone();
         if name == ENVIRONMENT {
             info["description"] = json!(
-                "List connected TernDock RDP, VNC and Sunshine sessions only. Match the requested host, then read its screen by sessionId. No local desktop or shell access."
+                "List connected TernDock RDP, VNC, Sunshine and authorized desktop extension sessions. Match the requested host, then read its screen by sessionId. No local desktop or shell access."
             );
             info["inputSchema"] =
                 json!({"type":"object","properties":{},"additionalProperties":false});

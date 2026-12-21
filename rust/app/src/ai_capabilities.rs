@@ -358,7 +358,7 @@ async fn inspect(
                 None => None,
             }
             .ok_or("A terminal session in this scope is required")?;
-            let graphical = matches!(session.protocol(), "rdp" | "vnc" | "sunshine");
+            let graphical = session.graphical();
             if method == "netcatty/readContext" && !graphical {
                 read_terminal(
                     app,

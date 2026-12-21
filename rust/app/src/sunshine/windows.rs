@@ -34,17 +34,43 @@ impl Geometry {
     }
 }
 
-fn geometry_name(session: &Session) -> String {
-    match session.view.lock().unwrap().input["appId"].as_u64() {
+// A saved window position belongs to one verified machine and one application.
+// Window handles, document names and command lines are deliberately not keys.
+pub(super) fn geometry_scope(parent: &super::View, surface: &str) -> Option<String> {
+    let peer = parent.adapter_grant.as_ref()?["peerId"].as_str()?;
+    if peer.len() != 64 || !peer.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    let rows = parent.adapter_surfaces.as_ref()?["surfaces"].as_array()?;
+    let mut id = surface;
+    for _ in 0..rows.len() {
+        let target = rows.iter().find(|row| row["id"] == id)?;
+        match target["kind"].as_str()? {
+            "window" => id = target["parentId"].as_str()?,
+            "app" | "display" => return Some(format!("{}\0{}\0{}\0{}", parent.input["nativePluginId"], parent.input["port"], peer, id)),
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn geometry_name(session: &Session) -> Option<String> {
+    let view = session.view.lock().unwrap();
+    if view.input["nativeSurfaceId"].is_string() {
+        // Surface names come from another machine. Never use one as a file path.
+        let scope = format!("{}\0{}", view.geometry_scope.as_ref()?, view.geometry_slot);
+        let hash = ring::digest::digest(&ring::digest::SHA256, scope.as_bytes());
+        let key = u128::from_be_bytes(hash.as_ref()[..16].try_into().unwrap());
+        return Some(format!("surface-{key:032x}-window.json"));
+    }
+    Some(match view.input["appId"].as_u64() {
         Some(id) => format!("app-{id}-window.json"),
         None => "window.json".into(),
-    }
+    })
 }
 
 fn restore_geometry(window: &WebviewWindow, session: &Session) -> Option<()> {
     let path = hosts::directory(&session.app, &session.host_id)
         .ok()?
-        .join(geometry_name(session));
+        .join(geometry_name(session)?);
     let mut saved: Geometry = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     let monitor = window
         .monitor_from_point(f64::from(saved.x) + 40.0, f64::from(saved.y) + 20.0)
@@ -98,7 +124,7 @@ fn save_geometry(window: &WebviewWindow, session: &Session) -> Option<()> {
     let geometry = session.view.lock().unwrap().window_geometry?;
     let path = hosts::directory(&session.app, &session.host_id)
         .ok()?
-        .join(geometry_name(session));
+        .join(geometry_name(session)?);
     hosts::write(&path, &serde_json::to_vec(&geometry).ok()?).ok()
 }
 
@@ -134,8 +160,16 @@ pub(super) fn detach(window: &WebviewWindow, session: Arc<Session>) -> Result<()
             error(err)
         })?;
     track_geometry(&popup, &session);
-    if remember {
-        restore_geometry(&popup, &session);
+    let slot = session.view.lock().unwrap().geometry_slot;
+    if !(remember && restore_geometry(&popup, &session).is_some()) && slot > 0 {
+        // A new instance should not completely obscure the first one.
+        if let (Ok(Some(monitor)), Ok(pos), Ok(size)) = (popup.current_monitor(), popup.outer_position(), popup.outer_size()) {
+            let area = monitor.work_area();
+            let shift = ((slot % 6 + 1) as f64 * 20.0 * monitor.scale_factor()) as i32;
+            let mut offset = Geometry { x: pos.x + shift, y: pos.y + shift, width: size.width, height: size.height, maximized: false };
+            offset.fit(area.position, area.size, monitor.scale_factor());
+            let _ = popup.set_position(PhysicalPosition::new(offset.x, offset.y));
+        }
     }
     let weak = Arc::downgrade(&session);
     let handle = app.clone();

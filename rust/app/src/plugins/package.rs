@@ -1,4 +1,5 @@
 mod brand_icon;
+pub(super) mod delta;
 mod manifest;
 mod native;
 mod paths;
@@ -67,6 +68,10 @@ struct Entry {
 }
 
 pub(crate) fn inspect(path: &Path) -> Result<VerifiedPackage, String> {
+    from_bytes(read_archive(path)?.into())
+}
+
+pub(super) fn read_archive(path: &Path) -> Result<Vec<u8>, String> {
     let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
     if !metadata.is_file() {
         return Err("Plugin archive is not a regular file".into());
@@ -80,21 +85,25 @@ pub(crate) fn inspect(path: &Path) -> Result<VerifiedPackage, String> {
         .take(ARCHIVE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
-    from_bytes(bytes.into())
+    if bytes.len() as u64 > ARCHIVE_BYTES {
+        return Err(format!("Plugin archive exceeds {ARCHIVE_BYTES} bytes"));
+    }
+    Ok(bytes)
 }
 
-fn from_bytes(bytes: Arc<[u8]>) -> Result<VerifiedPackage, String> {
+pub(super) fn from_bytes(bytes: Arc<[u8]>) -> Result<VerifiedPackage, String> {
     if bytes.len() as u64 > ARCHIVE_BYTES {
         return Err(format!("Plugin archive exceeds {ARCHIVE_BYTES} bytes"));
     }
     // Read the declared count before ZipArchive allocates its index.
+    let invalid_archive = |_| "Incomplete or invalid plugin archive".to_owned();
     let bounds = ZipIterable::try_new(Cursor::new(bytes.as_ref()), Default::default())
-        .map_err(|error| error.to_string())?;
+        .map_err(invalid_archive)?;
     if bounds.len() > FILE_COUNT {
         return Err(format!("Plugin package exceeds {FILE_COUNT} files"));
     }
     let mut index =
-        ZipArchive::new(Cursor::new(bytes.clone())).map_err(|error| error.to_string())?;
+        ZipArchive::new(Cursor::new(bytes.clone())).map_err(invalid_archive)?;
     if index.metadata().has_duplicate_names() || index.len() != bounds.len() {
         return Err("Duplicate or ambiguous ZIP entries".into());
     }
@@ -103,7 +112,7 @@ fn from_bytes(bytes: Arc<[u8]>) -> Result<VerifiedPackage, String> {
     let mut total = 0u64;
     let mut chunk = vec![0; 64 * 1024];
     for number in 0..index.len() {
-        let mut file = index.by_index(number).map_err(|error| error.to_string())?;
+        let mut file = index.by_index(number).map_err(invalid_archive)?;
         let path = std::str::from_utf8(file.name_raw())
             .map_err(|_| "ZIP central entry name is not canonical UTF-8".to_owned())?
             .to_owned();
@@ -301,7 +310,7 @@ fn verify_manifest_assets<R: Read + std::io::Seek>(
             ))
             && !companions.contains_key(path.as_str())
             && !(manifest["main"]["native"].is_object()
-                && matches!(path.as_str(), "client.exe" | "host-setup.exe"))
+                && matches!(path.as_str(), "client.exe" | "client" | "host-setup.exe" | "broker.exe"))
         {
             return Err(format!(
                 "Executable file is not declared as a companion: {path}"
@@ -340,4 +349,12 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
         out.push(char::from(HEX[(byte & 15) as usize]));
     }
     out
+}
+
+#[cfg(test)]
+#[test]
+fn truncated_archive_reports_import_error_without_zip_internals() {
+    let mut bytes = vec![0; 8192];
+    bytes[..4].copy_from_slice(b"PK\x03\x04");
+    assert_eq!(from_bytes(bytes.into()).unwrap_err(), "Incomplete or invalid plugin archive");
 }

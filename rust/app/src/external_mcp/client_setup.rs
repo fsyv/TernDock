@@ -20,7 +20,7 @@ const ENTRY: &str = "netcatty-external";
 const MANAGED: &str = "managed-by: netcatty";
 const SKILL: &str = r#"---
 name: netcatty-mcp
-description: Use TernDock MCP to inspect scoped terminals and saved hosts or operate a connected RDP, VNC or Sunshine desktop.
+description: Use TernDock MCP to inspect scoped terminals and saved hosts or operate authorized remote desktops, including desktop extensions.
 metadata:
   managed-by: netcatty
 ---
@@ -29,7 +29,7 @@ metadata:
 
 - Call `get_environment` first. Match the user's target by hostname or label and pass its exact sessionId.
 - Use `terminal_read_context` for a terminal's visible text or scrollback. Use `vault_hosts_list` to search saved host metadata.
-- On a connected RDP, VNC or Sunshine desktop, inspect `remote_desktop_read_screen` before input. The optional grid uses 0-1000 coordinates across the entire desktop, even when cropping.
+- On RDP, VNC, Sunshine and authorized desktop extensions, inspect `remote_desktop_read_screen` before input. The optional grid uses 0-1000 coordinates across the entire desktop, even when cropping.
 - Send `remote_desktop_act` only for user-requested interaction. Pass actions as a JSON string of 1 to 12 steps. Inspect the returned image before acting again. Do not repeat completed steps when a screenshot fails.
 - Stop for user intervention, a privacy lock, view-only mode, denied approvals or scope errors. Never approve your own requests.
 "#;

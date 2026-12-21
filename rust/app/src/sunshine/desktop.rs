@@ -27,7 +27,14 @@ impl Bridge {
         self.0.lock().unwrap().take();
     }
 
-    #[cfg(target_os = "macos")]
+    // Invalidate pending approvals and pastes under the same view lock that
+    // authorizes new work. A quick pause + resume can fit between two polls.
+    pub(super) fn pause(&self, view: &mut View, event: &Value) {
+        view.adapter_pause = Some(event.clone());
+        view.connection_id = Uuid::new_v4();
+        self.cancel();
+    }
+
     pub(super) fn owns(&self, request: &Value, view: &View) -> bool {
         let Some(id) = request["requestId"]
             .as_str()
@@ -36,12 +43,27 @@ impl Bridge {
             return false;
         };
         self.0.lock().unwrap().as_ref().is_some_and(|active| {
-            ready(view, &active.owner, active.connection)
+            request["desktopGeneration"] == view.desktop_generation
+                && (request["type"] != "assistantInput" || active.input)
+                && ready(view, &active.owner, active.connection)
                 && active
                     .pending
                     .as_ref()
                     .is_some_and(|(pending, _)| *pending == id)
         })
+    }
+
+    /// A request can have expired while the renderer was splitting text or
+    /// waiting for the supervisor. Only let a held control up after expiry.
+    pub(super) fn permits_assistant_input(&self, packet: &Value, view: &View) -> bool {
+        let event = &packet["event"];
+        let releasing =
+            matches!(event["type"].as_str(), Some("key" | "button")) && event["pressed"] == false;
+        if releasing {
+            return packet["desktopGeneration"] == view.desktop_generation
+                && ready(view, &view.owner, view.connection_id);
+        }
+        self.owns(packet, view)
     }
 
     pub(super) fn resolve(&self, mut reply: Value) {
@@ -74,15 +96,35 @@ fn ready(view: &View, owner: &str, connection: Uuid) -> bool {
     view.owner == owner
         && view.ready
         && !view.stopped
+        && (view.input["nativePluginId"].is_null()
+            || (view.adapter_grant.as_ref().is_some_and(|grant| {
+                grant["permissions"]["assistant"] == true && grant["permissions"]["input"] == true
+            }) && view.input["config"]["viewOnly"] == false
+                && !view
+                    .adapter_pause
+                    .as_ref()
+                    .is_some_and(|p| p["paused"] == true)))
         && view.desktop_generation != 0
         && view.connection_id == connection
 }
 
-pub(crate) fn target(app: &AppHandle, origin: &str, id: &str) -> Option<DesktopTarget> {
+fn matches_provider(view: &View, plugin: Option<&str>) -> bool {
+    match plugin {
+        None => view.input["nativePluginId"].is_null(),
+        Some(id) => view.input["nativePluginId"].as_str() == Some(id),
+    }
+}
+
+pub(crate) fn target(
+    app: &AppHandle,
+    origin: &str,
+    id: &str,
+    plugin: Option<&str>,
+) -> Option<DesktopTarget> {
     let streams = app.try_state::<Streams>()?;
     let session = streams.sessions.lock().ok()?.get(id)?.clone();
     let view = session.view.lock().ok()?;
-    if session.root != origin && view.owner != origin {
+    if (session.root != origin && view.owner != origin) || !matches_provider(&view, plugin) {
         return None;
     }
     ready(&view, &view.owner, view.connection_id).then(|| DesktopTarget {
@@ -124,13 +166,13 @@ pub(crate) fn authorize(
         .unwrap()
         .get(id)
         .cloned()
-        .ok_or("Sunshine disconnected")?;
+        .ok_or("The desktop stream disconnected")?;
     let view = session.view.lock().unwrap();
     if !ready(&view, &target.owner, target.connection_id) {
-        return Err("Sunshine connection changed".into());
+        return Err("The desktop stream connection changed".into());
     }
     if input && view.input["config"]["viewOnly"] == true {
-        return Err("Sunshine is in view-only mode".into());
+        return Err("The desktop stream is in view-only mode".into());
     }
     let generation = view.desktop_generation;
     let mut state = session.desktop.0.lock().unwrap();
@@ -165,7 +207,9 @@ pub(super) async fn request(
     let (grant, connection) = {
         let view = session.view.lock().unwrap();
         let mut state = session.desktop.0.lock().unwrap();
-        let active = state.as_mut().ok_or("No active Sunshine authorization")?;
+        let active = state
+            .as_mut()
+            .ok_or("No active desktop stream authorization")?;
         if active.owner != owner
             || !ready(&view, owner, active.connection)
             || !matches!(
@@ -174,7 +218,7 @@ pub(super) async fn request(
             )
             || active.pending.is_some()
         {
-            return Err("Sunshine request is outside the current authorization".into());
+            return Err("Desktop stream request is outside the current authorization".into());
         }
         active.pending = Some((id, tx));
         session.send(json!({"type":"desktopRequest","op":op,"requestId":id,
@@ -183,8 +227,8 @@ pub(super) async fn request(
     };
     let reply = timeout(Duration::from_secs(8), rx)
         .await
-        .map_err(|_| "Sunshine response timed out. Inspect the screen before retrying.")?
-        .map_err(|_| "Sunshine request was interrupted.")?;
+        .map_err(|_| "Desktop stream response timed out. Inspect the screen before retrying.")?
+        .map_err(|_| "Desktop stream request was interrupted.")?;
     session.app.state::<AppLock>().require_unlocked()?;
     if !ready(&session.view.lock().unwrap(), owner, connection)
         || !session
@@ -195,7 +239,7 @@ pub(super) async fn request(
             .as_ref()
             .is_some_and(|s| s.id == grant)
     {
-        return Err("Sunshine connection changed".into());
+        return Err("The desktop stream connection changed".into());
     }
     Ok(reply)
 }
@@ -203,6 +247,140 @@ pub(super) async fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_assistant_requires_live_grant_even_if_the_app_previously_allowed_it() {
+        let mut view = View {
+            owner: "main".into(),
+            input: json!({"nativePluginId":"example.viewer","config":{"viewOnly":false}}),
+            ..Default::default()
+        };
+        assert!(!matches_provider(&view, None));
+        assert!(!matches_provider(&view, Some("other.viewer")));
+        assert!(matches_provider(&view, Some("example.viewer")));
+        assert!(!matches_provider(&View::default(), Some("example.viewer")));
+        assert!(matches_provider(&View::default(), None));
+        view.accept_player_event(&json!({"type":"ready","desktopGeneration":1}));
+        let authorized = |view: &View| ready(view, "main", view.connection_id);
+        assert!(!authorized(&view));
+        view.adapter_grant = Some(json!({"permissions":{"assistant":true,"input":false}}));
+        assert!(!authorized(&view));
+        view.adapter_grant = Some(json!({"permissions":{"assistant":true,"input":true}}));
+        assert!(authorized(&view));
+        view.adapter_pause = Some(json!({"paused":true}));
+        assert!(!authorized(&view));
+        view.adapter_pause = None;
+        view.input["config"]["viewOnly"] = json!(true);
+        assert!(!authorized(&view));
+    }
+
+    #[test]
+    fn sibling_windows_share_the_transport_but_not_assistant_approvals() {
+        let make_view = |surface: &str| {
+            let mut view = View {
+                owner: "main".into(),
+                input: json!({"nativePluginId":"example.viewer","nativeSurfaceId":surface,
+                    "config":{"viewOnly":false}}),
+                adapter_grant: Some(json!({"permissions":{"assistant":true,"input":true}})),
+                ..Default::default()
+            };
+            view.accept_player_event(&json!({"type":"ready","desktopGeneration":7}));
+            let id = Uuid::new_v4();
+            let (tx, rx) = oneshot::channel();
+            let bridge = Bridge(Mutex::new(Some(Active {
+                id: Uuid::new_v4(), connection: view.connection_id, owner: "main".into(),
+                input: true, pending: Some((id, tx))
+            })));
+            (view, bridge, json!({"type":"assistantInput","requestId":id,"desktopGeneration":7}), rx)
+        };
+        let (mut a, first, first_key, _a_rx) = make_view("display:1");
+        let (b, second, second_key, _b_rx) = make_view("window:2");
+        assert!(first.owns(&first_key, &a));
+        assert!(!first.owns(&first_key, &b));
+        assert!(!second.owns(&first_key, &b));
+        first.pause(&mut a, &json!({"type":"pause","paused":true}));
+        assert!(!first.owns(&first_key, &a));
+        assert!(second.owns(&second_key, &b));
+    }
+
+    #[test]
+    fn fast_pause_and_resume_retire_queued_input_and_the_previous_approval() {
+        let bridge = Bridge::default();
+        let mut view = View {
+            owner: "main".into(),
+            input: json!({"nativePluginId":"example.viewer","config":{"viewOnly":false}}),
+            adapter_grant: Some(json!({"permissions":{"assistant":true,"input":true}})),
+            ..Default::default()
+        };
+        view.accept_player_event(&json!({"type":"ready","desktopGeneration":7}));
+        let prior = view.connection_id;
+        let pending = Uuid::new_v4();
+        let (tx, mut rx) = oneshot::channel();
+        *bridge.0.lock().unwrap() = Some(Active {
+            id: Uuid::new_v4(),
+            connection: prior,
+            owner: "main".into(),
+            input: true,
+            pending: Some((pending, tx)),
+        });
+        let request = json!({"requestId":pending,"desktopGeneration":7});
+        assert!(bridge.owns(&request, &view));
+        let fragment = json!({"type":"assistantInput","requestId":pending,"desktopGeneration":7,
+            "event":{"type":"text","text":"example"}});
+        assert!(bridge.permits_assistant_input(&fragment, &view));
+        assert!(!bridge.owns(&json!({"requestId":pending,"desktopGeneration":6}), &view));
+        bridge.pause(&mut view, &json!({"type":"pause","paused":true}));
+        assert!(!ready(&view, "main", view.connection_id));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        view.adapter_pause = Some(json!({"type":"pause","paused":false}));
+        assert!(ready(&view, "main", view.connection_id));
+        assert!(!ready(&view, "main", prior));
+        assert!(!bridge.owns(&request, &view));
+        assert!(!bridge.permits_assistant_input(&fragment, &view));
+    }
+
+    #[test]
+    fn renderer_input_waiting_in_the_queue_cannot_outlive_its_request() {
+        let bridge = Bridge::default();
+        let mut view = View {
+            owner: "main".into(),
+            input: json!({"nativePluginId":"example.viewer","config":{"viewOnly":false}}),
+            adapter_grant: Some(json!({"permissions":{"assistant":true,"input":true}})),
+            ..Default::default()
+        };
+        view.accept_player_event(&json!({"type":"ready","desktopGeneration":4}));
+        let id = Uuid::new_v4();
+        let (tx, _rx) = oneshot::channel();
+        *bridge.0.lock().unwrap() = Some(Active {
+            id: Uuid::new_v4(),
+            connection: view.connection_id,
+            owner: "main".into(),
+            input: false,
+            pending: Some((id, tx)),
+        });
+        let mut packet = json!({"type":"assistantInput","requestId":id,"desktopGeneration":4,
+            "event":{"type":"key","pressed":true,"virtualKey":65}});
+        assert!(
+            !bridge.permits_assistant_input(&packet, &view),
+            "capture cannot send keys"
+        );
+        bridge.0.lock().unwrap().as_mut().unwrap().input = true;
+        assert!(bridge.permits_assistant_input(&packet, &view));
+        bridge.resolve(json!({"requestId":id,"ok":true}));
+        assert!(!bridge.permits_assistant_input(&packet, &view));
+        packet["requestId"] = Value::Null;
+        packet["event"]["pressed"] = json!(false);
+        assert!(bridge.permits_assistant_input(&packet, &view));
+        packet["event"]["type"] = json!("text");
+        assert!(!bridge.permits_assistant_input(&packet, &view));
+        packet["event"]["type"] = json!("button");
+        assert!(bridge.permits_assistant_input(&packet, &view));
+        packet["desktopGeneration"] = json!(3);
+        assert!(!bridge.permits_assistant_input(&packet, &view));
+    }
+
     #[test]
     fn a_reconnect_or_detach_invalidates_the_previous_screen() {
         let mut view = View {
