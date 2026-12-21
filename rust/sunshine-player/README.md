@@ -35,3 +35,9 @@ node --test --import tsx domain/sunshine.test.ts application/AppHandlers.sunshin
 `check-sunshine-recovery.mjs` 使用隔离的本地双向 TLS 主机和临时证书检查实际播放器的请求顺序，需要 PATH 可用的 OpenSSL。测试端点在 RTSP 协商前返回错误，不验证实际串流。使用 `pwsh -File rust/sunshine-player/scripts/test-video.ps1` 可单独检查软硬解码、隐藏窗口的截图更新及画面呈现。
 
 常规 Windows 打包入口 `npm run pack:rust:windows -- vX.Y.Z.R` 会构建并收录播放器、依赖 DLL 和许可证。指定 `TERNDOCK_CANDIDATE_DIR` 可以让本地验证包和正式包分开存放。安装验证脚本使用相同的环境变量。
+
+## 比较串流流畅度
+
+启动测试程序前，将 `TERNDOCK_SUNSHINE_BENCHMARK_DIR` 和 `TERNDOCK_NATIVE_DESKTOP_BENCHMARK_DIR` 指向已创建的绝对目录。播放器分别新建 `sunshine-进程号.jsonl` 和 `native-进程号.jsonl`，每秒写一行统计，最多 3600 行。默认关闭，不保存画面和输入。
+
+相同场景下比较 `presentIntervals`（有效间隔数）、`presentP95Ms`、`presentMaxMs` 和 `presentStalls100Ms`（至少 100 毫秒的间隔数）。计时点是成功提交到交换链，无法据此断言显示器已经刷新。隐藏和遮挡会中断计时，跨统计周期的停顿在恢复时计一次。缺少有效间隔时为 `null`。比较整段时按实际时长换算每分钟停顿次数，取全程最长间隔，不将逐秒 P95 平均为全程 P95。

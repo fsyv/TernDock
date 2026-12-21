@@ -23,6 +23,10 @@ pub fn text() -> Result<String, String> {
     on_main(|| read_text(&NSPasteboard::generalPasteboard()))
 }
 
+pub fn change_count() -> u64 {
+    on_main(|| NSPasteboard::generalPasteboard().changeCount() as u64)
+}
+
 fn read_text(board: &NSPasteboard) -> Result<String, String> {
     let before = board.changeCount();
     // SAFETY: AppKit's string pasteboard type is an immutable system constant.

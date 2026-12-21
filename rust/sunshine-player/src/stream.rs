@@ -105,7 +105,9 @@ impl StartRetry {
             Self::ContinueDefault => {
                 current_app == Some(desktop) && state.ends_with("_SERVER_BUSY")
             }
-            Self::VirtualActive | Self::ReuseVirtual => free || (current_app == Some(desktop) && state.ends_with("_SERVER_BUSY")),
+            Self::VirtualActive | Self::ReuseVirtual => {
+                free || (current_app == Some(desktop) && state.ends_with("_SERVER_BUSY"))
+            }
             Self::NoFrame => free || current_app == Some(desktop),
         }
     }
@@ -262,7 +264,9 @@ impl Recovery {
 
     pub(super) fn matches_desktop(&self, selected: &str) -> bool {
         self.can_rebuild_desktop()
-            && if self.options.display == DisplayTarget::VirtualSecondary && !self.display_state.temporary_virtual {
+            && if self.options.display == DisplayTarget::VirtualSecondary
+                && !self.display_state.temporary_virtual
+            {
                 selected == deskferry_sunshine::VIRTUAL_SECONDARY_ID
             } else {
                 selected.is_empty()
@@ -272,7 +276,10 @@ impl Recovery {
     fn can_rebuild_desktop(&self) -> bool {
         !self.application
             && self.fixed_display.is_none()
-            && matches!(self.options.display, DisplayTarget::Default | DisplayTarget::VirtualSecondary)
+            && matches!(
+                self.options.display,
+                DisplayTarget::Default | DisplayTarget::VirtualSecondary
+            )
     }
 
     fn rebuild_desktop(&self, cancel: &AtomicBool) -> Result<(), OpenError> {
@@ -388,8 +395,12 @@ impl Recovery {
             crate::recovery_log::record("desktop-available");
         }
         let mut options = self.options.clone();
-        if matches!(retry, Some(StartRetry::VirtualActive | StartRetry::ReuseVirtual))
-            && (self.application || self.fixed_display.is_some() || options.display != DisplayTarget::VirtualSecondary)
+        if matches!(
+            retry,
+            Some(StartRetry::VirtualActive | StartRetry::ReuseVirtual)
+        ) && (self.application
+            || self.fixed_display.is_some()
+            || options.display != DisplayTarget::VirtualSecondary)
         {
             return Err(OpenError::Display("已取消过期的虚拟屏恢复请求。".into()));
         }
@@ -438,7 +449,9 @@ impl Recovery {
             && self.options.display == DisplayTarget::VirtualSecondary
             && !matches!(plan, CapturePlan::ExistingVirtual(_))
         {
-            return Err(OpenError::Display("未找到先前启用的虚拟屏，已停止重复创建。".into()));
+            return Err(OpenError::Display(
+                "未找到先前启用的虚拟屏，已停止重复创建。".into(),
+            ));
         }
         if (retry == Some(StartRetry::VirtualActive) || self.restoring_single_virtual())
             && options.display == DisplayTarget::VirtualSecondary
@@ -453,7 +466,10 @@ impl Recovery {
             return Err(OpenError::Retry("已取消".into()));
         }
         let launch = if info.current_app == Some(options.app_id)
-            && !matches!(options.display, DisplayTarget::VirtualSecondary | DisplayTarget::VirtualActive)
+            && !matches!(
+                options.display,
+                DisplayTarget::VirtualSecondary | DisplayTarget::VirtualActive
+            )
             && (self.follow_remote
                 || self.is_resuming()
                 || matches!(
@@ -553,8 +569,10 @@ impl Session {
                             let verified = plan
                                 .verify(&recovery.client, &cancel, &sink.terminated)
                                 .map_err(|error| match error {
-                                    OpenError::Display(reason) if recovery.is_resuming()
-                                        && !matches!(plan, CapturePlan::Managed { .. }) => {
+                                    OpenError::Display(reason)
+                                        if recovery.is_resuming()
+                                            && !matches!(plan, CapturePlan::Managed { .. }) =>
+                                    {
                                         OpenError::Retry(reason)
                                     }
                                     other => other,
@@ -622,6 +640,7 @@ pub(super) struct StreamSink {
     pub(super) proxy: EventLoopProxy<Event>,
     pub(super) buffer: Mutex<VideoQueue>,
     pub(super) received_frames: AtomicU64,
+    pub(super) dropped_frames: AtomicU64,
     pub(super) id: u64,
     pub(super) generation: u64,
     pub(super) terminated: AtomicBool,
@@ -634,6 +653,7 @@ impl StreamSink {
             proxy,
             buffer: Mutex::new(VideoQueue::default()),
             received_frames: AtomicU64::new(0),
+            dropped_frames: AtomicU64::new(0),
             id: NEXT_STREAM.fetch_add(1, Ordering::Relaxed),
             generation,
             terminated: AtomicBool::new(false),
@@ -696,10 +716,13 @@ impl Sink for StreamSink {
             return false;
         };
         if buffer.frames.len() >= 8 {
+            self.dropped_frames
+                .fetch_add(buffer.frames.len() as u64, Ordering::Relaxed);
             buffer.frames.clear();
             buffer.await_keyframe = true;
         }
         if buffer.await_keyframe && !frame.keyframe {
+            self.dropped_frames.fetch_add(1, Ordering::Relaxed);
             return false;
         }
         let reset = std::mem::take(&mut buffer.await_keyframe);

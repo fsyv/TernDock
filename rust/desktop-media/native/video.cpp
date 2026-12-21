@@ -6,6 +6,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -149,6 +150,37 @@ bool supports_hdr_conversion(ID3D11VideoDevice *video, unsigned width, unsigned 
         supported;
 }
 
+// Keep in sync with video::PresentationCounts. None of these counters
+// represents scan-out; that is controlled by the compositor and display.
+struct PresentationCounts {
+    uint64_t decoded = 0;
+    uint64_t hardware_decoded = 0;
+    uint64_t direct_gpu = 0;
+    uint64_t cpu_converted = 0;
+    uint64_t occluded = 0;
+};
+
+// Keep in sync with video::SubmissionTiming. Time on the calling thread,
+// including driver waits. Never flush the GPU to take these measurements.
+struct SubmissionTiming {
+    uint64_t send_ns;
+    uint64_t receive_ns;
+    uint64_t render_ns;
+    uint64_t present_ns;
+};
+
+template <typename Operation>
+auto measure_call(SubmissionTiming *times, uint64_t SubmissionTiming::*field, Operation call) {
+    if (!times) {
+        return call();
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const auto result = call();
+    times->*field += std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - start).count();
+    return result;
+}
+
 struct Video {
     HWND window = nullptr;
     ComPtr<ID3D11Device> device;
@@ -181,11 +213,9 @@ struct Video {
     ULONGLONG output_refresh_at = 0;
     bool hdr_metadata_set = false;
     DXGI_HDR_METADATA_HDR10 hdr_metadata{};
-    uint64_t gpu_presentations = 0;
+    PresentationCounts counts;
     unsigned presented_width = 0;
     unsigned presented_height = 0;
-    uint64_t cpu_presentations = 0;
-    uint64_t hardware_presentations = 0;
 
     ~Video() {
         sws_freeContext(scaler);
@@ -248,6 +278,8 @@ struct Video {
         }
         decoder->width = static_cast<int>(width);
         decoder->height = static_cast<int>(height);
+        // A stream's SPS can override the dimensions supplied at open.
+        decoder->max_pixels = 8192LL * 8192;
         decoder->flags |= AV_CODEC_FLAG_LOW_DELAY | AV_CODEC_FLAG_COPY_OPAQUE;
         decoder->thread_count = use_hardware ? 1 : 2;
         decoder->thread_type = FF_THREAD_SLICE;
@@ -512,20 +544,29 @@ struct Video {
     }
 
     int submit(const uint8_t *data, unsigned size, unsigned width, unsigned height,
-               unsigned top_inset, unsigned color_hint) {
+               unsigned top_inset, unsigned color_hint, SubmissionTiming *times) {
         if (size > INT_MAX || av_new_packet(packet, static_cast<int>(size)) < 0) {
             return -1;
         }
         memcpy(packet->data, data, size);
         packet->opaque = reinterpret_cast<void *>(static_cast<uintptr_t>(color_hint));
-        const int sent = avcodec_send_packet(decoder, packet);
+        const int sent = measure_call(times, &SubmissionTiming::send_ns, [&] {
+            return avcodec_send_packet(decoder, packet);
+        });
         av_packet_unref(packet);
+        return receive(sent, width, height, top_inset, times);
+    }
+
+    int receive(int sent, unsigned width, unsigned height, unsigned top_inset,
+                SubmissionTiming *times = nullptr) {
         if (sent < 0) {
             return sent;
         }
         int frames = 0;
         while (true) {
-            const int received = avcodec_receive_frame(decoder, picture);
+            const int received = measure_call(times, &SubmissionTiming::receive_ns, [&] {
+                return avcodec_receive_frame(decoder, picture);
+            });
             if (received == AVERROR(EAGAIN) || received == AVERROR_EOF) {
                 return frames;
             }
@@ -536,6 +577,10 @@ struct Video {
             const int decoded_height = picture->height;
             hardware_decoded = picture->format == AV_PIX_FMT_D3D11;
             if (decoded_width > 0 && decoded_height > 0) {
+                ++counts.decoded;
+                if (hardware_decoded) {
+                    ++counts.hardware_decoded;
+                }
                 const auto hint = reinterpret_cast<uintptr_t>(picture->opaque);
                 const bool pq = picture->color_trc == AVCOL_TRC_SMPTE2084 ||
                     (picture->color_trc == AVCOL_TRC_UNSPECIFIED && (hint & 1));
@@ -561,6 +606,8 @@ struct Video {
                     ++frames;
                     continue;
                 }
+                const auto render_start = times ? std::chrono::steady_clock::now()
+                                                : std::chrono::steady_clock::time_point{};
                 ComPtr<ID3D11Texture2D> back_buffer;
                 if (!resize(width, height, pq ? hdr_format : sdr_format) ||
                     !set_output_color(pq) ||
@@ -584,17 +631,23 @@ struct Video {
                         return -3;
                     }
                 }
-                if (FAILED(swap_chain->Present(0, 0))) {
+                if (times) {
+                    times->render_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - render_start).count();
+                }
+                const auto presented = measure_call(times, &SubmissionTiming::present_ns, [&] {
+                    return swap_chain->Present(0, 0);
+                });
+                if (FAILED(presented)) {
                     av_frame_unref(picture);
                     return -4;
                 }
-                if (direct_gpu) {
-                    ++gpu_presentations;
+                if (presented == DXGI_STATUS_OCCLUDED) {
+                    ++counts.occluded;
+                } else if (direct_gpu) {
+                    ++counts.direct_gpu;
                 } else {
-                    ++cpu_presentations;
-                }
-                if (hardware_decoded) {
-                    ++hardware_presentations;
+                    ++counts.cpu_converted;
                 }
                 retain_picture();
                 ++frames;
@@ -623,8 +676,16 @@ extern "C" Video *df_video_open(HWND window, unsigned width, unsigned height, un
 }
 
 extern "C" int df_video_submit(Video *video, const uint8_t *data, unsigned size, unsigned width,
-                               unsigned height, unsigned top_inset, unsigned color_hint) {
-    return video->submit(data, size, width, height, top_inset, color_hint);
+                               unsigned height, unsigned top_inset, unsigned color_hint,
+                               SubmissionTiming *times) {
+    if (times) {
+        *times = {};
+    }
+    return video->submit(data, size, width, height, top_inset, color_hint, times);
+}
+
+extern "C" int df_video_finish(Video *video, unsigned width, unsigned height, unsigned top_inset) {
+    return video->receive(avcodec_send_packet(video->decoder, nullptr), width, height, top_inset);
 }
 
 extern "C" int df_video_hardware(const Video *video) {
@@ -711,11 +772,8 @@ extern "C" void df_video_presented_size(const Video *video, unsigned *width, uns
     *height = video->presented_height;
 }
 
-extern "C" void df_video_presentation_counts(
-    const Video *video, uint64_t *gpu, uint64_t *cpu, uint64_t *hardware) {
-    *gpu = video->gpu_presentations;
-    *cpu = video->cpu_presentations;
-    *hardware = video->hardware_presentations;
+extern "C" void df_video_presentation_counts(const Video *video, PresentationCounts *counts) {
+    *counts = video->counts;
 }
 
 extern "C" unsigned df_video_adapter_id(const Video *video) {

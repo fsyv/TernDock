@@ -1,6 +1,10 @@
 use std::ffi::c_void;
 use std::io;
 use std::ptr::NonNull;
+use std::time::Duration;
+
+mod cadence;
+pub use cadence::{PresentationCadence, PresentationSample};
 
 unsafe extern "C" {
     fn df_video_open(
@@ -18,22 +22,16 @@ unsafe extern "C" {
         height: u32,
         top_inset: u32,
         color_hint: u32,
+        timing: *mut SubmissionTiming,
     ) -> i32;
+    fn df_video_finish(video: *mut c_void, width: u32, height: u32, top_inset: u32) -> i32;
     fn df_video_is_black(video: *mut c_void) -> i32;
     fn df_video_hardware(video: *mut c_void) -> i32;
     fn df_video_configure(video: *mut c_void, scaling: u32, gaming: i32);
     fn df_video_snapshot(video: *mut c_void, pixels: *mut u8, width: u32, height: u32) -> i32;
     fn df_video_presented_size(video: *const c_void, width: *mut u32, height: *mut u32);
-    #[cfg(test)]
-    fn df_video_presentation_counts(
-        video: *const c_void,
-        gpu: *mut u64,
-        cpu: *mut u64,
-        hardware: *mut u64,
-    );
-    #[cfg(test)]
+    fn df_video_presentation_counts(video: *const c_void, counts: *mut PresentationCounts);
     fn df_video_adapter_id(video: *const c_void) -> u32;
-    #[cfg(test)]
     fn df_video_wait_gpu(video: *mut c_void, timeout_ms: u32) -> i32;
     #[cfg(test)]
     fn df_video_formats(width: u32, height: u32) -> i32;
@@ -56,6 +54,41 @@ pub enum Scaling {
 }
 
 pub struct Video(NonNull<c_void>);
+
+/// Optional per-access-unit wall times, summed across all output pictures.
+/// These include driver waits, without forcing the GPU to synchronize.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SubmissionTiming {
+    pub send_ns: u64,
+    pub receive_ns: u64,
+    pub render_ns: u64,
+    pub present_ns: u64,
+}
+
+/// Totals for the lifetime of a decoder, including across decoder resets.
+/// Use differences between samples to measure rates without a GPU stall.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PresentationCounts {
+    /// Decoded pictures, even while a zero-area viewport suppresses drawing.
+    pub decoded: u64,
+    /// Pictures decoded by D3D11VA, independently of the conversion path.
+    pub hardware_decoded: u64,
+    /// Frames presented using the D3D11 video processor.
+    pub direct_gpu: u64,
+    /// Frames presented using CPU color conversion and upload.
+    pub cpu_converted: u64,
+    /// DXGI reported an occluded surface instead of accepting a frame.
+    pub occluded: u64,
+}
+
+impl PresentationCounts {
+    /// Swap-chain submissions. The compositor can still drop or repeat them.
+    pub fn presented(self) -> u64 {
+        self.direct_gpu + self.cpu_converted
+    }
+}
 
 #[repr(C)]
 struct NativeDisplayCapabilities {
@@ -143,7 +176,8 @@ impl Video {
         Ok((width, height, pixels))
     }
 
-    /// The HWND must remain valid until this decoder is dropped.
+    /// # Safety
+    /// The HWND must belong to this process and remain valid until the decoder is dropped.
     pub unsafe fn open(
         hwnd: *mut c_void,
         width: u32,
@@ -162,6 +196,8 @@ impl Video {
         self.submit_with_color(data, width, height, top_inset, FrameColor::default())
     }
 
+    /// Returns the number of decoded pictures retained, including when drawing
+    /// is suspended. See [Self::presentation_counts] for rendering totals.
     pub fn submit_with_color(
         &mut self,
         data: &[u8],
@@ -169,6 +205,20 @@ impl Video {
         height: u32,
         top_inset: u32,
         color: FrameColor,
+    ) -> io::Result<u32> {
+        self.submit_with_timing(data, width, height, top_inset, color, None)
+    }
+
+    /// Like [Self::submit_with_color], overwriting the supplied counters for
+    /// this one submission. No stage clocks are read for ordinary playback.
+    pub fn submit_with_timing(
+        &mut self,
+        data: &[u8],
+        width: u32,
+        height: u32,
+        top_inset: u32,
+        color: FrameColor,
+        timing: Option<&mut SubmissionTiming>,
     ) -> io::Result<u32> {
         let size = u32::try_from(data.len()).map_err(io::Error::other)?;
         let color_hint = u32::from(color.hdr_active) | (u32::from(color.color_space == 0) << 1);
@@ -181,8 +231,20 @@ impl Video {
                 height,
                 top_inset,
                 color_hint,
+                timing.map_or(std::ptr::null_mut(), std::ptr::from_mut),
             )
         };
+        Self::check_submission(result)
+    }
+
+    /// Submit end of stream to drain any pictures held for reordering.
+    /// Call [Self::reset] before sending further access units.
+    pub fn finish(&mut self, width: u32, height: u32, top_inset: u32) -> io::Result<u32> {
+        let result = unsafe { df_video_finish(self.0.as_ptr(), width, height, top_inset) };
+        Self::check_submission(result)
+    }
+
+    fn check_submission(result: i32) -> io::Result<u32> {
         match result {
             -5 => Err(io::Error::other(
                 "当前窗口所在显示器未启用 HDR10，请使用 SDR 重新连接",
@@ -195,6 +257,29 @@ impl Video {
 
     pub fn hardware(&self) -> bool {
         unsafe { df_video_hardware(self.0.as_ptr()) != 0 }
+    }
+
+    pub fn presentation_counts(&self) -> PresentationCounts {
+        let mut counts = PresentationCounts::default();
+        unsafe { df_video_presentation_counts(self.0.as_ptr(), &mut counts) };
+        counts
+    }
+
+    /// PCI vendor ID and device ID packed into the high and low halves.
+    pub fn adapter_id(&self) -> Option<u32> {
+        let id = unsafe { df_video_adapter_id(self.0.as_ptr()) };
+        (id != 0).then_some(id)
+    }
+
+    /// Wait for submitted GPU work. Use at measurement boundaries only.
+    /// Completion does not establish that a frame reached the physical display.
+    pub fn wait_gpu(&mut self, timeout: Duration) -> io::Result<()> {
+        let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+        match unsafe { df_video_wait_gpu(self.0.as_ptr(), timeout_ms) } {
+            0 => Ok(()),
+            -2 => Err(io::ErrorKind::TimedOut.into()),
+            _ => Err(io::Error::other("D3D11 completion query failed")),
+        }
     }
 
     pub fn presented_size(&self) -> Option<(u32, u32)> {
@@ -269,6 +354,13 @@ mod tests {
                 }
             }
             let (w, h, latest) = decoder.snapshot().unwrap();
+            let counts = decoder.presentation_counts();
+            assert!(counts.decoded > 0);
+            assert_eq!(counts.presented(), 0);
+            assert_eq!(
+                counts.hardware_decoded,
+                if hardware { counts.decoded } else { 0 }
+            );
             assert_eq!((w, h), (320, 240));
             assert!(
                 first.unwrap() != latest,
@@ -410,13 +502,15 @@ mod tests {
                 presented += decoder.submit(unit, 3840, 2160, 0)?;
             }
             let submitted = started.elapsed();
-            assert_eq!(unsafe { df_video_wait_gpu(decoder.0.as_ptr(), 5000) }, 0);
+            decoder.wait_gpu(Duration::from_secs(5))?;
             let completed = started.elapsed();
-            let (mut gpu, mut cpu, mut hardware) = (0, 0, 0);
-            unsafe {
-                df_video_presentation_counts(decoder.0.as_ptr(), &mut gpu, &mut cpu, &mut hardware)
-            };
-            let adapter_id = unsafe { df_video_adapter_id(decoder.0.as_ptr()) };
+            let counts = decoder.presentation_counts();
+            let (gpu, cpu, hardware) = (
+                counts.direct_gpu,
+                counts.cpu_converted,
+                counts.hardware_decoded,
+            );
+            let adapter_id = decoder.adapter_id().unwrap_or_default();
             assert!(decoder.hardware());
             assert_eq!(presented as usize, units.len());
             assert_eq!(gpu + cpu, u64::from(presented));
@@ -484,6 +578,11 @@ mod tests {
             for frame in units {
                 displayed += decoder.submit(frame, 320, 240, 32)?;
             }
+            displayed += decoder.finish(320, 240, 32)?;
+            let counts = decoder.presentation_counts();
+            assert_eq!(counts.decoded, u64::from(displayed));
+            assert_eq!(counts.hardware_decoded, counts.decoded);
+            assert_eq!(counts.presented(), counts.decoded);
             Ok((displayed, decoder.hardware()))
         })();
         unsafe { DestroyWindow(hwnd) };

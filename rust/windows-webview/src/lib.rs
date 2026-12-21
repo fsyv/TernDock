@@ -1,6 +1,8 @@
 #![cfg(windows)]
 
 pub mod appearance;
+#[path = "../../windows-monitor.rs"]
+pub mod monitor;
 #[path = "../../windows-system-keys.rs"]
 pub mod system_keys;
 pub mod file_drag;

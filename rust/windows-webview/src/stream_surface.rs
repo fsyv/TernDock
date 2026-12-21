@@ -1,14 +1,17 @@
 use std::io;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::{
-    Foundation::{GetLastError, HWND, SetLastError},
+    Foundation::{GetLastError, HWND, POINT, RECT, SetLastError},
     Graphics::Gdi::{
-        CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn,
+        CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_DIFF, ScreenToClient,
+        SetWindowRgn,
     },
     UI::WindowsAndMessaging::{
-        GWL_STYLE, GetParent, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOP, SW_HIDE,
-        SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetParent,
-        SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, WS_CAPTION, WS_CHILD, WS_CLIPSIBLINGS,
-        WS_POPUP, WS_THICKFRAME,
+        GA_ROOT, GWL_STYLE, GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow,
+        GetParent, GetWindowLongPtrW, WindowFromPoint,
+        GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindowVisible, SW_HIDE, SWP_FRAMECHANGED,
+        SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetParent, SetWindowLongPtrW, SetWindowPos,
+        ShowWindowAsync, WS_CAPTION, WS_CHILD, WS_CLIPSIBLINGS, WS_POPUP, WS_THICKFRAME,
     },
 };
 
@@ -38,6 +41,48 @@ impl Surface {
     pub fn hide(self) {
         if let Ok(window) = self.checked() {
             unsafe { ShowWindowAsync(window, SW_HIDE) };
+        }
+    }
+
+    /// Captured mouse messages keep going to the original player. Resolve
+    /// the actual topmost target below the pointer, respecting WebView holes
+    /// and unrelated windows, in the receiving player's physical pixels.
+    pub fn drag_hit(self, parent: isize) -> Option<[i32; 4]> {
+        let window = self.checked().ok()?;
+        if !self.window_activity(parent).0 { return None; }
+        let mut point = POINT { x:0, y:0 };
+        let mut rect = RECT { left:0, top:0, right:0, bottom:0 };
+        // SAFETY: all output pointers refer to local stack values. The owned
+        // PID and root are checked again after resolving the target.
+        unsafe {
+            if GetCursorPos(&mut point) == 0 || WindowFromPoint(point) != window
+                || IsWindowEnabled(window) == 0 || IsWindowEnabled(parent as HWND) == 0
+                || ScreenToClient(window,&mut point) == 0 || GetClientRect(window,&mut rect) == 0
+                || GetParent(window) != parent as HWND || self.checked().ok()? != window {
+                return None;
+            }
+        }
+        Some([point.x,point.y,rect.right,rect.bottom])
+    }
+
+    /// A click on the embedded player moves keyboard focus out of WebView2.
+    /// Activity belongs to the exact TD root, including after a detach.
+    pub fn window_activity(self, parent: isize) -> (bool, bool) {
+        let Ok(window) = self.checked() else {
+            return (false, false);
+        };
+        // SAFETY: Only read window state, without dereferencing either HWND.
+        unsafe {
+            let root = GetAncestor(window, GA_ROOT);
+            let visible = !root.is_null()
+                && root as isize == parent
+                && IsIconic(root) == 0
+                && IsWindowVisible(window) != 0;
+            let active = visible
+                && GetForegroundWindow() == root
+                && IsWindowEnabled(root) != 0
+                && IsWindowEnabled(window) != 0;
+            (visible, active)
         }
     }
 
