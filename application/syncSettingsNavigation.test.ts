@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installDomEnvironment } from '../components/test-support/renderReactDom';
 import { canStartCloudAuth, SYNC_CONSTANTS } from '../domain/sync';
-import { listenForSyncSettings, requestSyncSettings } from './syncSettingsNavigation';
+import { listenForSyncSettings, requestSyncSettings, listenForPluginSettings, requestPluginSettings } from './syncSettingsNavigation';
 
 test('only the missing OAuth client is unavailable, manual connections stay usable', () => {
   const config = { ...SYNC_CONSTANTS, GITHUB_CLIENT_ID: '', GOOGLE_CLIENT_ID: '', ONEDRIVE_CLIENT_ID: '' };
@@ -23,6 +23,11 @@ test('sync settings navigation works on first open and in an existing settings w
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
   let hits = 0;
   try {
+    let plugins = 0;
+    requestPluginSettings();
+    listenForPluginSettings(() => { plugins++; })();
+    listenForPluginSettings(() => { plugins++; })();
+    assert.equal(plugins, 1);
     requestSyncSettings();
     const key = storage.key(0)!;
     const stop = listenForSyncSettings(() => { hits++; });

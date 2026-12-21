@@ -1,7 +1,9 @@
 import { builtins, isDesktopProtocol, isHostChoice } from '../domain/protocols/builtins';
 import React, { useEffect, useRef, useState } from "react";
-import { Building2, ChevronDown, Eye, EyeOff, FileKey, FolderLock, Key, KeyRound, MapPin, Plug, Plus, Shapes, Shield, Sun, Terminal, Trash2, User, UserCheck, X } from "lucide-react";
+import { Building2, ChevronDown, Eye, EyeOff, FileKey, FolderLock, Key, KeyRound, MapPin, Monitor, Plug, Plus, Shapes, Shield, Sun, Terminal, Trash2, User, UserCheck, X } from "lucide-react";
 import type { Host, Identity } from "../types";
+import { desktopPluginId, desktopProtocol, isLanAddress, type NativeDesktopChoice } from "../domain/nativeDesktop";
+import { NativeDesktopHost } from "./NativeDesktopHost";
 import { SunshineHostFields } from "./sunshine/SunshineHostFields";
 import { useSunshineText } from "./sunshine/useSunshineText";
 import { isSunshineAvailable } from "../infrastructure/sunshine/availability";
@@ -35,7 +37,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { SshCredentialPickerSection } from "./vault/SshCredentialPickerSection";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-type HostDetailsConnectionSectionsProps = Record<string, any>;
+type HostDetailsConnectionSectionsProps = Record<string, any> & {
+  desktopChoices?: NativeDesktopChoice[];
+  activeDesktop?: NativeDesktopChoice;
+  onSelectDesktop?: (choice: NativeDesktopChoice) => void;
+};
 
 export const HOST_AUTH_METHOD_CHOICES = [
   ["auto", "hostDetails.auth.auto"],
@@ -124,6 +130,9 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
   getDistroOptionLabel,
   totpFlushRef,
   isNewHost = false,
+  desktopChoices = [],
+  activeDesktop,
+  onSelectDesktop,
   labelField,
   onSelectPrimaryProtocol,
   activeProtocolTab,
@@ -162,9 +171,17 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
   const additionalProtocols = protocols.filter((proto) => !resolvedEnabledProtocols[proto] && (
     proto === "sunshine" ? isSunshineAvailable() : proto === "ssh" || form.protocol === "sunshine" || resolvedEnabledProtocols.ssh
   ));
-  const showAllTabs = isNewHost && enabledCount === 1 && isSunshineAvailable();
+  const desktopId = desktopPluginId(form);
+  const desktopTabs = isNewHost && (enabledCount === 1 || desktopId)
+    ? desktopChoices.filter(p => p.enabled || p.id === desktopId) : [];
+  const showAllTabs = isNewHost && (enabledCount === 1 || !!desktopId) && isSunshineAvailable();
   const onlyEnabledTabs = !showAllTabs && resolvedEnabledProtocols.sunshine;
-  const isCurrentTabEnabled = resolvedEnabledProtocols[currentTab];
+  const isCurrentTabEnabled = !desktopId && resolvedEnabledProtocols[currentTab];
+  // WebView2 may retain the first placeholder as the accessibility name
+  // when this input is reused across protocols. Set the name explicitly.
+  const addressLabel = desktopId ? text("局域网 IPv4 地址", "LAN IPv4 address") : t("hostDetails.hostname.placeholder");
+  const addressErrorId = React.useId();
+  const invalidAddress = !!desktopId && !!form.hostname && !isLanAddress(form.hostname);
   const isRdpPrimary = isRdpProtocol(form.protocol);
   const isVncPrimary = isVncProtocol(form.protocol);
   const isRemoteDesktopPrimary = isDesktopProtocol(form.protocol);
@@ -272,24 +289,31 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
         >
           <Input
             autoFocus={isNewHost}
-            placeholder={t("hostDetails.hostname.placeholder")}
+            placeholder={addressLabel}
+            aria-label={addressLabel}
+            aria-describedby={invalidAddress ? addressErrorId : undefined}
+            aria-invalid={invalidAddress}
             value={form.hostname}
             onChange={(e) => update("hostname", e.target.value)}
             className="h-10 w-full"
           />
+          {invalidAddress && <p id={addressErrorId} role="alert" className="text-xs text-destructive">
+            {text("请输入被控端显示的局域网 IPv4 地址，例如 192.168.1.10。不支持 169.254 开头的地址。",
+              "Enter the host’s LAN IPv4 address, e.g. 192.168.1.10. Addresses starting with 169.254 are unsupported.")}
+          </p>}
           {labelField}
         </HostDetailsSection>
 
         <HostDetailsSection
-          icon={currentTab === "sunshine" ? <Sun size={15} className="text-amber-500" /> : <KeyRound size={14} className="text-muted-foreground" />}
-          title={currentTab === "sunshine" ? text("Sunshine 远程桌面", "Sunshine desktop") : t("hostDetails.section.portCredentials")}
+          icon={desktopId ? <Monitor size={15} className="text-primary" /> : currentTab === "sunshine" ? <Sun size={15} className="text-amber-500" /> : <KeyRound size={14} className="text-muted-foreground" />}
+          title={desktopId ? activeDesktop?.name ?? desktopId : currentTab === "sunshine" ? text("Sunshine 远程桌面", "Sunshine desktop") : t("hostDetails.section.portCredentials")}
           className="overflow-hidden"
         >
           {/* Primary protocol selector: minimalist flat segmented control */}
-          {(!onlyEnabledTabs || enabledCount > 1) && <div
+          {(!desktopId || isNewHost) && (!onlyEnabledTabs || enabledCount > 1) && <div
             className={cn(
               "gap-1 rounded-lg bg-secondary/60 p-1",
-              showAllTabs ? "grid grid-cols-6" : onlyEnabledTabs ? "flex flex-wrap" : "grid grid-cols-4",
+              desktopTabs.length ? "flex flex-wrap" : showAllTabs ? "grid grid-cols-6" : onlyEnabledTabs ? "flex flex-wrap" : "grid grid-cols-4",
             )}
             role="radiogroup"
             aria-label={t("hostDetails.protocol.label")}
@@ -328,7 +352,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                 },
               ] as const
             ).filter((item) => showAllTabs || (onlyEnabledTabs ? resolvedEnabledProtocols[item.id] : item.id !== "sunshine")).map((item) => {
-              const active = currentTab === item.id;
+              const active = !desktopId && currentTab === item.id;
               const isEnabled = resolvedEnabledProtocols[item.id];
               const isDefault = resolvedDefaultProtocol === item.id;
               return (
@@ -342,7 +366,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                   className={cn(
                     "relative flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors",
                     onlyEnabledTabs && "grow",
-                    showAllTabs && (item.id === "sunshine" || item.id === "telnet" ? "col-span-3" : "col-span-2"),
+                    desktopTabs.length ? "min-w-20 grow basis-1/4" : showAllTabs && (item.id === "sunshine" || item.id === "telnet" ? "col-span-3" : "col-span-2"),
                     active
                       ? "bg-background text-foreground"
                       : "text-muted-foreground hover:text-foreground",
@@ -371,9 +395,21 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
                 </button>
               );
             })}
+            {desktopTabs.map(choice => (
+              <button key={choice.id} type="button" role="radio" aria-checked={choice.id === desktopId}
+                data-primary-protocol={desktopProtocol(choice.id)} disabled={!choice.enabled}
+                title={choice.name} onClick={() => onSelectDesktop?.(choice)}
+                className={cn("flex h-8 min-w-20 grow basis-1/4 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors",
+                  choice.id === desktopId ? "bg-background text-foreground" : "text-muted-foreground hover:text-foreground")}>
+                <Monitor size={13} className={cn("shrink-0", choice.id === desktopId ? "text-primary" : "opacity-60")} />
+                <span className="truncate leading-none">{choice.name}</span>
+              </button>
+            ))}
           </div>}
 
-          {!isCurrentTabEnabled ? (
+          {desktopId ? (
+            <NativeDesktopHost id={desktopId} provider={activeDesktop} form={form} setForm={setForm} />
+          ) : !isCurrentTabEnabled ? (
             <div className="rounded-lg border border-dashed border-border/60 bg-transparent px-3 py-5 text-center space-y-3">
               <p className="text-xs text-muted-foreground">
                 {t("hostDetails.protocol.notEnabledDesc", { protocol: builtins[currentTab].choice.label })}

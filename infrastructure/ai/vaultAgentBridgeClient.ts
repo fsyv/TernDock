@@ -1,6 +1,6 @@
 import { readScreenContext } from "../scripts/screenSnapshotRegistry";
 import { handleRemoteDesktopActionRequest, isRemoteDesktopActionOperation } from './remoteDesktopMcpActions';
-import { isDesktopControlProtocol } from '../../domain/remoteDesktopActionCodec';
+import { isDesktopControlProtocol, normalizeDesktopControlProtocol } from '../../domain/remoteDesktopActionCodec';
 import {
   captureRemoteDesktopFrame,
   getCapturedRemoteDesktopFrame,
@@ -1760,8 +1760,8 @@ export function registerVaultAgentHandler(handler: VaultAgentHandler | null): vo
 async function handleTerminalContextRead(params: Record<string, unknown>): Promise<Record<string, unknown>> {
   const sessionId = typeof params.sessionId === 'string' ? params.sessionId : '';
   if (!sessionId) return { ok: false, error: 'sessionId is required.' };
-  const protocol = typeof params.protocol === 'string' ? params.protocol.toLowerCase() : '';
-  if (isDesktopControlProtocol(protocol)) {
+  const protocol = normalizeDesktopControlProtocol(params.protocol);
+  if (protocol) {
     return {
       ok: false,
       error: `Remote desktop (${protocol.toUpperCase()}) sessions are graphical and do not support terminal_read_context. Use remote_desktop_read_screen instead.`,

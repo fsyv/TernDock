@@ -171,6 +171,14 @@ export const enCoreMessages: Messages = {
   'appLock.reset.resetting': 'Resetting...',
   'appLock.reset.error': 'Could not reset App Lock. Try again.',
   'topTabs.lockApp': 'Lock TernDock',
+  'topTabs.vault': 'Vaults',
+  'window.minimize': 'Minimize window',
+  'window.maximize': 'Maximize window',
+  'window.restore': 'Restore window',
+  'window.close': 'Close window',
+  'vault.hosts.notesAria': 'Host notes',
+  'vault.groups.notesAria': 'Group notes',
+  'vault.groups.managed': 'Managed',
 
   // Settings shell
   'settings.title': 'Settings',

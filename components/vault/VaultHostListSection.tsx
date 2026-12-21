@@ -340,7 +340,8 @@ export function VaultHostListSection({ ctx }: { ctx: VaultHostListSectionContext
     <Button
       variant="ghost"
       size="icon"
-      aria-label={`Edit ${host.label || "host"}`}
+      type="button"
+      aria-label={`${t("common.edit")} ${host.label || host.hostname || t("vault.nav.hosts")}`}
       data-vault-host-edit-button={host.id}
       className={cn(
         "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0",
@@ -422,7 +423,8 @@ export function VaultHostListSection({ ctx }: { ctx: VaultHostListSectionContext
     <Button
       variant="ghost"
       size="icon"
-      aria-label={`Edit ${groupPath || "group"}`}
+      type="button"
+      aria-label={`${t("common.edit")} ${groupPath || t("vault.groups.unnamed")}`}
       data-vault-group-edit-button={groupPath}
       className={cn(
         "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0",
@@ -822,12 +824,12 @@ export function VaultHostListSection({ ctx }: { ctx: VaultHostListSectionContext
                                 <div className="flex-1 min-w-0">
                                   <div className="text-sm font-semibold flex items-center gap-1.5 min-w-0">
                                     <span className="truncate">{node.name}</span>
-                                    <HostNotesIndicator notes={groupConfigs.find((config) => config.path === node.path)?.notes} label="Group notes" />
+                                    <HostNotesIndicator notes={groupConfigs.find((config) => config.path === node.path)?.notes} label={t("vault.groups.notesAria")} />
                                     {!isMultiSelectMode && viewMode !== "grid" && renderGroupEditButton(node.path, true)}
                                     {managedGroupPaths.has(node.path) && (
                                       <span className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-primary/15 text-primary shrink-0">
                                         <FileSymlink size={10} />
-                                        Managed
+                                        {t("vault.groups.managed")}
                                       </span>
                                     )}
                                   </div>

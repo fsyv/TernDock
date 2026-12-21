@@ -25,6 +25,7 @@ installRustSessionLogFormatter();
 performance.mark('netcatty:renderer:entry-evaluated');
 
 const LazyApp = lazy(() => import('./App'));
+const LazyHostConsent = lazy(() => import('./components/settings/tabs/HostConsentWindow'));
 const LazySettingsPage = lazy(() => import('./components/SettingsPage'));
 const LazyTrayPanel = lazy(() => import('./components/TrayPanel'));
 const LazyTerminalPopupPage = lazy(() => import('./components/TerminalPopupPage'));
@@ -173,6 +174,12 @@ const renderApp = () => {
           )}
         </AppLockGate>
       </StrictMode>
+    );
+  } else if (route === 'host-consent') {
+    root.render(
+      <AppLockGate settingsOptions={settingsOptions} notifyRendererReady={false}>
+        {() => <Suspense fallback={null}><LazyHostConsent /></Suspense>}
+      </AppLockGate>
     );
   } else if (route === 'tray') {
     root.render(

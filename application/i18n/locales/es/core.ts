@@ -171,6 +171,14 @@ export const esCoreMessages: Messages = {
   'appLock.reset.resetting': 'Restableciendo...',
   'appLock.reset.error': 'No se pudo restablecer el bloqueo de la aplicación. Inténtalo de nuevo.',
   'topTabs.lockApp': 'Bloquear TernDock',
+  'topTabs.vault': 'Bóvedas',
+  'window.minimize': 'Minimizar ventana',
+  'window.maximize': 'Maximizar ventana',
+  'window.restore': 'Restaurar ventana',
+  'window.close': 'Cerrar ventana',
+  'vault.hosts.notesAria': 'Notas del host',
+  'vault.groups.notesAria': 'Notas del grupo',
+  'vault.groups.managed': 'Administrado',
 
   // Settings shell
   'settings.title': 'Configuración',
@@ -511,7 +519,7 @@ Las pestañas superiores seleccionadas usan la clase \`top-tab\` y \`data-active
 - \`--top-tab-active-fg\` — color del texto seleccionado (por defecto, el texto actual)
 - \`--top-tab-active-border\` — contorno interior de 1px (transparente por defecto, así que no hay borde)
 
-La pestaña Vaults permanece plana y no usa el relleno.
+La pestaña Bóvedas permanece plana y no usa el relleno.
 
 \`\`\`css
 .top-tab[data-active="true"] {

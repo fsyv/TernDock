@@ -1,5 +1,6 @@
 import { FileText } from "lucide-react";
 import React from "react";
+import { useI18n } from "../../application/i18n/I18nProvider";
 import { cn } from "../../lib/utils";
 import { LazyMessageResponse } from "../ai-elements/LazyMessageResponse";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "../ui/hover-card";
@@ -13,8 +14,9 @@ export interface HostNotesIndicatorProps {
 export const HostNotesIndicator: React.FC<HostNotesIndicatorProps> = ({
   notes,
   className,
-  label = "Host notes",
+  label,
 }) => {
+  const { t } = useI18n();
   const trimmed = notes?.trim();
   if (!trimmed) return null;
 
@@ -27,7 +29,7 @@ export const HostNotesIndicator: React.FC<HostNotesIndicatorProps> = ({
             "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground transition-colors hover:text-foreground",
             className,
           )}
-          aria-label={label}
+          aria-label={label ?? t("vault.hosts.notesAria")}
           onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
         >

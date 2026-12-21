@@ -158,6 +158,14 @@ export const zhCNCoreMessages: Messages = {
   'appLock.reset.resetting': '正在重置...',
   'appLock.reset.error': '无法重置应用锁定，请重试。',
   'topTabs.lockApp': '锁定 TernDock',
+  'topTabs.vault': '主机库',
+  'window.minimize': '最小化窗口',
+  'window.maximize': '最大化窗口',
+  'window.restore': '还原窗口',
+  'window.close': '关闭窗口',
+  'vault.hosts.notesAria': '主机备注',
+  'vault.groups.notesAria': '分组备注',
+  'vault.groups.managed': '已托管',
 
   // Settings shell
   'settings.title': '设置',
@@ -518,7 +526,7 @@ export const zhCNCoreMessages: Messages = {
 - \`--top-tab-active-fg\` — 选中标签的文字颜色（默认是现在的文字颜色）
 - \`--top-tab-active-border\` — 1px 内描边（默认透明，也就是没有边框）
 
-Vaults 标签保持扁平，不使用这块背景。
+主机库标签保持扁平，不使用这块背景。
 
 \`\`\`css
 .top-tab[data-active="true"] {

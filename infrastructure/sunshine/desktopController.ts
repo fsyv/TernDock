@@ -1,4 +1,5 @@
 import { sunshineInputSteps, type SunshineDesktopInput } from '../../domain/sunshineDesktopInput';
+import type { StreamControlProtocol } from '../../domain/remoteDesktopActionCodec';
 import { SUNSHINE_DESKTOP_PRIVACY_PREFIX } from '../config/storageKeys';
 import { localStorageAdapter } from '../persistence/localStorageAdapter';
 import {
@@ -51,15 +52,16 @@ async function decodePng(png: string) {
 }
 
 export function registerSunshineDesktop(sessionId: string, hostLabel: string, hostname: string,
-  state: () => { width: number; height: number; viewOnly?: boolean }) {
+  state: () => { width: number; height: number; viewOnly?: boolean }, protocol: StreamControlProtocol = 'sunshine') {
   let attached = true;
   const snapshot = registerRemoteDesktopSnapshotProvider(sessionId, async options => {
+    if (!attached || isRemoteDesktopAiReadBlocked(sessionId)) return null;
     const response = await sunshine.desktopRequest(sessionId, 'snapshot');
     if (!response.ok || !response.png || !attached || isRemoteDesktopAiReadBlocked(sessionId)) return null;
     const bitmap = await decodePng(response.png);
     try {
       if (!attached || isRemoteDesktopAiReadBlocked(sessionId)) return null;
-      return captureFrameFromCanvas(bitmap, { ...options, protocol: 'sunshine', hostLabel, hostname });
+      return captureFrameFromCanvas(bitmap, { ...options, protocol, hostLabel, hostname });
     } finally {
       bitmap.close();
     }
@@ -70,10 +72,10 @@ export function registerSunshineDesktop(sessionId: string, hostLabel: string, ho
   const send = (event?: SunshineDesktopInput, signal?: AbortSignal) => {
     const task = queue.then(async () => {
       if (event && (!attached || signal?.aborted || state().viewOnly || isRemoteDesktopAiReadBlocked(sessionId))) {
-        throw new Error('Sunshine input interrupted.');
+        throw new Error('Remote desktop input interrupted.');
       }
       const result = await sunshine.desktopRequest(sessionId, event ? 'input' : 'release', event);
-      if (!result.ok) throw new Error('Sunshine input was not accepted.');
+      if (!result.ok) throw new Error('Remote desktop input was not accepted.');
     });
     queue = task.catch(() => {});
     return task;
@@ -81,7 +83,7 @@ export function registerSunshineDesktop(sessionId: string, hostLabel: string, ho
   const unregister = registerRemoteDesktopController(sessionId, {
     getState: () => {
       const { width, height, viewOnly = false } = state();
-      return { connected: attached, viewOnly, protocol: 'sunshine', hostLabel, hostname,
+      return { connected: attached, viewOnly, protocol, hostLabel, hostname,
         desktopWidth: width, desktopHeight: height };
     },
     releaseAllInputs: () => { void send(); },

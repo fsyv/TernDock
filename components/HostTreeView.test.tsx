@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
 import type { GroupConfig, GroupNode, Host } from "../types.ts";
+import { I18nProvider } from "../application/i18n/I18nProvider";
+import { loadLocaleMessages } from "../application/i18n/messages";
 import {
   buildVisibleHostTreeItems,
   getHostTreeDisplayDetails,
@@ -81,11 +83,12 @@ test("HostTreeView display details keep explicit cleared telnet username", () =>
   });
 });
 
-test("HostTreeView renders the host edit action beside the host label", () => {
+test("HostTreeView renders a localized edit action beside the host label", async () => {
   installLocalStorageMock();
+  await loadLocaleMessages("zh-CN");
 
   const markup = renderToStaticMarkup(
-    <HostTreeView
+    <I18nProvider locale="zh-CN"><HostTreeView
       groupTree={[]}
       hosts={[{
         ...baseHost,
@@ -103,12 +106,13 @@ test("HostTreeView renders the host edit action beside the host label", () => {
       onDeleteGroup={() => undefined}
       moveHostToGroup={() => undefined}
       moveGroup={() => undefined}
-    />,
+    /></I18nProvider>,
   );
 
   const labelIndex = markup.indexOf("Router");
   const editButtonIndex = markup.indexOf('data-host-tree-host-edit-button="host-1"');
-  const notesIndex = markup.indexOf('aria-label="Host notes"', labelIndex);
+  const notesIndex = markup.indexOf('aria-label="主机备注"', labelIndex);
+  assert.match(markup, /aria-label="编辑 Router"/);
   const protocolIndex = markup.indexOf("TELNET", labelIndex);
 
   assert.ok(labelIndex >= 0);
@@ -129,7 +133,7 @@ test("HostTreeView renders the group edit action beside the group label", () => 
   };
 
   const markup = renderToStaticMarkup(
-    <HostTreeView
+    <I18nProvider locale="en"><HostTreeView
       groupTree={[groupNode]}
       hosts={[]}
       expandedPaths={new Set<string>()}
@@ -145,10 +149,11 @@ test("HostTreeView renders the group edit action beside the group label", () => 
       onDeleteGroup={() => undefined}
       moveHostToGroup={() => undefined}
       moveGroup={() => undefined}
-    />,
+    /></I18nProvider>,
   );
 
   const labelIndex = markup.indexOf("Production");
+  assert.match(markup, /aria-label="Edit Production"/);
   const editButtonIndex = markup.indexOf('data-host-tree-group-edit-button="production"');
   const countIndex = markup.indexOf(">2<", editButtonIndex);
 
@@ -161,7 +166,7 @@ test("HostTreeView shows selected groups in multi-select mode", () => {
   installLocalStorageMock();
 
   const markup = renderToStaticMarkup(
-    <HostTreeView
+    <I18nProvider locale="en"><HostTreeView
       groupTree={[{
         name: "Production",
         path: "production",
@@ -186,7 +191,7 @@ test("HostTreeView shows selected groups in multi-select mode", () => {
       isMultiSelectMode
       selectedGroupPaths={new Set(["production"])}
       toggleGroupSelection={() => undefined}
-    />,
+    /></I18nProvider>,
   );
 
   assert.match(markup, /aria-label="Group notes"/);

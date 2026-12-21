@@ -1,6 +1,7 @@
 declare global {
   interface NetcattyPluginRuntimeStatus {
     available: boolean;
+    nativeDesktopOnly?: boolean;
     experimental: true;
     credentialStorageAvailable?: boolean;
   }
@@ -71,7 +72,13 @@ declare global {
     assetName: string;
     size: number;
   }
+  interface NetcattyPluginReview {
+    archiveSha256: string;
+    manifest: import("@netcatty/plugin-contract").PluginManifest;
+  }
+
   interface NetcattyInstalledPlugin {
+    capabilityHistory?: { previous?: string | null; versions: Record<string, string[]> };
     source?: NetcattyPluginSource;
     id: string;
     enabled: boolean;
@@ -198,7 +205,8 @@ declare global {
     onPluginPermission?(callback: (event: NetcattyPluginPermissionPrompt | { requestId: string; closed: true }) => void): () => void;
     getPluginPermissions?(pluginId: string): Promise<NetcattyPluginPermissionSnapshot>;
     revokePluginPermissions?(pluginId: string): Promise<NetcattyInstalledPlugin>;
-    installPluginPackage?(archivePath: string, options?: { enable?: boolean }): Promise<NetcattyInstalledPlugin>;
+    previewLocalPlugin?(archivePath: string): Promise<NetcattyPluginReview>;
+    installPluginPackage?(archivePath: string, options?: { enable?: boolean; reviewed?: NetcattyPluginReview }): Promise<NetcattyInstalledPlugin>;
     nativeDesktop?(pluginId: string, action: 'enable' | 'connect' | 'installer' | 'probe' | 'stop' | 'rollback',
       options?: { archiveSha256?: string | null; address?: string; port?: number; version?: string }): Promise<NetcattyInstalledPlugin>;
     prepareGitHubPlugin?(repository: string): Promise<NetcattyGitHubPluginPreview>;
@@ -206,7 +214,7 @@ declare global {
     discardGitHubPlugin?(token: string): Promise<void>;
     setPluginEnabled?(pluginId: string, enabled: boolean): Promise<NetcattyInstalledPlugin>;
     restartPlugin?(pluginId: string): Promise<NetcattyInstalledPlugin>;
-    uninstallPlugin?(pluginId: string, clearNative?: boolean): Promise<boolean>;
+    uninstallPlugin?(pluginId: string, clearNative?: boolean, standbyArchiveSha256?: string): Promise<boolean>;
     setPluginTerminalTarget?(target: import("@netcatty/plugin-contract").HostTerminalTarget): Promise<boolean>;
     getPluginThemes?(): Promise<import("@netcatty/plugin-contract").ThemePackCatalog>;
     applyPluginTheme?(request: import("@netcatty/plugin-contract").ThemePackApplyRequest): Promise<import("@netcatty/plugin-contract").ThemePackCatalog>;

@@ -1,4 +1,4 @@
-import { isDesktopProtocol, type HostChoiceProtocol } from '../domain/protocols/builtins';
+import { isDesktopProtocol, isValidPort, type HostChoiceProtocol } from '../domain/protocols/builtins';
 import {
   Check,
   FileText,
@@ -58,7 +58,10 @@ import {
   nextFormAfterRemoveHostFromChain,
   resolveFormHostChainIds,
   resolveDisplayProxyProfileId,
+  desktopHostFields,
+  standaloneNativeDesktopHost,
   standaloneSunshineHost,
+  type NewHostProtocol,
 } from "./HostDetailsPanel.helpers";
 export { parseOptionalPortInput } from "./HostDetailsPanel.helpers";
 import { Button } from "./ui/button";
@@ -99,8 +102,9 @@ import { getSunshinePort, hasSunshine, normalizeSunshineConfig } from "../domain
 import { sunshine } from "../infrastructure/sunshine/bridge";
 import { isSunshineAvailable } from "../infrastructure/sunshine/availability";
 import { PluginConnectionSection } from "./PluginConnectionSection";
-import { NativeDesktopHost } from "./NativeDesktopHost";
-import { desktopPluginId, desktopPort, isLanAddress } from "../domain/nativeDesktop";
+import { useNativeDesktopChoices } from "../application/state/nativeDesktops";
+import { desktopPluginId, desktopPort, isLanAddress, type NativeDesktopChoice } from "../domain/nativeDesktop";
+import type { PluginHostProtocol } from "../domain/models/connection";
 import { useHostConnectionTest } from "../application/state/useHostConnectionTest";
 import { HostConnectionTestDialog } from "./host-details/HostConnectionTestDialog";
 import { RemoteDesktopOptionsSection } from "./host-details/RemoteDesktopOptionsSection";
@@ -117,7 +121,7 @@ type SubPanel =
 
 interface HostDetailsPanelProps {
   initialData?: Host | null;
-  initialProtocol?: "ssh" | "rdp" | "vnc" | "sunshine";
+  initialProtocol?: NewHostProtocol;
   availableKeys: SSHKey[];
   identities: Identity[];
   onCreateIdentity?: (identity: Identity) => void;
@@ -130,7 +134,7 @@ interface HostDetailsPanelProps {
   terminalThemeId: string;
   terminalFontSize: number;
   onSave: (host: Host) => void;
-  onSaveAndConnect?: (host: Host, protocol: EditableHostProtocol) => void;
+  onSaveAndConnect?: (host: Host, protocol: EditableHostProtocol | PluginHostProtocol) => void;
   onCancel: () => void;
   onCreateGroup?: (groupPath: string) => void; // Callback to create a new group
   onCreateTag?: (tag: string) => void; // Callback to create a new tag
@@ -199,6 +203,9 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     () => {
       if (initialData) return normalizePrimaryTelnetState(initialData);
       const startProto = initialProtocol ?? "ssh";
+      if (typeof startProto === "object") {
+        return standaloneNativeDesktopHost({ id: crypto.randomUUID(), group: defaultGroup || undefined }, startProto);
+      }
       if (startProto === "sunshine") {
         return standaloneSunshineHost({ id: crypto.randomUUID(), group: defaultGroup || undefined });
       }
@@ -288,7 +295,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     vnc?: { username: string; password: string };
   }>({});
   const [activeProtocolTab, setActiveProtocolTab] = useState<EditableHostProtocol>(() =>
-    resolveHostDefaultConnectProtocol(initialData ? normalizePrimaryTelnetState(initialData) : { protocol: initialProtocol ?? "ssh" }),
+    resolveHostDefaultConnectProtocol(form),
   );
   const [showAlgorithmOverrides, setShowAlgorithmOverrides] = useState(false);
   const [showNotesEditor, setShowNotesEditor] = useState(() => Boolean(initialData?.notes?.trim()));
@@ -643,10 +650,13 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     });
   };
   const pluginProtocolActive = isPluginHostProtocol(form.protocol);
+  const desktopChoices = useNativeDesktopChoices();
+  const desktopId = desktopPluginId(form);
+  const activeDesktop = desktopChoices.find(p => p.id === desktopId);
   const isRemoteDesktopPrimary = isDesktopProtocol(form.protocol);
   const hasHostname = form.hostname.trim().length > 0;
-  const canSaveHost = desktopPluginId(form)
-    ? isLanAddress(form.hostname) && Number.isInteger(desktopPort(form)) && desktopPort(form) > 0 && desktopPort(form) <= 65535
+  const canSaveHost = desktopId
+    ? isLanAddress(form.hostname) && isValidPort(desktopPort(form))
     : pluginProtocolActive
     ? pluginConnectionValid && Boolean(sanitizePluginConnection(form.pluginConnection, form.protocol))
     : hasHostname;
@@ -654,14 +664,50 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
   const protocolSettings = useMemo(() => hostProtocolSettings(form), [form]);
   const { enabled: enabledProtocols, count: enabledProtocolCount } = protocolSettings;
   const isCurrentTabEnabled = enabledProtocols[activeProtocolTab];
-  const canConnectAfterSave = !pluginProtocolActive && isCurrentTabEnabled && !!onSaveAndConnect
-    && (activeProtocolTab !== "sunshine" || isSunshineAvailable());
+  const canConnectAfterSave = !!onSaveAndConnect && (pluginProtocolActive
+    ? activeDesktop?.enabled === true
+    : isCurrentTabEnabled && (activeProtocolTab !== "sunshine" || isSunshineAvailable()));
   // Keep a new host's stream preferences across tab switches, out of other protocols' saved data.
   const [sunshineDraft, setSunshineDraft] = useState<Host["sunshineConfig"]>();
+  const builtinDraft = useRef<Host | undefined>(undefined);
+  const desktopDrafts = useRef(new Map<string, { port: number; preferences?: Host["sunshineConfig"] }>());
+  const rememberDesktopDraft = useCallback(() => {
+    if (desktopId) desktopDrafts.current.set(desktopId, {
+      port: desktopPort(form), preferences: form.desktopPreferences?.[desktopId],
+    });
+  }, [desktopId, form]);
+  // Selecting another protocol populates defaults. Only advance the baseline
+  // while the user is browsing a pristine new form. A real edit (even one
+  // hidden by the next tab) or a pending pairing still needs confirmation.
+  const switchProtocolDraft = useCallback((change: (current: Host) => Host) => {
+    if (!initialData && form === openedForm.current) {
+      const next = change(form);
+      openedForm.current = next;
+      setForm(next);
+    } else {
+      setForm(change);
+    }
+  }, [form, initialData]);
+  const handleSelectDesktop = (choice: NativeDesktopChoice) => {
+    if (initialData || !choice.enabled || desktopId === choice.id) return;
+    if (desktopId) rememberDesktopDraft();
+    else builtinDraft.current = form;
+    const draft = desktopDrafts.current.get(choice.id);
+    switchProtocolDraft(current => {
+      const next = standaloneNativeDesktopHost(current, choice, draft?.port);
+      if (draft?.preferences) next.desktopPreferences = { [choice.id]: draft.preferences };
+      return next;
+    });
+  };
   const handleSwitchOnlyProtocol = useCallback(
     (nextProtocol: EditableHostProtocol) => {
       setActiveProtocolTab(nextProtocol);
-      setForm((host) => {
+      const draft = builtinDraft.current;
+      switchProtocolDraft((current) => {
+        const host = desktopPluginId(current)
+          ? { ...draft, ...desktopHostFields(current), username: draft?.username ?? "", os: draft?.os ?? "windows" }
+          : current;
+        if (host !== current && draft && resolveHostDefaultConnectProtocol(draft) === nextProtocol) return host;
         if (nextProtocol === "sunshine") {
           return standaloneSunshineHost({ ...host, sunshineConfig: host.sunshineConfig ?? sunshineDraft });
         }
@@ -756,6 +802,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
       effectiveGroupDefaults?.vncConfig?.port,
       initialData,
       sunshineDraft,
+      switchProtocolDraft,
     ],
   );
 
@@ -770,6 +817,11 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
 
   const handleSelectProtocolTab = useCallback(
     (tab: EditableHostProtocol) => {
+      if (desktopId && !initialData) {
+        rememberDesktopDraft();
+        handleSwitchOnlyProtocol(tab);
+        return;
+      }
       if (isUntouchedNewHost && !enabledProtocols[tab]) {
         if (form.protocol === "sunshine") setSunshineDraft(form.sunshineConfig);
         handleSwitchOnlyProtocol(tab);
@@ -777,7 +829,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
       }
       setActiveProtocolTab(tab);
     },
-    [enabledProtocols, form.protocol, form.sunshineConfig, handleSwitchOnlyProtocol, isUntouchedNewHost],
+    [desktopId, initialData, enabledProtocols, form, handleSwitchOnlyProtocol, isUntouchedNewHost, rememberDesktopDraft],
   );
 
   const handleEnableSecondaryProtocol = useCallback(
@@ -1354,7 +1406,9 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
       unsavedPairing.current = undefined;
     }
     onSave(saved);
-    if (connectNow && canConnectAfterSave) onSaveAndConnect?.(saved, activeProtocolTab);
+    if (connectNow && canConnectAfterSave) {
+      onSaveAndConnect?.(saved, isPluginHostProtocol(saved.protocol) ? saved.protocol : activeProtocolTab);
+    }
     } finally {
       savingHostRef.current = false;
     }
@@ -1770,15 +1824,14 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
       }
     >
       <AsidePanelContent>
-        {pluginProtocolActive && <HostDetailsSection
+        {pluginProtocolActive && !desktopId && <HostDetailsSection
           icon={<Settings2 size={14} className="text-muted-foreground" />}
           title={t("hostDetails.section.general")}
         >
           {labelField}
         </HostDetailsSection>}
 
-        {(desktopPluginId(form) || (!initialData && !pluginProtocolActive && activeProtocolTab === "ssh")) && <NativeDesktopHost form={form} setForm={setForm} isNew={!initialData}/>}
-        {!desktopPluginId(form) && activeProtocolTab !== "sunshine" && <PluginConnectionSection
+        {!desktopId && activeProtocolTab !== "sunshine" && <PluginConnectionSection
           form={form}
           setForm={setForm}
           t={t}
@@ -1787,8 +1840,11 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
           keys={availableKeys}
         />}
 
-        {!pluginProtocolActive ? <HostDetailsConnectionSections
+        {!pluginProtocolActive || desktopId ? <HostDetailsConnectionSections
           isNewHost={!initialData}
+          activeDesktop={activeDesktop}
+          desktopChoices={desktopChoices}
+          onSelectDesktop={handleSelectDesktop}
           labelField={labelField}
           onSunshinePaired={() => {
             if (!initialData || !hasSunshine(initialData)) unsavedPairing.current = form.id;
@@ -1949,7 +2005,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
           ) : null}
         </HostDetailsSection>
 
-        {activeProtocolTab !== "sunshine" && <HostDetailsAdvancedSections
+        {!desktopId && activeProtocolTab !== "sunshine" && <HostDetailsAdvancedSections
           t={t}
           form={form}
           setForm={setForm}

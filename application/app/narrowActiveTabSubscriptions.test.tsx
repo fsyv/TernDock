@@ -292,11 +292,13 @@ test('useShowHostTreeToggle and TopTabs avoid re-renders when switching between 
 
     // 2. Full TopTabs mount: verify host-tree toggle stays visible across session-1 -> session-2
     // and hides when switching to vault.
+    const { loadLocaleMessages } = await import('../i18n/messages');
+    await loadLocaleMessages('zh-CN');
     activeTabStore.setActiveTabId('session-1');
     await flushTabStore();
     await act(async () => {
       root.render(
-        <I18nProvider locale="en">
+        <I18nProvider locale="zh-CN">
           <TooltipProvider>
             <TopTabs
               theme="dark"
@@ -351,6 +353,10 @@ test('useShowHostTreeToggle and TopTabs avoid re-renders when switching between 
     );
     const hostTreeToggleSlot = document.querySelector('[data-section="top-tabs-host-tree-toggle"]')!;
     assert.equal(hostTreeToggleSlot.getAttribute('data-visible'), 'true');
+    for (const label of ['主机库', '打开设置', 'AI 助手', '最小化窗口', '最大化窗口', '关闭窗口']) {
+      assert.ok(document.querySelector(`button[aria-label="${label}"]`), label);
+    }
+    assert.ok(hostTreeToggleSlot.querySelector('button[aria-label][aria-expanded]'));
 
     await act(async () => {
       activeTabStore.setActiveTabId('session-2');
@@ -366,6 +372,7 @@ test('useShowHostTreeToggle and TopTabs avoid re-renders when switching between 
       act,
       () => hostTreeToggleSlot.getAttribute('data-visible') === 'false',
     );
+    assert.equal(hostTreeToggleSlot.querySelector('button')?.disabled, true);
   } finally {
     await act(async () => {
       root.unmount();

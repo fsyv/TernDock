@@ -1,35 +1,46 @@
 import type { Dispatch, SetStateAction } from 'react';
-import { Monitor } from 'lucide-react';
 import type { Host } from '../types';
 import { useI18n } from '../application/i18n/I18nProvider';
-import { useNativeDesktops } from '../application/state/nativeDesktops';
-import { desktopPluginId, desktopPort, isLanAddress, withNativeDesktop } from '../domain/nativeDesktop';
-import { Button } from './ui/button';
+import { desktopPort, desktopPreferences, withNativeDesktop, type NativeDesktopChoice } from '../domain/nativeDesktop';
+import { isValidPort } from '../domain/protocols/builtins';
+import { NativeDesktopPreferences } from './host/NativeDesktopPreferences';
+import { NativeLanTools } from './host/NativeLanTools';
 import { Input } from './ui/input';
-import { HostDetailsSection } from './host-details';
 
-export function NativeDesktopHost({ form, setForm, isNew }: {
-  form: Host; setForm: Dispatch<SetStateAction<Host>>; isNew: boolean;
+export function NativeDesktopHost({ form, setForm, id, provider }: {
+  form: Host; setForm: Dispatch<SetStateAction<Host>>; id: string; provider?: NativeDesktopChoice;
 }) {
-  const extensions = useNativeDesktops();
   const { resolvedLocale } = useI18n();
-  const zh = resolvedLocale?.startsWith('zh');
-  const active = desktopPluginId(form);
-  if (!active && (!isNew || !extensions.length)) return null;
-  const plugin = extensions.find(p => p.id === active);
-  return <HostDetailsSection icon={<Monitor size={15} />} title={plugin?.manifest?.name ?? (zh ? '桌面扩展' : 'Desktop extensions')}>
-    {!active && extensions.map(p => <Button key={p.id} type="button" variant="outline" onClick={() =>
-      setForm(prev => withNativeDesktop(prev, p.id, p.manifest!.main.native!.defaultPort))}>{p.manifest!.name}</Button>)}
-    {active && <div className="space-y-3">
-      {!plugin && <p className="text-muted-foreground">{zh ? '请在插件设置中启用此扩展。' : 'Enable the extension in plugin settings.'}</p>}
-      <label className="block space-y-1">{zh ? '局域网 IPv4 地址' : 'LAN IPv4 address'}
-        <Input value={form.hostname} placeholder="192.168.1.10" onChange={e => setForm({ ...form, hostname: e.target.value })} />
-      </label>
-      {!!form.hostname && !isLanAddress(form.hostname) && <p className="text-destructive text-xs">{zh ? '请输入有效的局域网 IPv4 地址' : 'Enter a valid LAN IPv4 address'}</p>}
-      <label className="block space-y-1">{zh ? '端口' : 'Port'}
-        <Input type="number" min={1} max={65535} value={desktopPort(form) || ''} onChange={e => setForm(withNativeDesktop(form, active, Number(e.target.value)))} />
-      </label>
-      {isNew && <Button type="button" variant="ghost" onClick={() => setForm({ ...form, protocol: 'ssh', pluginConnection: undefined })}>{zh ? '返回其他连接方式' : 'Back to other protocols'}</Button>}
-    </div>}
-  </HostDetailsSection>;
+  const zh = resolvedLocale.startsWith('zh');
+  const port = desktopPort(form);
+  return <div className="space-y-2">
+    <label className="flex items-center justify-between gap-3 text-sm">
+      {zh ? '端口' : 'Port'}
+      <Input type="number" className="w-32" min={1} max={65535} value={port || ''}
+        placeholder={provider?.defaultPort.toString()} aria-invalid={!isValidPort(port)}
+        onChange={e => setForm(withNativeDesktop(form, id, Number(e.target.value)))} />
+    </label>
+    {!isValidPort(port) && <p className="text-xs text-destructive" role="alert">
+      {zh ? '请输入 1 到 65535 之间的整数。' : 'Enter an integer between 1 and 65535.'}
+    </p>}
+    {/* A manual endpoint edit also invalidates any in-flight discovery or wake result. */}
+    {provider?.enabled && provider.capabilities && <NativeLanTools key={JSON.stringify([id, form.hostname, port])} pluginId={id}
+      capabilities={provider.capabilities} mac={form.desktopWakeMac} address={form.hostname}
+      onMac={desktopWakeMac => setForm(old => ({ ...old, desktopWakeMac: desktopWakeMac || undefined }))}
+      onChoose={item => setForm(old => withNativeDesktop({ ...old, hostname: item.address,
+        desktopWakeMac: old.hostname === item.address ? old.desktopWakeMac : undefined }, id, item.port))} />}
+    {provider?.enabled && <NativeDesktopPreferences preferences={desktopPreferences(form, id, port)} capabilities={provider.capabilities}
+      onChange={patch => setForm(current => ({
+        ...current,
+        desktopPreferences: {
+          ...current.desktopPreferences,
+          [id]: { ...current.desktopPreferences?.[id], ...patch },
+        },
+      }))} />}
+    {!provider?.enabled && <p className="break-words text-xs text-muted-foreground" role="status">
+      {provider
+        ? (zh ? '此插件已停用。请在「设置 → 插件」中启用后再连接。' : 'This extension is disabled. Enable it in Settings → Plugins to connect.')
+        : (zh ? '此设备上找不到该插件。请在「设置 → 插件」中安装后再连接。' : 'This extension is unavailable here. Install it in Settings → Plugins to connect.')}
+    </p>}
+  </div>;
 }

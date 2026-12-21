@@ -1,4 +1,7 @@
 import { isDesktopProtocol } from '../../domain/protocols/builtins';
+import { desktopPluginId, desktopPort } from '../../domain/nativeDesktop';
+import { readViewSettings, viewPreferenceKey } from './nativeViewSettings';
+import { liveDesktopChild, sameDesktopGroup, surfaceSession, viewGroup, type DesktopSurface } from '../../domain/desktopSurfaces';
 import { MouseEvent,useCallback,useEffect,useMemo,useRef,useState } from 'react';
 import { isOfficeSshTarget } from '../../domain/vncOffice';
 import { flushSync } from 'react-dom';
@@ -44,7 +47,7 @@ import {
 import { buildOrderedWorkTabIds, reorderWorkTabIds } from '../app/workTabSurface';
 import { activeTabStore } from './activeTabStore';
 import { showApps } from '../../infrastructure/sunshine/applications';
-import { sunshineConnection } from '../../domain/sunshine';
+import { normalizeStreamPreferences, sunshineConnection, type SunshineConfig } from '../../domain/sunshine';
 import { sunshine } from '../../infrastructure/sunshine/bridge';
 import { isSunshineAvailable } from '../../infrastructure/sunshine/availability';
 import { terminalReconnectRegistry } from './terminalReconnectRegistry';
@@ -455,7 +458,7 @@ export const useSessionState = ({
     let lastFullPayload: SessionRestorePayload | null = null;
 
     const persistNow = () => {
-      const sessionsForRestore = sessionsRef.current.map((session) => {
+      const sessionsForRestore = sessionsRef.current.filter(session => !session.desktopView).map((session) => {
         const cwd = sessionRestoreCwdByIdRef.current.get(session.id);
         if (cwd) {
           return session.lastCwd === cwd ? session : { ...session, lastCwd: cwd };
@@ -649,17 +652,77 @@ export const useSessionState = ({
     openingStreams.current.clear();
   }, [sessions]);
 
+  const openNativeSurface = useCallback((parentId: string, surface: DesktopSurface, preferences?: SunshineConfig,
+    options?: { newInstance?: boolean; peerId?: string; viewOnly?: boolean }) => {
+    const parent = sessionsRef.current.find(s => s.id === parentId);
+    if (!parent || !desktopPluginId(parent) || parent.status === 'disconnected') return;
+    const current = sessionsRef.current.find(s => (s.desktopView?.nativeSurfaceId === surface.id ||
+      (surface.kind === 'app' && s.desktopView?.parentId === surface.id))
+      && sameDesktopGroup(parent, s) && s.status !== 'disconnected');
+    const create = options?.newInstance === true && surface.kind === 'app';
+    if (current && !create) {
+      if (current.poppedOut) void sunshine.activate(current.id).catch(console.error);
+      else setActiveTabId(current.workspaceId || current.id);
+      return;
+    }
+    const key = JSON.stringify([parent.hostId, desktopPluginId(parent), viewGroup(parent), surface.id, create]);
+    if (openingStreams.current.has(key)) return;
+    // The root session holds the launch snapshot. Start a new view with the
+    // current preferences (including View only), then keep its edits local.
+    const source = preferences && !parent.desktopView ? { ...parent, sunshineConfig: preferences } : parent;
+    const child = surfaceSession(source, surface, crypto.randomUUID());
+    const preferenceKey = viewPreferenceKey(parent, surface, options?.peerId);
+    child.desktopView = {
+      ...child.desktopView!, preferenceKey,
+      ...(create && { nativeNewInstance: true }),
+      ...(preferenceKey && { nativeExpectedPeer: options?.peerId }),
+      ...(preferenceKey && surface.kind === 'app' && { nativeExpectedTitle: surface.title }),
+    };
+    child.sunshineConfig = normalizeStreamPreferences({
+      ...child.sunshineConfig, rememberWindow: !!preferenceKey && source.sunshineConfig?.rememberWindow !== false,
+      ...readViewSettings(preferenceKey),
+      ...(options?.viewOnly && { viewOnly: true }),
+      ...(surface.kind !== 'display' && { hdr: false }),
+    }, true);
+    openingStreams.current.set(key, child.id);
+    setSessions(prev => prev.some(s => s.id === parentId) ? [...prev, child] : prev);
+    setActiveTabId(child.id);
+  }, [setActiveTabId]);
+
+  const repairNativeEndpoint = useCallback((expected: TerminalSession, next: Host) => {
+    const port = desktopPort(next);
+    setSessions(prev => prev.map(session => session !== expected ? session : {
+      ...session, hostname: next.hostname, hostLabel: next.label || next.hostname, port,
+      pluginConnection: next.pluginConnection,
+      sunshineConfig: { ...session.sunshineConfig, port },
+    }));
+  }, []);
+
+  const patchNativeView = useCallback((id: string, patch: SunshineConfig) => {
+    setSessions(prev => prev.map(session => session.id !== id || !session.desktopView ? session : {
+      ...session,
+      sunshineConfig: normalizeStreamPreferences({
+        ...session.sunshineConfig, ...patch, port: desktopPort(session), enabled: false, defaultConnect: false,
+        displayId: '', openMode: 'window',
+      }, true),
+    }));
+  }, []);
+
   const connectToHost = useCallback((host: Host, options?: { hidden?: boolean }) => {
     const hidden = options?.hidden === true;
     const launchProtocol = resolveHostDefaultConnectProtocol(host);
-    if (launchProtocol === "sunshine") {
-      if (!isSunshineAvailable()) return '';
-      const current = sessionsRef.current.find(s => s.protocol === 'sunshine' && s.hostId === host.id);
+    const adapter = desktopPluginId(host);
+    if (adapter || launchProtocol === "sunshine") {
+      if (!adapter && !isSunshineAvailable()) return '';
+      const root = sessionsRef.current.find(s => s.hostId === host.id && !s.desktopView &&
+        (adapter ? desktopPluginId(s) === adapter : s.protocol === 'sunshine'));
+      const current = adapter && !hidden && (!root || root.status === 'disconnected')
+        ? liveDesktopChild(host, sessionsRef.current) ?? root : root;
       if (current?.sunshineApp && !host.sunshineApp && !hidden) {
         showApps(host);
         return '';
       }
-      const id = current?.id ?? openingStreams.current.get(host.id);
+      const id = current?.id ?? openingStreams.current.get(JSON.stringify([host.id, adapter]));
       if (id) {
         if (current?.poppedOut) void sunshine.activate(id).catch(console.error);
         else if (!hidden) {
@@ -668,13 +731,13 @@ export const useSessionState = ({
         }
         return '';
       }
-      host = sunshineConnection(host);
+      if (!adapter) host = sunshineConnection(host);
     }
     const newSession = isRemoteDesktopProtocol(launchProtocol) && launchProtocol !== host.protocol
       ? createRemoteDesktopSession(crypto.randomUUID(), host, launchProtocol)
       : createHostTerminalSession(crypto.randomUUID(), host);
     const sessionToAdd = hidden ? { ...newSession, hiddenFromTabs: true } : newSession;
-    if (newSession.protocol === 'sunshine') openingStreams.current.set(host.id, newSession.id);
+    if (adapter || newSession.protocol === 'sunshine') openingStreams.current.set(JSON.stringify([host.id, adapter]), newSession.id);
     setSessions(prev => [...prev, sessionToAdd]);
     if (!hidden) setActiveTabId(newSession.id);
     return newSession.id;
@@ -1531,7 +1594,7 @@ export const useSessionState = ({
   // orphanSessions changes with every session status update.
   const orphanSessionsRef = useRef(orphanSessions);
   orphanSessionsRef.current = orphanSessions;
-  const canUseGlobalBroadcast = orphanSessions.filter((s) => !isDesktopProtocol(s.protocol)).length >= 2;
+  const canUseGlobalBroadcast = orphanSessions.filter((s) => !isDesktopProtocol(s.protocol) && !desktopPluginId(s)).length >= 2;
 
   // Losing the group must disarm broadcast before another tab can join it.
   // Compose-bar send target follows the toolbar switch back to active-only.
@@ -1858,6 +1921,9 @@ export const useSessionState = ({
     createLocalTerminal,
     createSerialSession,
     connectToHost,
+    openNativeSurface,
+    patchNativeView,
+    repairNativeEndpoint,
     connectToHostRemoteDesktop,
     closeSession,
     closeSessions,

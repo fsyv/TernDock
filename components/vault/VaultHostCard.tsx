@@ -6,9 +6,10 @@ import { getVaultHostRowSubtitle } from "../../domain/localShellHost";
 import { desktopPluginId } from "../../domain/nativeDesktop";
 import type { Host } from "../../domain/models";
 import { isPluginHostProtocol } from "../../domain/pluginConnection";
-import { resolveHostDefaultConnectProtocol, type RemoteDesktopProtocol } from "../../domain/remoteDesktop";
+import { isRemoteDesktopProtocol, resolveHostDefaultConnectProtocol, type RemoteDesktopProtocol } from "../../domain/remoteDesktop";
 import { isVaultHostDraggable } from "../../domain/vaultHostDrag";
 import { HostNotesIndicator } from "../host/HostNotesIndicator";
+import { guardHostActivation } from "../remoteDesktop/canvasGesture";
 import { HostRemoteDesktopIndicators } from "../host/HostRemoteDesktopIndicators";
 import {
   CompanionRemoteDesktopMenuItems,
@@ -215,7 +216,8 @@ export const VaultHostCard: React.FC<VaultHostCardProps> = ({
 
   const safeHost = sanitizeHost(host);
   const subtitle = getVaultHostRowSubtitle(safeHost, { localFallback: t("localShell.subtitle") });
-  const desktop = !isMultiSelectMode && (Boolean(desktopPluginId(safeHost)) || resolveHostDefaultConnectProtocol(safeHost) === "sunshine");
+  const defaultProtocol = resolveHostDefaultConnectProtocol(safeHost);
+  const desktop = !isMultiSelectMode && (Boolean(desktopPluginId(safeHost)) || defaultProtocol === "sunshine");
   const effectiveDistro = getEffectiveHostDistro(safeHost);
   const distroBadge = {
     text: (safeHost.os || "L")[0].toUpperCase(),
@@ -257,9 +259,12 @@ export const VaultHostCard: React.FC<VaultHostCardProps> = ({
           onAnimationEnd={onPopInAnimationEnd}
           draggable={isVaultHostDraggable(Boolean(isMultiSelectMode), selectedHostIds, host.id)}
           onDragStart={(e) => onDragStart(e, host.id)}
-          onClick={() => {
+          onClick={(event) => {
             if (desktop) onFocusHost?.(safeHost);
-            else onActivate(safeHost);
+            else {
+              if (enterConnects && isRemoteDesktopProtocol(defaultProtocol)) guardHostActivation(event);
+              onActivate(safeHost);
+            }
           }}
           onDoubleClick={desktop ? (event) => {
             if (!(event.target as HTMLElement).closest("button")) onConnect(safeHost);
@@ -289,6 +294,7 @@ export const VaultHostCard: React.FC<VaultHostCardProps> = ({
             <div className="min-w-0 flex flex-col justify-center gap-0.5 flex-1">
               <div className="flex items-center gap-1.5 min-w-0">
                 <HostRemoteDesktopIndicators
+                  manageDisabled={!isMultiSelectMode}
                   host={safeHost}
                   onConnect={isMultiSelectMode ? undefined : onConnect}
                   size={14}

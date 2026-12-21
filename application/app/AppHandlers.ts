@@ -14,7 +14,7 @@ import { sanitizeHostIconFields } from '../../domain/hostIcon';
 import { resolveEffectiveTerminalProtocol } from '../../domain/terminalProtocol';
 import { isPluginHostProtocol } from '../../domain/pluginConnection';
 import { desktopPluginId } from '../../domain/nativeDesktop';
-import { openNativeDesktop } from '../state/nativeDesktops';
+import { isIntegratedDesktop, openNativeDesktop } from '../state/nativeDesktops';
 import { toast as desktopToast } from '../../components/ui/toast';
 import {
   applyHostDefaultConnectProtocol,
@@ -695,7 +695,7 @@ export async function copySessionWithCurrentShellImpl(
   options?: { reuseConnection?: boolean },
 ) {
   const { classifyLocalShellType, copySession, discoveredShells, resolveShellSetting, sessions, terminalSettings } = getCtx();
-  if (sessions?.some((s: TerminalSession) => s.id === sessionId && s.protocol === 'sunshine')) {
+  if (sessions?.some((s: TerminalSession) => s.id === sessionId && (s.protocol === 'sunshine' || desktopPluginId(s)))) {
     getCtx().setActiveTabId?.(sessionId);
     return sessionId;
   }
@@ -809,8 +809,8 @@ export async function moveSessionToNewWindowImpl(getCtx: AppContextGetter, sessi
     || session.workspaceId
     || session.hiddenFromTabs
     || session.status !== 'connected'
-    || isPluginHostProtocol(session.protocol)
-    || (typeof session.protocol === 'string' && session.protocol.startsWith('plugin:'))
+    || (!desktopPluginId(session) && (isPluginHostProtocol(session.protocol)
+      || (typeof session.protocol === 'string' && session.protocol.startsWith('plugin:'))))
   ) {
     return false;
   }
@@ -819,7 +819,7 @@ export async function moveSessionToNewWindowImpl(getCtx: AppContextGetter, sessi
     toast?.error?.(error || (t?.('tabs.moveTabToNewWindowFailed') ?? 'Failed to move tab to a new window'));
     return false;
   };
-  if (session.protocol === 'sunshine') {
+  if (session.protocol === 'sunshine' || desktopPluginId(session)) {
     try {
       await sunshine.detach(sessionId);
       return true;
@@ -968,7 +968,7 @@ export function stampRemoteDesktopSessionEndTimes(
     });
     if (!matchingLog || matchingLog.endTime) continue;
     const protocol = session?.protocol ?? matchingLog.protocol;
-    if (!isDesktopProtocol(protocol)) continue;
+    if (!isDesktopProtocol(protocol) && !(session && desktopPluginId(session))) continue;
     void Promise.resolve(updateLog(matchingLog.id, { endTime: now })).catch(() => {});
     stamped += 1;
   }
@@ -1444,6 +1444,18 @@ export function handleCreateLocalTerminalImpl(
 
 export function handleConnectToHostImpl(getCtx: AppContextGetter, host: Host, hidden = false) {
   if (desktopPluginId(host)) {
+    if (isIntegratedDesktop(host)) {
+      if (hidden) return null;
+      const { connectToHost, addConnectionLog, systemInfoRef } = getCtx();
+      const sessionId = connectToHost(host);
+      if (!sessionId) return null;
+      addConnectionLog({
+        sessionId, hostId: host.id, hostLabel: host.label || host.hostname, hostname: host.hostname,
+        username: '', protocol: host.protocol!, ...getLogHostVisualSnapshot(host), startTime: Date.now(),
+        localUsername: systemInfoRef.current.username, localHostname: systemInfoRef.current.hostname, saved: false,
+      });
+      return sessionId;
+    }
     if (!hidden) void openNativeDesktop(host).catch(cause => desktopToast.error(String(cause)));
     return null;
   }

@@ -38,23 +38,28 @@ interface LayoutOptions {
   focused: boolean;
   fullscreen: boolean;
   onError: (message: string) => void;
+  afterFocus?: { current: (() => void) | null };
 }
 
-export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onError }: LayoutOptions) {
+export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onError, afterFocus }: LayoutOptions) {
   const surface = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     const target = surface.current;
+    // A toolbar panel removes input focus. Consume an explicit action only
+    // on the very next layout, never after returning from another tab.
+    const action = afterFocus?.current;
+    if (afterFocus) afterFocus.current = null;
     if (!target) return;
     let frame = 0;
     let previous = '';
     let disposed = false;
     const tracked = new Set<Element>();
     const schedule = () => {
-      if (!disposed && !frame) frame = requestAnimationFrame(update);
+      if (!disposed && !frame) frame = requestAnimationFrame(() => update());
     };
     const observer = new ResizeObserver(schedule);
-    function update() {
+    function update(initialAction?: (() => void) | null) {
       frame = 0;
       if (disposed || !target?.isConnected) return;
       const rect = target.getBoundingClientRect();
@@ -85,7 +90,9 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
       const next = JSON.stringify(layout);
       if (next !== previous) {
         previous = next;
-        void sunshine.layout(sessionId, layout).catch(reason => {
+        void sunshine.layout(sessionId, layout).then(() => {
+          if (!disposed && layout.focused && !document.hidden) initialAction?.();
+        }).catch(reason => {
           if (!disposed && previous === next && active) onError(String(reason));
         });
       }
@@ -104,7 +111,7 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
         observer.observe(node);
       }
     }
-    update();
+    update(action);
     if (!visible) return () => { disposed = true; };
     const mutations = new MutationObserver(schedule);
     mutations.observe(document.documentElement, {
@@ -133,7 +140,7 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
       document.removeEventListener('animationend', schedule, true);
       window.removeEventListener('resize', schedule);
     };
-  }, [sessionId, visible, focused, fullscreen, onError]);
+  }, [sessionId, visible, focused, fullscreen, onError, afterFocus]);
 
   useLayoutEffect(() => () => {
     void sunshine.layout(sessionId, {

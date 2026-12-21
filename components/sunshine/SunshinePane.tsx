@@ -1,10 +1,16 @@
-import { LoaderCircle, MonitorOff, Sun } from 'lucide-react';
+import { LoaderCircle, Monitor, MonitorOff, Pause, Sun } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSunshineSession, type SunshineSessionStatus } from '../../application/state/useSunshineSession';
+import { useRdpLogin } from '../../application/state/sunshinePairing';
+import { useNativeDesktopCapabilities, stageNativeDrop } from '../../application/state/nativeDesktops';
+import { desktopScope } from '../../application/state/nativeQuickLaunch';
+import { supportsExtendedGrants } from '../../domain/nativeGrants';
 import { subscribeWindowFullscreenChanged, watchPaneTopEdge } from '../../application/state/useWindowControls';
 import { useSunshineDesktop } from '../../application/state/useSunshineDesktop';
 import type { Host } from '../../domain/models';
+import { desktopPluginId, desktopProtocol } from '../../domain/nativeDesktop';
+import type { NativeSurfaceTarget } from '../../domain/desktopSurfaces';
 import { sunshine, type SunshineEvent } from '../../infrastructure/sunshine/bridge';
 import { isSunshineAvailable, usesSunshineWebInput } from '../../infrastructure/sunshine/availability';
 import { cn } from '../../lib/utils';
@@ -12,14 +18,18 @@ import { isRemoteDesktopGrabReleaseChord } from '../remoteDesktop/remoteDesktopH
 import { RemoteDesktopAuditDialog } from '../remoteDesktop/RemoteDesktopAuditDialog';
 import { Button } from '../ui/button';
 import { SunshinePairDialog } from './SunshinePairDialog';
+import { NativeApprovalCard } from './NativeApprovalCard';
+import { NativeConnectionFailure } from './NativeConnectionFailure';
 import { SunshineToolbar, type SunshinePanel } from './SunshineToolbar';
 import { useSunshineWebInput } from './useSunshineWebInput';
 import { useSunshineLayout } from './useSunshineLayout';
+import { useRemoteWindow } from './useRemoteWindow';
 import { releaseShortcut, useSunshineText } from './useSunshineText';
 
 import {showApps} from '../../infrastructure/sunshine/applications';
 
 interface SunshinePaneProps {
+  nativeTarget?: NativeSurfaceTarget;
   sessionId: string;
   host: Host;
   isVisible: boolean;
@@ -38,7 +48,9 @@ export default function SunshinePane(props: SunshinePaneProps) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground">
         <MonitorOff size={24} />
-        <p>{text('当前客户端不支持 Sunshine。已保留这台主机的串流设置。', 'Sunshine is unavailable on this client. This host’s streaming settings are preserved.')}</p>
+        <p>{desktopPluginId(props.host)
+          ? text('当前客户端不支持此远程桌面。', 'This remote desktop is unavailable on this client.')
+          : text('当前客户端不支持 Sunshine。已保留这台主机的串流设置。', 'Sunshine is unavailable on this client. This host’s streaming settings are preserved.')}</p>
         <Button variant="outline" onClick={() => props.onCloseSession(props.sessionId)}>{text('关闭标签页', 'Close tab')}</Button>
       </div>
     );
@@ -58,11 +70,34 @@ function StreamingPane(props: SunshinePaneProps) {
   const nativeFullscreen = useRef(false);
   const session = useSunshineSession({ ...props, onAction: handleNativeAction });
   const [audit, setAudit] = useState(false);
-  const { phase, playing, reconfiguring, config, configure, detail, displays, notify, notice, reconnect, stats } = session;
+  const { phase, playing, reconfiguring, config, configure, detail, displays, notify, notice, reconnect, stats, native } = session;
+  const paused = !!native?.paused;
+  const minimized = native?.windowState?.minimized && !!props.nativeTarget;
+  // A restored or detached minimized application has no frame to present
+  // yet. Only explicit Restore may request focus before playback resumes.
+  const canRestore = !!minimized && !!native?.video && !!native.granted && (playing || phase === 'starting');
+  const [restoring, setRestoring] = useState(false);
+  useEffect(() => {
+    if (!restoring) return;
+    if (!minimized || paused) { setRestoring(false); return; }
+    const timeout = window.setTimeout(() => setRestoring(false), 2000);
+    return () => window.clearTimeout(timeout);
+  }, [restoring, minimized, paused]);
+  const dropTask = useRef<AbortController | undefined>(undefined);
+  const canDrop = playing && !paused && native?.permissions.extra?.files.toHost === true;
+  useEffect(() => () => dropTask.current?.abort(), [sessionId, canDrop]);
+  const adapter = desktopPluginId(host);
+  const capabilities = useNativeDesktopCapabilities(adapter);
+  const assistant = !adapter || (!!native?.permissions.input && native.permissions.assistant && !paused && !minimized && !config.viewOnly);
   const autoHide = fullscreen ? !config.toolbarPinned : !!detached && !config.windowToolbarPinned;
-  const desktop = useSunshineDesktop(sessionId, playing, host.label || host.hostname, host.hostname,
-    stats?.width || config.width, stats?.height || config.height, Boolean(detached || props.resumeExisting), config.viewOnly);
-  const black = playing && !!stats?.blackDesktop && !host.sunshineApp && !config.viewOnly;
+  const target = native?.surfaces?.find(s => s.id === props.nativeTarget?.nativeSurfaceId);
+  const sourceKey = JSON.stringify([props.nativeTarget?.nativeSurfaceId, target?.kind, target?.parentId,
+    target?.width, target?.height, native?.selected ?? config.displayId,
+    native?.layout?.screens.map(s => [s.id, s.x, s.y, s.rotation, s.width, s.height, s.dpi])]);
+  const desktop = useSunshineDesktop(sessionId, playing && assistant, host.label || host.hostname, host.hostname,
+    stats?.width || config.width, stats?.height || config.height, Boolean(detached || props.resumeExisting), config.viewOnly,
+    adapter ? desktopProtocol(adapter) : 'sunshine', sourceKey);
+  const black = !native && playing && !!stats?.blackDesktop && !host.sunshineApp && !config.viewOnly;
   const [dismissed, setDismissed] = useState(false);
   const [confirmRepair, setConfirmRepair] = useState(false);
   useEffect(() => {
@@ -83,14 +118,34 @@ function StreamingPane(props: SunshinePaneProps) {
     return () => window.clearInterval(timer);
   }, [sessionId, reconfiguring]);
   const stopControl = desktop.stop;
-  const inputBlocked = panel !== null || audit || confirmRepair;
+  const inputBlocked = panel !== null || audit || confirmRepair || !!minimized;
+  const afterFocus = useRef<(() => void) | null>(null);
   const surface = useSunshineLayout({
     sessionId,
-    visible: isVisible && playing,
-    focused: isFocused && !inputBlocked,
+    afterFocus,
+    visible: isVisible && !paused && !native?.approval && (playing || !!native?.video),
+    focused: isFocused && !paused && ((playing && !inputBlocked) ||
+      (canRestore && restoring && !panel && !audit)),
     fullscreen,
     onError: notify,
   });
+
+  const manageWindow = !!(native?.permissions.input && native.permissions.extra?.applications && !config.viewOnly
+    && !paused && (playing || canRestore) && props.nativeTarget);
+  const placement = useRemoteWindow({
+    sessionId, surface, notify, detached, state: native?.windowState, surfaces: native?.surfaces, layout: native?.layout,
+    enabled: manageWindow && !!native?.features?.includes('windowPlacement'),
+    active: !fullscreen && !inputBlocked && isVisible && isFocused,
+    afterDismiss: callback => { afterFocus.current = callback; setPanel(null); },
+  });
+
+  const restoreWindow = () => {
+    if (!manageWindow || restoring) return;
+    afterFocus.current = () => void sunshine.nativeWindow(sessionId, { action: 'restore' })
+      .catch(reason => { setRestoring(false); notify(String(reason)); });
+    setPanel(null);
+    setRestoring(true);
+  };
 
   const reveal = useCallback(() => {
     window.clearTimeout(hideTimer.current);
@@ -107,7 +162,8 @@ function StreamingPane(props: SunshinePaneProps) {
   }, [autoHide, fullscreen, playing, isVisible, panel, audit, reveal]);
 
   useSunshineWebInput({
-    sessionId, surface, enabled: isVisible && playing && !inputBlocked, fullscreen, config, detached,
+    sessionId, sourceKey, native: !!native, surface, enabled: isVisible && playing && !paused && !inputBlocked,
+    fullscreen, config, detached,
     size: { width: stats?.width || config.width, height: stats?.height || config.height },
     notify, reveal, onFocus,
   });
@@ -165,8 +221,9 @@ function StreamingPane(props: SunshinePaneProps) {
   }
 
   useEffect(() => {
-    if (!playing && !reconfiguring) setPanel(null);
-    if (!isVisible || phase === 'pairing') {
+    if (paused || (!playing && !reconfiguring)) setPanel(null);
+    if (!assistant) setAudit(false);
+    if (!isVisible || phase === 'pairing' || native?.approval) {
       setPanel(null);
       void changeFullscreen(false);
     } else if (playing && !initialModeApplied.current) {
@@ -176,7 +233,7 @@ function StreamingPane(props: SunshinePaneProps) {
         notify(text(`${releaseShortcut()} 释放键鼠，移至顶部中央显示工具栏`, `${releaseShortcut()} releases input. Hover at the top center for the toolbar.`));
       }
     }
-  }, [changeFullscreen, config.lockMouse, config.openMode, config.remoteKeys, config.viewOnly, detached, isVisible, notify, phase, playing, reconfiguring, text]);
+  }, [changeFullscreen, config.lockMouse, config.openMode, config.remoteKeys, config.viewOnly, detached, isVisible, notify, phase, playing, reconfiguring, text, native?.approval, assistant, paused]);
 
   useEffect(() => () => {
     window.clearTimeout(hideTimer.current);
@@ -187,9 +244,11 @@ function StreamingPane(props: SunshinePaneProps) {
   }, [sessionId]);
 
   const command = useCallback((action: 'screenshot' | 'ctrlAltDel' | 'paste' | 'release') => {
+    const send = () => void sunshine.command(sessionId, action).catch(error => notify(String(error)));
+    if (action === 'paste' && native && panel) afterFocus.current = send;
+    else send();
     setPanel(null);
-    void sunshine.command(sessionId, action).catch(error => notify(String(error)));
-  }, [sessionId, notify]);
+  }, [sessionId, notify, native, panel]);
 
   useEffect(() => {
     if (!isVisible || (!isFocused && !fullscreen)) return;
@@ -229,13 +288,34 @@ function StreamingPane(props: SunshinePaneProps) {
     onCloseSession(sessionId);
   };
   const failed = phase === 'failed';
+  const nativeFailure = failed && !!native && !props.nativeTarget;
   const waiting = phase === 'idle';
+  const login = useRdpLogin(native && !detached && !props.nativeTarget
+    ? sessionId : undefined, host.hostname, failed || waiting ? reconnect : undefined);
   const title = host.label || host.hostname;
   const content = (
     <div
       data-section="sunshine-pane"
       data-session-id={sessionId}
       data-sunshine-state={phase}
+      onDragOver={canDrop ? e => {
+        if (e.dataTransfer.types.includes('Files')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = dropTask.current ? 'none' : 'copy';
+        }
+      } : undefined}
+      onDrop={canDrop ? e => {
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (dropTask.current) return;
+        const task = new AbortController();
+        dropTask.current = task;
+        void stageNativeDrop(e.dataTransfer, request => sunshine.nativeTransfer(sessionId, request),
+          task.signal, () => {}).catch(reason => {
+          if (!task.signal.aborted) notify(reason instanceof Error ? reason.message : String(reason));
+        }).finally(() => { if (dropTask.current === task) dropTask.current = undefined; });
+      } : undefined}
       onPointerDownCapture={event => {
         if (!(event.target as Element).closest('[data-sunshine-stop-ai]')) stopControl();
       }}
@@ -245,12 +325,56 @@ function StreamingPane(props: SunshinePaneProps) {
         fullscreen ? 'fixed inset-0 z-40' : 'relative h-full w-full flex-1',
       )}
     >
-      <SunshineToolbar application={!!host.sunshineApp}
+      <SunshineToolbar application={native ? !!target && target.kind !== 'display' : !!host.sunshineApp}
+        native={native?.permissions}
+        nativePreferences={props.nativeTarget ? undefined : session.nativePreferences}
+        nativeCapabilities={capabilities}
+        selectedDisplay={props.nativeTarget ? undefined : native?.selected}
+        currentSurfaceId={props.nativeTarget?.nativeSurfaceId}
+        surfaces={native?.granted && !paused ? native.surfaces?.filter(s => s.kind === 'display'
+          || native.permissions.extra?.applications === true) : undefined}
+        surfaceFeatures={native?.features}
+        nativeLayout={native?.layout}
+        nativeLayoutKey={desktopScope(adapter, host.id, config.port)}
+        nativeTransfers={native?.transfers}
+        onNativeLayout={request => sunshine.nativeDisplayLayout(sessionId, request)}
+        onNativeTransfer={request => sunshine.nativeTransfer(sessionId, request)}
+        onNativeMicrophone={enabled => {
+          const send = () => void sunshine.nativeMicrophone(sessionId, enabled).catch(error => notify(String(error)));
+          if (enabled && panel) {
+            afterFocus.current = send;
+            setPanel(null);
+          } else send();
+        }}
+        nativePeerId={native?.peerId}
+        windowPlacement={placement}
+        windowMinimized={!!minimized}
+        onOpenSurface={(id, newInstance) => sunshine.openNativeSurface(sessionId, id, newInstance ? { newInstance } : undefined)}
+        onShortcut={chord => {
+          if (!playing || config.viewOnly || !native?.permissions.input) return;
+          afterFocus.current = () => void sunshine.nativeShortcut(sessionId, chord).catch(error => notify(String(error)));
+          setPanel(null);
+        }}
+        onWindowAction={action => {
+          if (!manageWindow) return;
+          if (minimized) { restoreWindow(); return; }
+          afterFocus.current = () => {
+            const rect = surface.current?.getBoundingClientRect();
+            if (!rect?.width || !rect.height) return;
+            const scale = native?.windowState ? native.windowState.dpi / 96 : window.devicePixelRatio;
+            const size = (value: number) => Math.max(64, Math.min(8192, Math.round(value * scale)));
+            void sunshine.nativeWindow(sessionId, action !== 'resize' ? { action }
+              : { action, width: size(rect.width), height: size(rect.height) }).catch(reason => notify(String(reason)));
+          };
+          setPanel(null);
+        }}
+        onRefreshSurfaces={() => sunshine.nativeDiscover(sessionId)}
+        onSelectDisplay={id => void sunshine.nativeDisplay(sessionId, id).catch(e => notify(String(e)))}
         sessionId={sessionId}
         hostLabel={title}
         desktop={desktop}
         onAudit={() => { setPanel(null); setAudit(true); }}
-        config={config} displays={displays} configure={configure} stats={stats} playing={playing} reconfiguring={reconfiguring}
+        config={config} displays={displays} configure={configure} stats={stats} playing={playing && !paused} reconfiguring={reconfiguring}
         reconnectSeconds={reconfiguring ? reconnectSeconds : undefined} onCancelReconnect={() => void close()}
         fullscreen={fullscreen} detached={!!detached} revealed={revealed || hovering} notice={notice}
         panel={panel} setPanel={setPanel}
@@ -260,7 +384,7 @@ function StreamingPane(props: SunshinePaneProps) {
         }}
         onFullscreen={() => void changeFullscreen(!fullscreen)}
         onMove={() => void move()}
-        onOpenApps={detached ? undefined : () => {
+        onOpenApps={detached || native ? undefined : () => {
           setPanel(null);
           void changeFullscreen(false).then(() => showApps(host));
         }}
@@ -274,6 +398,15 @@ function StreamingPane(props: SunshinePaneProps) {
         data-section="sunshine-video"
         className={cn('relative min-h-0 min-w-0 flex-1 overflow-hidden', playing || reconfiguring ? 'bg-black' : 'bg-muted/20')}
       >
+        {isVisible && canRestore && !paused && !panel && !audit && (
+          <div data-sunshine-overlay className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-background text-sm">
+            <MonitorOff size={24} className="text-muted-foreground" />
+            {text('远端应用已最小化', 'Remote application minimized')}
+            {manageWindow && <Button size="sm" disabled={restoring} onClick={restoreWindow}>
+              {text('还原窗口', 'Restore window')}
+            </Button>}
+          </div>
+        )}
         {isVisible && black && !dismissed && !panel && !audit && (
           <div data-sunshine-overlay className="absolute bottom-8 left-1/2 z-10 flex w-max max-w-[95%] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-xl border bg-popover px-3 py-2 text-sm text-popover-foreground">
             <span role="status" className="max-w-sm">
@@ -294,7 +427,40 @@ function StreamingPane(props: SunshinePaneProps) {
                 </Button>}
           </div>
         )}
-        {reconfiguring ? (
+        {native?.approval ? (
+          <div className="absolute inset-0 flex items-center justify-center overflow-auto p-3">
+            <div className="flex max-h-full min-h-0 w-full max-w-[420px] flex-col">
+              <NativeApprovalCard key={JSON.stringify([sessionId, native.approval])}
+                limitedLocally={session.nativePreferences && (session.nativePreferences.viewOnly ||
+                  (supportsExtendedGrants(capabilities) && !session.nativePreferences.extra) ||
+                  !session.nativePreferences.audio || !session.nativePreferences.clipboard || !session.nativePreferences.gamepad)}
+                sessionId={sessionId} peer={native.approval} onClose={() => void close()} />
+            </div>
+          </div>
+        ) : paused ? (
+          <div role="status" className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background p-5 text-center">
+            {native?.recovering
+              ? <LoaderCircle size={22} className="animate-spin text-muted-foreground" />
+              : <Pause size={22} className="text-muted-foreground" />}
+            <h2 className="text-base font-medium">{native?.waitingDesktop
+              ? text('正在等待 Windows 桌面恢复', 'Waiting for the Windows desktop')
+              : native?.recovering
+              ? text('连接中断，正在重新连接…', 'Connection interrupted. Reconnecting…')
+              : text('远端已暂停共享', 'Sharing paused by the host')}</h2>
+            <p className="max-w-md text-sm text-muted-foreground">{native?.waitingDesktop
+              ? text('桌面或网络已切换。请确认原 Windows 会话已解锁。3 分钟内恢复后将自动重连，期间不会发送键鼠操作。',
+                'The desktop or network changed. Unlock the original Windows session. Remote will wait up to 3 minutes without sending any input.')
+              : native?.recovering
+              ? text('连接恢复前，键鼠操作不会发送到远端。', 'Keyboard and mouse input are on hold until the connection resumes.')
+              : text('远端恢复共享后，画面会自动继续。', 'Video will resume when the host continues sharing.')}</p>
+            {native?.waitingDesktop && login &&
+              <Button variant="outline" size="sm" onClick={login.open}>
+                {login.connected ? text('切换到 RDP', 'Switch to RDP') : text('通过 RDP 登录', 'Sign in with RDP')}
+                <bdi className="max-w-44 truncate">{login.label}</bdi>
+              </Button>}
+            <Button variant="outline" size="sm" onClick={() => void close()}>{text('断开连接', 'Disconnect')}</Button>
+          </div>
+        ) : canRestore ? null : reconfiguring ? (
           <div className="absolute inset-0 grid place-items-center overflow-auto bg-neutral-950 p-4 text-neutral-200">
             <div className="flex max-w-sm flex-col items-center gap-3 text-center">
               <div role="status" className="flex items-center gap-2 text-sm">
@@ -324,39 +490,52 @@ function StreamingPane(props: SunshinePaneProps) {
           <div className="absolute inset-0 grid place-items-center overflow-auto p-5">
             <div className="flex max-w-md flex-col items-center gap-3 text-center">
               <div className="rounded-2xl border border-border/60 bg-background p-3 shadow-sm">
-                {failed ? <MonitorOff size={24} className="text-muted-foreground" /> : <Sun size={24} className="text-amber-500" />}
+                {failed ? <MonitorOff size={24} className="text-muted-foreground" /> : native
+                  ? <Monitor size={24} className="text-primary" /> : <Sun size={24} className="text-amber-500" />}
               </div>
               <div>
                 <h2 className="break-words text-base font-medium">{title}</h2>
-                {host.hostname !== title && <span className="mt-1 block text-xs text-muted-foreground">{host.hostname}</span>}
+                {!nativeFailure && host.hostname !== title && <span className="mt-1 block text-xs text-muted-foreground">{host.hostname}</span>}
               </div>
               {failed || waiting ? (
                 <>
-                  {failed && (
+                  {nativeFailure && <NativeConnectionFailure host={host} sessionId={sessionId}
+                    failedAt={session.failedAt} detail={detail} onClose={close} onRetry={reconnect}
+                    onReattach={detached ? move : undefined} />}
+                  {failed && !nativeFailure && (
                     <p role="alert" className="max-w-full break-words text-sm text-muted-foreground">
-                      {host.sunshineApp && session.startCode === 'START_UNCONFIRMED'
+                      {!native && host.sunshineApp && session.startCode === 'START_UNCONFIRMED'
                         ? text('主机未确认应用已启动。如果刚使用过 RDP，请在「远程应用」中打开 Desktop，解锁 Windows 后再切换到该应用。',
                           'The host did not confirm the app started. After using RDP, open Desktop in Remote apps, unlock Windows, then switch to this app.')
                         : detail || text('连接中断', 'Connection interrupted')}
                     </p>
                   )}
+                  {login && <div className="space-y-2 rounded-lg border p-3 text-xs text-muted-foreground">
+                    <p>{text('通过已配置的 RDP 登录并解锁 Windows 后，保持会话连接，点击「返回远程连接」重试。RDP 可能切换远端当前桌面。',
+                      'Sign in and unlock Windows via RDP. Keep that session connected and choose Return to Remote to try again. RDP may switch the active desktop.')}</p>
+                    <Button type="button" variant="outline" size="sm" onClick={login.open}>
+                      {login.connected ? text('切换到 RDP', 'Switch to RDP') : text('通过 RDP 登录', 'Sign in with RDP')}
+                      <bdi className="max-w-44 truncate">{login.label}</bdi>
+                    </Button>
+                  </div>}
                   {session.offerVirtual && (
                     <p className="text-xs leading-relaxed text-muted-foreground">
                       {text('可以尝试虚拟副屏，保留主屏和 RDP 连接。收到画面后会为此主机记住选择。',
                         'Try a virtual display while keeping the main display and RDP session. The selection is saved after video starts.')}
                     </p>
                   )}
-                  <div className="flex flex-wrap justify-center gap-2">
+                  {!nativeFailure && <div className="flex flex-wrap justify-center gap-2">
                     <Button type="button" variant="outline" size="sm" onClick={() => void close()}>{text('关闭', 'Close')}</Button>
-                    {failed && !detached && <Button variant="outline" size="sm" onClick={()=>showApps(host)}>{text('远程应用','Remote apps')}</Button>}
-                    {failed && !session.startCode && <Button type="button" variant="outline" size="sm" onClick={session.pair}>{text('重新配对', 'Pair again')}</Button>}
+                    {failed && !native && !detached && <Button variant="outline" size="sm" onClick={()=>showApps(host)}>{text('远程应用','Remote apps')}</Button>}
+                    {failed && !native && !session.startCode && <Button type="button" variant="outline" size="sm" onClick={session.pair}>{text('重新配对', 'Pair again')}</Button>}
                     {session.offerVirtual && <Button type="button" variant="outline" size="sm" onClick={session.retryVirtual}>
                       {text('改用虚拟副屏', 'Try virtual display')}
                     </Button>}
                     <Button type="button" size="sm" onClick={reconnect}>
-                      {failed ? text('重新连接', 'Reconnect') : text('连接桌面', 'Connect to desktop')}
+                      {failed && props.nativeTarget?.nativeNewInstance ? text('重试新建窗口', 'Retry new window')
+                        : failed ? text('重新连接', 'Reconnect') : text('连接桌面', 'Connect to desktop')}
                     </Button>
-                  </div>
+                  </div>}
                 </>
               ) : (
                 <>
@@ -364,7 +543,7 @@ function StreamingPane(props: SunshinePaneProps) {
                     <LoaderCircle className="shrink-0 animate-spin" size={15} />
                     {detail || (phase === 'probing'
                       ? text('正在检查主机…', 'Checking host…')
-                      : host.sunshineApp ? text('正在连接应用…','Connecting to app…') : text('正在连接远程桌面…', 'Connecting to desktop…'))}
+                      : !native && host.sunshineApp ? text('正在连接应用…','Connecting to app…') : text('正在连接远程桌面…', 'Connecting to desktop…'))}
                   </div>
                   <Button type="button" variant="ghost" size="sm" onClick={() => void close()}>
                     {text('取消', 'Cancel')}

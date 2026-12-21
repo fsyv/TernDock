@@ -24,6 +24,7 @@ import { getEffectiveHostDistro, sanitizeHost } from "../../domain/host.ts";
 import type { GroupNode, Host } from "../../types.ts";
 import { DistroAvatar } from "../DistroAvatar.tsx";
 import { HostTreeView } from "../HostTreeView.tsx";
+import { I18nProvider } from "../../application/i18n/I18nProvider";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import {
@@ -125,7 +126,7 @@ const renderHostList = ({
   viewMode,
   visibleDisplayedHosts = [mainHost],
 }: RenderHostListOptions) => renderToStaticMarkup(
-  <VaultHostListSection
+  <I18nProvider locale="en"><VaultHostListSection
     ctx={{
       Badge,
       Boolean,
@@ -218,7 +219,7 @@ const renderHostList = ({
       viewMode,
       visibleDisplayedHosts,
     }}
-  />,
+  /></I18nProvider>,
 );
 
 const editButtonIndexForHost = (markup: string, hostId: string) =>

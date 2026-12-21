@@ -263,6 +263,8 @@ export const SyncStatusButton: React.FC<SyncStatusButtonProps> = ({
                             <Tooltip>
                                 <TooltipTrigger asChild>
                                     <button
+                                        type="button"
+                                        aria-label={t('sync.settings')}
                                         onClick={openSyncSettings}
                                         className="p-1 rounded hover:bg-muted transition-colors"
                                     >

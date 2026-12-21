@@ -1,12 +1,14 @@
-import { Copy, FileSymlink, Files, Folder, FolderOpen, Globe2, Monitor, Pencil, Plus, Server, Settings2, Shield, Sun, Terminal } from 'lucide-react';
+import { AppWindow, Copy, FileSymlink, Files, Folder, FolderOpen, Globe2, Monitor, Pencil, Plus, Server, Settings2, Shield, Star, Sun, Terminal } from 'lucide-react';
 import React from 'react';
-import { AppWindow } from 'lucide-react';
 import { showApps } from '../../infrastructure/sunshine/applications';
 import { hasSunshine, sunshineConnection } from '../../domain/sunshine';
 import { isSunshineAvailable } from '../../infrastructure/sunshine/availability';
 import { useSunshineText } from '../sunshine/useSunshineText';
-import { useNativeDesktops } from '../../application/state/nativeDesktops';
-import { desktopPluginId, isLanAddress, withNativeDesktop } from '../../domain/nativeDesktop';
+import { useNativeDesktops, nativeLan } from '../../application/state/nativeDesktops';
+import { useQuickLaunch } from '../../application/state/nativeQuickLaunch';
+import { desktopPluginId, isLanAddress, isPrivateLanAddress, withNativeDesktop } from '../../domain/nativeDesktop';
+import { wakeAddress } from '../../domain/nativeLan';
+import { toast } from '../ui/toast';
 import {
   RdpProtocolIcon,
   SystemRdpClientIcon,
@@ -31,7 +33,7 @@ import {
 } from '../../domain/remoteDesktop';
 import { canOpenDualPaneSftp } from '../../domain/sftpDualPaneOpen';
 import type { Host } from '../../types';
-import { ContextMenuContent, ContextMenuItem, ContextMenuShortcut } from '../ui/context-menu';
+import { ContextMenuContent, ContextMenuItem, ContextMenuShortcut, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger } from '../ui/context-menu';
 import { collectOwnedPluginMenus, comparePluginMenus, usePluginContributions } from '../../application/state/usePluginContributions';
 import { PluginContributionIcon } from '../plugins/PluginContributionIcon';
 
@@ -59,6 +61,30 @@ export const OpenDualPaneSftpMenuItem: React.FC<{ host: Host }> = ({ host }) => 
   );
 };
 
+function NativeAppMenu({ host, plugin, name, defaultPort }: { host: Host; plugin: string; name: string; defaultPort?: number }) {
+  const text = useSunshineText();
+  const quick = useQuickLaunch(host, plugin, defaultPort);
+  if (!quick) return null;
+  return <ContextMenuSub>
+    <ContextMenuSubTrigger>
+      <AppWindow size={15} className="mr-2" />
+      <bdi className="max-w-48 truncate">{name}</bdi> · {text('远程应用', 'Remote apps')}
+    </ContextMenuSubTrigger>
+    <ContextMenuSubContent className="max-h-80 max-w-[min(20rem,85vw)] overflow-y-auto">
+      {quick.offline && <p className="px-2 py-1 text-xs text-muted-foreground">
+        {text('连接并核对设备和应用后打开', 'Connect, verify the device and app, then open')}
+      </p>}
+      {quick.apps.map(app => <ContextMenuItem key={app.id}
+        onClick={() => void quick.launch(app).catch(() =>
+          toast.error(text('应用或授权已变化，请重新打开菜单。', 'The app or its permissions changed. Reopen the menu.')))}>
+        {quick.favorites.includes(app.id) ? <Star className="mr-2 size-4 shrink-0 fill-current text-amber-500" /> :
+          <AppWindow className="mr-2 size-4 shrink-0" />}
+        <bdi className="min-w-0 truncate" title={app.title}>{app.title}</bdi>
+      </ContextMenuItem>)}
+    </ContextMenuSubContent>
+  </ContextMenuSub>;
+}
+
 export const CompanionRemoteDesktopMenuItems: React.FC<{
   host: Host;
   onConnect?: (host: Host) => void;
@@ -68,6 +94,9 @@ export const CompanionRemoteDesktopMenuItems: React.FC<{
   const text = useSunshineText();
   const enabled = getHostEnabledProtocols(host);
   const desktops = useNativeDesktops();
+  const wake = wakeAddress(host.desktopWakeMac) && isPrivateLanAddress(host.hostname) &&
+    desktops.find(p => p.id === desktopPluginId(host) && p.manifest?.main.native?.platform === 'windows-x86_64'
+      && p.manifest.main.native.capabilities?.includes('wake'));
   const nativeAvailable = onConnect && !isPluginHostProtocol(host.protocol) && isLanAddress(host.hostname) && desktops.length > 0;
   const showSunshine = Boolean(onConnect) && hasSunshine(host);
   const showRdp = Boolean(onConnectRemoteDesktop) && (hasCompanionRdp(host) || (showSunshine && host.protocol === 'rdp'));
@@ -78,10 +107,20 @@ export const CompanionRemoteDesktopMenuItems: React.FC<{
     Boolean(onConnect) &&
     (showRdp || showVnc || showSunshine) && enabled.includes('ssh') &&
     (promptsOnConnect || defaultProto !== 'ssh');
-  if (!nativeAvailable && !showRdp && !showVnc && !showSunshine && !showDirectSsh) return null;
+  const launchers = desktops.filter(p => p.manifest?.main.native?.capabilities?.includes('applications')
+    && (!desktopPluginId(host) || p.id === desktopPluginId(host)));
+  if (!launchers.length && !wake && !nativeAvailable && !showRdp && !showVnc && !showSunshine && !showDirectSsh) return null;
   return (
     <>
-      {nativeAvailable && desktops.map(p => <ContextMenuItem key={p.id} onClick={() =>
+      {launchers.map(p => <NativeAppMenu key={p.id} host={host} plugin={p.id} name={p.manifest!.name}
+        defaultPort={onConnect && isLanAddress(host.hostname) && p.manifest!.main.native!.api === 2
+          ? p.manifest!.main.native!.defaultPort : undefined} />)}
+      {wake && <ContextMenuItem onClick={() => void nativeLan.wake(wake.id, host.hostname, host.desktopWakeMac)
+        .then(() => toast.success(text('唤醒请求已发送', 'Wake request sent')))
+        .catch(() => toast.error(text('唤醒失败，请检查专用网络和网卡地址。', 'Check the private network and MAC address.')))}>
+        <Monitor size={15} className="mr-2" />{text('局域网唤醒', 'Wake on LAN')}
+      </ContextMenuItem>}
+      {nativeAvailable && desktops.map(p => <ContextMenuItem key={'open:' + p.id} onClick={() =>
         onConnect(withNativeDesktop(host, p.id, p.manifest!.main.native!.defaultPort))}>
         <Monitor size={15} className="mr-2 text-primary" />{text('连接', 'Connect to')} {p.manifest!.name}
       </ContextMenuItem>)}

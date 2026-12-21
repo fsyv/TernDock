@@ -2,11 +2,58 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { useSunshineDesktop } from '../../application/state/useSunshineDesktop';
+import { desktopProtocol } from '../../domain/nativeDesktop';
 import { handleRemoteDesktopActionRequest } from '../../infrastructure/ai/remoteDesktopMcpActions';
 import { getRemoteDesktopControllerState } from '../../infrastructure/remoteDesktop/remoteDesktopControlRegistry';
+import { storeExternalCapturedRemoteDesktopFrame } from '../../infrastructure/remoteDesktop/remoteDesktopSnapshotRegistry';
 import { sunshine } from '../../infrastructure/sunshine/bridge';
 import { createDomRenderer, dispatchDomEvent, installDomEnvironment, runWithAct } from '../test-support/renderReactDom';
 import { useSunshineLayout } from './useSunshineLayout';
+
+test('a hidden native desktop accepts approved MCP input but cannot reuse a pre-pause screenshot', async t => {
+  const env = installDomEnvironment();
+  const renderer = await createDomRenderer(env.document);
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  t.after(async () => {
+    await renderer.unmount();
+    env.cleanup();
+    if (storage) Object.defineProperty(globalThis, 'localStorage', storage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: env.window.localStorage });
+  Object.defineProperty(env.document, 'hidden', { get: () => true });
+  const id = 'hidden-companion-desktop';
+  const protocol = desktopProtocol('example.vendor.viewer');
+  t.mock.method(sunshine, 'subscribe', () => () => {});
+  const ipc = t.mock.method(sunshine, 'desktopRequest', async () => ({ ok: true }));
+  function Probe({ authorized, source = 'display:2' }: { authorized: boolean; source?: string }) {
+    useSunshineDesktop(id, authorized, 'PC', 'test.invalid', 1920, 1080, false, false, protocol, source);
+    return null;
+  }
+  const capture = () => storeExternalCapturedRemoteDesktopFrame({
+    sessionId: id, protocol, width: 96, height: 54, naturalWidth: 1920, naturalHeight: 1080,
+    base64Data: 'YWJj', mediaType: 'image/png',
+  }).captureId;
+  const act = (observedCaptureId: string) => handleRemoteDesktopActionRequest('remoteDesktop.act', {
+    sessionId: id, observedCaptureId, runId: 'background', expiresAt: Date.now() + 10000,
+    actions: JSON.stringify([{ type: 'move', x: 302, y: 612 }]),
+  });
+  await renderer.render(<Probe authorized source="display:1" />);
+  const beforeSwitch = capture();
+  await renderer.render(<Probe authorized />);
+  assert.equal((await act(beforeSwitch)).code, 'SCREEN_CHANGED');
+  assert.equal(getRemoteDesktopControllerState(id)?.protocol, protocol);
+  const previous = capture();
+  await renderer.render(<Probe authorized={false} />);
+  assert.equal((await act(previous)).code, 'UNAVAILABLE');
+  await renderer.render(<Probe authorized />);
+  assert.equal((await act(previous)).code, 'SCREEN_CHANGED');
+  assert.equal(ipc.mock.callCount(), 0);
+  await runWithAct(async () => {
+    assert.equal((await act(capture())).completedActions, 1);
+  });
+  assert.deepEqual(ipc.mock.calls.map(call => call.arguments), [[id, 'input', { type: 'move', x: 302, y: 612 }]]);
+});
 
 test('minimizing without an animation frame releases Sunshine focus and keeps only remote input active', async t => {
   const env = installDomEnvironment();

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import React, { act, useState } from 'react';
+import { withNativeDesktop } from '../../domain/nativeDesktop';
 import { normalizeSunshineConfig, type SunshineConfig } from '../../domain/sunshine';
 import type { SunshinePanel } from './SunshineToolbar';
 import type { SunshineEvent } from '../../infrastructure/sunshine/bridge';
@@ -80,6 +81,54 @@ async function choose(label: string, option: string) {
   assert.equal(portal.querySelector('[role="listbox"]'), null);
 }
 
+test('native desktop reports the received size without overwriting the host limit', async t => {
+  const render = mount(t);
+  const updates: SunshineConfig[] = [];
+  const show = (receivedSize?: string) => render(<SunshineSettings section="display" inSession
+    native={{ input: false, sound: false, assistant: false, gamepad: false, clipboard: false }}
+    config={{ resolution: 'fixed', width: 1920, height: 1080 }} receivedSize={receivedSize}
+    onChange={patch => updates.push(patch)} />);
+  await show();
+  assert.equal(combo('Resolution').textContent, '1920×1080');
+  await show('1396×826');
+  assert.equal(combo('Resolution').textContent, '1396×826');
+  assert.match(combo('Resolution').title, /selected limit is 1920×1080/);
+  assert.deepEqual(updates, []);
+  await choose('Resolution', '1280×720');
+  assert.deepEqual(updates, [{ resolution: 'fixed', width: 1280, height: 720 }]);
+  await show('1920×1080');
+  assert.equal(combo('Resolution').textContent, '1920×1080');
+  assert.equal(combo('Resolution').title, '');
+});
+
+test('native custom modes never submit a profile which could terminate a sibling view', async t => {
+  const render = mount(t);
+  const updates: SunshineConfig[] = [];
+  await render(<SunshineSettings section="display" inSession
+    native={{ input: true, sound: true, assistant: false, gamepad: false, clipboard: false }}
+    config={{ resolution: 'remote', followRefresh: true }} receivedSize="3840×2160" requestedFps={144}
+    onChange={patch => updates.push(patch)} />);
+  assert.equal(combo('Resolution').textContent, '3840×2160');
+  assert.match(combo('Resolution').title, /Remote screen/);
+  assert.equal(combo('Frame rate').textContent, '144 FPS');
+  await choose('Resolution', 'Custom…');
+  const width = document.querySelector<HTMLInputElement>('[data-sunshine-custom] input[name="width"]')!;
+  const height = document.querySelector<HTMLInputElement>('[data-sunshine-custom] input[name="height"]')!;
+  width.value = height.value = '8192';
+  await click(byText('Apply'));
+  assert.match(document.querySelector('[data-sunshine-custom] [role="alert"]')!.textContent!, /pixel limit/);
+  assert.deepEqual(updates, []);
+  height.value = '4096';
+  await click(byText('Apply'));
+  await tick();
+  assert.deepEqual(updates, [{ resolution: 'fixed', width: 8192, height: 4096 }]);
+  await choose('Frame rate', 'Custom…');
+  const rate = document.querySelector<HTMLInputElement>('[data-sunshine-custom] input[name="rate"]')!;
+  assert.equal(rate.max, '240');
+  rate.value = '241';
+  assert.equal(rate.validity.rangeOverflow, true);
+});
+
 test('host settings use themed selectors, round-trip automatic display and edit custom values without saving the host', async t => {
   const render = mount(t);
   const saves = t.mock.fn();
@@ -131,6 +180,55 @@ test('host settings use themed selectors, round-trip automatic display and edit 
   assert.deepEqual(updates.at(-1), { codec: 'hevc' });
 });
 
+test('native picture settings separate the requested codec and color from the latest decoded format', async t => {
+  const render = mount(t);
+  const edits = t.mock.fn();
+  const show = (config: SunshineConfig, activeFormat?: Partial<SunshineEvent>) => render(
+    <SunshineSettings inSession section="advanced" group="video" config={config} activeFormat={activeFormat}
+      native={{ input: true, sound: true, assistant: false, gamepad: false, clipboard: false }}
+      onChange={edits} />);
+  const sample = { codec: 'HEVC', hardware: true, hdr: false, chroma444: false };
+  const requested = { codec: 'av1', hdr: true, hardware: true } as const;
+  const format = () => document.querySelector('[role="status"]')!.textContent!;
+  await show(requested);
+  assert.match(format(), /Checking/);
+  await show(requested, sample);
+  assert.equal(combo('Codec').textContent, 'AV1');
+  assert.match(format(), /Preferred AV1 · HDR/);
+  assert.match(document.body.textContent!, /Turning one on turns the other off/);
+  assert.match(format(), /Current HEVC · GPU · SDR · 4:2:0/);
+  assert.match(format(), /host encoder/);
+  await show({ codec: 'hevc', chroma444: true }, sample);
+  assert.match(format(), /Preferred HEVC · SDR · 4:4:4/);
+  assert.match(format(), /compatible format/);
+  await show(requested, { ...sample, codec: 'H.264', decoderFallback: true });
+  assert.match(format(), /local decoder/);
+  assert.doesNotMatch(format(), /host encoder/);
+  await show({ codec: 'auto' }, sample);
+  assert.doesNotMatch(format(), /compatible format/);
+  await show({ codec: 'auto' }, { codec: 'HEVC' });
+  assert.doesNotMatch(format().split('Current')[1], /GPU|CPU|4:2:0|SDR/);
+  assert.equal(edits.mock.callCount(), 0);
+});
+
+test('macOS native desktop exposes HEVC and keeps incompatible HDR, 4:4:4 and AV1 unavailable', async t => {
+  const render = mount(t);
+  Object.defineProperty(window, 'netcatty', { value: { sunshineWebInput: true }, configurable: true });
+  t.after(() => { Reflect.deleteProperty(window, 'netcatty'); });
+  const edits: SunshineConfig[] = [];
+  await render(<SunshineSettings inSession section="advanced" group="video" config={{ codec: 'auto' }}
+    native={{ input: true, sound: true, assistant: false, gamepad: false, clipboard: false }}
+    onChange={patch => edits.push(patch)} />);
+  const list = await openPicker('Codec');
+  assert.doesNotMatch(list.textContent!, /AV1/);
+  const hevc = [...list.querySelectorAll<HTMLElement>('[role="option"]')].find(node => node.textContent === 'HEVC');
+  assert.ok(hevc);
+  await click(hevc);
+  await tick();
+  assert.deepEqual(edits, [{ codec: 'hevc' }]);
+  assert.equal(document.querySelector('[aria-label="HDR"], [aria-label="4:4:4 color"]'), null);
+});
+
 test('host display selection preserves an inactive saved screen but cannot newly select it', async t => {
   const render = mount(t);
   const updates: SunshineConfig[] = [];
@@ -158,6 +256,264 @@ test('host display selection preserves an inactive saved screen but cannot newly
   assert.doesNotMatch(list.textContent!, /Dock|Fallback|Virtual secondary display/);
   await key(list, 'Escape');
   await tick();
+});
+
+test('a native desktop requests only the selected permissions and attaches video before the first frame', async t => {
+  const { default: SunshinePane } = await import('./SunshinePane');
+  const render = mount(t);
+  const host = withNativeDesktop({
+    id: 'pc', label: 'PC', hostname: '192.168.0.20', username: '', port: 22, protocol: 'ssh', os: 'windows', tags: [],
+    sunshineApp: { id: 2, name: 'Stale app' },
+  }, 'td.client', 45970);
+  const calls: { action: string; input: Record<string, unknown> }[] = [];
+  let dispatch: (event: { payload: SunshineEvent }) => void;
+  const api = {
+    core: { invoke: async (_command: string, call: typeof calls[number]) => { calls.push(call); } },
+    webviewWindow: { getCurrentWebviewWindow: () => ({
+      listen: async (_name: string, handler: typeof dispatch) => { dispatch = handler; return () => {}; },
+    }) },
+  };
+  Object.defineProperty(window, '__TAURI__', { configurable: true, value: api });
+  t.after(() => { Reflect.deleteProperty(window, '__TAURI__'); });
+  const emit = async (event: Pick<SunshineEvent, 'type'> & Partial<SunshineEvent>) => act(async () => {
+    dispatch({ payload: { sessionId: 'native', hostId: 'pc', ...event } });
+  });
+  const latestLayout = () => calls.filter(c => c.action === 'layout').at(-1)?.input.layout as { visible: boolean; focused: boolean };
+  t.mock.method(HTMLElement.prototype, 'getBoundingClientRect', () => new window.DOMRect(0, 0, 960, 540));
+  await render(<SunshinePane host={host} sessionId="native" isVisible isFocused onCloseSession={() => {}} />);
+  const start = calls.find(c => c.action === 'start')?.input;
+  assert.ok(start);
+  assert.equal(start.nativePluginId, 'td.client');
+  assert.equal(start.address, host.hostname);
+  assert.equal(start.port, 45970);
+  assert.ok(!('appId' in start));
+  const preferences = start.config as SunshineConfig;
+  assert.equal(preferences.viewOnly, false);
+  assert.equal(preferences.clipboard, true);
+  assert.equal(preferences.audio, true);
+  const peer = { code: '002 318', peerId: 'peer01', known: false, address: host.hostname, label: 'Desktop' };
+  const permissions = { input: true, sound: true, clipboard: true, assistant: true, gamepad: true };
+  await emit({ type: 'approval', ...peer, permissions, unattendedAvailable: true });
+  assert.ok(!document.querySelectorAll<HTMLInputElement>('input[type=radio]')[2].disabled);
+  const checkboxes = () => [...document.querySelectorAll<HTMLInputElement>('input[type=checkbox]')];
+  const [input, , , assistant, gamepad] = checkboxes();
+  assert.equal(checkboxes().length, 5);
+  assert.ok(checkboxes().every(box => !box.checked));
+  assert.ok(assistant.disabled && gamepad.disabled);
+  assert.match(document.body.textContent!, /002 318/);
+  assert.ok(byText('Connect to view'));
+  const [, audio, clipboard] = checkboxes();
+  await click(clipboard);
+  assert.ok(byText('Request clipboard sync'));
+  await click(audio);
+  assert.ok(byText('Request audio and clipboard'));
+  await click(clipboard);
+  await click(audio);
+  assert.ok(byText('Connect to view'));
+  await click(input);
+  await click(assistant);
+  await click(gamepad);
+  assert.ok(assistant.checked && gamepad.checked);
+  await click(input);
+  assert.ok(!assistant.checked && assistant.disabled);
+  assert.ok(!gamepad.checked && gamepad.disabled);
+  await click(input);
+  await click(document.querySelectorAll<HTMLInputElement>('input[type=radio]')[1]);
+  await click(byText('Request control'));
+  assert.deepEqual(calls.filter(c => c.action === 'nativeDecision').map(c => c.input), [{
+    sessionId: 'native', decision: {
+      type: 'approve', peerId: peer.peerId, code: peer.code, label: peer.label, mode: 'remember',
+      permissions: { input: true, sound: false, clipboard: false, assistant: false, gamepad: false },
+    },
+  }]);
+  assert.ok(!latestLayout()?.visible);
+  const granted = { input: false, sound: false, clipboard: false, assistant: false, gamepad: false };
+  await emit({ type: 'grant', permissions: granted });
+  assert.equal(checkboxes().length, 0);
+  assert.ok(!latestLayout()?.visible);
+  await emit({ type: 'video' });
+  assert.equal(latestLayout().visible, true);
+  assert.equal(latestLayout().focused, false);
+  await emit({ type: 'ready' });
+  assert.equal(latestLayout().focused, true);
+  assert.equal(document.querySelector('button[aria-label="Volume"]'), null);
+  assert.equal(document.querySelector('button[aria-label="View only"]'), null);
+  assert.match(document.body.textContent!, /View only/);
+  await click(toolbarButton('More'));
+  assert.doesNotMatch(document.body.textContent!, /Remote apps|USB|AI activity|Release input|Ctrl\+Alt\+Del|Paste text|Sunshine|Reconnect/);
+  assert.match(document.body.textContent!, /Disconnect/);
+  await emit({ type: 'pause', paused: true });
+  assert.equal(latestLayout().visible, false);
+  assert.match(document.body.textContent!, /Sharing paused/);
+  await emit({ type: 'pause', paused: false });
+  assert.equal(latestLayout().visible, true);
+  await emit({ type: 'error', message: 'Host disconnected' });
+  assert.equal(latestLayout().visible, false);
+  await click(byText('Reconnect'));
+  assert.equal(calls.filter(c => c.action === 'start').length, 2);
+  assert.ok(!calls.some(c => c.action === 'reconnect'));
+  await emit({ type: 'approval', ...peer, permissions });
+  assert.ok(document.querySelectorAll<HTMLInputElement>('input[type=radio]')[2].disabled);
+  assert.ok(checkboxes().every(box => !box.checked));
+  assert.ok(byText('Connect to view'));
+  assert.ok(!calls.some(c => ['probe', 'pair', 'displays', 'desktopRequest'].includes(c.action)));
+  // An extension can supply malformed JSON even when the bridge is typed.
+  await emit({ type: 'approval', ...peer, known: true, label: {} as string, permissions });
+  assert.equal(document.querySelector('header h2')?.textContent, peer.address);
+  assert.equal(document.querySelector('header bdi'), null);
+  await emit({ type: 'approval', ...peer, address: '   ', permissions });
+  assert.equal(checkboxes().length, 0);
+  assert.match(document.body.textContent!, /无法核对远程设备信息/);
+});
+
+test('disabled desktop preferences can be restored for the next connection without changing a live grant', async t => {
+  const { default: SunshinePane } = await import('./SunshinePane');
+  const render = mount(t);
+  const host = withNativeDesktop({
+    id: 'pc', label: 'PC', hostname: '192.168.0.20', username: '', port: 22, protocol: 'ssh', os: 'windows', tags: [],
+  }, 'td.client', 45970);
+  host.sunshineConfig = { viewOnly: true, clipboard: false, audio: false, gamepad: false, volume: 48 };
+  let listener: (event: SunshineEvent) => void;
+  t.mock.method(sunshine, 'subscribe', (_: string, cb: typeof listener) => { listener = cb; return () => {}; });
+  t.mock.method(sunshine, 'layout', async () => {});
+  const start = t.mock.method(sunshine, 'start', async () => {});
+  const configure = t.mock.method(sunshine, 'configure', async () => {});
+  const decision = t.mock.method(sunshine, 'nativeDecision', async () => {});
+  const emit = (event: Pick<SunshineEvent, 'type'> & Partial<SunshineEvent>) => act(async () => {
+    listener({ sessionId: 'native', hostId: 'pc', ...event });
+  });
+  const grant = { input: false, clipboard: false, sound: false, gamepad: false, assistant: false };
+  await render(<SunshinePane host={host} sessionId="native" isVisible isFocused onCloseSession={() => {}} />);
+  const peer = { code: '123456', address: host.hostname, known: false, peerId: 'peer01' };
+  await emit({ type: 'approval', ...peer, permissions: grant });
+  assert.match(document.body.textContent!, /More → Next connection/);
+  await emit({ type: 'grant', permissions: grant });
+  await emit({ type: 'video' });
+  await emit({ type: 'ready' });
+  await click(toolbarButton('More'));
+  const summary = [...document.querySelectorAll('summary')].find(node => node.textContent?.includes('Next connection'));
+  assert.ok(summary);
+  await click(summary);
+  const option = (label: string) => document.querySelector<HTMLElement>('[role="switch"][aria-label="' + label + '"]')!;
+  assert.equal(option('Allow gamepad').getAttribute('aria-disabled'), 'true');
+  for (const label of ['Allow keyboard and mouse', 'Allow remote audio', 'Allow clipboard', 'Allow gamepad']) {
+    assert.equal(option(label).getAttribute('aria-checked'), 'false');
+    await click(option(label));
+    assert.equal(option(label).getAttribute('aria-checked'), 'true');
+  }
+  assert.deepEqual(configure.mock.calls.map(call => call.arguments[2]), [
+    { viewOnly: false }, { audio: true }, { clipboard: true }, { gamepad: true },
+  ]);
+  assert.equal(decision.mock.callCount(), 0);
+  assert.equal(start.mock.callCount(), 1);
+  for (const name of ['Volume', 'View only', 'Clipboard']) {
+    assert.equal(document.querySelector('button[aria-label="' + name + '"]'), null);
+  }
+  await emit({ type: 'error', message: 'Host disconnected' });
+  await click(byText('Reconnect'));
+  const next = start.mock.calls[1].arguments[1].sunshineConfig!;
+  assert.equal(next.viewOnly, false);
+  assert.equal(next.clipboard, true);
+  assert.equal(next.audio, true);
+  assert.equal(next.gamepad, true);
+  assert.equal(next.volume, 48);
+  await emit({ type: 'approval', ...peer, permissions: { ...grant, input: true, clipboard: true, sound: true, gamepad: true } });
+  assert.doesNotMatch(document.body.textContent!, /More → Next connection/);
+  assert.ok([...document.querySelectorAll<HTMLInputElement>('input[type=checkbox]')].every(box => !box.checked));
+  assert.equal(decision.mock.callCount(), 0);
+});
+
+test('typing local text requires both permissions and the restored foreground surface', async t => {
+  const { default: SunshinePane } = await import('./SunshinePane');
+  const render = mount(t);
+  const host = withNativeDesktop({
+    id: 'pc', label: 'PC', hostname: '192.168.0.20', username: '', port: 22, protocol: 'ssh', os: 'windows', tags: [],
+  }, 'td.client', 45970);
+  let listener: (event: SunshineEvent) => void;
+  t.mock.method(sunshine, 'subscribe', (_: string, cb: typeof listener) => { listener = cb; return () => {}; });
+  t.mock.method(sunshine, 'start', async () => {});
+  t.mock.method(HTMLElement.prototype, 'getBoundingClientRect', () => new window.DOMRect(0, 0, 960, 540));
+  let hold: Promise<void> | undefined;
+  t.mock.method(sunshine, 'layout', async (_: string, layout: { focused: boolean }) => {
+    if (layout.focused) await hold;
+  });
+  const command = t.mock.method(sunshine, 'command', async () => {});
+  const emit = (type: SunshineEvent['type'], input = false, clipboard = false) => act(async () => {
+    listener({ type, sessionId: 'native', hostId: 'pc',
+      permissions: { input, clipboard, assistant: false, sound: false, gamepad: false } });
+  });
+  const pane = (visible: boolean) => <SunshinePane host={host} sessionId="native" isVisible={visible}
+    isFocused={visible} resumeExisting onCloseSession={() => {}} />;
+  await render(pane(true));
+  await emit('grant', false, true);
+  await emit('video');
+  await emit('ready');
+  await click(toolbarButton('Clipboard'));
+  assert.equal(byText('Type clipboard text'), undefined);
+  await click(toolbarButton('Clipboard'));
+  await emit('grant', true, false);
+  assert.equal(document.querySelector('button[aria-label="Clipboard"]'), null);
+  await emit('grant', true, true);
+  for (const switchTab of [true, false]) {
+    await click(toolbarButton('Clipboard'));
+    let finish!: () => void;
+    hold = new Promise<void>(resolve => { finish = resolve; });
+    await click(byText('Type clipboard text'));
+    assert.equal(command.mock.callCount(), 0);
+    if (switchTab) await render(pane(false));
+    await act(async () => finish());
+    if (switchTab) {
+      await render(pane(true));
+      assert.equal(command.mock.callCount(), 0);
+    }
+  }
+  assert.deepEqual(command.mock.calls.map(c => c.arguments), [['native', 'paste']]);
+});
+
+test('a keyboard-only request does not imply a missing gamepad driver', async t => {
+  const { NativeApprovalCard } = await import('./NativeApprovalCard');
+  const render = mount(t);
+  const permissions = { input: true, sound: false, clipboard: false, assistant: false, gamepad: false };
+  const peer = { peerId: 'test', code: '123456', known: false, address: '192.168.0.20', permissions };
+  await render(<NativeApprovalCard sessionId="native" peer={peer} onClose={() => {}} />);
+  assert.equal(document.querySelector('header p')?.textContent, 'New device');
+  assert.equal(document.querySelector('header h2')?.textContent, peer.address);
+  assert.match(document.body.textContent!, /Control keyboard and mouse/);
+  const unattended = document.querySelectorAll<HTMLInputElement>('input[type=radio]')[2];
+  assert.ok(unattended.disabled);
+  const reason = document.getElementById(unattended.getAttribute('aria-describedby')!);
+  assert.match(reason?.textContent ?? '', /RDP/);
+  assert.doesNotMatch(document.body.textContent!, /gamepad|driver/i);
+  await render(<SunshineSettings inSession section="advanced" group="input" native={permissions} config={{}} onChange={() => {}} />);
+  assert.match(document.body.textContent!, /Gamepad input is not enabled for this connection/);
+  assert.doesNotMatch(document.body.textContent!, /hardware and driver/i);
+});
+
+test('declining a native desktop never persists or grants requested access', async t => {
+  const { NativeApprovalCard } = await import('./NativeApprovalCard');
+  const render = mount(t);
+  const decision = t.mock.method(sunshine, 'nativeDecision', async () => {});
+  const close = t.mock.fn();
+  const peer = {
+    peerId: 'known', code: '123 456', known: true, address: '192.168.0.20', label: 'Gaming PC',
+    permissions: { input: false, sound: true, clipboard: false, assistant: false, gamepad: false },
+  };
+  await render(<NativeApprovalCard sessionId="native" peer={peer} onClose={close} />);
+  assert.equal(document.querySelector('header h2')?.textContent, 'Gaming PC');
+  assert.equal(document.querySelector('header bdi')?.textContent, peer.address);
+  assert.equal(document.querySelectorAll('input[type=checkbox]').length, 1);
+  assert.match(document.body.textContent!, /Keyboard and mouse control is unavailable/);
+  assert.doesNotMatch(document.body.textContent!, /gamepad|hardware and driver|Request additional access/i);
+  await click(document.querySelector<HTMLInputElement>('input[type=checkbox]')!);
+  assert.doesNotMatch(document.body.textContent!, /View only|Connect to view/i);
+  assert.ok(byText('Connect with audio'));
+  assert.equal(document.querySelectorAll('input[type=radio]').length, 0);
+  await click(byText('Cancel'));
+  assert.equal(close.mock.callCount(), 1);
+  assert.deepEqual(decision.mock.calls[0].arguments, ['native', {
+    type: 'deny', peerId: 'known', code: peer.code, mode: 'once', label: peer.label,
+    permissions: { input: false, sound: false, clipboard: false, assistant: false, gamepad: false },
+  }]);
 });
 
 test('Windows player clicks return input to the video after closing a session panel', async t => {

@@ -1,5 +1,6 @@
 import { Check,ChevronDown,ChevronUp,Pencil,Search,Tag,Trash2,X } from 'lucide-react';
 import React from 'react';
+import { useI18n } from '../../application/i18n/I18nProvider';
 import { cn } from '../../lib/utils';
 import { Button } from './button';
 import { Dropdown,DropdownContent,DropdownTrigger } from './dropdown';
@@ -23,6 +24,8 @@ export const TagFilterDropdown: React.FC<TagFilterDropdownProps> = ({
     onDeleteTag,
     className,
 }) => {
+    const { t } = useI18n();
+    const label = t('terminal.layer.hostTree.tagsButton');
     const [open, setOpen] = React.useState(false);
     const [searchQuery, setSearchQuery] = React.useState('');
     const [editingTag, setEditingTag] = React.useState<string | null>(null);
@@ -118,6 +121,9 @@ export const TagFilterDropdown: React.FC<TagFilterDropdownProps> = ({
                 <Button
                     variant="ghost"
                     size="icon"
+                    aria-label={hasFilters ? `${label} · ${selectedTags.join(', ')}` : label}
+                    title={label}
+                    aria-expanded={open}
                     className={cn(
                         className || "h-8 w-8",
                         hasFilters && "text-primary"
@@ -130,7 +136,7 @@ export const TagFilterDropdown: React.FC<TagFilterDropdownProps> = ({
             <DropdownContent className="w-64" align="end">
                 {allTags.length === 0 ? (
                     <div className="px-3 py-4 text-center text-sm text-muted-foreground">
-                        No tags available
+                        {t('terminal.layer.hostTree.tagsEmpty')}
                     </div>
                 ) : (
                     <>
@@ -139,7 +145,9 @@ export const TagFilterDropdown: React.FC<TagFilterDropdownProps> = ({
                             <div className="relative">
                                 <Search size={14} className="absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
                                 <Input
-                                    placeholder="Search tags"
+                                    placeholder={t('vault.tags.search')}
+                                    aria-label={t('vault.tags.search')}
+                                    autoFocus
                                     value={searchQuery}
                                     onChange={e => setSearchQuery(e.target.value)}
                                     className="h-8 pl-7 text-sm"
@@ -153,7 +161,7 @@ export const TagFilterDropdown: React.FC<TagFilterDropdownProps> = ({
                                 className="w-full justify-start gap-2 h-8 text-muted-foreground"
                                 onClick={clearAll}
                             >
-                                Clear selection
+                                {t('vault.hosts.clearFilters')}
                             </Button>
                         )}
 
@@ -163,7 +171,7 @@ export const TagFilterDropdown: React.FC<TagFilterDropdownProps> = ({
                             <div className="space-y-0.5">
                                 {filteredTags.length === 0 ? (
                                     <div className="px-3 py-2 text-center text-sm text-muted-foreground">
-                                        No matching tags
+                                        {t('vault.tags.noMatch')}
                                     </div>
                                 ) : (
                                     filteredTags.map(tag => {
@@ -175,6 +183,7 @@ export const TagFilterDropdown: React.FC<TagFilterDropdownProps> = ({
                                                 <div key={tag} className="flex items-center gap-1 px-2 py-1">
                                                     <Input
                                                         ref={editInputRef}
+                                                        aria-label={`${t('common.edit')} ${tag}`}
                                                         value={editValue}
                                                         onChange={e => setEditValue(e.target.value)}
                                                         onKeyDown={handleEditKeyDown}
@@ -186,6 +195,7 @@ export const TagFilterDropdown: React.FC<TagFilterDropdownProps> = ({
                                                         variant="ghost"
                                                         size="icon"
                                                         className="h-7 w-7 shrink-0"
+                                                        aria-label={t('common.cancel')}
                                                         onClick={cancelEdit}
                                                     >
                                                         <X size={12} />
@@ -198,11 +208,12 @@ export const TagFilterDropdown: React.FC<TagFilterDropdownProps> = ({
                                             <div
                                                 key={tag}
                                                 className={cn(
-                                                    "flex items-center gap-2 h-8 px-2 rounded-md cursor-pointer group",
+                                                    "flex items-center gap-2 h-8 px-2 rounded-md group focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring",
                                                     isSelected ? "bg-secondary" : "hover:bg-muted/60"
                                                 )}
-                                                onClick={() => toggleTag(tag)}
                                             >
+                                              <button type="button" aria-pressed={isSelected} onClick={() => toggleTag(tag)}
+                                                  className="flex h-full min-w-0 flex-1 items-center gap-2 text-left">
                                                 <div
                                                     className={cn(
                                                         "h-3 w-3 rounded-full border shrink-0",
@@ -211,15 +222,17 @@ export const TagFilterDropdown: React.FC<TagFilterDropdownProps> = ({
                                                 />
                                                 <span className="truncate flex-1 text-sm">{tag}</span>
                                                 {isSelected && <Check size={12} className="shrink-0 text-primary" />}
+                                              </button>
 
                                                 {/* Edit & Delete buttons - show on hover when handlers provided */}
                                                 {(canEdit || canDelete) && (
-                                                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                                                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
                                                         {canEdit && (
                                                             <Button
                                                                 variant="ghost"
                                                                 size="icon"
                                                                 className="h-6 w-6"
+                                                                aria-label={`${t('common.edit')} ${tag}`}
                                                                 onClick={(e) => startEditing(tag, e)}
                                                             >
                                                                 <Pencil size={12} />
@@ -230,6 +243,7 @@ export const TagFilterDropdown: React.FC<TagFilterDropdownProps> = ({
                                                                 variant="ghost"
                                                                 size="icon"
                                                                 className="h-6 w-6 text-destructive hover:text-destructive"
+                                                                aria-label={`${t('common.delete')} ${tag}`}
                                                                 onClick={(e) => handleDelete(tag, e)}
                                                             >
                                                                 <Trash2 size={12} />

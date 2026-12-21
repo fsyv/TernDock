@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
+import { createHostTerminalSession } from '../../application/state/sessionFactories';
 import { buildAITerminalSessionInfo } from '../../domain/buildAITerminalSessionInfo';
+import { desktopProtocol, withNativeDesktop } from '../../domain/nativeDesktop';
+import type { StreamControlProtocol } from '../../domain/remoteDesktopActionCodec';
 import { sunshineInputSteps, type SunshineDesktopInput } from '../../domain/sunshineDesktopInput';
 import { handleRemoteDesktopActionRequest as handle } from '../ai/remoteDesktopMcpActions';
 import { handleRemoteDesktopScreenRead, setupVaultAgentBridge } from '../ai/vaultAgentBridgeClient';
@@ -19,7 +22,8 @@ const actions = (...list: unknown[]) => ({
   sessionId: id, actions: JSON.stringify(list), expiresAt: Date.now() + 10000, runId: 'fixture',
 });
 
-function fixture(t: TestContext, onInput?: (event: SunshineDesktopInput) => Promise<boolean>) {
+function fixture(t: TestContext, onInput?: (event: SunshineDesktopInput) => Promise<boolean>,
+  protocol: StreamControlProtocol = 'sunshine') {
   let preempt!: () => void;
   const calls: (string | SunshineDesktopInput)[] = [];
   t.mock.method(sunshine, 'desktopRequest', async (sessionId: string, op: string, event?: SunshineDesktopInput) => {
@@ -32,7 +36,7 @@ function fixture(t: TestContext, onInput?: (event: SunshineDesktopInput) => Prom
     return () => {};
   });
   const state = { width: 2560, height: 1440, viewOnly: false };
-  const dispose = registerSunshineDesktop(id, 'desktop', 'test.invalid', () => state);
+  const dispose = registerSunshineDesktop(id, 'desktop', 'test.invalid', () => state, protocol);
   t.after(() => { dispose(); clearRemoteDesktopSessionState(id); });
   return { calls, preempt, dispose, state };
 }
@@ -134,6 +138,35 @@ test('external MCP targets the Sunshine session, enforces reviews and redacts te
   assert.doesNotMatch(JSON.stringify(audit), /测试/);
 });
 
+test('a companion desktop keeps its provider from session creation through MCP approval, input and audit', async t => {
+  const provider = 'example.vendor.viewer';
+  const protocol = desktopProtocol(provider);
+  const host = withNativeDesktop({
+    id: 'pc', label: 'PC', hostname: '192.168.0.22', os: 'windows', username: '', port: 22, tags: [], protocol: 'ssh',
+  }, provider, 45970);
+  const session = createHostTerminalSession(id, host);
+  const info = buildAITerminalSessionInfo({ ...session, status: 'connected' }, host, 'windows');
+  assert.equal(info.protocol, protocol);
+  assert.ok(protocol.length > 32);
+  assert.equal(info.connected, true);
+  const { calls, dispose } = fixture(t, undefined, protocol);
+  assert.equal(getRemoteDesktopControllerState(id)?.protocol, protocol);
+  const risky = actions({ type: 'key', key: 'Alt+F4' });
+  assert.equal((await handle('remoteDesktop.prepareActions', risky)).highRisk, true);
+  assert.equal((await handle('remoteDesktop.act', risky)).code, 'APPROVAL_REQUIRED');
+  const pointer = actions({ type: 'move', x: 123, y: 794 });
+  const result = await handle('remoteDesktop.act', pointer);
+  assert.equal(result.completedActions, 1);
+  assert.equal(result.protocol, protocol);
+  assert.equal(listRemoteDesktopAuditEntries(id)[0].protocol, protocol);
+  setRemoteDesktopAiReadBlocked(id, true);
+  assert.equal((await handleRemoteDesktopScreenRead({ sessionId: id })).code, 'PRIVACY_BLOCKED');
+  assert.equal((await handle('remoteDesktop.act', pointer)).code, 'AI_READ_BLOCKED');
+  assert.deepEqual(calls, [{ type: 'move', x: 123, y: 794 }]);
+  dispose();
+  assert.equal(getRemoteDesktopControllerState(id), null);
+});
+
 test('native input preempts a pending async drag and releases only automated inputs', async t => {
   let finish!: (accepted: boolean) => void;
   let down!: () => void;
@@ -175,9 +208,9 @@ test('view-only blocks MCP preparation and dispatch, then resumes control on the
   assert.deepEqual(calls, [{ type: 'move', x: 80, y: 150 }]);
 });
 
-test('view-only still allows MCP to crop a decoded Sunshine frame when privacy is off', async t => {
-  const { calls, state } = fixture(t);
-  state.viewOnly = true;
+async function checkCroppedSnapshot(t: TestContext, protocol: StreamControlProtocol) {
+  const { calls, state } = fixture(t, undefined, protocol);
+  state.viewOnly = protocol === 'sunshine';
   const draws: number[][] = [];
   let closed = 0;
   const previous = { document: globalThis.document, createImageBitmap: globalThis.createImageBitmap };
@@ -196,13 +229,18 @@ test('view-only still allows MCP to crop a decoded Sunshine frame when privacy i
     sessionId: id, quality: 'high', cropX: 500, cropY: 500, cropWidth: 500, cropHeight: 500,
   });
   assert.equal(frame.ok, true, String(frame.error));
-  assert.equal(frame.protocol, 'sunshine');
+  assert.equal(frame.protocol, protocol);
   assert.equal(frame.naturalWidth, 1920);
   assert.equal(frame.width, 960);
   assert.deepEqual(draws[0], [960, 540, 960, 540, 0, 0, 960, 540]);
   assert.deepEqual(calls, ['snapshot']);
   assert.equal(closed, 1);
-});
+}
+
+test('view-only still allows MCP to crop a decoded Sunshine frame when privacy is off',
+  t => checkCroppedSnapshot(t, 'sunshine'));
+test('MCP crops a native desktop frame without renaming its provider',
+  t => checkCroppedSnapshot(t, desktopProtocol('example.vendor.viewer')));
 
 test('detached Sunshine bridge only serves its own desktop operations', async t => {
   fixture(t);

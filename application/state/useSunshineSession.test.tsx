@@ -4,6 +4,7 @@ import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { Host } from '../../domain/models';
 import { VIRTUAL_SECONDARY_ID } from '../../domain/sunshine';
+import { withNativeDesktop } from '../../domain/nativeDesktop';
 import { sunshine, type SunshineEvent } from '../../infrastructure/sunshine/bridge';
 import { useSunshineSession } from './useSunshineSession';
 import { useSunshineLifecycle } from './useSunshineLifecycle';
@@ -59,6 +60,56 @@ function setup(t: TestContext) {
     }),
   };
 }
+
+test('a saved link-local desktop fails before opening the adapter, then retries once after editing', async t => {
+  const s = setup(t);
+  const desktop = (hostname: string, port: number) => ({
+    ...withNativeDesktop({ ...host, hostname }, 'example.viewer', port),
+    sunshineConfig: { fps: 90, audio: false, viewOnly: true },
+  });
+  await s.render({ host: desktop('169.254.12.34', 45970) });
+  assert.equal(s.current.phase, 'failed');
+  assert.equal(s.current.failedAt, 'endpoint');
+  assert.equal(s.start.mock.callCount(), 0);
+  await s.render({ host: desktop('192.168.1.9', 45971) });
+  assert.equal(s.start.mock.callCount(), 1);
+  const attempt = s.start.mock.calls[0].arguments[1];
+  assert.equal(attempt.hostname, '192.168.1.9');
+  assert.equal(attempt.sunshineConfig?.port, 45971);
+  assert.equal(attempt.sunshineConfig?.fps, 90);
+  assert.equal(attempt.sunshineConfig?.viewOnly, true);
+  assert.equal(attempt.sunshineConfig?.audio, false);
+  await s.emit('grant', { permissions: { input: false, sound: false, clipboard: false, assistant: false, gamepad: false } });
+  await s.emit('error', { message: 'Capture unavailable' });
+  assert.equal(s.current.failedAt, 'firstFrame');
+  assert.ok(!s.current.native?.granted);
+  assert.equal(s.current.detail, 'Capture unavailable');
+});
+
+test('an interrupted TD desktop keeps its player, with no stale screen catalog or input until the new first frame', async t => {
+  const s = setup(t);
+  const native = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: native });
+  await s.emit('grant', { permissions: { input: true, sound: true, clipboard: true, assistant: true, gamepad: true } });
+  await s.emit('ready');
+  await s.emit('displays', { displays: [{ id: '1', name: 'Monitor' }], selected: '1' });
+  assert.equal(s.current.displays.length, 1);
+  await s.emit('pause', { paused: true, recovering: true, waitingDesktop: true });
+  assert.equal(s.current.native?.waitingDesktop, true);
+  assert.equal(s.current.config.viewOnly, true);
+  assert.equal(s.current.config.audio, false);
+  assert.equal(s.current.displays.length, 0);
+  assert.equal(s.status.at(-1), 'connecting');
+  await act(async () => { s.current.reconnect(); });
+  assert.equal(s.start.mock.callCount(), 1);
+  await s.emit('pause', { paused: false });
+  assert.equal(s.current.native?.waitingDesktop, false);
+  assert.equal(s.current.config.viewOnly, false);
+  assert.equal(s.status.at(-1), 'connected');
+  await s.emit('pause', { paused: true });
+  assert.equal(s.current.native?.recovering, false);
+  assert.equal(s.current.config.viewOnly, true);
+});
 
 test('Sunshine starts only when visible, pairs on its own port and waits for video before reporting connected', async t => {
   const s = setup(t);

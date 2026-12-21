@@ -27,25 +27,26 @@ export const SortDropdown: React.FC<SortDropdownProps> = ({ value, onChange, cla
     const [open, setOpen] = React.useState(false);
     const { t } = useI18n();
     const visibleModes = modes ?? (Object.keys(SORT_OPTIONS) as SortMode[]);
+    const label = t('sort.by', { mode: t(SORT_OPTIONS[value].labelKey) });
 
     return (
         <Dropdown open={open} onOpenChange={setOpen}>
             <DropdownTrigger asChild>
-                <Button variant="ghost" size="icon" className={className || "h-8 w-8"}>
+                <Button variant="ghost" size="icon" className={className || "h-8 w-8"}
+                    aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open}>
                     {SORT_OPTIONS[value].triggerIcon}
                     {open ? <ChevronUp size={10} className="ml-0.5" /> : <ChevronDown size={10} className="ml-0.5" />}
                 </Button>
             </DropdownTrigger>
-            <DropdownContent className="w-44" align="end">
+            <DropdownContent className="w-44" align="end" closeOnSelect>
                 {visibleModes.map(mode => (
                     <Button
                         key={mode}
                         variant={value === mode ? 'secondary' : 'ghost'}
                         className="w-full justify-start gap-2 h-9"
-                        onClick={() => {
-                            onChange(mode);
-                            setOpen(false);
-                        }}
+                        role="menuitemradio"
+                        aria-checked={value === mode}
+                        onClick={() => onChange(mode)}
                     >
                         {SORT_OPTIONS[mode].icon} {t(SORT_OPTIONS[mode].labelKey)}
                         {value === mode && <Check size={12} className="ml-auto" />}

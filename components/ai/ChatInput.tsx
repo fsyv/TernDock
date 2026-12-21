@@ -57,6 +57,7 @@ import {
 import type { PromptInputStatus } from '../ai-elements/prompt-input';
 import type { AgentModelPreset, AIPermissionMode, ProviderConfig, UploadedFile } from '../../infrastructure/ai/types';
 import type { VaultNote } from '../../domain/models';
+import { normalizeDesktopControlProtocol } from '../../domain/remoteDesktopActionCodec';
 import { createVaultNoteSearchIndex } from '../../domain/notes';
 import { ProviderIconBadge } from '../settings/tabs/ai/ProviderIconBadge';
 import { VariableSizeVirtualList, type VariableSizeVirtualListHandle } from '../ui/VariableSizeVirtualList';
@@ -1160,10 +1161,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const activeVisionModelId = hasProviderSwitcher
     ? (providerSwitcher?.selectedModelId || selectedSwitcherProvider?.defaultModel)
     : (selectedBaseModelId || selectedModelId || modelName);
-  const hasRemoteDesktopHostInScope = hosts.some((host) => {
-    const protocol = host.protocol?.toLowerCase();
-    return protocol === 'vnc' || protocol === 'rdp' || protocol === 'sunshine';
-  });
+  const hasRemoteDesktopHostInScope = hosts.some((host) => !!normalizeDesktopControlProtocol(host.protocol));
   const hasVisionContext = hasImageAttachment || isRemoteDesktopContext || hasRemoteDesktopHostInScope;
   const activeModelVisionSupport = useMemo(
     () => resolveModelVisionSupport({

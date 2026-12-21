@@ -1,13 +1,17 @@
 import { useEffect, useRef } from 'react';
 import type { Host } from '../../domain/models';
 import { getSunshinePort, hasSunshine, normalizeSunshineConfig } from '../../domain/sunshine';
+import { desktopPluginId, desktopPort, desktopPreferences, withNativeDesktop } from '../../domain/nativeDesktop';
 import { applicationKey } from '../../domain/remoteApplications';
+import { parseDesktopSurface, sameDesktopGroup } from '../../domain/desktopSurfaces';
 import { patchPrefs, selectedHost, clearApplicationCache } from '../../infrastructure/sunshine/applications';
 import { sunshine } from '../../infrastructure/sunshine/bridge';
 import { isSunshineAvailable } from '../../infrastructure/sunshine/availability';
 import { forgetSunshinePrivacy } from '../../infrastructure/sunshine/desktopController';
 import type { useAppVaultRuntime, AppSessionRuntime } from './appRuntimeBridge';
 import { activeTabStore } from './activeTabStore';
+import { forgetQuickLaunch, updateQuickLaunch } from './nativeQuickLaunch';
+import { rememberViewSettings } from './nativeViewSettings';
 import { getConnectionLogsActions, getConnectionLogsSnapshot } from './connectionLogsStore';
 
 // The shell owns a stream for the whole tab lifetime. A pane may unmount when
@@ -25,12 +29,28 @@ export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime
   useEffect(() => sunshine.subscribeAll(event => {
     const { runtime, vault } = latest.current;
     const { sessionId: id, hostId, type } = event;
-    const session = runtime.sessions.find(s => s.id === id && s.hostId === hostId && s.protocol === 'sunshine');
+    const session = runtime.sessions.find(s => s.id === id && s.hostId === hostId && (s.protocol === 'sunshine' || desktopPluginId(s)));
     if (!session) return;
+    updateQuickLaunch(session, event);
+    if (type === 'openNativeSurface') {
+      const surface = parseDesktopSurface(event.surface);
+      const adapter = desktopPluginId(session);
+      if (surface && surface.id === event.id && adapter) {
+        const host = vault.hosts.find(h => h.id === hostId && h.hostname === session.hostname);
+        runtime.openNativeSurface(id, surface, host?.desktopPreferences?.[adapter], {
+          newInstance: event.newInstance === true, peerId: event.peerId, viewOnly: event.viewOnly === true,
+        });
+      }
+      return;
+    }
     if (type === 'closed') runtime.closeSession(id);
     if (type === 'detached') {
       runtime.setSessionPoppedOut(id, true);
-      if (activeTabStore.getActiveTabId() === id) activeTabStore.setActiveTabId('vault');
+      if (activeTabStore.getActiveTabId() === id) {
+        const parent = session.desktopView && runtime.sessions.find(s => !s.poppedOut &&
+          s.id === session.desktopView?.nativeParentSessionId && sameDesktopGroup(s, session));
+        activeTabStore.setActiveTabId(parent?.workspaceId || parent?.id || 'vault');
+      }
     }
     if (type === 'attached') {
       runtime.setSessionPoppedOut(id, false);
@@ -43,15 +63,21 @@ export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime
     }
     if (type === 'ready' && !opened.current.has(id)) {
       opened.current.add(id);
-      const config = vault.hosts.find(h => h.id === hostId)?.sunshineConfig ?? session.sunshineConfig;
       const appHost = vault.hosts.find(h => h.id === hostId);
+      const native = desktopPluginId(session);
+      const config = (native ? appHost?.desktopPreferences?.[native] : appHost?.sunshineConfig) ?? session.sunshineConfig;
       if (session.sunshineApp && appHost) patchPrefs(applicationKey(appHost, session.sunshineApp),{recent:Date.now()});
-      if ((session.sunshineApp || config?.openMode === 'window') && !session.workspaceId && !session.poppedOut) {
+      if ((session.desktopView || session.sunshineApp || config?.openMode === 'window') && !session.workspaceId && !session.poppedOut) {
         void sunshine.detach(id).catch(console.error);
       }
     }
     if ((type === 'patch' || (type === 'config' && event.save)) && event.patch) {
       let patch = event.patch;
+      if (session.desktopView) {
+        rememberViewSettings(session, patch);
+        runtime.patchNativeView(id, patch);
+        return;
+      }
       if(session.sunshineApp) {
         const appHost = vault.hosts.find(h => h.id === hostId);
         patch = {...patch};
@@ -66,9 +92,20 @@ export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime
         if(!Object.keys(patch).length) return;
       }
       vault.updateHosts(previous => previous.map(host => {
-        if (host.id !== hostId || !hasSunshine(host)) return host;
+        if (host.id !== hostId) return host;
+        const native = desktopPluginId(session);
+        if (native) {
+          if (host.hostname !== session.hostname) return host;
+          const settings = normalizeSunshineConfig({
+            ...desktopPreferences(host, native, desktopPort(session), session.sunshineConfig), ...patch,
+            port: desktopPort(session), enabled: false, defaultConnect: false,
+          });
+          if (type === 'config') accepted.current.add(settings);
+          return { ...host, desktopPreferences: { ...host.desktopPreferences, [native]: settings } };
+        }
+        if (!hasSunshine(host)) return host;
         const sunshineConfig = normalizeSunshineConfig({
-          ...host.sunshineConfig, port: getSunshinePort(host), ...patch,
+          ...host.sunshineConfig, ...patch, port: getSunshinePort(host),
         });
         if (type === 'config') accepted.current.add(sunshineConfig);
         return { ...host, sunshineConfig };
@@ -76,14 +113,22 @@ export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime
     }
   }), []);
 
+  useEffect(() => {
+    const live = existing;
+    return () => {
+      for (const id of live.current) forgetQuickLaunch(id);
+    };
+  }, []);
+
   const { sessions, closeSession } = runtime;
   useEffect(() => {
     if (!isSunshineAvailable()) return;
-    const streams = sessions.filter(s => s.protocol === 'sunshine');
+    const streams = sessions.filter(s => s.protocol === 'sunshine' || desktopPluginId(s));
     const current = new Set(streams.map(s => s.id));
     for (const id of existing.current) {
       if (current.has(id)) continue;
       opened.current.delete(id);
+      forgetQuickLaunch(id);
       forgetSunshinePrivacy(id);
       void sunshine.command(id, 'stop').catch(console.error);
       const log = getConnectionLogsSnapshot().connectionLogs.find(l => l.sessionId === id && !l.endTime);
@@ -91,21 +136,38 @@ export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime
     }
     existing.current = current;
     if (!vault.isInitialized) return;
-    const hosts = new Map(vault.hosts.filter(hasSunshine).map(host => [host.id, host]));
+    const hosts = new Map(vault.hosts.map(host => [host.id, host]));
     for (const [hostId, previous] of known.current) {
       const host = hosts.get(hostId);
-      if (!host || previous.hostname !== host.hostname || getSunshinePort(previous) !== getSunshinePort(host)) {
-        void clearApplicationCache(hostId).catch(console.error);
-      }
-      if (!host) void sunshine.forget(hostId).catch(console.error);
       if (previous === host) continue;
-      const session = streams.find(s => s.hostId === hostId);
-      if (!session) continue;
-      if (!host || previous.hostname !== host.hostname || getSunshinePort(previous) !== getSunshinePort(host)) {
-        closeSession(session.id);
-      } else if (previous.sunshineConfig !== host.sunshineConfig
-        && (!host.sunshineConfig || !accepted.current.has(host.sunshineConfig))) {
-        void sunshine.sync(session.id, session.sunshineApp ? selectedHost(host,session.sunshineApp) : host).catch(console.error);
+      const changed = !host || previous.hostname !== host.hostname;
+      const removed = !host || !hasSunshine(host);
+      const changedSunshine = hasSunshine(previous) &&
+        (changed || removed || getSunshinePort(previous) !== getSunshinePort(host));
+      if (changedSunshine) {
+        void clearApplicationCache(hostId).catch(console.error);
+        if (removed) void sunshine.forget(hostId).catch(console.error);
+      }
+      for (const session of streams) {
+        if (session.hostId !== hostId) continue;
+        const id = desktopPluginId(session);
+        // The failed tab's inline editor updates the session and vault
+        // together. Preserve only a snapshot that already matches the edit.
+        if (id && host && desktopPluginId(host) === id && desktopPluginId(previous) === id
+          && (changed || desktopPort(previous) !== desktopPort(host))
+          && host.hostname === session.hostname && desktopPort(host) === desktopPort(session)) continue;
+        if (!host || changed || (id ? desktopPluginId(previous) === id &&
+          (desktopPluginId(host) !== id || desktopPort(host) !== desktopPort(session)) : changedSunshine)) {
+          closeSession(session.id);
+          continue;
+        }
+        if (session.desktopView) continue;
+        const before = id ? previous.desktopPreferences?.[id] : previous.sunshineConfig;
+        const after = id ? host.desktopPreferences?.[id] : host.sunshineConfig;
+        if (before === after || after && accepted.current.has(after)) continue;
+        const updated = id ? { ...withNativeDesktop(host, id, desktopPort(session)), sunshineConfig: after }
+          : session.sunshineApp ? selectedHost(host,session.sunshineApp) : host;
+        void sunshine.sync(session.id, updated).catch(console.error);
       }
     }
     known.current = hosts;

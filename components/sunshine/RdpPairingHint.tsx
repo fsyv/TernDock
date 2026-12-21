@@ -25,6 +25,12 @@ export function RdpPairingHint({ sessionId }: { sessionId: string }) {
     };
   }, [active, ticket, revealed]);
   if (!ticket || !active) return null;
+  if (ticket.phase === 'login') return (
+    <Button type="button" size="sm" variant="ghost" className="h-7 shrink-0 px-2 text-xs text-primary"
+      onClick={ticket.returnToSession}>
+      {t('返回远程连接', 'Return to Remote')}
+    </Button>
+  );
   const success = ticket.phase === 'paired';
   return (
     <div className="flex shrink-0 items-center gap-1 rounded-md bg-primary/10 px-1 text-xs text-foreground"

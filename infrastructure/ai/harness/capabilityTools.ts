@@ -32,6 +32,7 @@ import {
 import {
   findHighRiskRemoteDesktopActions,
   isDesktopControlProtocol,
+  normalizeDesktopControlProtocol,
   type DesktopControlProtocol,
   summarizeRemoteDesktopActions,
   validateAndNormalizeRemoteDesktopActions,
@@ -280,7 +281,7 @@ interface LocalExecutionContext {
 }
 
 function isRemoteDesktopProtocol(protocol?: string): protocol is DesktopControlProtocol {
-  return isDesktopControlProtocol(protocol?.toLowerCase());
+  return !!normalizeDesktopControlProtocol(protocol);
 }
 
 function parseOptionalBooleanFlag(value: unknown, defaultValue: boolean): boolean {
@@ -492,7 +493,7 @@ async function executeLocalCattyCapability(ctx: LocalExecutionContext): Promise<
         return {
           ok: false,
           error: rdSessions.length === 0
-            ? 'No VNC or RDP remote desktop session is available in the current AI scope.'
+            ? 'No remote desktop session is available in the current AI scope.'
             : 'sessionId is required because the current AI scope contains multiple remote desktop sessions.',
         };
       }
@@ -504,10 +505,11 @@ async function executeLocalCattyCapability(ctx: LocalExecutionContext): Promise<
           error: `Remote desktop session "${sessionId}" is not in the current AI scope.`,
         };
       }
-      if (!isRemoteDesktopProtocol(session.protocol)) {
+      const protocol = normalizeDesktopControlProtocol(session.protocol);
+      if (!protocol) {
         return {
           ok: false,
-          error: `Session "${sessionId}" is not a VNC/RDP remote desktop session. Use terminal_read_context for terminal sessions.`,
+          error: `Use terminal_read_context for terminal session "${sessionId}".`,
         };
       }
       if (!session.connected) {
@@ -523,7 +525,6 @@ async function executeLocalCattyCapability(ctx: LocalExecutionContext): Promise<
       }
       const quality = normalizeRemoteDesktopQuality(args.quality);
       const grid = parseOptionalBooleanFlag(args.grid, false);
-      const protocol = session.protocol.toLowerCase() as DesktopControlProtocol;
 
       const useDetachedRpc =
         scopeCtx.detachedSessionIds?.has(sessionId) === true
@@ -629,7 +630,7 @@ async function executeLocalCattyCapability(ctx: LocalExecutionContext): Promise<
           ok: false,
           code: 'INVALID_SCOPE',
           error: rdSessions.length === 0
-            ? 'No VNC or RDP remote desktop session is available in the current AI scope.'
+            ? 'No remote desktop session is available in the current AI scope.'
             : 'sessionId is required because the current AI scope contains multiple remote desktop sessions.',
         };
       }
@@ -642,11 +643,12 @@ async function executeLocalCattyCapability(ctx: LocalExecutionContext): Promise<
           error: `Remote desktop session "${sessionId}" is not in the current AI scope.`,
         };
       }
-      if (!isRemoteDesktopProtocol(session.protocol)) {
+      const protocol = normalizeDesktopControlProtocol(session.protocol);
+      if (!protocol) {
         return {
           ok: false,
           code: 'UNSUPPORTED_PROTOCOL',
-          error: `Session "${sessionId}" is not a VNC/RDP remote desktop session. Use terminal_execute for terminal sessions.`,
+          error: `Use terminal_execute for terminal session "${sessionId}".`,
         };
       }
       if (!session.connected) {
@@ -657,7 +659,6 @@ async function executeLocalCattyCapability(ctx: LocalExecutionContext): Promise<
         };
       }
 
-      const protocol = session.protocol.toLowerCase() as DesktopControlProtocol;
       const parsed = validateAndNormalizeRemoteDesktopActions(args.actions);
       if (parsed.ok === false) {
         appendRemoteDesktopAuditEntry({

@@ -58,6 +58,7 @@ import { LazyMessageResponse } from '../ai-elements/LazyMessageResponse';
 import { DistroAvatar } from '../DistroAvatar';
 import { RdpProtocolIcon, VncProtocolIcon } from '../icons/RemoteDesktopIcons';
 import { getProtocolBadgeClass } from '../protocolVisuals';
+import { guardHostActivation } from '../remoteDesktop/canvasGesture';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -532,6 +533,7 @@ const HostTreeFlatRowItem = memo<HostTreeFlatRowProps>(({
                     onDoubleClick={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (onConnectRemoteDesktop) guardHostActivation(e);
                       onConnectRemoteDesktop?.(row.host, 'rdp');
                     }}
                   >
@@ -548,6 +550,7 @@ const HostTreeFlatRowItem = memo<HostTreeFlatRowProps>(({
                     onDoubleClick={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (onConnectRemoteDesktop) guardHostActivation(e);
                       onConnectRemoteDesktop?.(row.host, 'vnc');
                     }}
                   >

@@ -1,6 +1,6 @@
 import {
   summarizeRemoteDesktopActions,
-  isDesktopControlProtocol,
+  normalizeDesktopControlProtocol,
   type DesktopControlProtocol,
   validateAndNormalizeRemoteDesktopActions,
   type RemoteDesktopAction,
@@ -75,9 +75,7 @@ function readNumber(value: unknown): number | undefined {
 }
 
 function readProtocol(value: unknown): DesktopControlProtocol | undefined {
-  if (typeof value !== 'string') return undefined;
-  const lower = value.trim().toLowerCase();
-  return isDesktopControlProtocol(lower) ? lower : undefined;
+  return normalizeDesktopControlProtocol(value);
 }
 
 function readCrop(value: unknown): RemoteDesktopArtifactCrop | undefined {

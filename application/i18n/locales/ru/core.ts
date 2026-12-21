@@ -170,6 +170,14 @@ export const ruCoreMessages: Messages = {
   'appLock.reset.resetting': 'Сброс...',
   'appLock.reset.error': 'Не удалось сбросить App Lock. Попробуйте ещё раз.',
   'topTabs.lockApp': 'Заблокировать TernDock',
+  'topTabs.vault': 'Хранилище',
+  'window.minimize': 'Свернуть окно',
+  'window.maximize': 'Развернуть окно',
+  'window.restore': 'Восстановить окно',
+  'window.close': 'Закрыть окно',
+  'vault.hosts.notesAria': 'Заметки узла',
+  'vault.groups.notesAria': 'Заметки группы',
+  'vault.groups.managed': 'Управляемая',
 
   // Settings shell
   'settings.title': 'Настройки',
@@ -509,7 +517,7 @@ export const ruCoreMessages: Messages = {
 - \`--top-tab-active-fg\` — цвет подписи (по умолчанию текущий цвет текста)
 - \`--top-tab-active-border\` — внутренняя обводка 1px (по умолчанию прозрачная, то есть без рамки)
 
-Вкладка Vaults остаётся плоской и не использует заливку.
+Вкладка «Хранилище» остаётся плоской и не использует заливку.
 
 \`\`\`css
 .top-tab[data-active="true"] {

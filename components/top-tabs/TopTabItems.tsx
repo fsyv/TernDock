@@ -315,6 +315,7 @@ export const stopCloseButtonDoubleClickPropagation = (
 
 // Custom window controls for Windows/Linux (frameless window)
 export const WindowControls: React.FC = memo(() => {
+  const { t } = useI18n();
   const { minimize, maximize, close, isMaximized: fetchIsMaximized } = useWindowControls();
   const [isMaximized, setIsMaximized] = useState(false);
 
@@ -361,13 +362,13 @@ export const WindowControls: React.FC = memo(() => {
 
   return (
     <div className="ml-2 flex h-7 items-center overflow-visible app-no-drag">
-      <button type="button" className={controlClassName} onMouseDown={preventWindowControlFocus} onClick={handleMinimize}>
+      <button type="button" aria-label={t('window.minimize')} className={controlClassName} onMouseDown={preventWindowControlFocus} onClick={handleMinimize}>
         <Minus size={16} />
       </button>
-      <button type="button" className={controlClassName} onMouseDown={preventWindowControlFocus} onClick={handleMaximize}>
+      <button type="button" aria-label={isMaximized ? t('window.restore') : t('window.maximize')} className={controlClassName} onMouseDown={preventWindowControlFocus} onClick={handleMaximize}>
         {isMaximized ? <Copy size={14} /> : <Square size={14} />}
       </button>
-      <button type="button" className={closeControlClassName} onClick={handleClose}>
+      <button type="button" aria-label={t('window.close')} className={closeControlClassName} onClick={handleClose}>
         <X size={16} />
       </button>
     </div>
@@ -491,7 +492,7 @@ export const RootTopTab: React.FC<RootTopTabProps> = memo(({ tabId, label, icon,
   // the active foreground for subtle feedback). Other root tabs (SFTP) keep the
   // normal filled active state.
   const suppressActiveBg = tabId === 'vault';
-  const handleClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+  const handleClick = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
     // Flat tabs never change their React-managed backgroundColor (transparent
     // when inactive AND active), so React can't diff transparent → transparent
     // to clear the hover fill that onMouseEnter wrote imperatively. Clicking
@@ -504,7 +505,11 @@ export const RootTopTab: React.FC<RootTopTabProps> = memo(({ tabId, label, icon,
   }, [tabId, suppressActiveBg]);
 
   return (
-    <div
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={isActive}
+      title={compact ? label : undefined}
       data-tab-id={tabId}
       data-tab-type="root"
       data-state={isActive ? 'active' : 'inactive'}
@@ -525,10 +530,10 @@ export const RootTopTab: React.FC<RootTopTabProps> = memo(({ tabId, label, icon,
       }}
     >
       <TabIconSlot shortcutNumber={shortcutNumber}>{icon}</TabIconSlot>
-      <span className={cn('top-tab-root-label', compact && 'top-tab-root-label-compact')}>
+      <span aria-hidden="true" className={cn('top-tab-root-label', compact && 'top-tab-root-label-compact')}>
         {label}
       </span>
-    </div>
+    </button>
   );
 });
 RootTopTab.displayName = 'RootTopTab';
@@ -786,7 +791,7 @@ export const EditorTopTab: React.FC<EditorTopTabProps> = memo(({
             onMouseDown={handleTabCloseButtonMouseDown}
             onClick={handleClose}
             className="p-1 rounded-full hover:bg-destructive/10 hover:text-destructive transition-colors"
-            aria-label="Close editor tab"
+            aria-label={t('sftp.editor.close') + ' ' + editorTab.fileName}
           >
             <X size={12} />
           </button>

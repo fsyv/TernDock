@@ -38,7 +38,9 @@ export function PluginSettingsLanding({ manager, hasDesktop, settingsAvailable, 
     return null;
   };
   return <>
-    <SettingsSection title={t('settings.plugins.landing.options')}>
+    <SettingsSection title={hasDesktop
+      ? (resolvedLocale.startsWith('zh') ? '普通插件' : 'Other plugins') + ' · ' + manager.plugins.length
+      : t('settings.plugins.landing.options')}>
       <SettingCard divided>
         <SettingRow label={t('settings.plugins.landing.manager')} description={t('settings.plugins.landing.managerDescription')}>
           <Button ref={managerButtonRef} className="focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" variant="outline" size="sm" onClick={(event) => onManage(null, event.currentTarget)}>{t('settings.plugins.landing.browse')}</Button>

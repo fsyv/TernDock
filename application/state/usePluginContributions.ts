@@ -116,6 +116,7 @@ export function createPluginContributionRefreshGuard() {
 }
 
 export interface UsePluginContributionsResult {
+  themesAvailable: boolean;
   available: boolean;
   loading: boolean;
   error: Error | null;
@@ -176,7 +177,7 @@ export function usePluginContributions(
       const status = await getSharedPluginRuntimeStatus(bridge);
       if (!isCurrent()) return;
       setAvailable(status.available);
-      if (!status.available) {
+      if (!status.available || status.nativeDesktopOnly) {
         setLoadedSnapshot({
           queryKey,
           locale: queryLocale,
@@ -300,6 +301,7 @@ export function usePluginContributions(
 
   return {
     available: currentLoadState.available,
+    themesAvailable: currentLoadState.available && !!bridge?.getPluginThemes,
     loading: currentLoadState.loading,
     error,
     snapshot: currentLoadState.snapshot,
