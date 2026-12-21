@@ -11,7 +11,7 @@ import {
 export type SettingsSearchTranslator = (key: string) => string;
 
 export type SettingsSearchHit = {
-  entry: SettingsSearchEntry;
+  entry: Omit<SettingsSearchEntry, "tab"> & { tab: SettingsTabId | `host:${string}` };
   label: string;
   description?: string;
   section?: string;
@@ -57,12 +57,44 @@ export function buildSettingsSearchHit(
   };
 }
 
+const TD_HOST_NAMES = ["TD Host", "TernDock Host", "terndock.host"];
+
+function hostSearchHits(plugins: readonly NetcattyInstalledPlugin[], zh: boolean): SettingsSearchHit[] {
+  const hits: SettingsSearchHit[] = [];
+  for (const { id, enabled, manifest } of plugins) {
+    const entry = manifest?.main.native;
+    if (!manifest || !enabled || entry?.kind !== "host" || entry.api !== 2) continue;
+    const tab = ("host:" + id) as SettingsSearchHit["entry"]["tab"];
+    const root = tab + "-root";
+    const name = manifest.name || id;
+    const add = (anchor: string, label: string, keywords: string[], tabLabel = name) => {
+      hits.push({ entry: { id: anchor, fallbackAnchorId: anchor === root ? undefined : root, tab, labelKey: label, keywords },
+        label, tabLabel });
+    };
+    add(root, name, ["被控端", "Host", name, id,
+      ...(id === "terndock.host" ? TD_HOST_NAMES : []), "共享", "共享屏幕", "屏幕共享", "Sharing", "Screen sharing"], zh ? "被控端" : "Host");
+    if (entry.capabilities.includes("applications")) {
+      add(tab + "-applications", zh ? "允许启动的应用" : "Allowed applications",
+        ["允许启动的应用", "应用窗口", "远程应用", "allowed applications", "app windows", "application windows", "remote apps"]);
+    }
+    if (entry.capabilities.includes("standby")) {
+      add(tab + "-standby", zh ? "无人值守" : "Unattended access",
+        ["无人值守", "开机待命", "自动待命", "待命服务", "standby service", "unattended access"]);
+    }
+    add(tab + "-devices", zh ? "已配对设备" : "Paired devices",
+      ["已配对设备", "撤销授权", "paired devices", "revoke access"]);
+  }
+  return hits;
+}
+
 export function filterSettingsSearchCatalog(
   query: string,
   t: SettingsSearchTranslator,
   options?: {
     catalog?: readonly SettingsSearchEntry[];
     includePlugins?: boolean;
+    hosts?: readonly NetcattyInstalledPlugin[];
+    zh?: boolean;
     limit?: number;
     /** Platform whose settings UI will receive the jump; defaults to the host. */
     platform?: SettingsPlatform;
@@ -73,6 +105,21 @@ export function filterSettingsSearchCatalog(
   const limit = options?.limit ?? 40;
   const platform = options?.platform ?? resolveSettingsPlatform();
   const trimmed = query.trim();
+  const normalized = trimmed.toLowerCase().replace(/\s+/g, " ");
+
+  // An exact product name should never send Enter to a fuzzy proxy-host match.
+  if (options?.hosts && TD_HOST_NAMES.some(name => name.toLowerCase() === normalized)) {
+    if (!includePlugins || limit <= 0) return [];
+    const host = options.hosts.find(plugin => plugin.id === "terndock.host");
+    const root = host && hostSearchHits([host], !!options.zh)[0];
+    if (root) return [root];
+    const manager = catalog.find(entry => entry.id === "plugins-root");
+    if (!manager) return [];
+    const status = host
+      ? (options.zh ? "已停用" : "Disabled")
+      : (options.zh ? "未安装" : "Not installed");
+    return [{ ...buildSettingsSearchHit(manager, t), label: "TD Host · " + status }];
+  }
 
   const hits: SettingsSearchHit[] = [];
   for (const entry of catalog) {
@@ -97,13 +144,21 @@ export function filterSettingsSearchCatalog(
     if (matched) hits.push(hit);
   }
 
+  if (includePlugins && options?.hosts?.length && trimmed) {
+    for (const hit of hostSearchHits(options.hosts, !!options.zh)) {
+      if (matchesSearchQuery(trimmed, hit.label, hit.tabLabel, ...(hit.entry.keywords ?? []))) hits.push(hit);
+    }
+  }
+
   if (!trimmed) {
     return hits.slice(0, limit);
   }
 
   // Prefer label prefix / starts-with style matches first for autocomplete feel.
-  const normalized = trimmed.toLowerCase();
+  const exact = (hit: SettingsSearchHit) => hit.entry.tab.startsWith("host:")
+    && [hit.label, ...(hit.entry.keywords ?? [])].some(s => s.toLowerCase() === normalized);
   hits.sort((left, right) => {
+    if (exact(left) !== exact(right)) return exact(left) ? -1 : 1;
     const leftLabel = left.label.toLowerCase();
     const rightLabel = right.label.toLowerCase();
     const leftStarts = leftLabel.startsWith(normalized) ? 0 : 1;

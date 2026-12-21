@@ -1,8 +1,12 @@
 import type { Host } from './models/connection';
+import { extraGrant, type ExtendedGrant } from './nativeGrants';
 
 export const DEFAULT_SUNSHINE_PORT = 47989;
 
 export interface SunshineConfig {
+  /** Native desktop only. Absent on legacy providers. */
+  extra?: ExtendedGrant | null;
+  channels?: 2 | 6 | 8;
   enabled?: boolean;
   defaultConnect?: boolean;
   port?: number;
@@ -67,6 +71,8 @@ export function normalizeSunshineConfig(value?: SunshineConfig | null): Required
   const config = value ?? {};
   const gameMode = flag(config.gameMode);
   return {
+    extra: config.extra ? extraGrant(config.extra) : null,
+    channels: config.channels === 6 || config.channels === 8 ? config.channels : 2,
     enabled: flag(config.enabled),
     defaultConnect: flag(config.defaultConnect),
     port: numberInRange(config.port, 1, 65535, DEFAULT_SUNSHINE_PORT),
@@ -101,6 +107,26 @@ export function normalizeSunshineConfig(value?: SunshineConfig | null): Required
     autoReconnect: flag(config.autoReconnect, true),
     statistics: flag(config.statistics),
   };
+}
+
+// The native desktop protocol restricts the area as well as each axis.
+// An older saved profile may have passed the Sunshine editor's wider bounds.
+export const NATIVE_MAX_FPS = 240;
+export const NATIVE_MAX_PIXELS = 33_554_432;
+
+export function normalizeStreamPreferences(value?: SunshineConfig | null, native = false): Required<SunshineConfig> {
+  const prefs = normalizeSunshineConfig(value);
+  if (!native) return prefs;
+  prefs.fps = Math.min(NATIVE_MAX_FPS, prefs.fps);
+  const area = prefs.width * prefs.height;
+  if (area > NATIVE_MAX_PIXELS) {
+    const scale = Math.sqrt(NATIVE_MAX_PIXELS / area);
+    prefs.width = Math.floor(prefs.width * scale / 2) * 2;
+    prefs.height = Math.floor(prefs.height * scale / 2) * 2;
+  }
+  if (!prefs.hardware || prefs.codec === 'h264') prefs.hdr = false;
+  if (prefs.hdr) prefs.chroma444 = false;
+  return prefs;
 }
 
 export function hasSunshine(host: Pick<Host, 'protocol' | 'sunshineConfig'>): boolean {

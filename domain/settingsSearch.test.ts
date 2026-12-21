@@ -379,3 +379,43 @@ test("settings search finds the autocomplete show code snippets toggle across lo
     }
   }
 });
+
+test("enabled native Host tabs win over proxy Host and disappear with the extension", () => {
+  const host = { id: "terndock.host", enabled: true, manifest: { name: "TernDock Host",
+    main: { native: { kind: "host", api: 2, capabilities: ["standby"] } } } } as unknown as NetcattyInstalledPlugin;
+  const search = (query: string) => filterSettingsSearchCatalog(query, key => EN[key] ?? key, { hosts: [host], zh: true });
+  for (const query of ["TD Host", "被控端", "TernDock Host"]) {
+    assert.equal(search(query)[0]?.entry.id, "host:terndock.host-root");
+  }
+  for (const query of ["无人值守", "待命服务", "standby service"]) {
+    assert.equal(search(query)[0]?.entry.id, "host:terndock.host-standby");
+  }
+  host.enabled = false;
+  assert.ok(!search("TD Host").some(hit => hit.entry.tab.startsWith("host:")));
+});
+
+test("Host sharing and app windows outrank unrelated Chinese matches and honor plugin state", () => {
+  const capabilities = ["applications"];
+  const host = { id: "terndock.host", enabled: true, manifest: { name: "TernDock Host",
+    main: { native: { kind: "host", api: 2, capabilities } } } } as unknown as NetcattyInstalledPlugin;
+  const hosts = [host];
+  const search = (query: string) => filterSettingsSearchCatalog(query, key => zhCN[key as keyof typeof zhCN] ?? key, {
+    hosts, zh: true, platform: "win",
+  });
+  assert.equal(search("共享")[0]?.entry.id, "host:terndock.host-root");
+  for (const query of ["允许启动的应用", "应用窗口", "allowed applications"]) {
+    assert.equal(search(query)[0]?.entry.id, "host:terndock.host-applications");
+  }
+  capabilities.length = 0;
+  assert.equal(search("应用窗口").some(hit => hit.entry.tab.startsWith("host:")), false);
+  host.enabled = false;
+  assert.deepEqual(search("TD Host").map(hit => hit.entry.id), ["plugins-root"]);
+  assert.match(search("td   host")[0].label, /已停用/);
+  assert.equal(search("共享").some(hit => hit.entry.tab.startsWith("host:")), false);
+  host.enabled = true;
+  assert.equal(search("TD Host")[0]?.entry.id, "host:terndock.host-root");
+  hosts.pop();
+  assert.deepEqual(search("TD Host").map(hit => hit.entry.tab), ["plugins"]);
+  assert.match(search("TernDock Host")[0].label, /未安装/);
+  assert.equal(filterSettingsSearchCatalog("TD Host", tEn, { hosts, includePlugins: false }).length, 0);
+});

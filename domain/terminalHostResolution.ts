@@ -2,6 +2,8 @@ import type { GroupConfig, Host, ProxyProfile, TerminalSession } from "./models"
 import { applyGroupDefaults, resolveGroupDefaults } from "./groupConfig";
 import { materializeHostProxyProfile } from "./proxyProfiles";
 import { sanitizePluginConnection } from "./pluginConnection";
+import { desktopPluginId, desktopPort, desktopPreferences, withNativeDesktop } from "./nativeDesktop";
+import { surfaceLabel } from "./desktopSurfaces";
 import { resolveHostDefaultLocalShell, type ResolveDefaultLocalShellContext } from "./localShellHost";
 import { isRemoteDesktopProtocol, sanitizeRdpConfig, sanitizeVncConfig } from "./remoteDesktop";
 import { isValidPort } from "./protocols/builtins";
@@ -210,6 +212,19 @@ export function resolveTerminalSessionHost({
   defaultLocalShell,
 }: ResolveTerminalSessionHostOptions): Host {
   const vaultHost = hosts.find((host) => host.id === session.hostId);
+  const desktop = desktopPluginId(session);
+  if (desktop) {
+    // A companion launch from SSH or Sunshine keeps that host's identity,
+    // but cannot inherit its credentials, app target, preferences or port.
+    const source = vaultHost ?? buildFallbackHostFromSession(session, localOs);
+    const port = desktopPort(session);
+    return {
+      ...withNativeDesktop(source, desktop, port), hostname: session.hostname, port,
+      ...(session.desktopView && { label: surfaceLabel(source.label || session.hostname, session.desktopView.title) }),
+      sunshineConfig: session.desktopView ? session.sunshineConfig
+        : desktopPreferences(source, desktop, port, session.sunshineConfig),
+    };
+  }
   if (!vaultHost) return sessionEndpoint(buildFallbackHostFromSession(session, localOs), session);
 
   const existingHost = sessionEndpoint(resolveEffectiveTerminalHost({

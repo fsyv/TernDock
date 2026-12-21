@@ -11,6 +11,8 @@ import { isEncryptedCredentialPlaceholder } from './credentials';
 const CONTRIBUTION_ID = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+\.[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-])*$/u;
 const MAX_CONTRIBUTION_ID_LENGTH = 192;
 const PLUGIN_PROTOCOL_PREFIX = 'plugin:';
+export const NATIVE_DESKTOP_SUFFIX = '.nativeDesktop';
+export type NativeDesktopProtocol = `plugin:${string}.nativeDesktop`;
 const MAX_CONFIGURATION_BYTES = 128 * 1024;
 const MAX_CONFIGURATION_DEPTH = 32;
 const MAX_CONFIGURATION_ENTRIES = 4096;
@@ -23,6 +25,15 @@ export const isPluginHostProtocol = (protocol?: string): protocol is `plugin:${s
   && protocol.startsWith(PLUGIN_PROTOCOL_PREFIX)
   && protocol.length <= PLUGIN_PROTOCOL_PREFIX.length + MAX_CONTRIBUTION_ID_LENGTH
   && CONTRIBUTION_ID.test(protocol.slice(PLUGIN_PROTOCOL_PREFIX.length))
+);
+
+// Provider names are case-sensitive. A terminal provider cannot opt into
+// desktop control merely by containing the word "desktop" in its name.
+export const isNativeDesktopProtocol = (value: unknown): value is NativeDesktopProtocol => (
+  typeof value === 'string' && value.endsWith(NATIVE_DESKTOP_SUFFIX)
+  && value.length <= PLUGIN_PROTOCOL_PREFIX.length + 128 + NATIVE_DESKTOP_SUFFIX.length
+  && isPluginHostProtocol(value)
+  && /^[a-z0-9.-]+$/.test(value.slice(PLUGIN_PROTOCOL_PREFIX.length, -NATIVE_DESKTOP_SUFFIX.length))
 );
 
 export const isBuiltInHostProtocol = (protocol?: string): protocol is BuiltInHostProtocol => (

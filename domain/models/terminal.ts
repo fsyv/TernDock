@@ -737,6 +737,8 @@ export interface TerminalSession {
   rdpConfig?: RdpConfig;
   /** Transient launch target, never written into a saved host. */
   sunshineApp?: import('../remoteApplications').ApplicationTarget;
+  /** Ephemeral native stream bound to a grant in the current process. */
+  desktopView?: import('../desktopSurfaces').DesktopView;
   sunshineConfig?: SunshineConfig;
   remoteDesktopCompanion?: boolean;
   localShell?: string;       // Shell command for local terminals (from discovery)
