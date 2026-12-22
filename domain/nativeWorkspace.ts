@@ -3,7 +3,7 @@ import type { NativeDesktopGrant } from '@netcatty/plugin-contract';
 type TransferState = 'preparing' | 'offered' | 'sending' | 'receiving' | 'paused' | 'resuming' | 'complete' | 'failed' | 'cancelled';
 const transferResults = ['sent', 'received', 'declined', 'peerDeclined', 'withdrawn', 'peerWithdrew',
   'cancelled', 'peerCancelled', 'interrupted', 'expired', 'failed', 'tooMany', 'tooLarge',
-  'readDenied', 'changed', 'unsafe', 'unreadable'] as const;
+  'readDenied', 'changed', 'unsafe', 'unreadable', 'nameConflict', 'diskFull'] as const;
 export type TransferResult = typeof transferResults[number];
 export function validTransferResult(raw: unknown): raw is TransferResult {
   return transferResults.includes(raw as TransferResult);
@@ -34,8 +34,8 @@ export type Screen = {
   virtual: boolean; primary: boolean;
 };
 export type ScreenRequest = Omit<Screen, 'virtual' | 'primary'>;
-export type DisplayLayout = { type: 'displayLayout'; revision?: number; screens: Screen[]; canCreate: boolean; available?: number; curtain?: boolean; error?: string };
-export type LayoutRequest = { action: 'curtain'; enabled: boolean } | { action: 'read' | 'restore' } | { action: 'apply'; revision?: number; screens: ScreenRequest[] };
+export type DisplayLayout = { type: 'displayLayout'; revision: number; screens: Screen[]; available: number; curtain: boolean; error?: string };
+export type LayoutRequest = { action: 'curtain'; enabled: boolean } | { action: 'read' | 'restore' } | { action: 'apply'; revision: number; screens: ScreenRequest[] };
 export type WorkspaceEvent = Transfer | Microphone | MicrophoneOutput | HostApplications | DisplayLayout;
 
 const text = (value: unknown, limit = 512) => typeof value === 'string' && value.length <= limit
@@ -62,10 +62,9 @@ export function validWorkspaceEvent(raw: unknown): raw is WorkspaceEvent {
       return Array.isArray(e.items) && e.items.length <= 256 &&
         e.items.every(item => !!item && text(item.title) && item.title.trim() && text(item.id, 128) && !!item.id);
     case 'displayLayout':
-      return typeof e.canCreate === 'boolean' && (e.curtain === undefined || typeof e.curtain === 'boolean')
-        && (e.available === undefined || integer(e.available, 0, maxLayoutScreens)) && Array.isArray(e.screens)
-        && (e.revision === undefined || integer(e.revision, 1, 0xffff_ffff))
-        && e.screens.length <= 64 && e.screens.every(validScreen)
+      return typeof e.curtain === 'boolean' && integer(e.available, 0, maxLayoutScreens)
+        && integer(e.revision, 1, 0xffff_ffff) && Array.isArray(e.screens)
+        && e.screens.length <= maxLayoutScreens && e.screens.every(validScreen)
         && new Set(e.screens.map(s => s.id)).size === e.screens.length;
     case 'microphone':
       return typeof e.enabled === 'boolean';
@@ -121,7 +120,7 @@ export function loadLayoutPreset(saved: readonly Screen[], current: DisplayLayou
 
 export function compatibleLayout(saved: readonly Screen[], current: DisplayLayout, privacy: boolean, physical = true) {
   if (!saved.length || saved.length > maxLayoutScreens || !saved.every(validScreen)
-    || saved.filter(s => s.id.startsWith('new:')).length > (current.available ?? (current.canCreate ? 1 : 0))
+    || saved.filter(s => s.id.startsWith('new:')).length > current.available
     || saved.filter(s => s.primary).length !== 1
     || new Set(saved.map(s => s.id)).size !== saved.length) return false;
   if (current.screens.some(old => !old.virtual && !saved.some(screen => screen.id === old.id))) return false;
@@ -132,7 +131,7 @@ export function compatibleLayout(saved: readonly Screen[], current: DisplayLayou
     if (saved.slice(0, index).some(other => x < other.x + other.width && other.x < x + width
       && y < other.y + other.height && other.y < y + height)) return false;
     if (screen.private && !privacy) return false;
-    if (screen.id.startsWith('new:')) return current.canCreate && screen.virtual && /^new:[1-9]\d{0,9}$/.test(screen.id)
+    if (screen.id.startsWith('new:')) return screen.virtual && /^new:[1-9]\d{0,9}$/.test(screen.id)
       && (!screen.primary || current.screens.every(row => row.virtual)) && width <= 8192 && height <= 8192 && screen.fps <= 240;
     const prior = current.screens.find(old => old.id === screen.id);
     return !!prior && prior.primary === screen.primary && prior.virtual === screen.virtual

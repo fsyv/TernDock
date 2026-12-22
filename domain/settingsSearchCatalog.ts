@@ -1079,6 +1079,7 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     tab: "file-associations",
     labelKey: "settings.sftp.skipUnchanged.enable",
     descriptionKey: "settings.sftp.skipUnchanged.enableDesc",
+    keywords: ["rsync"],
     sectionKey: "settings.sftp.transferConcurrency",
   },
   {

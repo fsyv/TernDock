@@ -1,9 +1,10 @@
 import type { NativeDesktopGrant } from '@netcatty/plugin-contract';
 
 export type ExtendedGrant = NonNullable<NativeDesktopGrant['extra']>;
+export const permissionKeys = ['input', 'sound', 'assistant', 'gamepad'] as const;
 export const streamDirections = ['toHost', 'toViewer'] as const;
 export const exchanges = ['clipboard', 'images', 'files'] as const;
-export const features = ['applications', 'virtualDisplays', 'privacy', 'microphone', 'curtain'] as const;
+export const features = ['applications', 'virtualDisplays', 'privacy', 'microphone', 'curtain', 'power'] as const;
 
 function record(raw: unknown): Record<string, unknown> {
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
@@ -11,23 +12,44 @@ function record(raw: unknown): Record<string, unknown> {
 
 export function validExtra(raw: unknown): raw is ExtendedGrant {
   const input = record(raw);
-  return features.every(key => typeof input[key] === 'boolean' || (key === 'curtain' && input[key] === undefined))
-    && exchanges.every(key => streamDirections.every(dir => typeof record(input[key])[dir] === 'boolean'));
+  return Object.keys(input).length === features.length + exchanges.length
+    && features.every(key => typeof input[key] === 'boolean')
+    && exchanges.every(key => {
+      const direction = record(input[key]);
+      return Object.keys(direction).length === streamDirections.length
+        && streamDirections.every(dir => typeof direction[dir] === 'boolean');
+    });
 }
 
-export function extraGrant(raw?: unknown, both = false): ExtendedGrant {
+export function validGrant(value: unknown): value is NativeDesktopGrant {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const grant = value as Partial<NativeDesktopGrant>;
+  return Object.keys(grant).every(key => key === 'extra' || permissionKeys.some(k => k === key))
+    && permissionKeys.every(key => typeof grant[key] === 'boolean')
+    && (grant.extra === undefined || validExtra(grant.extra))
+    && (grant.input || !(grant.assistant || grant.gamepad || grant.extra?.power || grant.extra?.curtain));
+}
+
+export function extraGrant(raw?: unknown): ExtendedGrant {
   const input = record(raw);
-  const legacyText = both && !streamDirections.some(dir => record(input.clipboard)[dir] === true);
   const direction = (key: typeof exchanges[number]) => ({
-    toHost: (key === 'clipboard' && legacyText) || record(input[key]).toHost === true,
-    toViewer: (key === 'clipboard' && legacyText) || record(input[key]).toViewer === true,
+    toHost: record(input[key]).toHost === true,
+    toViewer: record(input[key]).toViewer === true,
   });
   return {
     clipboard: direction('clipboard'), images: direction('images'), files: direction('files'),
     microphone: input.microphone === true, applications: input.applications === true,
     curtain: input.curtain === true,
+    power: input.power === true,
     virtualDisplays: input.virtualDisplays === true, privacy: input.privacy === true && input.virtualDisplays === true,
   };
+}
+
+/** Live sync needs the same direction in both the local settings and the session grant. */
+export function clipboardSyncDirections(selected?: ExtendedGrant | null, granted?: ExtendedGrant | null) {
+  const toHost = selected?.clipboard.toHost === true && granted?.clipboard.toHost === true;
+  const toViewer = selected?.clipboard.toViewer === true && granted?.clipboard.toViewer === true;
+  return toHost || toViewer ? { toHost, toViewer } : undefined;
 }
 
 export function hasExtra(raw?: ExtendedGrant | null) {
@@ -40,12 +62,17 @@ export function manifestExtra(caps: readonly string[]): ExtendedGrant {
     clipboard: direction('clipboard'), images: direction('images'), files: direction('files'),
     microphone: caps.includes('microphone'), applications: caps.includes('applications'),
     curtain: caps.includes('curtain'),
+    power: caps.includes('power'),
     virtualDisplays: caps.includes('virtualDisplays'), privacy: caps.includes('privacy') && caps.includes('virtualDisplays'),
   };
 }
 
-export function supportsExtendedGrants(caps: readonly string[] | undefined) {
-  return !!caps?.some(key => ['images', 'files', 'applications', 'microphone', 'virtualDisplays', 'privacy', 'curtain'].includes(key));
+/** Saving unchanged permissions must not disconnect an active desktop. */
+export function removesAccess(current: NativeDesktopGrant, next: NativeDesktopGrant) {
+  const { extra } = current;
+  return permissionKeys.some(key => current[key] && !next[key])
+    || !!extra && (features.some(key => extra[key] && !next.extra?.[key])
+      || exchanges.some(key => streamDirections.some(dir => extra[key][dir] && !next.extra?.[key][dir])));
 }
 
 export function limitExtra(maximum: ExtendedGrant, requested: ExtendedGrant): ExtendedGrant {
@@ -64,14 +91,11 @@ export function restrictGrant(allowed: NativeDesktopGrant, selected: NativeDeskt
     input, assistant: input && allowed.assistant === true && selected.assistant === true,
     gamepad: input && allowed.gamepad === true && selected.gamepad === true,
     sound: allowed.sound === true && selected.sound === true,
-    clipboard: allowed.clipboard === true && selected.clipboard === true,
   };
-  if (allowed.extra) {
-    const maximum = extraGrant(allowed.extra, allowed.clipboard);
-    const extra = limitExtra(maximum, extraGrant(selected.extra, selected.clipboard));
-    if (!input) extra.curtain = false;
-    grant.clipboard = extra.clipboard.toHost && extra.clipboard.toViewer;
-    grant.extra = extra;
+  if (allowed.extra && selected.extra) {
+    const extra = limitExtra(allowed.extra, selected.extra);
+    if (!input) { extra.curtain = false; extra.power = false; }
+    if (hasExtra(extra)) grant.extra = extra;
   }
   return grant;
 }

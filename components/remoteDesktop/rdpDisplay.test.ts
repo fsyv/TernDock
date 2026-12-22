@@ -1,7 +1,53 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { JSDOM } from 'jsdom';
-import { observeRdpDisplay, rdpDynamicSize, rdpInitialSize, rdpNativeCanvasSize } from './rdpDisplay';
+import { observeLocalDisplays, observeRdpDisplay, rdpDynamicSize, rdpInitialSize, rdpNativeCanvasSize } from './rdpDisplay';
+
+test('monitor updates ignore stale enumeration after unplug, minimize and unmount', async t => {
+  const dom = new JSDOM('', { pretendToBeVisual: true });
+  const win = dom.window;
+  const timers = new Map<number, () => void>();
+  let id = 0;
+  Object.defineProperty(win, 'setTimeout', { value: (fn: () => void) => {
+    timers.set(++id, fn);
+    return id;
+  } });
+  Object.defineProperty(win, 'clearTimeout', { value: (key: number) => timers.delete(key) });
+  const flush = () => {
+    for (const [key, fn] of [...timers]) if (timers.delete(key)) fn();
+  };
+  const monitor = { id: 1, width: 1920, height: 1080, left: 0, top: 0, isPrimary: true, scaleFactor: 1 };
+  const pending: Array<(displays: typeof monitor[]) => void> = [];
+  const observed: number[] = [];
+  const dispose = observeLocalDisplays(win as unknown as Window, true,
+    () => new Promise(resolve => pending.push(resolve)), displays => observed.push(displays.length));
+  t.after(() => { dispose(); win.close(); });
+  win.dispatchEvent(new win.Event('focus'));
+  flush();
+  pending[1]([monitor]);
+  await Promise.resolve();
+  pending[0]([monitor, { ...monitor, id: 2 }]);
+  await Promise.resolve();
+  flush();
+  pending[2]([monitor]);
+  await Promise.resolve();
+  assert.deepEqual(observed, [1]);
+  flush();
+  pending[3]([monitor, { ...monitor, id: 2 }]);
+  await Promise.resolve();
+  assert.deepEqual(observed, [1, 2]);
+  Object.defineProperty(win.document, 'hidden', { configurable: true, value: true });
+  win.document.dispatchEvent(new win.Event('visibilitychange'));
+  assert.equal(timers.size, 0);
+  Object.defineProperty(win.document, 'hidden', { configurable: true, value: false });
+  win.document.dispatchEvent(new win.Event('visibilitychange'));
+  flush();
+  dispose();
+  pending[4]([monitor]);
+  await Promise.resolve();
+  assert.deepEqual(observed, [1, 2]);
+  assert.equal(timers.size, 0);
+});
 
 function fixture(t: TestContext) {
   const dom = new JSDOM('<div><canvas width="2560" height="1420"></canvas></div>', { pretendToBeVisual: true });
@@ -111,6 +157,9 @@ test('RDP ignores invalid WebView sizes and preserves DPR, codec alignment and u
   });
   assert.deepEqual(rdpDynamicSize({ width: 3840, height: 2160 }, true, 3), {
     width: 3840, height: 2160, scaleFactor: 100,
+  });
+  assert.deepEqual(rdpDynamicSize({ width: 1080, height: 1920 }, true, 2), {
+    width: 2160, height: 3840, scaleFactor: 200,
   });
 });
 
@@ -277,6 +326,31 @@ test('channel readiness retries a pre-capabilities request only when no framebuf
   f.flush(3000);
   f.flush();
   assert.equal(f.requests.length, 2);
+});
+
+test('a scale-only request missed before channel readiness is replayed once even when readiness is late', t => {
+  for (const afterTimeout of [false, true]) {
+    const f = fixture(t);
+    f.viewport(2560, 1420);
+    f.scale(1);
+    f.flush();
+    if (afterTimeout) {
+      f.flush(2500);
+      f.flush();
+      f.focus();
+      f.flush();
+    }
+    assert.deepEqual(f.requests, [[2560, 1420, 100]]);
+    f.observer.controlReady();
+    f.flush(2500);
+    f.flush();
+    f.observer.controlReady(); // repeated capabilities must not re-arm the retry
+    f.flush(2500);
+    f.flush();
+    f.focus();
+    f.flush();
+    assert.deepEqual(f.requests, [[2560, 1420, 100], [2560, 1420, 100]]);
+  }
 });
 
 test('unacknowledged display requests time out without a retry loop and teardown cancels pending observations', async (t) => {

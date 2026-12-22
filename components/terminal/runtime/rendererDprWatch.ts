@@ -27,6 +27,16 @@ export interface WatchDevicePixelRatioOptions {
   onChange: () => void;
 }
 
+/** Observe a specific WebView, including a detached remote desktop. */
+export function watchWindowDpr(win: Window, onChange: () => void) {
+  if (typeof win.matchMedia !== "function") return undefined;
+  return watchDevicePixelRatio({
+    getDevicePixelRatio: () => win.devicePixelRatio,
+    matchMedia: (query) => win.matchMedia(query),
+    onChange,
+  });
+}
+
 /**
  * Start watching for devicePixelRatio changes. Returns a cleanup function that
  * removes the active listener.

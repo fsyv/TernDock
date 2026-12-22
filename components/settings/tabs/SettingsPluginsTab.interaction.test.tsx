@@ -90,7 +90,7 @@ test('native-only settings show signed desktop packages without requesting a bro
   assert.equal(imports, 0);
   const dialog = () => dom.document.querySelector('[role=dialog]')!;
   assert.equal(dialog().querySelectorAll('strong').length, 2);
-  assert.match(dialog().textContent!, /首次连接默认仅观看/);
+  assert.match(dialog().textContent!, /手动确认时默认仅观看.*访问密码/);
   const decide = async (text: string) => {
     const button = [...dialog().querySelectorAll('button')].find(b => b.textContent === text);
     assert.ok(button);

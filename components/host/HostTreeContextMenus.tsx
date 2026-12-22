@@ -6,8 +6,8 @@ import { isSunshineAvailable } from '../../infrastructure/sunshine/availability'
 import { useSunshineText } from '../sunshine/useSunshineText';
 import { useNativeDesktops, nativeLan } from '../../application/state/nativeDesktops';
 import { useQuickLaunch } from '../../application/state/nativeQuickLaunch';
-import { desktopPluginId, isLanAddress, isPrivateLanAddress, withNativeDesktop } from '../../domain/nativeDesktop';
-import { wakeAddress } from '../../domain/nativeLan';
+import { desktopPluginId, desktopPort, isLanAddress, withNativeDesktop } from '../../domain/nativeDesktop';
+import { readWake, wakeAdapterChanged, wakeEndpoint } from '../../application/state/nativeWake';
 import { toast } from '../ui/toast';
 import {
   RdpProtocolIcon,
@@ -94,10 +94,14 @@ export const CompanionRemoteDesktopMenuItems: React.FC<{
   const text = useSunshineText();
   const enabled = getHostEnabledProtocols(host);
   const desktops = useNativeDesktops();
-  const wake = wakeAddress(host.desktopWakeMac) && isPrivateLanAddress(host.hostname) &&
-    desktops.find(p => p.id === desktopPluginId(host) && p.manifest?.main.native?.platform === 'windows-x86_64'
-      && p.manifest.main.native.capabilities?.includes('wake'));
   const nativeAvailable = onConnect && !isPluginHostProtocol(host.protocol) && isLanAddress(host.hostname) && desktops.length > 0;
+  const wakes = desktops.flatMap(p => {
+    const entry = p.manifest?.main.native;
+    if (!entry || entry.api !== 2 || entry.platform !== 'windows-x86_64' || !entry.capabilities?.includes('wake')) return [];
+    const port = desktopPluginId(host) === p.id ? desktopPort(host) : nativeAvailable ? entry.defaultPort : 0;
+    const target = wakeEndpoint(host, p.id, port);
+    return target && readWake(target) ? [{ target, name: p.manifest?.name || p.id }] : [];
+  });
   const showSunshine = Boolean(onConnect) && hasSunshine(host);
   const showRdp = Boolean(onConnectRemoteDesktop) && (hasCompanionRdp(host) || (showSunshine && host.protocol === 'rdp'));
   const showVnc = Boolean(onConnectRemoteDesktop) && (hasCompanionVnc(host) || (showSunshine && host.protocol === 'vnc'));
@@ -109,17 +113,21 @@ export const CompanionRemoteDesktopMenuItems: React.FC<{
     (promptsOnConnect || defaultProto !== 'ssh');
   const launchers = desktops.filter(p => p.manifest?.main.native?.capabilities?.includes('applications')
     && (!desktopPluginId(host) || p.id === desktopPluginId(host)));
-  if (!launchers.length && !wake && !nativeAvailable && !showRdp && !showVnc && !showSunshine && !showDirectSsh) return null;
+  if (!launchers.length && !wakes.length && !nativeAvailable && !showRdp && !showVnc && !showSunshine && !showDirectSsh) return null;
   return (
     <>
       {launchers.map(p => <NativeAppMenu key={p.id} host={host} plugin={p.id} name={p.manifest!.name}
         defaultPort={onConnect && isLanAddress(host.hostname) && p.manifest!.main.native!.api === 2
           ? p.manifest!.main.native!.defaultPort : undefined} />)}
-      {wake && <ContextMenuItem onClick={() => void nativeLan.wake(wake.id, host.hostname, host.desktopWakeMac)
+      {wakes.map(({ target, name }) => <ContextMenuItem key={'wake:' + target.plugin}
+        onClick={() => void nativeLan.wake(target.plugin, target.address, readWake(target), !target.manual)
         .then(() => toast.success(text('唤醒请求已发送', 'Wake request sent')))
-        .catch(() => toast.error(text('唤醒失败，请检查专用网络和网卡地址。', 'Check the private network and MAC address.')))}>
-        <Monitor size={15} className="mr-2" />{text('局域网唤醒', 'Wake on LAN')}
-      </ContextMenuItem>}
+        .catch(error => toast.error(wakeAdapterChanged(error)
+          ? text('此地址的网卡已变更。请核对主机地址并重新连接。', 'The adapter at this address changed. Check the address and reconnect.')
+          : text('唤醒失败，请检查专用网络和网卡地址。', 'Check the private network and MAC address.')))}>
+        <Monitor size={15} className="mr-2" />{text('唤醒电脑', 'Wake computer')}
+        {wakes.length > 1 && <bdi className="ml-2 truncate text-muted-foreground">{name}</bdi>}
+      </ContextMenuItem>)}
       {nativeAvailable && desktops.map(p => <ContextMenuItem key={'open:' + p.id} onClick={() =>
         onConnect(withNativeDesktop(host, p.id, p.manifest!.main.native!.defaultPort))}>
         <Monitor size={15} className="mr-2 text-primary" />{text('连接', 'Connect to')} {p.manifest!.name}

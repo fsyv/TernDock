@@ -33,7 +33,8 @@ export function editNativeEndpoint(sessionId: string, previous: Host) {
       if (!isLanAddress(hostname) || !isValidPort(port)) return false;
       const current = findEndpoint(sessionId, previous);
       if (!current || (persist && !current.persist)) return false;
-      const next = withNativeDesktop({ ...previous, hostname }, adapter, port);
+      const next = withNativeDesktop({ ...previous, hostname,
+        ...(previous.hostname.trim() !== hostname && { desktopWakeMac: undefined, desktopAutoWake: undefined }) }, adapter, port);
       // The session snapshot drives useSunshineSession. Updating it restarts
       // negotiation once, without cloning a tab or reusing a previous grant.
       current.runtime.repairNativeEndpoint(current.session, next);
@@ -41,6 +42,7 @@ export function editNativeEndpoint(sessionId: string, previous: Host) {
         if (host.id !== previous.id || !sameEndpoint(host, previous)) return host;
         return withNativeDesktop({
           ...host, hostname,
+          desktopAutoWake: host.hostname.trim() === hostname ? host.desktopAutoWake : undefined,
           desktopWakeMac: host.hostname.trim() === hostname ? host.desktopWakeMac : undefined,
         }, adapter, port);
       }));

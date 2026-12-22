@@ -11,9 +11,10 @@ cargo build --release --locked --features video --example playback
 ```
 
 Send binary data to `target/release/examples/playback.exe h264 1920 1080 --require-hardware`.
-Use `hevc` for H.265. Width and height specify the render target in pixels.
+Use `hevc` for H.265 or `av1` for AV1. Width and height specify the render target in pixels.
 Each record contains a four-byte little-endian length followed by one complete
-Annex B access unit, up to 16 MiB. Include parameter sets with the first IDR.
+access unit, up to 16 MiB. Use Annex B with parameter sets for H.264 and
+H.265, or low-overhead OBUs with an initial sequence header for AV1.
 Close stdin to drain the decoder. The process fails on truncated input, missing
 frames, GPU timeout, or any software decode with `--require-hardware`.
 
@@ -24,6 +25,9 @@ the interval. The probe reports P95, maximum and the number of intervals of
 at least 100 ms. Any such stall fails this check. Use separate runs for
 idle desktops, background throttling and pause/resume. These timings include
 gaps in the input stream. They do not measure physical monitor scan-out.
+For fixed profiles, add `--target-fps 60` after `--require-continuous`.
+The decoded dimensions must match the target and steady presenting submissions
+must reach at least 95% of the requested rate.
 
 The continuous probe records the slowest picture submission and the first
 eight stalls. It prints them after playback so writing logs cannot stall

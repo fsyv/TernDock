@@ -1,3 +1,4 @@
+import { wakeAddress } from "../domain/nativeLan";
 import { isDesktopProtocol, isValidPort, type HostChoiceProtocol } from '../domain/protocols/builtins';
 import {
   Check,
@@ -443,7 +444,11 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
   }, [initialData, snippets]);
 
   const update = <K extends keyof Host>(key: K, value: Host[K]) => {
-    setForm((prev) => ({ ...prev, [key]: value }));
+    setForm((prev) => ({
+      ...prev, [key]: value,
+      ...(key === "hostname" && value !== prev.hostname && (prev.desktopWakeMac || prev.desktopAutoWake)
+        ? { desktopWakeMac: undefined, desktopAutoWake: undefined } : {}),
+    }));
   };
 
   const addLocalKeyFilePath = useCallback((path: string) => {
@@ -656,7 +661,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
   const isRemoteDesktopPrimary = isDesktopProtocol(form.protocol);
   const hasHostname = form.hostname.trim().length > 0;
   const canSaveHost = desktopId
-    ? isLanAddress(form.hostname) && isValidPort(desktopPort(form))
+    ? isLanAddress(form.hostname) && isValidPort(desktopPort(form)) && (!form.desktopWakeMac || !!wakeAddress(form.desktopWakeMac))
     : pluginProtocolActive
     ? pluginConnectionValid && Boolean(sanitizePluginConnection(form.pluginConnection, form.protocol))
     : hasHostname;
@@ -670,10 +675,11 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
   // Keep a new host's stream preferences across tab switches, out of other protocols' saved data.
   const [sunshineDraft, setSunshineDraft] = useState<Host["sunshineConfig"]>();
   const builtinDraft = useRef<Host | undefined>(undefined);
-  const desktopDrafts = useRef(new Map<string, { port: number; preferences?: Host["sunshineConfig"] }>());
+  const desktopDrafts = useRef(new Map<string, { port: number; preferences?: Host["sunshineConfig"]; address: string; mac?: string; wake?: boolean }>());
   const rememberDesktopDraft = useCallback(() => {
     if (desktopId) desktopDrafts.current.set(desktopId, {
       port: desktopPort(form), preferences: form.desktopPreferences?.[desktopId],
+      address: form.hostname, mac: form.desktopWakeMac, wake: form.desktopAutoWake,
     });
   }, [desktopId, form]);
   // Selecting another protocol populates defaults. Only advance the baseline
@@ -695,6 +701,10 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     const draft = desktopDrafts.current.get(choice.id);
     switchProtocolDraft(current => {
       const next = standaloneNativeDesktopHost(current, choice, draft?.port);
+      if (draft && draft.address === current.hostname) {
+        next.desktopWakeMac = draft.mac;
+        next.desktopAutoWake = draft.wake;
+      }
       if (draft?.preferences) next.desktopPreferences = { [choice.id]: draft.preferences };
       return next;
     });

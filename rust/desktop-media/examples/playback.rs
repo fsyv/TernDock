@@ -1,4 +1,4 @@
-//! Pipe framed Annex B access units into the same D3D11 player as a live session.
+//! Pipe framed Annex B or low-overhead AV1 units into the live D3D11 player.
 //! Each unit starts with a 32-bit little-endian byte length. Finish with EOF.
 //! The window stays hidden. No pictures are saved or printed. Reports measure
 //! render throughput including input pacing and a final GPU completion query.
@@ -24,7 +24,7 @@ mod playback {
         time::{Duration, Instant},
     };
     use terndock_desktop_media::{
-        VIDEO_H264, VIDEO_HEVC,
+        VIDEO_AV1, VIDEO_H264, VIDEO_HEVC,
         video::{FrameColor, PresentationCadence, Scaling, SubmissionTiming, Video},
     };
     use windows_sys::Win32::{
@@ -33,7 +33,7 @@ mod playback {
     };
 
     const LIMIT: usize = 16 * 1024 * 1024;
-    const USAGE: &str = "playback <h264|hevc> <width> <height> [--require-hardware] [--require-continuous] [--verify-counter <x> <y> <pitch> [--compare-software]]";
+    const USAGE: &str = "playback <h264|hevc|av1> <width> <height> [--require-hardware] [--require-continuous [--target-fps <fps>]] [--verify-counter <x> <y> <pitch> [--compare-software]]";
 
     // A frame can be decoded and presented successfully even if the host
     // captured the wrong monitor, a black frame, or the same frame forever.
@@ -101,7 +101,7 @@ mod playback {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, USAGE))
     }
 
-    fn read_unit(input: &mut impl Read, buf: &mut Vec<u8>) -> io::Result<bool> {
+    fn read_unit(input: &mut impl Read, buf: &mut Vec<u8>, format: i32) -> io::Result<bool> {
         let mut header = [0; 4];
         // EOF is legal only between two complete units.
         if input.read(&mut header[..1])? == 0 {
@@ -117,10 +117,17 @@ mod playback {
         }
         buf.resize(n, 0);
         input.read_exact(buf)?;
-        if !matches!(&buf[..], [0, 0, 1, _, ..] | [0, 0, 0, 1, _, ..]) {
+        // The session reader checks the complete OBU list. Keep the two wire
+        // formats distinct here too, before sending the unit to the decoder.
+        let framed = if format == VIDEO_AV1 {
+            buf[0] & 0x83 == 2
+        } else {
+            matches!(&buf[..], [0, 0, 1, _, ..] | [0, 0, 0, 1, _, ..])
+        };
+        if !framed {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "expected Annex B",
+                "video framing does not match the requested codec",
             ));
         }
         Ok(true)
@@ -192,11 +199,13 @@ mod playback {
         let format = match codec.as_str() {
             "h264" => VIDEO_H264,
             "hevc" => VIDEO_HEVC,
+            "av1" => VIDEO_AV1,
             _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
         };
         let (width, height) = (dimension(args.next())?, dimension(args.next())?);
         let mut strict = false;
         let mut cadence = None;
+        let mut target_fps = None;
         let mut counter = None;
         let mut compare = false;
         while let Some(flag) = args.next() {
@@ -204,6 +213,10 @@ mod playback {
                 "--require-hardware" if !strict => strict = true,
                 "--require-continuous" if cadence.is_none() => {
                     cadence = Some(PresentationCadence::default())
+                }
+                "--target-fps" if cadence.is_some() && target_fps.is_none() => {
+                    let fps = dimension(args.next())?;
+                    target_fps = Some(fps);
                 }
                 "--compare-software" if !compare && counter.is_some() => compare = true,
                 "--verify-counter" if counter.is_none() => {
@@ -233,7 +246,7 @@ mod playback {
             .transpose()?;
         let mut input = io::stdin().lock();
         let mut buf = Vec::new();
-        if !read_unit(&mut input, &mut buf)? {
+        if !read_unit(&mut input, &mut buf, format)? {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "empty stream"));
         }
         let mut units = 0u64;
@@ -243,6 +256,7 @@ mod playback {
         let mut long_submits = 0;
         let mut presented = 0;
         let mut last_present = None;
+        let mut first_present = None;
         let mut longest = Sample::default();
         let mut stalls = Vec::with_capacity(8);
         let start = Instant::now();
@@ -267,6 +281,7 @@ mod playback {
             if let Some(cadence) = &mut cadence {
                 let count = decoder.presentation_counts().presented();
                 if count > presented && finished - start >= Duration::from_secs(1) {
+                    first_present.get_or_insert(finished);
                     cadence.presented(finished);
                     if let Some(last) = last_present.replace(finished) {
                         let sample = Sample {
@@ -345,7 +360,7 @@ mod playback {
                 }
                 next_read = Instant::now() + Duration::from_millis(if compare { 150 } else { 500 });
             }
-            if !read_unit(&mut input, &mut buf)? {
+            if !read_unit(&mut input, &mut buf, format)? {
                 break;
             }
         }
@@ -390,13 +405,26 @@ mod playback {
             let sample = cadence
                 .take_sample()
                 .ok_or_else(|| io::Error::other("no valid steady presentation sample"))?;
+            // Count only distinct presenting submissions, excluding warmup and GPU drain.
+            let span = last_present.unwrap().duration_since(first_present.unwrap());
+            let steady_fps = sample.count as f64 / span.as_secs_f64();
             println!(
-                "hidden_presenter_intervals={} p95_ms={:.3} max_ms={:.3} intervals_ge_100ms={}",
+                "hidden_presenter_intervals={} p95_ms={:.3} max_ms={:.3} intervals_ge_100ms={} steady_present_fps={steady_fps:.2}",
                 sample.count,
                 sample.p95.as_secs_f64() * 1000.0,
                 sample.maximum.as_secs_f64() * 1000.0,
                 sample.stalls
             );
+            if let Some(fps) = target_fps {
+                if (src_w, src_h) != (width, height) {
+                    return Err(io::Error::other(
+                        "decoded picture size differs from the requested stream",
+                    ));
+                }
+                if !steady_fps.is_finite() || steady_fps < f64::from(fps) * 0.95 {
+                    return Err(io::Error::other("steady presentation below 95% of target"));
+                }
+            }
             if sample.stalls != 0 {
                 return Err(io::Error::other(
                     "presentation stalled during continuous motion",
@@ -454,11 +482,21 @@ mod playback {
         fn adjacent_units_can_mix_start_codes() {
             let mut input = &[4, 0, 0, 0, 0, 0, 1, 9, 5, 0, 0, 0, 0, 0, 0, 1, 0x46][..];
             let mut buf = vec![];
-            assert!(read_unit(&mut input, &mut buf).unwrap());
+            assert!(read_unit(&mut input, &mut buf, VIDEO_H264).unwrap());
             assert_eq!(buf, [0, 0, 1, 9]);
-            assert!(read_unit(&mut input, &mut buf).unwrap());
+            assert!(read_unit(&mut input, &mut buf, VIDEO_HEVC).unwrap());
             assert_eq!(buf, [0, 0, 0, 1, 0x46]);
-            assert!(!read_unit(&mut input, &mut buf).unwrap());
+            assert!(!read_unit(&mut input, &mut buf, VIDEO_HEVC).unwrap());
+        }
+
+        #[test]
+        fn av1_units_are_not_annex_b() {
+            let mut buf = vec![];
+            let obu = &[5, 0, 0, 0, 0x12, 0, 0x32, 1, 0x10][..];
+            assert!(read_unit(&mut &obu[..], &mut buf, VIDEO_AV1).unwrap());
+            assert!(read_unit(&mut &obu[..], &mut buf, VIDEO_HEVC).is_err());
+            let mut annex_b = &[4, 0, 0, 0, 0, 0, 1, 9][..];
+            assert!(read_unit(&mut annex_b, &mut buf, VIDEO_AV1).is_err());
         }
 
         #[test]
@@ -472,7 +510,12 @@ mod playback {
                 (&[4, 0, 0, 0, 0, 0, 0, 1], io::ErrorKind::InvalidData),
                 (&[4, 0, 0, 0, 0, 2, 1, 3], io::ErrorKind::InvalidData),
             ] {
-                assert_eq!(read_unit(&mut bytes, &mut buf).unwrap_err().kind(), kind);
+                assert_eq!(
+                    read_unit(&mut bytes, &mut buf, VIDEO_H264)
+                        .unwrap_err()
+                        .kind(),
+                    kind
+                );
                 assert!(buf.capacity() < 1024);
             }
         }

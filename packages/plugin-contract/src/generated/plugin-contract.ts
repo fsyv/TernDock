@@ -692,7 +692,7 @@ export type MenuContribution = {
 
 export type MenuLocation = "commandPalette" | "application" | "host/context" | "terminal/context" | "terminal/toolbar" | "statusBar";
 
-export type NativeDesktopCapability = "lan" | "input" | "audio" | "clipboard" | "gamepad" | "assistant" | "standby" | "images" | "files" | "microphone" | "applications" | "virtualDisplays" | "privacy" | "curtain" | "discovery" | "wake";
+export type NativeDesktopCapability = "lan" | "input" | "audio" | "clipboard" | "gamepad" | "assistant" | "standby" | "images" | "files" | "microphone" | "applications" | "virtualDisplays" | "privacy" | "curtain" | "power" | "discovery" | "wake";
 
 export type NativeDesktopDirection = {
   toHost: boolean;
@@ -700,11 +700,10 @@ export type NativeDesktopDirection = {
 };
 
 export type NativeDesktopEntrypoint = {
-  api: 1 | 2;
+  api: 2;
   platform: "windows-x86_64" | "macos-x86_64" | "macos-aarch64";
   kind: "desktop" | "host";
   defaultPort: number;
-  hostInstaller?: boolean;
   capabilities: Array<NativeDesktopCapability>;
 };
 
@@ -716,20 +715,20 @@ export type NativeDesktopExtra = {
   applications: boolean;
   virtualDisplays: boolean;
   privacy: boolean;
-  curtain?: boolean;
+  curtain: boolean;
+  power: boolean;
 };
 
 export type NativeDesktopGrant = {
   input: boolean;
   sound: boolean;
-  clipboard: boolean;
   assistant: boolean;
   gamepad: boolean;
   extra?: NativeDesktopExtra;
 };
 
 export type NativeDesktopOpen = {
-  api: 1 | 2;
+  api: 2;
   operation: "probe" | "connect" | "manage";
   address: string;
   port: number;
@@ -738,7 +737,7 @@ export type NativeDesktopOpen = {
 };
 
 export type NativeDesktopReady = {
-  api: 1 | 2;
+  api: 2;
   ready: true;
 };
 

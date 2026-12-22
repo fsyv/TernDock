@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { editNativeEndpoint } from '../../application/state/nativeEndpoint';
 import type { NativeStage } from '../../application/state/useSunshineSession';
+import { isUnanswered } from '../../domain/nativeBoot';
 import type { Host } from '../../domain/models';
 import { desktopPort, isLanAddress } from '../../domain/nativeDesktop';
 import { isValidPort } from '../../domain/protocols/builtins';
@@ -8,13 +9,15 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { useSunshineText } from './useSunshineText';
 
-export function NativeConnectionFailure({ host, sessionId, failedAt, detail, onClose, onRetry, onReattach }: {
+export function NativeConnectionFailure({ host, sessionId, failedAt, failureCode, detail, onClose, onRetry, onWake, onReattach }: {
   host: Host;
   sessionId: string;
   failedAt: NativeStage;
+  failureCode?: string;
   detail: string;
   onClose: () => void;
   onRetry: () => void;
+  onWake?: () => void;
   onReattach?: () => void;
 }) {
   const t = useSunshineText();
@@ -28,17 +31,35 @@ export function NativeConnectionFailure({ host, sessionId, failedAt, detail, onC
   const stage = {
     endpoint: t('检查地址', 'Checking address'),
     connecting: t('连接主机', 'Connecting to host'),
-    approval: t('核对设备与授权', 'Verifying access'),
+    approval: t('确认授权', 'Verifying access'),
     firstFrame: t('已授权，等待首帧', 'Authorized, waiting for video'),
     playing: t('已进入远程桌面', 'Desktop streaming'),
     recovering: t('恢复连接', 'Restoring connection'),
   }[failedAt];
-  const addressHint = t('请使用被控端显示的局域网 IPv4 地址，例如 192.168.1.10。不支持 169.254 开头的地址。',
+  const addressHint = t('输入被控端的局域网地址，例如 192.168.1.10。不能使用 169.254 开头的地址。',
     'Use the LAN IPv4 address shown by the host, e.g. 192.168.1.10. Addresses starting with 169.254 are unsupported.');
   const portHint = t('请输入 1 到 65535 之间的端口。', 'Enter a port from 1 to 65535.');
+  const power = failureCode === 'sleep_sent' || failureCode === 'shutdown_sent';
+  const unanswered = isUnanswered(failureCode);
+  const wake = power || (failedAt === 'connecting' && unanswered) ? onWake : undefined;
+  const summary = failureCode === 'sleep_sent' ? t('已发送睡眠请求，连接已断开。', 'Sleep requested. Connection closed.')
+    : failureCode === 'shutdown_sent' ? t('已发送关机请求，连接已断开。', 'Shutdown requested. Connection closed.')
+    : failureCode === 'host_busy' ? t('这台电脑正在共享中，请稍后重试。', 'This computer is already sharing. Try again later.')
+    : failureCode === 'connection_refused'
+      ? t('连接被拒绝。请确认被控端已开启共享，并核对地址和端口。', 'Connection refused. Check that sharing is on and the address and port are correct.')
+    : failureCode === 'network_unreachable'
+      ? t('无法到达这台电脑。请检查本机网络和被控端的局域网地址。', 'Host unreachable. Check your network connection and the host’s LAN address.')
+    : failureCode === 'network_timeout'
+      ? t('连接超时。请确认被控电脑已开机并开启共享。若已显示“等待连接”，请查看被控电脑上的防火墙提示。',
+        'No response. Check that the host is on and sharing. If it says “Waiting for connection”, check for a firewall prompt on the host.')
+      : detail.trim() === 'deadline has elapsed'
+        ? failedAt === 'playing' || failedAt === 'recovering'
+          ? t('远程桌面响应超时，请重新连接。', 'The remote desktop stopped responding. Reconnect to continue.')
+          : t('等待响应超时，请重试。', 'Timed out waiting for a response. Try again.')
+        : undefined;
   const message = failedAt === 'endpoint' ? !isLanAddress(host.hostname) ? addressHint : portHint
-    : /unexpected (?:end of file|eof)|broken pipe/i.test(detail)
-      ? t('连接意外中止。请确认本机扩展和被控端共享仍在运行，然后重试。',
+    : summary ? summary : /unexpected (?:end of file|eof)|broken pipe/i.test(detail)
+      ? t('连接中断，请确认对方仍在共享。',
         'Connection closed unexpectedly. Check the local extension and sharing on the host, then retry.')
       : detail || t('连接中断。请检查共享状态后重试。', 'Connection interrupted. Check sharing on the host, then retry.');
 
@@ -59,9 +80,9 @@ export function NativeConnectionFailure({ host, sessionId, failedAt, detail, onC
     </div>
     {(!addressOk || !portOk) && <p role="alert" className="text-xs text-destructive">{addressOk ? portHint : addressHint}</p>}
     {!editor.persist && <p className="text-xs text-muted-foreground">
-      {t('只修改本次连接，保留主机原有配置。', 'Only this connection changes. The saved host stays unchanged.')}
+      {t('仅本次生效。', 'Only this connection changes. The saved host stays unchanged.')}
     </p>}
-    {stale && <p role="alert">{t('会话已变更，请取消后重新编辑。', 'Session changed. Cancel and edit again.')}</p>}
+    {stale && <p role="alert">{t('连接已变化，请重新打开编辑页。', 'Session changed. Cancel and edit again.')}</p>}
     <div className="flex flex-wrap justify-end gap-2">
       <Button type="button" variant="outline" size="sm" onClick={() => { setEditor(undefined); setStale(false); }}>
         {t('取消', 'Cancel')}
@@ -74,21 +95,26 @@ export function NativeConnectionFailure({ host, sessionId, failedAt, detail, onC
 
   return <>
     <p className="max-w-full break-words text-xs text-muted-foreground">
-      <bdi>{host.hostname}</bdi> · {t('端口', 'Port')} {desktopPort(host) || '—'} · {stage}
+      <bdi>{host.hostname}</bdi> · {t('端口', 'Port')} {desktopPort(host) || '—'}{!power && <> · {stage}</>}
     </p>
-    <p role="alert" className="max-w-full break-words text-sm text-muted-foreground">{message}</p>
+    <p role={power ? 'status' : 'alert'} className="max-w-full break-words text-sm text-muted-foreground">{message}</p>
+    {summary && !power && detail && <details className="max-w-full text-left text-xs text-muted-foreground">
+      <summary className="cursor-pointer">{t('连接详情', 'Connection details')}</summary>
+      <p className="select-text break-words pt-2">{detail}</p>
+    </details>}
     {stale && <p role="status" className="text-xs">{t('会话已变更，请从主机列表重新打开。', 'Session changed. Reopen this host from the list.')}</p>}
     <div className="flex flex-wrap justify-center gap-2">
       <Button type="button" variant="outline" size="sm" onClick={onClose}>{t('关闭', 'Close')}</Button>
-      <Button type="button" variant={failedAt === 'endpoint' ? 'default' : 'outline'} size="sm" onClick={() => {
+      {!power && <Button type="button" variant={failedAt === 'endpoint' ? 'default' : 'outline'} size="sm" onClick={() => {
         if (onReattach) return onReattach();
         const next = editNativeEndpoint(sessionId, host);
         setAddress(host.hostname);
         setPort(String(desktopPort(host) || ''));
         setStale(!next);
         setEditor(next);
-      }}>{onReattach ? t('返回标签页编辑', 'Return to tab to edit') : t('编辑主机', 'Edit host')}</Button>
-      {failedAt !== 'endpoint' && <Button type="button" size="sm" onClick={onRetry}>{t('重新连接', 'Reconnect')}</Button>}
+      }}>{onReattach ? t('返回标签页编辑', 'Return to tab to edit') : t('编辑主机', 'Edit host')}</Button>}
+      {wake && <Button type="button" variant={power ? "default" : "outline"} size="sm" onClick={wake}>{t('唤醒并连接', 'Wake and connect')}</Button>}
+      {failedAt !== 'endpoint' && <Button type="button" variant={power && wake ? 'outline' : 'default'} size="sm" onClick={onRetry}>{t('重新连接', 'Reconnect')}</Button>}
     </div>
   </>;
 }

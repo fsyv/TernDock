@@ -285,7 +285,7 @@ export const esTerminalMessages: Messages = {
   'terminal.hostKey.changedTitle': 'La clave del host cambió',
   'terminal.hostKey.unknownDescription': 'Aún no se puede establecer la autenticidad de {host}.',
   'terminal.hostKey.changedDescription': 'La clave guardada de {host} ya no coincide con este servidor.',
-  'terminal.hostKey.fingerprintLabel': 'La huella digital de {keyType} es SHA256:',
+  'terminal.hostKey.fingerprintLabel': 'Huella de la clave de host {keyType}',
   'terminal.hostKey.savedFingerprintLabel': 'Huella guardada',
   'terminal.hostKey.unknownHint': 'Recuérdala si esta huella pertenece al servidor que esperabas.',
   'terminal.hostKey.changedHint': 'Continúa solo si esperabas que este host cambiara.',

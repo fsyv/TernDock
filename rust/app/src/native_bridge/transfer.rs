@@ -23,7 +23,7 @@ pub(crate) fn valid_result(result: &Value) -> bool {
     matches!(result.as_str(), Some("sent" | "received" | "declined" | "peerDeclined"
         | "withdrawn" | "peerWithdrew" | "cancelled" | "peerCancelled" | "interrupted"
         | "expired" | "failed" | "tooMany" | "tooLarge" | "readDenied" | "changed"
-        | "unsafe" | "unreadable"))
+        | "unsafe" | "unreadable" | "nameConflict" | "diskFull"))
 }
 
 fn permission(grant: &Value, host: bool, incoming: bool, image: bool) -> bool {
@@ -198,6 +198,17 @@ pub(crate) async fn choose(window: WebviewWindow, mut cmd: Value) -> Result<Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_save_failures_reach_the_view_without_the_destination_path() {
+        for result in ["nameConflict", "diskFull"] {
+            let clean = event(json!({"type":"transfer","id":1,"name":"a","size":6,"done":0,
+                "incoming":true,"kind":"file","state":"failed","result":result,
+                "directory":"private"})).unwrap();
+            assert_eq!(clean["result"], result);
+            assert!(clean.get("directory").is_none());
+        }
+    }
+
     #[test]
     fn window_replay_keeps_bounded_receipts_but_never_actionable_paths_or_tickets() {
         let mut transfers = Transfers::default();

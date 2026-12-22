@@ -515,18 +515,14 @@ pub(crate) fn runtime_kind(manifest: &Value) -> Result<&'static str, String> {
             _ => return Err("当前系统不支持此桌面扩展".into()),
         };
         let host = native["kind"] == "host";
-        if native["platform"] != target || ((host || native["api"] == 1) && !cfg!(windows)) {
+        if native["platform"] != target || (host && !cfg!(windows)) {
             return Err(format!("当前系统需要 {target} 版本的扩展"));
         }
         if main.as_object().is_none_or(|v| v.len() != 1)
             || (!host && native["kind"] != "desktop")
-            || !matches!(native["api"].as_u64(), Some(1 | 2))
-            || (host && native["api"] != 2)
-            || (native["api"] == 2 && native["hostInstaller"] == true)
+            || native["api"] != 2
             || strings(&native["capabilities"]).any(|f| f == "standby") != host
             || (host && strings(&native["capabilities"]).any(|f| f == "wake"))
-            || (native["api"] == 1
-                && strings(&native["capabilities"]).any(|f| !matches!(f, "lan" | "input" | "audio" | "clipboard")))
             || !no_companions
             || !permissions.is_null()
             || !contributions.is_null()

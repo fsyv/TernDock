@@ -2,10 +2,11 @@ import { LoaderCircle, Monitor, MonitorOff, Pause, Sun } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSunshineSession, type SunshineSessionStatus } from '../../application/state/useSunshineSession';
+import { PowerCountdown } from '../host/DesktopPower';
+import { wakeMac } from '../../application/state/nativeWake';
 import { useRdpLogin } from '../../application/state/sunshinePairing';
 import { useNativeDesktopCapabilities, stageNativeDrop } from '../../application/state/nativeDesktops';
 import { desktopScope } from '../../application/state/nativeQuickLaunch';
-import { supportsExtendedGrants } from '../../domain/nativeGrants';
 import { subscribeWindowFullscreenChanged, watchPaneTopEdge } from '../../application/state/useWindowControls';
 import { useSunshineDesktop } from '../../application/state/useSunshineDesktop';
 import type { Host } from '../../domain/models';
@@ -289,9 +290,10 @@ function StreamingPane(props: SunshinePaneProps) {
   };
   const failed = phase === 'failed';
   const nativeFailure = failed && !!native && !props.nativeTarget;
+  const endedByPower = nativeFailure && (session.failureCode === 'shutdown_sent' || session.failureCode === 'sleep_sent');
   const waiting = phase === 'idle';
   const login = useRdpLogin(native && !detached && !props.nativeTarget
-    ? sessionId : undefined, host.hostname, failed || waiting ? reconnect : undefined);
+    ? sessionId : undefined, host.hostname, failed || waiting ? session.afterLogin : undefined);
   const title = host.label || host.hostname;
   const content = (
     <div
@@ -334,6 +336,8 @@ function StreamingPane(props: SunshinePaneProps) {
         surfaces={native?.granted && !paused ? native.surfaces?.filter(s => s.kind === 'display'
           || native.permissions.extra?.applications === true) : undefined}
         surfaceFeatures={native?.features}
+        nativePower={native?.power}
+        onNativePower={request => sunshine.nativePower(sessionId, request)}
         nativeLayout={native?.layout}
         nativeLayoutKey={desktopScope(adapter, host.id, config.port)}
         nativeTransfers={native?.transfers}
@@ -392,6 +396,12 @@ function StreamingPane(props: SunshinePaneProps) {
         onReconnect={() => { setPanel(null); reconnect(); }}
         onCommand={command}
       />
+      {native?.power?.state === 'pending' && panel !== 'power' && !paused && (
+        <div className="shrink-0 bg-background" data-sunshine-overlay>
+          <PowerCountdown key={native.power.requestId} event={native.power}
+            cancel={() => sunshine.nativePower(sessionId, { action: 'cancel', requestId: native.power!.requestId })} />
+        </div>
+      )}
       {audit && <RemoteDesktopAuditDialog open onOpenChange={setAudit} sessionId={sessionId} hostLabel={title} />}
       <div
         ref={surface}
@@ -431,9 +441,11 @@ function StreamingPane(props: SunshinePaneProps) {
           <div className="absolute inset-0 flex items-center justify-center overflow-auto p-3">
             <div className="flex max-h-full min-h-0 w-full max-w-[420px] flex-col">
               <NativeApprovalCard key={JSON.stringify([sessionId, native.approval])}
-                limitedLocally={session.nativePreferences && (session.nativePreferences.viewOnly ||
-                  (supportsExtendedGrants(capabilities) && !session.nativePreferences.extra) ||
-                  !session.nativePreferences.audio || !session.nativePreferences.clipboard || !session.nativePreferences.gamepad)}
+                limitedLocally={session.nativePreferences && (
+                  (session.nativePreferences.viewOnly && (!capabilities || capabilities.includes('input'))) ||
+                  (!session.nativePreferences.audio && (!capabilities || capabilities.includes('audio'))) ||
+                  (!session.nativePreferences.gamepad && (!capabilities || capabilities.includes('gamepad'))) ||
+                  (!session.nativePreferences.clipboard && capabilities?.includes('clipboard')))}
                 sessionId={sessionId} peer={native.approval} onClose={() => void close()} />
             </div>
           </div>
@@ -448,11 +460,11 @@ function StreamingPane(props: SunshinePaneProps) {
               ? text('连接中断，正在重新连接…', 'Connection interrupted. Reconnecting…')
               : text('远端已暂停共享', 'Sharing paused by the host')}</h2>
             <p className="max-w-md text-sm text-muted-foreground">{native?.waitingDesktop
-              ? text('桌面或网络已切换。请确认原 Windows 会话已解锁。3 分钟内恢复后将自动重连，期间不会发送键鼠操作。',
+              ? text('请解锁原来的 Windows 桌面。3 分钟内恢复会自动重连。',
                 'The desktop or network changed. Unlock the original Windows session. Remote will wait up to 3 minutes without sending any input.')
               : native?.recovering
-              ? text('连接恢复前，键鼠操作不会发送到远端。', 'Keyboard and mouse input are on hold until the connection resumes.')
-              : text('远端恢复共享后，画面会自动继续。', 'Video will resume when the host continues sharing.')}</p>
+              ? text('已暂停键盘和鼠标输入。', 'Keyboard and mouse input are on hold until the connection resumes.')
+              : text('对方继续共享后，画面将自动恢复。', 'Video will resume when the host continues sharing.')}</p>
             {native?.waitingDesktop && login &&
               <Button variant="outline" size="sm" onClick={login.open}>
                 {login.connected ? text('切换到 RDP', 'Switch to RDP') : text('通过 RDP 登录', 'Sign in with RDP')}
@@ -500,7 +512,9 @@ function StreamingPane(props: SunshinePaneProps) {
               {failed || waiting ? (
                 <>
                   {nativeFailure && <NativeConnectionFailure host={host} sessionId={sessionId}
-                    failedAt={session.failedAt} detail={detail} onClose={close} onRetry={reconnect}
+                    failedAt={session.failedAt} failureCode={session.failureCode} detail={detail} onClose={close} onRetry={reconnect}
+                    onWake={!detached && capabilities?.includes('wake') && wakeMac(host)
+                      ? session.wakeAndConnect : undefined}
                     onReattach={detached ? move : undefined} />}
                   {failed && !nativeFailure && (
                     <p role="alert" className="max-w-full break-words text-sm text-muted-foreground">
@@ -510,8 +524,8 @@ function StreamingPane(props: SunshinePaneProps) {
                         : detail || text('连接中断', 'Connection interrupted')}
                     </p>
                   )}
-                  {login && <div className="space-y-2 rounded-lg border p-3 text-xs text-muted-foreground">
-                    <p>{text('通过已配置的 RDP 登录并解锁 Windows 后，保持会话连接，点击「返回远程连接」重试。RDP 可能切换远端当前桌面。',
+                  {login && !endedByPower && session.failureCode !== 'host_busy' && <div className="space-y-2 rounded-lg border p-3 text-xs text-muted-foreground">
+                    <p>{text('还没登录 Windows？用 RDP 登录后点「返回远程连接」。RDP 可能切换当前桌面。',
                       'Sign in and unlock Windows via RDP. Keep that session connected and choose Return to Remote to try again. RDP may switch the active desktop.')}</p>
                     <Button type="button" variant="outline" size="sm" onClick={login.open}>
                       {login.connected ? text('切换到 RDP', 'Switch to RDP') : text('通过 RDP 登录', 'Sign in with RDP')}
@@ -520,7 +534,7 @@ function StreamingPane(props: SunshinePaneProps) {
                   </div>}
                   {session.offerVirtual && (
                     <p className="text-xs leading-relaxed text-muted-foreground">
-                      {text('可以尝试虚拟副屏，保留主屏和 RDP 连接。收到画面后会为此主机记住选择。',
+                      {text('试用虚拟副屏不会切断 RDP。连接成功后会记住选择。',
                         'Try a virtual display while keeping the main display and RDP session. The selection is saved after video starts.')}
                     </p>
                   )}
@@ -541,10 +555,18 @@ function StreamingPane(props: SunshinePaneProps) {
                 <>
                   <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
                     <LoaderCircle className="shrink-0 animate-spin" size={15} />
-                    {detail || (phase === 'probing'
+                    {session.booting === 'wake' ? text('正在唤醒电脑…', 'Waiting for the computer to wake…')
+                      : session.booting === 'restart' ? text('正在等待电脑重启…', 'Waiting for the computer to restart…')
+                      : session.booting === 'login' ? text('正在等待共享恢复…', 'Waiting for sharing to resume…')
+                      : detail || (phase === 'probing'
                       ? text('正在检查主机…', 'Checking host…')
                       : !native && host.sunshineApp ? text('正在连接应用…','Connecting to app…') : text('正在连接远程桌面…', 'Connecting to desktop…'))}
                   </div>
+                  {login && session.waitForLogin && session.booting !== 'login' &&
+                    <Button type="button" variant="outline" size="sm" onClick={() => session.waitForLogin?.(login.open)}>
+                      {login.connected ? text('切换到 RDP', 'Switch to RDP') : text('通过 RDP 登录 Windows', 'Sign in with RDP')}
+                      <bdi className="max-w-44 truncate">{login.label}</bdi>
+                    </Button>}
                   <Button type="button" variant="ghost" size="sm" onClick={() => void close()}>
                     {text('取消', 'Cancel')}
                   </Button>

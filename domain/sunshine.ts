@@ -4,7 +4,7 @@ import { extraGrant, type ExtendedGrant } from './nativeGrants';
 export const DEFAULT_SUNSHINE_PORT = 47989;
 
 export interface SunshineConfig {
-  /** Native desktop only. Absent on legacy providers. */
+  /** Directional transfers and optional native desktop access. */
   extra?: ExtendedGrant | null;
   channels?: 2 | 6 | 8;
   enabled?: boolean;
@@ -117,6 +117,8 @@ export const NATIVE_MAX_PIXELS = 33_554_432;
 export function normalizeStreamPreferences(value?: SunshineConfig | null, native = false): Required<SunshineConfig> {
   const prefs = normalizeSunshineConfig(value);
   if (!native) return prefs;
+  const text = prefs.extra?.clipboard;
+  prefs.clipboard = prefs.clipboard && !!(text?.toHost || text?.toViewer);
   prefs.fps = Math.min(NATIVE_MAX_FPS, prefs.fps);
   const area = prefs.width * prefs.height;
   if (area > NATIVE_MAX_PIXELS) {

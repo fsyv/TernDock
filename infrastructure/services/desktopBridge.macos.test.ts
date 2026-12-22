@@ -132,12 +132,17 @@ test('macOS exposes the desktop viewer lifecycle without activating the Windows 
   await api.installPluginPackage!('/test/viewer.ncpkg', { enable: false });
   await api.nativeDesktop!('example.viewer', 'enable', { archiveSha256: 'reviewed' });
   await api.nativeDesktop!('example.viewer', 'probe');
+  // Old webviews cannot use the package manager as a second session launcher.
+  for (const action of ['connect', 'installer', 'stop']) {
+    await assert.rejects(api.nativeDesktop!('example.viewer', action as never), /Unsupported desktop extension action/);
+  }
   await api.setPluginEnabled!('example.viewer', false);
   await api.uninstallPlugin!('example.viewer', true);
   assert.ok(calls.every(c => c.cmd === 'plugins_request'));
   assert.deepEqual(calls.map(c => c.args.op), ['status', 'list', 'install', 'native', 'native', 'enabled', 'uninstall']);
   assert.deepEqual({ ...calls[2].args.request as object }, { archivePath: '/test/viewer.ncpkg', enable: false });
   assert.deepEqual({ ...calls[3].args.request as object }, { pluginId: 'example.viewer', action: 'enable', archiveSha256: 'reviewed' });
+  assert.deepEqual({ ...calls[4].args.request as object }, { pluginId: 'example.viewer', action: 'probe' });
   assert.deepEqual({ ...calls[6].args.request as object }, { pluginId: 'example.viewer', clearNative: true });
   const reviewed = { archiveSha256: 'verified-package', manifest: { id: 'example.viewer' } } as NetcattyPluginReview;
   await api.previewLocalPlugin!('/test/viewer.ncpkg');

@@ -77,6 +77,13 @@ function hostSearchHits(plugins: readonly NetcattyInstalledPlugin[], zh: boolean
       add(tab + "-applications", zh ? "允许启动的应用" : "Allowed applications",
         ["允许启动的应用", "应用窗口", "远程应用", "allowed applications", "app windows", "application windows", "remote apps"]);
     }
+    const drivers = [
+      ...(entry.capabilities.includes("virtualDisplays") ? ["虚拟显示器", "虚拟屏", "扩展屏", "virtual display", "IDD"] : []),
+      ...(entry.capabilities.includes("gamepad") ? ["手柄", "虚拟手柄", "gamepad", "ViGEmBus"] : []),
+      ...(entry.capabilities.includes("microphone") ? ["麦克风", "虚拟音频线", "microphone", "VB-CABLE"] : []),
+    ];
+    if (drivers.length) add(tab + "-drivers", zh ? "设备与驱动" : "Devices and drivers",
+      ["设备与驱动", "驱动", "devices and drivers", ...drivers]);
     if (entry.capabilities.includes("standby")) {
       add(tab + "-standby", zh ? "无人值守" : "Unattended access",
         ["无人值守", "开机待命", "自动待命", "待命服务", "standby service", "unattended access"]);

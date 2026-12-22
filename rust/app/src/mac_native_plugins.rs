@@ -40,7 +40,6 @@ fn viewer(manifest: &Value) -> bool {
     let native = &manifest["main"]["native"];
     native["kind"] == "desktop"
         && native["api"] == 2
-        && native["hostInstaller"] != true
         && native["platform"] == format!("macos-{}", std::env::consts::ARCH)
 }
 
@@ -432,7 +431,6 @@ impl MacNativePlugins {
                     return self.detail(self.store.set_enabled(id, true)?);
                 }
             }
-            "stop" => self.stop(id).await?,
             "disable" => {
                 let disabled = self.store.set_enabled(id, false)?;
                 self.stop(id).await?;
@@ -563,7 +561,6 @@ mod tests {
         for (key, wrong) in [
             ("kind", json!("host")),
             ("api", json!(1)),
-            ("hostInstaller", json!(true)),
             ("platform", json!("windows-x86_64")),
         ] {
             let original = manifest["main"]["native"][key].take();

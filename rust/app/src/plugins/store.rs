@@ -112,6 +112,18 @@ struct Record {
     versions: BTreeMap<String, VersionRecord>,
 }
 
+impl Record {
+    // The index may still contain packages that can no longer pass inspection.
+    // Do not offer an unsupported desktop API as a rollback target. The
+    // archive itself remains untouched until the user removes the plugin.
+    fn previous_versions(&self) -> impl Iterator<Item = (&String, &VersionRecord)> {
+        self.versions.iter().filter(move |(version, record)| {
+            let native = &record.manifest["main"]["native"];
+            *version != &self.active_version && (!native.is_object() || native["api"] == 2)
+        })
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Index {
@@ -495,18 +507,17 @@ impl PackageStore {
         let index = self.lock()?;
         let record = index.plugins.get(id).ok_or("Plugin is not installed")?;
         let mut versions = serde_json::Map::new();
-        for (version, entry) in &record.versions {
-            if version != &record.active_version {
-                versions.insert(version.clone(), entry.manifest["main"]["native"]["capabilities"].clone());
-            }
+        for (version, entry) in record.previous_versions() {
+            versions.insert(version.clone(), entry.manifest["main"]["native"]["capabilities"].clone());
         }
-        Ok(json!({"versions":versions, "previous":record.pending_native_fallback}))
+        let previous = record.pending_native_fallback.as_ref().filter(|v| versions.contains_key(v.as_str()));
+        Ok(json!({"versions":versions, "previous":previous}))
     }
 
     pub(crate) fn older_versions(&self, id: &str) -> Result<Vec<String>, String> {
         let index = self.lock()?;
         let record = index.plugins.get(id).ok_or("Plugin is not installed")?;
-        Ok(record.versions.keys().filter(|v| *v != &record.active_version).cloned().collect())
+        Ok(record.previous_versions().map(|(version, _)| version.clone()).collect())
     }
 
     /// Called only while holding the plugin host's mutation lock. Never
@@ -524,7 +535,7 @@ impl PackageStore {
             let entry = &active.manifest["main"]["native"];
             let old = &fallback.manifest["main"]["native"];
             (prior != record.active_version && active.archive_sha256 == plugin.archive_sha256
-                && entry.is_object() && old.is_object()
+                && entry["api"] == 2 && old["api"] == 2
                 && entry["kind"] == old["kind"] && entry["platform"] == old["platform"])
                 .then(|| prior.to_owned())
         });
@@ -943,4 +954,29 @@ fn check_source_hash(kind: &str, origin: &str, id: &str) -> Result<(), String> {
         return Err("Invalid host source identity".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_rollback_excludes_unsupported_apis_without_removing_archives() {
+    let version = |api: u32| VersionRecord {
+        manifest: json!({"main":{"native":{"api":api,"kind":"desktop"}}}),
+        archive_sha256: String::new(),
+        content_sha256: String::new(),
+    };
+    let record = Record {
+        active_version: "current".into(),
+        pending_native_fallback: None,
+        enabled: true,
+        installed_at: 0,
+        updated_at: 0,
+        versions: BTreeMap::from([
+            ("obsolete".into(), version(1)),
+            ("compatible".into(), version(2)),
+            ("current".into(), version(2)),
+        ]),
+    };
+    let choices: Vec<_> = record.previous_versions().map(|(v, _)| v.as_str()).collect();
+    assert_eq!(choices, ["compatible"]);
+    assert_eq!(record.versions.len(), 3);
 }

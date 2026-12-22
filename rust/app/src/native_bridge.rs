@@ -145,7 +145,7 @@ pub struct Child {
 }
 impl Child {
     pub fn allows(&self, grant: &Value) -> bool {
-        within_capabilities(&self.capabilities, grant)
+        valid_grant(grant) && within_capabilities(&self.capabilities, grant)
     }
     pub fn supports(&self, key: &str) -> bool {
         self.capabilities.as_array().is_some_and(|caps| caps.iter().any(|c| c == key))
@@ -154,9 +154,6 @@ impl Child {
         config["extra"].is_null()
             || (valid_extra(&config["extra"])
                 && within_capabilities(&self.capabilities, &json!({"extra":config["extra"]})))
-    }
-    pub fn pid(&self) -> u32 {
-        self.child.id().unwrap_or(0)
     }
     pub async fn launch(
         mut command: Command,
@@ -233,10 +230,15 @@ impl Child {
     pub async fn send(&mut self, v: &Value) -> Result<(), String> {
         let p = Packet::json(v)?;
         let input = self.input.as_mut().ok_or("扩展连接已关闭")?;
-        timeout(Duration::from_secs(2), p.send(input))
+        let result = timeout(Duration::from_secs(2), p.send(input))
             .await
-            .map_err(err)?
-            .map_err(err)
+            .map_err(|_| "本机桌面扩展无响应，请重新连接。".to_owned())
+            .and_then(|write| write.map_err(err));
+        if result.is_err() {
+            // A partial write invalidates framing, including for the final stop packet.
+            self.input.take();
+        }
+        result
     }
     #[cfg(windows)]
     pub async fn close_host(&mut self) {
@@ -252,7 +254,7 @@ impl Child {
     pub async fn check_probe(mut self) -> Result<(), String> {
         let status = timeout(Duration::from_secs(4), self.child.wait())
             .await
-            .map_err(err)?
+            .map_err(|_| "本机桌面扩展自检超时，请重试。".to_owned())?
             .map_err(err)?;
         if !status.success() {
             return Err("扩展自检未通过".into());
@@ -263,51 +265,69 @@ impl Child {
 // Enforce the reviewed manifest even for an automatic reconnection where
 // the adapter has its own previously confirmed device record.
 const DIRECTIONS: [&str; 2] = ["toHost", "toViewer"];
-const TOGGLES: [&str; 5] = ["microphone", "applications", "virtualDisplays", "privacy", "curtain"];
+// The wire never carries command lines, process names, flags or user paths.
+// Only the authenticated root view can initiate an action. Local Host settings
+// can only cancel an already announced countdown for that same session.
+pub(crate) fn power_event(raw: &Value) -> Result<Value, String> {
+    let invalid = "无效的电源操作";
+    let pending = raw["state"] == "pending";
+    if raw["type"] != "power" || !matches!(raw["action"].as_str(), Some("restart"|"shutdown"|"sleep"))
+        || !matches!(raw["state"].as_str(), Some("pending"|"confirming"|"cancelled"|"failed"|"requested"))
+        || !matches!(raw["requestId"].as_u64(), Some(1..=4_294_967_295))
+        || !raw["seconds"].as_u64().is_some_and(|s| s <= 15 && (pending || s == 0))
+    { return Err(invalid.into()); }
+    let mut result = json!({"type":"power","action":raw["action"],"requestId":raw["requestId"],
+        "seconds":raw["seconds"],"state":raw["state"]});
+    if pending {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| invalid)?.as_millis() as u64;
+        // Adapter and UI share this machine's clock. Preserve elapsed time
+        // in the IPC queue, and never let an adapter extend the local limit.
+        let deadline = raw["deadline"].as_u64().filter(|&d| d > 0).ok_or(invalid)?;
+        result["deadline"] = json!(deadline.min(now + raw["seconds"].as_u64().unwrap() * 1000));
+    }
+    if let Some(text) = raw["error"].as_str().filter(|s| s.len() <= 512 && !s.chars().any(char::is_control)) {
+        result["error"] = json!(text);
+    }
+    Ok(result)
+}
+
+const BASE: [&str; 4] = ["input", "sound", "assistant", "gamepad"];
+const TOGGLES: [&str; 6] = ["microphone", "applications", "virtualDisplays", "privacy", "curtain", "power"];
 const TRANSFERS: [&str; 3] = ["clipboard", "images", "files"];
 
 fn valid_extra(extra: &Value) -> bool {
-    extra.as_object().is_some_and(|o| o.len() == 7 + usize::from(o.contains_key("curtain")))
-        && TOGGLES.iter().all(|&k| extra[k].is_boolean() || (k == "curtain" && extra.get(k).is_none()))
+    extra.as_object().is_some_and(|o| o.len() == TOGGLES.len() + TRANSFERS.len())
+        && TOGGLES.iter().all(|&k| extra[k].is_boolean())
         && TRANSFERS.iter().all(|&k| extra[k].as_object().is_some_and(|o| o.len() == 2)
             && DIRECTIONS.iter().all(|&d| extra[k][d].is_boolean()))
 }
 
 pub(crate) fn valid_grant(p: &Value) -> bool {
-    p.as_object().is_some_and(|o| o.keys().all(|k| matches!(k.as_str(),
-        "input" | "assistant" | "sound" | "clipboard" | "gamepad" | "extra")))
-        && ["input", "assistant", "sound", "clipboard"].iter().all(|&k| p[k].is_boolean())
-        && p.get("gamepad").is_none_or(Value::is_boolean)
+    p.as_object().is_some_and(|o| o.len() == BASE.len() + usize::from(o.contains_key("extra")))
+        && BASE.iter().all(|&k| p[k].is_boolean())
         && p.get("extra").is_none_or(valid_extra)
-        && (p["input"] == true || (p["assistant"] != true && p["gamepad"] != true))
+        && (p["input"] == true || (p["assistant"] != true && p["gamepad"] != true
+            && p["extra"]["power"] != true && p["extra"]["curtain"] != true))
 }
 
-/// The legacy clipboard bit means both directions. A more specific selection
-/// overrides it so an older saved setting cannot silently broaden a grant.
 pub(crate) fn text_allowed(p: &Value, direction: &str) -> bool {
-    let text = &p["extra"]["clipboard"];
-    text[direction] == true
-        || (p["clipboard"] == true && !DIRECTIONS.iter().any(|&d| text[d] == true))
+    p["extra"]["clipboard"][direction] == true
 }
 
 pub(crate) fn within_grant(requested: &Value, limit: &Value) -> bool {
-    valid_grant(requested)
-        && ["input", "assistant", "sound", "gamepad"].iter()
-            .all(|&k| requested[k] != true || limit[k] == true)
+    valid_grant(requested) && valid_grant(limit)
+        && BASE.iter().all(|&k| requested[k] != true || limit[k] == true)
         && TOGGLES.iter().all(|&k| requested["extra"][k] != true || limit["extra"][k] == true)
-        && DIRECTIONS.iter().all(|&d| {
-            (!text_allowed(requested, d) || text_allowed(limit, d))
-                && ["files", "images"].iter().all(|&k| requested["extra"][k][d] != true
-                    || limit["extra"][k][d] == true)
-        })
+        && TRANSFERS.iter().all(|&k| DIRECTIONS.iter().all(|&d|
+            requested["extra"][k][d] != true || limit["extra"][k][d] == true))
 }
 
 fn within_capabilities(capabilities: &Value, grant: &Value) -> bool {
     let Some(caps) = capabilities.as_array() else {
         return false;
     };
-    ["input", "sound", "assistant", "clipboard", "gamepad"]
-        .iter()
+    BASE.iter()
         .all(|&key| {
             let cap = if key == "sound" { "audio" } else { key };
             grant[key] != true || caps.iter().any(|c| c == cap)
@@ -344,6 +364,30 @@ impl Drop for Child {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_countdown_preserves_elapsed_time_and_rejects_unbounded_requests() {
+        let base = json!({"type":"power","action":"restart","state":"pending","seconds":15,
+            "requestId":1, "deadline":1000, "force":true});
+        let clean = power_event(&base).unwrap();
+        assert_eq!(clean["deadline"], 1000);
+        let mut late = base.clone();
+        late["deadline"] = json!(u64::MAX);
+        assert!(power_event(&late).unwrap()["deadline"].as_u64().unwrap() < u64::MAX);
+        assert!(clean.get("force").is_none());
+        for (field, value) in [
+            ("requestId", json!(0)), ("requestId", json!(4294967296u64)), ("action",json!("custom")),
+            ("deadline", Value::Null), ("deadline", json!(0)), ("seconds", json!(16)), ("state", json!("requested")), ("seconds", json!(-1)),
+        ] {
+            let mut invalid = base.clone();
+            invalid[field] = value;
+            assert!(power_event(&invalid).is_err());
+        }
+        let mut handoff = base;
+        handoff["state"] = json!("confirming");
+        handoff["seconds"] = json!(0);
+        assert!(power_event(&handoff).unwrap().get("deadline").is_none());
+    }
     #[cfg(windows)]
     #[tokio::test]
     async fn spawn_windows_retries_sharing_only_and_stops_on_success() {
@@ -412,11 +456,12 @@ mod tests {
     #[test]
     fn remembered_grants_are_capped_by_the_current_package() {
         let caps = json!(["lan", "audio", "input"]);
-        let mut grant = json!({"input":true, "sound":true, "clipboard":false, "assistant":false, "gamepad":false});
+        let mut grant = json!({"input":true, "sound":true, "assistant":false, "gamepad":false});
         assert!(within_capabilities(&caps, &grant));
+        assert!(valid_grant(&grant));
         grant["clipboard"] = json!(true);
-        assert!(!within_capabilities(&caps, &grant));
-        grant["clipboard"] = json!(false);
+        assert!(!valid_grant(&grant));
+        grant.as_object_mut().unwrap().remove("clipboard");
         grant["assistant"] = json!(true);
         assert!(!within_capabilities(&caps, &grant));
         grant["input"] = json!(false);
@@ -442,22 +487,26 @@ mod tests {
     }
 
     #[test]
-    fn specific_directions_override_stale_legacy_bits_and_missing_capabilities() {
+    fn transfers_require_each_direction_and_its_package_capability() {
         let no = json!({"toHost":false,"toViewer":false});
-        let mut grant = json!({"input":true,"assistant":false,"gamepad":false,"sound":false,
-            "clipboard":true, "extra":{
+        let grant = json!({"input":true,"assistant":false,"gamepad":false,"sound":false,
+            "extra":{
                 "clipboard":{"toHost":false,"toViewer":true},"files":no,"images":no,
-                "microphone":false,"applications":false,"virtualDisplays":false,"privacy":false
+                "microphone":false,"applications":false,"virtualDisplays":false,
+                "privacy":false,"curtain":false,"power":false
             }});
-        let mut legacy = grant.clone();
-        legacy.as_object_mut().unwrap().remove("extra");
-        assert!(within_grant(&grant, &legacy));
-        assert!(!within_grant(&legacy, &grant));
+        assert!(within_grant(&grant, &grant));
+        let mut more = grant.clone();
+        more["extra"]["clipboard"]["toHost"] = true.into();
+        assert!(within_grant(&grant, &more));
+        assert!(!within_grant(&more, &grant));
         let caps = json!(["lan","input","clipboard"]);
         assert!(within_capabilities(&caps, &grant));
-        grant["extra"]["files"]["toHost"] = true.into();
-        assert!(!within_grant(&grant, &legacy));
-        assert!(!within_capabilities(&caps, &grant));
+        assert!(!within_capabilities(&json!(["lan","input"]), &grant));
+        more["extra"]["files"]["toHost"] = true.into();
+        assert!(!within_capabilities(&caps, &more));
+        more["extra"].as_object_mut().unwrap().remove("power");
+        assert!(!valid_grant(&more));
     }
 
     #[tokio::test]

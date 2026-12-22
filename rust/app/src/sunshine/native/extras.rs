@@ -43,6 +43,22 @@ fn screens(input: &Value, response: bool) -> Result<Vec<Value>, String> {
     Ok(items)
 }
 
+fn layout_fields(value: &Value) -> Result<(u32, u8, bool), String> {
+    let revision = value["revision"].as_u64().and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n != 0).ok_or(INVALID)?;
+    let available = value["available"].as_u64().filter(|n| *n <= 16).ok_or(INVALID)? as u8;
+    let curtain = value["curtain"].as_bool().ok_or(INVALID)?;
+    Ok((revision, available, curtain))
+}
+
+// The Host reports the actual layout even when a change fails. Keep that state
+// for newly opened windows, without replaying a past operation's error.
+pub(super) fn layout_snapshot(event: &Value) -> Value {
+    let mut snapshot = event.clone();
+    if let Some(fields) = snapshot.as_object_mut() { fields.remove("error"); }
+    snapshot
+}
+
 fn layout(grant: &Value, snapshot: Option<&Value>, input: &Value) -> Result<Value, String> {
     let mut cmd = json!({"type":"displayLayout","action":input["action"]});
     if input["action"] == "read" { return Ok(cmd); }
@@ -55,25 +71,22 @@ fn layout(grant: &Value, snapshot: Option<&Value>, input: &Value) -> Result<Valu
     if input["action"] == "restore" { return Ok(cmd); }
     if input["action"] != "apply" { return Err(INVALID.into()); }
     let snapshot = snapshot.ok_or(INVALID)?;
-    if snapshot["revision"] != input["revision"] { return Err(INVALID.into()); }
-    if !snapshot["revision"].is_null() { cmd["revision"] = snapshot["revision"].clone(); }
+    let (revision, available, _) = layout_fields(snapshot)?;
+    if input["revision"].as_u64() != Some(u64::from(revision)) { return Err(INVALID.into()); }
+    cmd["revision"] = json!(revision);
     let old = snapshot["screens"].as_array().ok_or(INVALID)?;
     let next = screens(input, false)?;
     if next.is_empty() || old.iter().any(|s| s["virtual"] != true
         && !next.iter().any(|n| n["id"] == s["id"])) {
         return Err("不能删除物理屏幕或最后一块屏幕".into());
     }
-    let available = snapshot["available"].as_u64().unwrap_or(u64::from(snapshot["canCreate"] == true));
-    if next.iter().filter(|s| s["id"].as_str().unwrap().starts_with("new:")).count() as u64 > available {
+    if next.iter().filter(|s| s["id"].as_str().unwrap().starts_with("new:")).count() > usize::from(available) {
         return Err("虚拟屏数量超过主机可用连接器数，请刷新屏幕列表".into());
     }
     for row in &next {
         let private = row["private"] == true;
         if private && grant["extra"]["privacy"] != true { return Err(DENIED.into()); }
-        if row["id"].as_str().unwrap().starts_with("new:") {
-            if snapshot["canCreate"] != true { return Err(INVALID.into()); }
-            continue;
-        }
+        if row["id"].as_str().unwrap().starts_with("new:") { continue; }
         let current = old.iter().find(|s| s["id"] == row["id"]).ok_or(INVALID)?;
         if current["virtual"] != true {
             if private { return Err(INVALID.into()); }
@@ -89,21 +102,11 @@ fn layout(grant: &Value, snapshot: Option<&Value>, input: &Value) -> Result<Valu
 pub(super) fn event(raw: Value) -> Result<Value, String> {
     let mut result = match raw["type"].as_str() {
         Some("transfer") => return transfer::event(raw),
-        Some("displayLayout") if raw["canCreate"].is_boolean() => {
-            let mut event = json!({"type":"displayLayout", "screens":screens(&raw,true)?, "canCreate":raw["canCreate"]});
-            if let Some(value) = raw.get("available") {
-                if !matches!(value.as_u64(),Some(0..=16)) || (value != 0) != (raw["canCreate"] == true) { return Err(INVALID.into()); }
-                event["available"] = value.clone();
-            }
-            if let Some(value) = raw.get("curtain") {
-                if !value.is_boolean() {return Err(INVALID.into());}
-                event["curtain"] = value.clone();
-            }
-            if let Some(revision) = raw.get("revision") {
-                if !matches!(revision.as_u64(),Some(1..=4_294_967_295)) { return Err(INVALID.into()); }
-                event["revision"] = revision.clone();
-            }
-            event
+        Some("displayLayout") => {
+            let (revision, available, curtain) = layout_fields(&raw)?;
+            if raw.get("error").is_some_and(|v| !transfer::safe_text(v, 2048)) { return Err(INVALID.into()); }
+            json!({"type":"displayLayout", "screens":screens(&raw,true)?, "revision":revision,
+                "available":available, "curtain":curtain})
         }
         Some("microphone") if raw["enabled"].is_boolean() => {
             json!({"type":"microphone","enabled":raw["enabled"]})
@@ -121,6 +124,20 @@ fn prepare(view: &View, owner: &str, action: &str, input: &Value) -> Result<Valu
         return Err("请先恢复共享并切换至当前连接窗口".into());
     }
     match action {
+        "nativePower" if view.input["nativeSurfaceId"].is_null() && grant["input"] == true
+            && grant["extra"]["power"] == true => {
+            match input["action"].as_str() {
+                Some("cancel") if view.adapter_power.as_ref().is_some_and(|p|
+                    p["requestId"] == input["requestId"] && p["state"] == "pending") =>
+                    Ok(json!({"type":"power","action":"cancel","requestId":input["requestId"]})),
+                Some("sleep"|"restart"|"shutdown") if view.adapter_power.is_none()
+                    && view.input["config"]["viewOnly"] == false
+                    && view.adapter_surfaces.as_ref().and_then(|s| s["capabilities"].as_array())
+                        .is_some_and(|caps| caps.iter().any(|c| c == "power")) =>
+                    Ok(json!({"type":"power","action":input["action"]})),
+                _ => Err(DENIED.into()),
+            }
+        }
         "nativeTransfer" => view.adapter_transfers.authorize(grant, false, input),
         "nativeDisplayLayout" if view.input["config"]["viewOnly"] == true &&
             !(input["action"]=="read" || input["action"]=="curtain" && input["enabled"]==false) => Err(DENIED.into()),
@@ -197,6 +214,7 @@ pub(super) fn current(view: &View, cmd: &Value) -> bool {
     let action = match cmd["type"].as_str() {
         Some("displayLayout") => "nativeDisplayLayout",
         Some("transfer") => "nativeTransfer",
+        Some("power") => "nativePower",
         Some("microphone") => "nativeMicrophone",
         _ => return false,
     };
@@ -209,6 +227,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn power_requires_an_active_owner_and_is_never_an_arbitrary_command() {
+        let mut view = View {
+            owner: "main".into(), ready: true, input: json!({"config":{"viewOnly":false}}),
+            adapter_grant: Some(json!({"permissions":{"input":true,"extra":{"power":true}}})),
+            adapter_surfaces: Some(json!({"capabilities":["power"]})), ..Default::default()
+        };
+        let request = json!({"action":"restart","force":true,"args":"untrusted"});
+        let run = |v: &View| prepare(v, "main", "nativePower", &request);
+        let mut cmd = run(&view).unwrap();
+        assert_eq!(cmd, json!({"type":"power","action":"restart"}));
+        assert!(!current(&view, &cmd));
+        cmd["connection"] = json!(view.connection_id.to_string());
+        assert!(current(&view, &cmd));
+        assert!(prepare(&view, "other", "nativePower", &request).is_err());
+        view.input["nativeSurfaceId"] = json!("window:x");
+        assert!(run(&view).is_err());
+        view.input["nativeSurfaceId"] = Value::Null;
+        view.adapter_pause = Some(json!({"paused":true}));
+        assert!(!current(&view, &cmd));
+        view.adapter_pause = None;
+        view.input["config"]["viewOnly"] = json!(true);
+        assert!(run(&view).is_err());
+        view.adapter_power = Some(json!({"state":"pending","requestId":7}));
+        let cancel = |n: u32| prepare(&view, "main", "nativePower", &json!({"action":"cancel","requestId":n}));
+        assert!(cancel(6).is_err());
+        assert!(cancel(7).is_ok());
+        view.adapter_power = None;
+        view.input["config"]["viewOnly"] = json!(false);
+        view.adapter_grant.as_mut().unwrap()["permissions"]["extra"] = json!({});
+        assert!(run(&view).is_err());
+    }
+
+    #[test]
     fn host_cover_is_not_implied_by_virtual_screen_privacy_or_input() {
         let request=json!({"action":"curtain","enabled":true});
         let mut grant=json!({"input":true,"extra":{"privacy":true,"virtualDisplays":true}});
@@ -218,24 +269,63 @@ mod tests {
         grant["input"]=json!(false);
         assert!(layout(&grant,None,&request).is_err());
         for invalid in [json!(0),json!("true"),Value::Null] {
-            assert!(event(json!({"type":"displayLayout","screens":[],"curtain":invalid,"canCreate":false})).is_err());
+            assert!(event(json!({"type":"displayLayout","screens":[],"curtain":invalid,"revision":1,"available":0})).is_err());
         }
     }
+
+    #[test]
+    fn layout_events_require_complete_bounded_metadata_and_do_not_replay_errors() {
+        let raw = json!({"type":"displayLayout","screens":[],"curtain":false,
+            "revision":u32::MAX,"available":16});
+        assert_eq!(event(raw.clone()).unwrap(),raw);
+        for key in ["revision", "available", "curtain"] {
+            let mut partial = raw.clone();
+            partial.as_object_mut().unwrap().remove(key);
+            assert!(event(partial).is_err());
+        }
+        for (key, bad) in [
+            ("revision",json!(0)), ("revision",json!(4294967296_u64)), ("revision",json!("1")),
+            ("available",json!(-1)), ("available",json!(17)), ("available",json!(true)),
+            ("error",json!("invalid\nmessage")),
+        ] {
+            let mut invalid = raw.clone();
+            invalid[key] = bad;
+            assert!(event(invalid).is_err());
+        }
+        let mut failed = raw.clone();
+        failed["error"] = json!("布局已变化");
+        let reported = event(failed.clone()).unwrap();
+        assert_eq!(reported,failed);
+        assert_eq!(layout_snapshot(&reported),raw);
+    }
+
+    #[test]
+    fn layout_edits_require_live_revision_and_enough_free_connectors() {
+        let grant = json!({"extra":{"virtualDisplays":true}});
+        let mut current = json!({"screens":[],"curtain":false,"revision":3,"available":2});
+        let screen = |id: &str, x: i32| json!({"id":id,"width":1280,"height":720,
+            "x":x,"y":0,"rotation":0,"dpi":100,"fps":60,"private":false});
+        let mut request = json!({"action":"apply","screens":[screen("new:1",0),screen("new:2",1280)]});
+        assert!(layout(&grant,Some(&current),&request).is_err());
+        request["revision"] = json!(2);
+        assert!(layout(&grant,Some(&current),&request).is_err());
+        request["revision"] = json!(3);
+        assert_eq!(layout(&grant,Some(&current),&request).unwrap()["revision"],3);
+        assert!(layout(&grant,None,&request).is_err());
+        for capacity in [json!(1),json!(0),Value::Null] {
+            current["available"] = capacity;
+            assert!(layout(&grant,Some(&current),&request).is_err());
+        }
+    }
+
     #[test]
     fn physical_outputs_cannot_be_deleted_or_changed_by_view_only_grants() {
         let mut screen = json!({"id":"display:1","width":1280,"height":720,"x":0,"y":0,
             "rotation":0,"dpi":100,"fps":60,"virtual":false,"private":false,"primary":true});
-        let old = json!({"screens":[screen],"canCreate":true});
+        let old = json!({"screens":[screen],"available":0,"revision":3,"curtain":false});
         let grant = json!({"extra":{"virtualDisplays":true}});
-        let request = |s: Value| json!({"action":"apply","screens":[s]});
+        let request = |s: Value| json!({"action":"apply","revision":3,"screens":[s]});
         assert!(layout(&grant,Some(&old),&request(screen.clone())).is_ok());
-        let mut revised = old.clone();
-        revised["revision"] = json!(3);
-        let mut stale = request(screen.clone());
-        stale["revision"] = json!(2);
-        assert!(layout(&grant,Some(&revised),&stale).is_err());
-        stale["revision"] = json!(3);
-        assert_eq!(layout(&grant,Some(&revised),&stale).unwrap()["revision"],3);
         screen["x"] = json!(1280);
         assert!(layout(&grant,Some(&old),&request(screen.clone())).is_err());
         screen["id"] = json!("new:1");

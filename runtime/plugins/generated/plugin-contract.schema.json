@@ -3600,12 +3600,13 @@
         "virtualDisplays",
         "privacy",
         "curtain",
+        "power",
         "discovery",
         "wake"
       ]
     },
     "NativeDesktopEntrypoint": {
-      "description": "Signed desktop extension. API 1 opens a separate window. API 2 uses the TD player or the host settings panel. native.open and its reply use Content-Length. Afterwards each packet has a big-endian u32 length including the tag byte. Tag 0: UTF-8 JSON (64 KiB), 1: Annex B or AV1 OBU (flag byte keyframe=1, big-endian u32 sequence and ptsMs, then at most 8 MiB), 2: Opus 2/6/8 channels 48 kHz 10ms. Tags 3/4 prepend a nonzero big-endian u32 view ID to tags 1/2 respectively when workspace is negotiated. EOF revokes access. Only the trusted player owns surfaces and local input.",
+      "description": "Signed desktop extension. API 2 uses the TD player or the host settings panel. native.open and its reply use Content-Length. Afterwards each packet has a big-endian u32 length including the tag byte. Tag 0: UTF-8 JSON (64 KiB), 1: Annex B or AV1 OBU (flag byte keyframe=1, big-endian u32 sequence and ptsMs, then at most 8 MiB), 2: Opus 2/6/8 channels 48 kHz 10ms. Tags 3/4 prepend a nonzero big-endian u32 view ID to tags 1/2 respectively for secondary views. EOF revokes access. Only the trusted player owns surfaces and local input.",
       "type": "object",
       "required": [
         "api",
@@ -3616,10 +3617,7 @@
       ],
       "properties": {
         "api": {
-          "enum": [
-            1,
-            2
-          ]
+          "const": 2
         },
         "platform": {
           "enum": [
@@ -3638,9 +3636,6 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 65535
-        },
-        "hostInstaller": {
-          "type": "boolean"
         },
         "capabilities": {
           "type": "array",
@@ -3665,10 +3660,7 @@
       ],
       "properties": {
         "api": {
-          "enum": [
-            1,
-            2
-          ]
+          "const": 2
         },
         "operation": {
           "enum": [
@@ -3708,10 +3700,7 @@
       ],
       "properties": {
         "api": {
-          "enum": [
-            1,
-            2
-          ]
+          "const": 2
         },
         "ready": {
           "const": true
@@ -3795,7 +3784,9 @@
         "microphone",
         "applications",
         "virtualDisplays",
-        "privacy"
+        "privacy",
+        "curtain",
+        "power"
       ],
       "properties": {
         "clipboard": {
@@ -3821,6 +3812,9 @@
         },
         "curtain": {
           "type": "boolean"
+        },
+        "power": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -3831,7 +3825,6 @@
       "required": [
         "input",
         "sound",
-        "clipboard",
         "assistant",
         "gamepad"
       ],
@@ -3840,9 +3833,6 @@
           "type": "boolean"
         },
         "sound": {
-          "type": "boolean"
-        },
-        "clipboard": {
           "type": "boolean"
         },
         "assistant": {

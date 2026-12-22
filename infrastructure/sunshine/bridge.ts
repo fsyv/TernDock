@@ -30,6 +30,9 @@ type Command = 'rebuildDesktop' | 'reconnect' | 'screenshot' | 'release' | 'past
 export type NativePermissions = NativeDesktopGrant;
 export interface NativeApproval {
   unattendedAvailable?: boolean;
+  hostDecides?: boolean;
+  passwordRequired?: boolean;
+  waitingForHost?: boolean;
   identityChanged?: boolean;
   needsRepair?: boolean;
   code: string;
@@ -40,6 +43,7 @@ export interface NativeApproval {
   permissions: NativePermissions;
 }
 export interface NativeDecision {
+  password?: string;
   type: 'approve' | 'deny';
   peerId: string;
   code: string;
@@ -55,7 +59,7 @@ export interface SunshineEvent {
     | 'config' | 'patch' | 'displays' | 'release' | 'closed' | 'detached' | 'attached'
     | 'folderProgress' | 'reconnecting' | 'desktopPreempt'
     | 'approval' | 'grant' | 'video' | 'pause' | 'rumble' | 'surfaces' | 'openNativeSurface' | 'windowState'
-    | 'microphone' | 'transfer' | 'displayLayout';
+    | 'microphone' | 'transfer' | 'displayLayout' | 'power';
   surfaces?: DesktopSurface[];
   capabilities?: string[];
   id?: string | number;
@@ -68,6 +72,9 @@ export interface SunshineEvent {
   high?: number;
   code?: string;
   peerId?: string;
+  hostDecides?: boolean;
+  passwordRequired?: boolean;
+  waitingForHost?: boolean;
   identityChanged?: boolean;
   needsRepair?: boolean;
   known?: boolean;
@@ -229,6 +236,8 @@ export const sunshine = {
     request('openNativeSurface', { sessionId, id, ...options }),
   nativeTransfer: (sessionId: string, { type: _type, ...command }: TransferRequest) =>
     request('nativeTransfer', { ...command, sessionId }),
+  nativePower: (sessionId: string, command: import('../../domain/nativePower').PowerRequest) =>
+    request('nativePower', { sessionId, ...command }),
   nativeMicrophone: (sessionId: string, enabled: boolean) => request('nativeMicrophone', { sessionId, enabled }),
   nativeShortcut: (sessionId: string, chord: NativeShortcut) => request('nativeShortcut', { sessionId, chord }),
   nativeDisplayLayout: (sessionId: string, operation: LayoutRequest) => request('nativeDisplayLayout', { sessionId, ...operation }),

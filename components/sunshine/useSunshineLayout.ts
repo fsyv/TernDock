@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import { sunshine } from '../../infrastructure/sunshine/bridge';
+import { watchWindowDpr } from '../terminal/runtime/rendererDprWatch';
 
 const overlaySelector = [
   '[data-sunshine-overlay]', '[data-native-view-occluder]', '[role="dialog"]',
@@ -124,6 +125,9 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
       if (frame) cancelAnimationFrame(frame);
       update();
     };
+    // Moving the same logical window between screens can leave the CSS box
+    // untouched. Recompute the video, input and menu masks in one IPC update.
+    const stopWatchingScale = watchWindowDpr(window, visibilityChanged);
     document.addEventListener('scroll', schedule, true);
     document.addEventListener('visibilitychange', visibilityChanged);
     document.addEventListener('transitionend', schedule, true);
@@ -134,6 +138,7 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
       if (frame) cancelAnimationFrame(frame);
       observer.disconnect();
       mutations.disconnect();
+      stopWatchingScale?.();
       document.removeEventListener('scroll', schedule, true);
       document.removeEventListener('visibilitychange', visibilityChanged);
       document.removeEventListener('transitionend', schedule, true);

@@ -12,17 +12,15 @@ pub(super) fn verify(
     entries: &BTreeMap<String, Entry>,
     signature: &[u8],
 ) -> Result<(), String> {
-    let installer = manifest["main"]["native"]["hostInstaller"] == true;
     let mac = manifest["main"]["native"]["platform"]
         .as_str()
         .is_some_and(|p| p.starts_with("macos-"));
     let host = manifest["main"]["native"]["kind"] == "host";
-    if entries.contains_key("client.exe") == mac
+    if manifest["main"]["native"]["api"] != 2
+        || entries.contains_key("client.exe") == mac
         || entries.contains_key("client") != mac
-        || entries.contains_key("host-setup.exe") != installer
         || entries.contains_key("broker.exe") != host
         || entries.contains_key("broker.ed25519") != host
-        || (manifest["main"]["native"]["api"] == 2 && entries.contains_key("turbojpeg.dll"))
     {
         return Err("Native package contents do not match the manifest".into());
     }
@@ -35,9 +33,7 @@ pub(super) fn verify(
             | "client"
             | "broker.exe"
             | "broker.ed25519"
-            | "NOTICE.txt"
-            | "host-setup.exe"
-            | "turbojpeg.dll" => (),
+            | "NOTICE.txt" => (),
             _ => return Err(format!("Unexpected native extension asset: {path}")),
         }
         signed.push_str(&format!("{path}:{}\n", hex(entry.digest.as_ref())));
@@ -149,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn package_requires_trust_and_explicit_installer_declaration() {
+    fn package_requires_api_two_and_rejects_unexpected_executables() {
         let entry = || Entry {
             size: 0,
             mode: 0,
@@ -159,14 +155,19 @@ mod tests {
             ("netcatty.plugin.json".into(), entry()),
             ("client.exe".into(), entry()),
         ]);
-        let manifest = json!({"main":{"native":{"hostInstaller":false}}});
+        let manifest = json!({"main":{"native":{
+            "api":2, "platform":"windows-x86_64", "kind":"desktop"
+        }}});
+        let mut unsupported = manifest.clone();
+        unsupported["main"]["native"]["api"] = json!(1);
+        assert!(verify(&unsupported, &files, &[0; 64]).unwrap_err().contains("contents"));
         let check =
             |files: &BTreeMap<String, Entry>| verify(&manifest, files, &[0; 64]).unwrap_err();
         assert!(check(&files).contains("signature"));
-        files.insert("extra.dll".into(), entry());
-        assert!(check(&files).contains("Unexpected"));
-        files.remove("extra.dll");
-        files.insert("host-setup.exe".into(), entry());
-        assert!(check(&files).contains("contents"));
+        for asset in ["extra.dll", "host-setup.exe", "turbojpeg.dll"] {
+            files.insert(asset.into(), entry());
+            assert!(check(&files).contains("Unexpected"));
+            files.remove(asset);
+        }
     }
 }

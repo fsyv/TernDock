@@ -120,7 +120,7 @@ impl Endpoint {
             use crate::plugin_guest::native::open;
             let mut child = open(&s.app, id, address, port).await?;
             if !child.allows_config(&config) { return Err("扩展未声明所请求的权限".into()); }
-            child.send(&json!({"type":"configure","workspace":true,"config":config})).await?;
+            child.send(&json!({"type":"configure","config":config})).await?;
             let (tx, requests) = mpsc::channel(256);
             let drops = Drops::default();
             let mut hub = Hub {
@@ -235,7 +235,11 @@ impl Hub {
                                 self.remove(view, "扩展未声明所请求的权限", true).await?;
                                 continue;
                             }
-                            let interaction = matches!(kind, "input" | "assistantInput" | "clipboard"
+                            if kind == "power" && (view != 0 || !self.child.supports("power")) {
+                                let _ = done.send(());
+                                continue;
+                            }
+                            let interaction = matches!(kind, "power" | "input" | "assistantInput" | "clipboard"
                                 | "selectDisplay" | "window" | "microphone" | "displayLayout" | "transfer" | "shortcut");
                             if !interaction || (lane.granted && !self.paused && lane.epoch == epoch) {
                                 if kind == "shortcut" {
@@ -316,6 +320,20 @@ impl Hub {
                 .ok_or("无效的画面编号")).transpose()?;
         let kind = event["type"].as_str().ok_or("无效的扩展事件")?;
         if matches!(kind, "error" | "closed") {
+            // Never infer a network timeout from translated error text. A
+            // rejected approval, a lost view or a busy Host must not wake a PC.
+            if kind == "error" && route.is_none()
+                && let Some(root) = self.lanes.get(&0).filter(|lane| !lane.granted)
+                && let Some(session) = root.session.upgrade()
+            {
+                session.view.lock().unwrap().adapter_network_error = match event["code"].as_str() {
+                    Some("host_busy") => Some("host_busy"),
+                    Some("connection_refused") => Some("connection_refused"),
+                    Some("network_timeout") => Some("network_timeout"),
+                    Some("network_unreachable") => Some("network_unreachable"),
+                    _ => None,
+                };
+            }
             let reason = event["message"].as_str().unwrap_or("对方已结束共享");
             if let Some(id) = route {
                 return self.remove(id, reason, false).await;
@@ -344,7 +362,6 @@ impl Hub {
                             old.as_object_mut().unwrap().remove("error");
                         }
                         Some("microphone") => old["enabled"] = json!(false),
-                        Some("displayLayout") => old = json!({"type":"displayLayout","screens":[],"canCreate":false}),
                         _ => continue,
                     }
                     self.broadcast(&old).await?;
@@ -364,12 +381,14 @@ impl Hub {
             if event["type"] == "transfer" { self.drops.record(&event); }
             if matches!(event["state"].as_str(), Some("complete" | "cancelled")) {
                 self.shared.remove(key);
+            } else if event["type"] == "displayLayout" {
+                self.shared.insert(key, super::extras::layout_snapshot(&event));
             } else {
                 self.shared.insert(key,event.clone());
             }
             return self.broadcast(&event).await;
         }
-        if route.is_some() && matches!(kind,"transfer" | "displayLayout" | "microphone" | "pause") {
+        if route.is_some() && matches!(kind,"power" | "transfer" | "displayLayout" | "microphone" | "pause") {
             return Err("扩展返回的连接事件不应指定窗口".into());
         }
         let id = route.unwrap_or(0);
@@ -421,10 +440,12 @@ fn split_media(mut packet: Packet) -> Result<(u32, Packet), String> {
 
 impl Lane {
     fn control(&mut self, event: &Value) -> bool {
-        if event["type"] == "hostTiming" && self.tx.capacity() <= CONTROL_RESERVE {
-            // A slow decoder can skip diagnostics without losing the grant
-            // or delaying the next keyframe.
-            return true;
+        if matches!(event["type"].as_str(), Some("hostTiming" | "network"))
+            && self.tx.capacity() <= CONTROL_RESERVE
+        {
+            // Reports are periodic. Keep the last slots for pause, resume and
+            // format changes even when a slow player is waiting for a refresh.
+            return !self.tx.is_closed();
         }
         if matches!(event["type"].as_str(), Some("video" | "pause")) {
             // Even a very short pause or format replacement invalidates
@@ -437,6 +458,7 @@ impl Lane {
                 if event["type"] == "pause" && event["paused"] == true {
                     if event["recovering"] == true {
                         view.adapter_window = None;
+                        view.adapter_layout = None;
                         view.ready = false;
                     }
                     s.desktop.pause(&mut view, event);
@@ -490,6 +512,38 @@ mod tests {
             assert!(split_media(Packet(tag, vec![0;5])).is_err());
         }
         assert_eq!(split_media(Packet(1, vec![5;16])).unwrap().0, 0);
+    }
+
+    #[test]
+    fn restore_telemetry_cannot_evict_pause_or_resume() {
+        let (tx, mut rx) = mpsc::channel(CONTROL_RESERVE + 4);
+        let mut lane = Lane {
+            tx, session: Weak::new(), epoch: 0, lost: None, ceiling: None, granted: true,
+            capture: Default::default(), exit: Exit::default(),
+        };
+        // No reader during restore. Fill the normal media allowance, then
+        // the keyframe allowance with successive refreshes and 1 Hz stats.
+        for _ in 0..4 { lane.media(Packet(1, vec![0])); }
+        for _ in 0..5 {
+            lane.media(Packet(1, vec![1]));
+            lane.media(Packet(1, vec![1]));
+            assert!(lane.control(&json!({"type":"network","rttMs":9})));
+            assert!(lane.control(&json!({"type":"hostTiming","frames":[]})));
+        }
+        for paused in [true, false] {
+            assert!(lane.control(&json!({"type":"pause","paused":paused})));
+        }
+        let mut signals = Vec::new();
+        while let Ok((epoch, packet)) = rx.try_recv() {
+            if packet.0 == 0 {
+                signals.push((epoch, packet.value().unwrap()["paused"].clone()));
+            }
+        }
+        assert_eq!(signals, [(1, json!(true)), (2, json!(false))]);
+        assert!(lane.control(&json!({"type":"network","rttMs":4})));
+        assert_eq!(rx.try_recv().unwrap().1.value().unwrap()["rttMs"], 4);
+        drop(rx);
+        assert!(!lane.control(&json!({"type":"network"})));
     }
 
     #[test]

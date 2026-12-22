@@ -433,6 +433,56 @@ test('computeMonitorLayoutEntries produces normalized even-width non-overlapping
   assert.equal(bounds.monitorRects[1].left, 1920);
 });
 
+test('RDP matches physical display edges above and left of a fractional DPI primary', () => {
+  const localDisplays = [
+    { left: -804, top: 160, width: 804, height: 1280, scaleFactor: 1.5,
+      pixelBounds: { left: -1206, top: 240, width: 1206, height: 1920 } },
+    { left: 0, top: -1440, width: 2560, height: 1440, scaleFactor: 1,
+      pixelBounds: { left: 0, top: -1440, width: 2560, height: 1440 } },
+    { left: 0, top: 0, width: 1707, height: 960, scaleFactor: 2.25, isPrimary: true,
+      pixelBounds: { left: 0, top: 0, width: 3840, height: 2160 } },
+  ];
+  const options = { paneWidth: 1280, paneHeight: 720, localDisplays };
+  const actual = computeMonitorLayoutEntries('all-local', options);
+  assert.deepEqual(actual, [
+    { left: -1206, top: 240, width: 1206, height: 1920, scaleFactor: 150, isPrimary: false },
+    { left: 0, top: -1440, width: 2560, height: 1440, scaleFactor: 100, isPrimary: false },
+    { left: 0, top: 0, width: 3840, height: 2160, scaleFactor: 225, isPrimary: true },
+  ]);
+  assert.deepEqual(resolveRdpViewport({ width: 5046, height: 3600 }, actual, 2),
+    { left: 1206, top: 1440, width: 3840, height: 2160 });
+  const logical = computeMonitorLayoutEntries('all-local', { ...options, highDpi: false });
+  assert.deepEqual(logical.map(m => [m.left, m.top, m.scaleFactor]),
+    [[-804, 106, 100], [0, -1440, 100], [0, 0, 100]]);
+});
+
+test('RDP preserves portrait aspect and bounds a row after an intermediate monitor disappears', () => {
+  const localDisplays = [
+    { left: 0, top: 0, width: 2160, height: 3840, isPrimary: true },
+    { left: 4000, top: 0, width: 3840, height: 2160 },
+    { left: 7840, top: 0, width: 3840, height: 2160 },
+    { left: 11680, top: 0, width: 200, height: 500 },
+  ];
+  const options = { paneWidth: 1280, paneHeight: 720, localDisplays };
+  const [portrait] = computeMonitorLayoutEntries('all-local', { ...options, localDisplays: localDisplays.slice(0, 1) });
+  assert.deepEqual([portrait.width, portrait.height], [2160, 3840]);
+  const stacked = computeMonitorLayoutEntries('all-local', {
+    ...options,
+    localDisplays: [0, 3840, 7680].map((top, i) => ({ ...localDisplays[0], top, isPrimary: i === 1 })),
+  });
+  assert.ok(stacked.every(s => s.left === 0));
+  assert.equal(stacked[0].top + stacked[0].height, 0);
+  assert.equal(stacked[2].top, stacked[1].height);
+  assert.ok(computeMonitorVirtualBounds(stacked)!.height <= 8192);
+  const layout = computeMonitorLayoutEntries('all-local', options);
+  const bounds = computeMonitorVirtualBounds(layout)!;
+  assert.ok(bounds.width <= 8192 && bounds.height <= 8192);
+  for (const [index, monitor] of layout.entries()) {
+    assert.ok(monitor.width >= 200 && monitor.width % 2 === 0);
+    if (index > 0) assert.equal(monitor.left, layout[index - 1].left + layout[index - 1].width);
+  }
+});
+
 test('classifyNetworkQualityTier and formatBandwidthBps format telemetry accurately', () => {
   assert.equal(classifyNetworkQualityTier(null), 'unknown');
   assert.equal(classifyNetworkQualityTier(undefined), 'unknown');

@@ -40,6 +40,22 @@ pub struct Streams {
     pairings: Mutex<HashMap<String, (Uuid, String)>>,
 }
 
+// The LAN helper may learn only a peer that has passed approval and sent
+// a frame on the root view. Discovery replies and editor text are not proof.
+#[cfg(windows)]
+impl Streams {
+    pub(crate) fn wake_peer(&self, id: &str, plugin: &str) -> Option<(String, Uuid)> {
+        let session = self.sessions.lock().ok()?.get(id)?.clone();
+        let view = session.view.lock().ok()?;
+        if !view.ready || view.stopped || view.adapter_grant.is_none()
+            || view.input["nativePluginId"] != plugin || !view.input["nativeSurfaceId"].is_null()
+            || view.adapter_pause.as_ref().is_some_and(|p| p["paused"] == true) {
+            return None;
+        }
+        Some((view.input["address"].as_str()?.to_owned(), view.connection_id))
+    }
+}
+
 struct Session {
     id: String,
     root: String,
@@ -94,6 +110,8 @@ struct View {
     adapter_window: Option<Value>,
     adapter_layout: Option<Value>,
     adapter_microphone: Option<Value>,
+    adapter_power: Option<Value>,
+    adapter_network_error: Option<&'static str>,
     adapter_transfers: crate::native_bridge::transfer::Transfers,
     adapter_approval: native::Approval,
     adapter_grant: Option<Value>,
@@ -471,6 +489,7 @@ impl Session {
                     view.adapter_pause.clone(),
                     view.adapter_layout.clone(),
                     view.adapter_microphone.clone(),
+                    view.adapter_power.clone(),
                 ];
                 drop(view);
                 drop(sessions);
@@ -583,9 +602,12 @@ impl Session {
                 view.stopped = true;
                 view.pending_config.take();
                 view.surface = None;
+                let network = view.adapter_network_error;
                 drop(view);
                 if let Err(err) = result {
-                    session.emit(json!({"type":"error","message":err}));
+                    let mut error = json!({"type":"error","message":err});
+                    if let Some(code) = network { error["code"] = json!(code); }
+                    session.emit(error);
                 }
                 if session.view.lock().unwrap().detached.is_none() {
                     sessions.remove(&id);
@@ -728,7 +750,7 @@ pub async fn sunshine(
                 native::surfaces::dispatch(&session, window.label(), target, &input)?;
                 return Ok(Value::Null);
             }
-            "nativeTransfer" | "nativeDisplayLayout" | "nativeMicrophone" => {
+            "nativeTransfer" | "nativeDisplayLayout" | "nativeMicrophone" | "nativePower" => {
                 native::extras::dispatch(&session, &window, &action, &input).await?;
                 return Ok(Value::Null);
             }

@@ -3,6 +3,9 @@ import test, { type TestContext } from 'node:test';
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { Host } from '../../domain/models';
+import { nativeLan } from '../../infrastructure/services/nativeLan';
+import { extraGrant } from '../../domain/nativeGrants';
+import type { PowerEvent } from '../../domain/nativePower';
 import { VIRTUAL_SECONDARY_ID } from '../../domain/sunshine';
 import { withNativeDesktop } from '../../domain/nativeDesktop';
 import { sunshine, type SunshineEvent } from '../../infrastructure/sunshine/bridge';
@@ -79,25 +82,59 @@ test('a saved link-local desktop fails before opening the adapter, then retries 
   assert.equal(attempt.sunshineConfig?.fps, 90);
   assert.equal(attempt.sunshineConfig?.viewOnly, true);
   assert.equal(attempt.sunshineConfig?.audio, false);
-  await s.emit('grant', { permissions: { input: false, sound: false, clipboard: false, assistant: false, gamepad: false } });
+  await s.emit('grant', { permissions: { input: false, sound: false, assistant: false, gamepad: false } });
   await s.emit('error', { message: 'Capture unavailable' });
   assert.equal(s.current.failedAt, 'firstFrame');
   assert.ok(!s.current.native?.granted);
   assert.equal(s.current.detail, 'Capture unavailable');
 });
 
+test('a missing native grant cannot open a desktop or re-enable input on a late frame', async t => {
+  const s = setup(t);
+  await s.render({ host: withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970) });
+  await s.emit('grant');
+  await s.emit('ready');
+  assert.ok(!s.current.native?.granted);
+  assert.equal(s.current.config.viewOnly, true);
+  assert.equal(s.current.config.clipboard, false);
+  assert.notEqual(s.status.at(-1), 'connected');
+});
+
+test('changing the saved clipboard direction can narrow a live grant but cannot reverse it', async t => {
+  const s = setup(t);
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  const toHost = extraGrant({ clipboard: { toHost: true } });
+  const toViewer = extraGrant({ clipboard: { toViewer: true } });
+  desktop.sunshineConfig = { clipboard: true, extra: toHost };
+  await s.render({ host: desktop });
+  await s.emit('grant', { permissions: { input: true, sound: false, assistant: false, gamepad: false, extra: toHost } });
+  await s.emit('ready');
+  assert.equal(s.current.config.clipboard, true);
+  await act(async () => { s.current.configure({ extra: toViewer }); });
+  assert.equal(s.current.config.clipboard, false);
+  assert.equal(s.current.nativePreferences?.clipboard, true);
+  assert.deepEqual(s.current.nativePreferences?.extra?.clipboard, toViewer.clipboard);
+  assert.deepEqual(s.current.native?.permissions.extra?.clipboard, toHost.clipboard);
+  await act(async () => { s.current.configure({ extra: toHost }); });
+  assert.equal(s.current.config.clipboard, true);
+});
+
 test('an interrupted TD desktop keeps its player, with no stale screen catalog or input until the new first frame', async t => {
   const s = setup(t);
   const native = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  native.sunshineConfig = { extra: extraGrant({ clipboard: { toViewer: true } }) };
   await s.render({ host: native });
-  await s.emit('grant', { permissions: { input: true, sound: true, clipboard: true, assistant: true, gamepad: true } });
+  await s.emit('grant', { permissions: { input: true, sound: true, assistant: true, gamepad: true,
+    extra: extraGrant({ clipboard: { toViewer: true } }) } });
   await s.emit('ready');
+  assert.equal(s.current.config.clipboard, true);
   await s.emit('displays', { displays: [{ id: '1', name: 'Monitor' }], selected: '1' });
   assert.equal(s.current.displays.length, 1);
   await s.emit('pause', { paused: true, recovering: true, waitingDesktop: true });
   assert.equal(s.current.native?.waitingDesktop, true);
   assert.equal(s.current.config.viewOnly, true);
   assert.equal(s.current.config.audio, false);
+  assert.equal(s.current.config.clipboard, false);
   assert.equal(s.current.displays.length, 0);
   assert.equal(s.status.at(-1), 'connecting');
   await act(async () => { s.current.reconnect(); });
@@ -105,6 +142,8 @@ test('an interrupted TD desktop keeps its player, with no stale screen catalog o
   await s.emit('pause', { paused: false });
   assert.equal(s.current.native?.waitingDesktop, false);
   assert.equal(s.current.config.viewOnly, false);
+  assert.equal(s.current.config.clipboard, true);
+  assert.deepEqual(s.current.native?.permissions.extra?.clipboard, { toHost: false, toViewer: true });
   assert.equal(s.status.at(-1), 'connected');
   await s.emit('pause', { paused: true });
   assert.equal(s.current.native?.recovering, false);
@@ -452,4 +491,84 @@ test('rapid edits compose before rendering, and the next native request respects
   assert.equal(requests[2].preferences?.fps, 90);
   assert.equal(requests[2].preferences?.volume, 35);
   assert.equal(requests[2].preferences?.port, 51989);
+});
+
+test('a refused connection stops without sending a wake packet or entering startup retries', async t => {
+  const s = setup(t);
+  const wake = t.mock.method(nativeLan, 'wake', async () => {});
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: { ...desktop, desktopAutoWake: true, desktopWakeMac: '02:01:02:03:04:05' } });
+  await s.emit('error', { code: 'connection_refused' });
+  assert.equal(wake.mock.callCount(), 0);
+  assert.equal(s.current.booting, undefined);
+  assert.equal(s.current.phase, 'failed');
+  assert.equal(s.current.failedAt, 'connecting');
+  assert.equal(s.current.failureCode, 'connection_refused');
+});
+
+test('a wake is sent once, the same-host login handoff cancels pending attempts, and denial ends retries', async t => {
+  const s = setup(t);
+  const wake = t.mock.method(nativeLan, 'wake', async () => {});
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: { ...desktop, desktopAutoWake: true, desktopWakeMac: '02:01:02:03:04:05' } });
+  await s.emit('error', { code: 'network_timeout' });
+  assert.equal(wake.mock.callCount(), 1);
+  assert.equal(s.current.booting, 'wake');
+  const open = t.mock.fn();
+  await act(async () => { s.current.waitForLogin?.(open); });
+  assert.equal(open.mock.callCount(), 1);
+  assert.equal(s.current.booting, undefined);
+  assert.equal(s.current.phase, 'idle');
+  await act(async () => { s.current.afterLogin(); });
+  assert.equal(s.current.booting, 'login');
+  await s.emit('error', { code: 'denied' });
+  assert.equal(s.current.booting, undefined);
+  assert.equal(s.current.phase, 'failed');
+  assert.equal(wake.mock.callCount(), 1);
+});
+
+test('a restart waits for confirmation and can reconnect without a second wake', async t => {
+  const s = setup(t);
+  const wake = t.mock.method(nativeLan, 'wake', async () => {});
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: desktop });
+  const send = (state: PowerEvent['state']) => s.emit('power', {
+    type: 'power', state, action: 'restart', requestId: 9, seconds: state === 'pending' ? 15 : 0,
+    deadline: state === 'pending' ? Date.now() + 15000 : undefined,
+  } as SunshineEvent & PowerEvent);
+  const grant = { input: true, assistant: false, sound: false, gamepad: false,
+    extra: extraGrant({ power: true }) };
+  await s.emit('grant', { permissions: grant });
+  await s.emit('ready');
+  await send('pending');
+  assert.equal(s.current.native?.power?.state, 'pending');
+  await send('cancelled');
+  await s.emit('error', { code: 'network_timeout' });
+  assert.equal(s.current.phase, 'failed');
+  assert.equal(s.current.booting, undefined);
+  await act(async () => { s.current.reconnect(); });
+  await s.emit('grant', { permissions: grant });
+  await s.emit('ready');
+  await send('pending');
+  await send('confirming');
+  await s.emit('error', { message: 'Connection closed' });
+  assert.equal(s.current.booting, 'restart');
+  assert.equal(s.current.native?.permissions.input, false);
+  assert.equal(wake.mock.callCount(), 0);
+});
+
+test('the viewer never wakes a computer back up after a user-requested shutdown', async t => {
+  const s = setup(t);
+  const wake = t.mock.method(nativeLan, 'wake', async () => {});
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: { ...desktop, desktopAutoWake: true, desktopWakeMac: '02:01:02:03:04:05' } });
+  await s.emit('grant', { permissions: { input: true, assistant: false, sound: false, gamepad: false,
+    extra: extraGrant({ power: true }) } });
+  await s.emit('ready');
+  await s.emit('power', { type: 'power', action: 'shutdown', requestId: 7,
+    state: 'requested', seconds: 0 } as SunshineEvent & PowerEvent);
+  await s.emit('error', { code: 'network_timeout' });
+  assert.equal(s.current.failureCode, 'shutdown_sent');
+  assert.equal(s.current.booting, undefined);
+  assert.equal(wake.mock.callCount(), 0);
 });

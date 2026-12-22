@@ -22,7 +22,7 @@ async function renderWorkspace(t: test.TestContext) {
 }
 
 test('privacy snapshots from another window cannot erase layout drafts or unblock a pending change', async t => {
-  const { render, buttons } = await renderWorkspace(t);
+  const { render, buttons, container } = await renderWorkspace(t);
   // Radix Select mounts its option list into a detached fragment.
   const old = Object.getOwnPropertyDescriptor(globalThis, 'DocumentFragment');
   Object.defineProperty(globalThis, 'DocumentFragment', {configurable: true, value: window.DocumentFragment});
@@ -32,12 +32,15 @@ test('privacy snapshots from another window cannot erase layout drafts or unbloc
   });
   const { NativeDisplayLayout } = await import('./NativeDisplayLayout');
   const calls: string[] = [];
-  const show = (revision: number, curtain: boolean) => render(<NativeDisplayLayout
-    layoutKey="shared" privateAllowed physicalAllowed
-    layout={{ type: 'displayLayout', revision, curtain, canCreate: true, available: 1,
+  const show = (revision: number, curtain: boolean, peerId?: string) => render(<NativeDisplayLayout
+    layoutKey="shared" peerId={peerId} privateAllowed physicalAllowed
+    layout={{ type: 'displayLayout', revision, curtain, available: 1,
       screens: [{ id:'display:1', primary:true, virtual:false, private:false,
         width:1920, height:1080, x:0, y:0, rotation:0, dpi:100, fps:60 }] }}
-    onRequest={async cmd => { calls.push(cmd.action); }} />);
+    onRequest={async cmd => {
+      calls.push(cmd.action);
+      if (cmd.action === 'apply') calls.push(String(cmd.revision));
+    }} />);
   const button = (label: string) => buttons().find(b => b.textContent === label)!;
   await show(4, false);
   await show(4, false);
@@ -50,7 +53,25 @@ test('privacy snapshots from another window cannot erase layout drafts or unbloc
   await show(5, false);
   assert.equal(button('Restore original layout').disabled, false);
   assert.equal(button('Apply layout').disabled, true);
-  assert.deepEqual(calls, ['read', 'apply']);
+  assert.deepEqual(calls, ['read', 'apply', '4']);
+  assert.doesNotMatch(container.textContent!, /Local presets/);
+  await show(5, false, 'a'.repeat(64));
+  assert.match(container.textContent!, /Local presets/);
+  await show(5, false, 'a'.repeat(64));
+  await runWithAct(() => button('Add virtual display').click());
+  assert.equal(button('Apply layout').disabled, false);
+  await show(5, false, 'b'.repeat(64));
+  await show(5, false, 'b'.repeat(64));
+  assert.equal(button('Apply layout').disabled, true);
+  assert.deepEqual(calls.slice(-2), ['read', 'read']);
+  const crowded = () => render(<NativeDisplayLayout layoutKey="shared" peerId={'b'.repeat(64)}
+    privateAllowed physicalAllowed onRequest={async () => {}}
+    layout={{ type: 'displayLayout', revision: 6, curtain: false, available: 3,
+      screens: Array.from({ length: 16 }, (_, i) => ({ id:'display:' + (i + 1), primary:i === 0,
+        virtual:false, private:false, width:1280, height:720, x:i * 1280, y:0, rotation:0 as const, dpi:100, fps:60 })) }} />);
+  await crowded();
+  assert.match(container.textContent!, /Available slots 0/);
+  assert.ok(button('Add virtual display').disabled);
 });
 
 test('cover never claims local success before the host confirms, and view-only can release it', async t => {
@@ -58,7 +79,7 @@ test('cover never claims local success before the host confirms, and view-only c
   const { HostCover } = await import('./HostCover');
   const calls: unknown[] = [];
   const show = (curtain?: boolean, viewOnly = false, error?: string) => render(<HostCover
-    layout={{type:'displayLayout', canCreate:false, screens:[], curtain, error}}
+    layout={curtain === undefined ? undefined : { type: 'displayLayout', revision: 1, available: 0, screens: [], curtain, error }}
     send={async cmd => { calls.push(cmd); }} viewOnly={viewOnly} />);
   const toggle = () => container.querySelector<HTMLInputElement>('input[type=checkbox]')!;
   await show();
@@ -114,6 +135,13 @@ test('transfer outcomes explain who declined or withdrew and keep receipts read-
   await show([item]);
   await runWithAct(() => buttons().find(b => b.textContent === 'Withdraw')!.click());
   assert.deepEqual(calls, [{ type:'transfer', action:'cancel', id:1 }]);
+  await show([{ ...item, incoming:true, state:'failed', result:'nameConflict', error:'fallback' }]);
+  assert.match(container.textContent!, /Nothing was overwritten.*Choose another folder/);
+  assert.ok(buttons().some(b => b.textContent === 'Save to…'));
+  assert.ok(!buttons().some(b => b.textContent === 'Continue receiving'));
+  await show([{ ...item, incoming:true, state:'failed', result:'diskFull', done:1, size:2 }]);
+  assert.match(container.textContent!, /Free up space or choose another drive/);
+  assert.ok(buttons().some(b => b.textContent === 'Continue receiving'));
   const codes = ['peerDeclined','declined','withdrawn','peerWithdrew','interrupted','tooMany'] as const;
   const labels = ['Declined by peer','Declined by you','Withdrawn by you','Withdrawn by sender','Interrupted','Too many items'];
   await show(codes.map((result, i) => ({ ...item, state:'cancelled', incoming: i % 2 === 1, id:i + 1, result })));

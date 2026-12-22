@@ -220,6 +220,8 @@ export function resolveTerminalSessionHost({
     const port = desktopPort(session);
     return {
       ...withNativeDesktop(source, desktop, port), hostname: session.hostname, port,
+      ...((source.hostname !== session.hostname || desktopPluginId(source) !== desktop || desktopPort(source) !== port)
+        && { desktopWakeMac: undefined, desktopAutoWake: undefined }),
       ...(session.desktopView && { label: surfaceLabel(source.label || session.hostname, session.desktopView.title) }),
       sunshineConfig: session.desktopView ? session.sunshineConfig
         : desktopPreferences(source, desktop, port, session.sunshineConfig),

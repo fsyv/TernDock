@@ -16,6 +16,8 @@ mod chat_files;
 mod clipboard;
 mod crash_logs;
 mod desktop_settings;
+#[cfg(windows)]
+mod device_checks;
 mod app_lock;
 #[cfg(windows)]
 mod appearance;
@@ -341,7 +343,8 @@ async fn settings_window(app: tauri::AppHandle, open: bool) -> Result<(), String
             .center()
             .title("TernDock Settings")
             .inner_size(980.0, 720.0)
-            .min_inner_size(820.0, 600.0)
+            .min_inner_size(820.0, 360.0)
+            .prevent_overflow_with_margin(tauri::LogicalSize::new(16.0, 24.0))
             .build()
             .map_err(|error| error.to_string())?;
     }
@@ -755,6 +758,12 @@ fn main() {
                 #[cfg(windows)]
                 plugin_guest::native::lan::native_lan,
                 #[cfg(windows)]
+                plugin_guest::native::driver::stage_display_driver,
+                #[cfg(windows)]
+                device_checks::check_local_device,
+                #[cfg(windows)]
+                device_checks::control_local_check,
+                #[cfg(windows)]
                 plugin_guest::commit_plugin_host_stream,
                 #[cfg(windows)]
                 plugin_guest::plugin_catalog_request,
@@ -959,7 +968,8 @@ fn main() {
                 .center()
                 .title("TernDock")
                 .inner_size(1400.0, 900.0)
-                .min_inner_size(960.0, 540.0)
+                .min_inner_size(960.0, 480.0)
+                .prevent_overflow()
                 .visible(!start_hidden)
                 .content_protected(locked)
                 .build()?;

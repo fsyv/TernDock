@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Host } from '../../domain/models';
-import { extraGrant } from '../../domain/nativeGrants';
+import { clipboardSyncDirections, validGrant } from '../../domain/nativeGrants';
+import { viewOnly } from '../../domain/nativeHost';
 import { mergeTransfers, validWorkspaceEvent, type DisplayLayout, type Transfer } from '../../domain/nativeWorkspace';
 import { usesSunshineWebInput } from '../../infrastructure/sunshine/availability';
 import { desktopPluginId, desktopPort, isLanAddress } from '../../domain/nativeDesktop';
@@ -9,28 +10,22 @@ import { parseWindowState, type RemoteWindowState } from '../../domain/desktopSu
 import { parseSurfaceCatalog, parseSurfaceFeatures, validSurfaceTarget, type DesktopSurface, type NativeSurfaceTarget } from '../../domain/desktopSurfaces';
 import { getSunshinePort, normalizeStreamPreferences, VIRTUAL_SECONDARY_ID, type SunshineConfig } from '../../domain/sunshine';
 import { sunshine, type NativeApproval, type NativePermissions, type SunshineEvent } from '../../infrastructure/sunshine/bridge';
+import { validPowerEvent, type PowerEvent } from '../../domain/nativePower';
+import { bootDelay, isUnanswered, mayAutoWake, type BootReason } from '../../domain/nativeBoot';
+import { wakeAdapterChanged, wakeMac } from './nativeWake';
+import { nativeLan } from '../../infrastructure/services/nativeLan';
 import { terminalReconnectRegistry } from './terminalReconnectRegistry';
 
 export type SunshineSessionStatus = 'connecting' | 'connected' | 'disconnected';
 type Phase = 'idle' | 'probing' | 'pairing' | 'starting' | 'playing' | 'failed';
 export type NativeStage = 'endpoint' | 'connecting' | 'approval' | 'firstFrame' | 'playing' | 'recovering';
 
-function permissions(value?: NativePermissions): NativePermissions {
-  return {
-    input: value?.input === true,
-    sound: value?.sound === true,
-    clipboard: value?.clipboard === true,
-    assistant: value?.input === true && value.assistant === true,
-    gamepad: value?.input === true && value.gamepad === true,
-    ...(value?.extra && { extra: extraGrant(value.extra, value.clipboard === true) }),
-  };
-}
-
 type NativeState = {
   peerId?: string;
   windowState?: RemoteWindowState;
   transfers?: Transfer[];
   microphone?: boolean;
+  power?: PowerEvent;
   layout?: DisplayLayout;
   granted?: boolean;
   surfaces?: readonly DesktopSurface[];
@@ -43,7 +38,7 @@ type NativeState = {
   recovering?: boolean;
   waitingDesktop?: boolean;
 };
-const initialNative: NativeState = { permissions: permissions() };
+const initialNative: NativeState = { permissions: viewOnly };
 
 type Options = {
   nativeTarget?: NativeSurfaceTarget;
@@ -74,6 +69,21 @@ export function useSunshineSession(options: Options) {
     return stage.current;
   }, []);
   const [attempt, setAttempt] = useState(0);
+  const [booting, setBooting] = useState<BootReason>();
+  const [betweenAttempts, setBetweenAttempts] = useState(false);
+  const boot = useRef<{ reason: BootReason; until: number; tries: number; timer?: number } | undefined>(undefined);
+  // Only an actual handoff can explain a disconnect. Starting or cancelling
+  // a countdown never arms a restart or changes a later failure message.
+  const handoff = useRef<{ action: PowerEvent['action']; until: number } | undefined>(undefined);
+  const [failureCode, setFailureCode] = useState<string>();
+  const triedWake = useRef(false);
+  const stopBoot = useCallback(() => {
+    window.clearTimeout(boot.current?.timer);
+    boot.current = undefined;
+    handoff.current = undefined;
+    setBooting(undefined);
+    setBetweenAttempts(false);
+  }, []);
   const [detail, setDetail] = useState('');
   // Failure clears all grant and media state. Keep only the last reached
   // milestone so that users know which step to check.
@@ -113,13 +123,17 @@ export function useSunshineSession(options: Options) {
   useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
   useEffect(() => {
     edits.current = {};
+    triedWake.current = false;
+    stopBoot();
     setHasFrame(false);
     setNativeState(initialNative);
     return () => {
       edits.current = {};
+      window.clearTimeout(boot.current?.timer);
+      boot.current = undefined;
       stage.current = { phase: 'idle' };
     };
-  }, [sessionId, host.id, host.hostname, port, nativePluginId]);
+  }, [sessionId, host.id, host.hostname, port, nativePluginId, stopBoot]);
   useEffect(() => {
     confirmConfig(normalize({ ...host.sunshineConfig, port }));
   }, [sessionId, host.id, host.hostname, host.sunshineConfig, port, confirmConfig, normalize]);
@@ -156,25 +170,67 @@ export function useSunshineSession(options: Options) {
     setVirtualAvailable(false);
   }, [sessionId, host.id, host.hostname, port]);
 
-  const fail = useCallback((reason: unknown, code?: SunshineEvent['startCode']) => {
+  const fail = useCallback((reason: unknown, code?: SunshineEvent['startCode'], cause?: string) => {
+    setFailureCode(cause);
     virtualRetry.current = false;
+    stopBoot();
     setFailedAt(nativeProgress.current);
     setHasFrame(false);
     setNativeState(initialNative);
     setStartCode(code);
     setDetail(reason instanceof Error ? reason.message : String(reason ?? ''));
     transition('failed');
-  }, [transition]);
+  }, [transition, stopBoot]);
+
+  // The timer belongs to this particular session and endpoint. It never
+  // outlives cancellation, approval, a changed address or a closed window.
+  const scheduleBoot = useCallback((reason: BootReason, first = false) => {
+    const { host, nativeTarget } = latest.current;
+    if (!nativePluginId || nativeTarget) return false;
+    if (first) {
+      stopBoot();
+      boot.current = { reason, until: Date.now() + 120000, tries: 0 };
+      triedWake.current = true;
+    }
+    const job = boot.current;
+    if (!job) return false;
+    const delay = bootDelay(reason, job.tries++, job.until - Date.now());
+    if (delay === undefined) return false;
+    transition('starting');
+    setHasFrame(false);
+    setNativeState(initialNative);
+    setDetail('');
+    setBooting(reason);
+    const queue = () => {
+      if (boot.current !== job) return;
+      window.clearTimeout(job.timer);
+      setBetweenAttempts(true);
+      job.timer = window.setTimeout(() => {
+        if (boot.current !== job) return;
+        job.timer = undefined;
+        setBetweenAttempts(false);
+        setAttempt(count => count + 1);
+      }, delay);
+    };
+    if (first && reason === 'wake') {
+      void nativeLan.wake(nativePluginId, host.hostname, wakeMac(host), !host.desktopWakeMac).then(queue, error => {
+        if (boot.current === job) fail(wakeAdapterChanged(error)
+          ? '此地址的网卡已变更。请核对主机地址并重新连接。' : '无法唤醒。请检查专用网络和网卡设置。');
+      });
+    } else queue();
+    return true;
+  }, [nativePluginId, stopBoot, transition, fail]);
 
   useEffect(() => sunshine.subscribe(sessionId, event => {
     if (event.hostId !== latest.current.host.id || event.sessionId !== latest.current.sessionId) return;
     switch (event.type) {
       case 'approval':
         if (!nativePluginId || stage.current.phase === 'failed') break;
+        stopBoot();
         nativeProgress.current = 'approval';
         if (typeof event.peerId !== 'string' || !event.peerId.trim()
           || typeof event.code !== 'string' || !event.code.trim()
-          || typeof event.address !== 'string' || !event.address.trim()) {
+          || typeof event.address !== 'string' || !event.address.trim() || !validGrant(event.permissions)) {
           fail('无法核对远程设备信息，请重新连接。');
           break;
         }
@@ -182,19 +238,28 @@ export function useSunshineSession(options: Options) {
         transition('starting');
         setNativeState({ ...initialNative, approval: {
           code: event.code, peerId: event.peerId, address: event.address,
+          hostDecides: nativePluginId === 'terndock.remote' && event.hostDecides === true,
+          passwordRequired: nativePluginId === 'terndock.remote' && event.passwordRequired === true,
+          waitingForHost: nativePluginId === 'terndock.remote' && event.waitingForHost === true,
           unattendedAvailable: event.unattendedAvailable === true,
           identityChanged: event.identityChanged === true, needsRepair: event.needsRepair === true,
           known: event.known === true,
           label: typeof event.label === 'string' ? event.label.trim() : undefined,
-          permissions: permissions(event.permissions),
+          permissions: event.permissions,
         } });
         break;
       case 'grant':
         if (nativePluginId && stage.current.phase !== 'failed') {
+          stopBoot();
+          const grant = event.permissions;
+          if (!validGrant(grant)) {
+            fail('无法核对本次连接权限，请重新连接。');
+            break;
+          }
           nativeProgress.current = 'firstFrame';
-          setNativeState(state => ({ ...state, approval: undefined, granted: !!event.permissions,
+          setNativeState(state => ({ ...state, approval: undefined, granted: true,
             peerId: typeof event.peerId === 'string' && /^[a-f0-9]{64}$/.test(event.peerId) ? event.peerId : undefined,
-            permissions: permissions(event.permissions) }));
+            permissions: grant }));
         }
         break;
       case 'surfaces':
@@ -213,6 +278,13 @@ export function useSunshineSession(options: Options) {
       }
       case 'openNativeSurface':
         // The root shell owns new windows, even when requested by a detached player.
+        break;
+      case 'power':
+        if (!nativePluginId || latest.current.nativeTarget || stage.current.phase === 'failed' || !validPowerEvent(event)) break;
+        handoff.current = event.state === 'confirming' || event.state === 'requested'
+          ? { action: event.action, until: Date.now() + 30000 } : undefined;
+        setNativeState(state => ({ ...state, power: event }));
+        if (event.state === 'failed' && event.error) notify(event.error);
         break;
       case 'transfer':
       case 'microphone':
@@ -241,7 +313,7 @@ export function useSunshineSession(options: Options) {
           }
           setNativeState(state => ({
             ...state, paused, recovering, waitingDesktop: recovering && event.waitingDesktop === true,
-            ...(paused && { microphone: false }),
+            ...(paused && { microphone: false, power: undefined }),
             ...(recovering && { surfaces: undefined, features: undefined, selected: undefined, layout: undefined }),
           }));
         }
@@ -266,9 +338,27 @@ export function useSunshineSession(options: Options) {
         transition('playing');
         setDetail('');
         break;
-      case 'error':
-        fail(event.message, event.startCode);
+      case 'error': {
+        if (nativePluginId && !latest.current.nativeTarget && stage.current.phase !== 'failed') {
+          const sent = handoff.current;
+          if (sent && sent.until > Date.now()) {
+            if (sent.action === 'restart' && scheduleBoot('restart', true)) break;
+            if (sent.action !== 'restart') {
+              fail('', undefined, sent.action === 'shutdown' ? 'shutdown_sent' : 'sleep_sent');
+              break;
+            }
+          }
+          const job = boot.current;
+          if (job && nativeProgress.current === 'connecting' && isUnanswered(event.code)) {
+            if (scheduleBoot(job.reason)) break;
+          } else if (!job && !triedWake.current && !latest.current.detached &&
+            mayAutoWake(event.code, latest.current.host.desktopAutoWake === true,
+              latest.current.isVisible && !latest.current.restoredDisconnected && !reusePlayer,
+              nativeProgress.current, !!wakeMac(latest.current.host)) && scheduleBoot('wake', true)) break;
+        }
+        fail(event.message, event.startCode, event.code);
         break;
+      }
       case 'status':
         if (!event.message) break;
         // Progress belongs to the connection screen. A timed copy would
@@ -301,7 +391,7 @@ export function useSunshineSession(options: Options) {
       default:
         if (latest.current.isVisible) latest.current.onAction(event);
     }
-  }), [sessionId, fail, notify, confirmConfig, configure, transition, nativePluginId, normalize]);
+  }), [sessionId, fail, notify, confirmConfig, configure, transition, nativePluginId, normalize, scheduleBoot, stopBoot, reusePlayer]);
 
   useEffect(() => {
     if (isVisible && !restoredDisconnected && !attempt && stage.current.phase === 'idle') {
@@ -317,6 +407,7 @@ export function useSunshineSession(options: Options) {
     const connect = async () => {
       setDetail('');
       setStartCode(undefined);
+      setFailureCode(undefined);
       setStats(undefined);
       const { nativeTarget } = latest.current;
       nativeProgress.current = 'connecting';
@@ -379,6 +470,10 @@ export function useSunshineSession(options: Options) {
     }
   }, [sessionId, fail, transition, nativePluginId]);
 
+  const afterLogin = useCallback(() => {
+    if (stage.current.phase === 'failed' || stage.current.phase === 'idle') scheduleBoot('login', true);
+  }, [scheduleBoot]);
+
   const status = native?.recovering ? 'connecting' : playing ? 'connected' : phase === 'failed' || phase === 'idle' ? 'disconnected' : 'connecting';
   const lastReported = useRef<SunshineSessionStatus | undefined>(undefined);
   const reportStatus = phase !== 'idle' || restoredDisconnected || attempt > 0;
@@ -400,21 +495,29 @@ export function useSunshineSession(options: Options) {
   const offerVirtual = !native && phase === 'failed' && displayIssue && virtualAvailable && config.displayId !== VIRTUAL_SECONDARY_ID;
 
   return {
-    phase, playing, reconfiguring: hasFrame && phase === 'starting', detail, native, failedAt,
+    phase, playing, reconfiguring: hasFrame && phase === 'starting', detail, native, failedAt, failureCode,
     nativePreferences: native ? config : undefined,
     // Per-connection grants never become saved preferences or implicit consent on reconnect.
     config: native ? {
       ...config, viewOnly: config.viewOnly || !native.permissions.input || !!native.paused,
       audio: config.audio && native.permissions.sound && !native.paused,
-      clipboard: config.clipboard && (native.permissions.clipboard || !!native.permissions.extra?.clipboard.toHost ||
-        !!native.permissions.extra?.clipboard.toViewer) && !native.paused,
+      clipboard: config.clipboard && !native.paused && !!clipboardSyncDirections(config.extra, native.permissions.extra),
       gamepad: config.gamepad && native.permissions.gamepad && !native.paused,
       rumble: config.rumble && native.permissions.gamepad && !native.paused,
       microphone: native.microphone === true && !!native.permissions.extra?.microphone && !native.paused,
       ...(usesSunshineWebInput() && { codec: config.codec === 'av1' ? 'auto' as const : config.codec,
         channels: 2 as const, hdr: false, chroma444: false }),
     } : config,
-    configure, stats, displays, notify, notice, reconnect,
+    configure, stats, displays, notify, notice, reconnect, booting,
+    wakeAndConnect: () => scheduleBoot('wake', true),
+    afterLogin,
+    waitForLogin: betweenAttempts ? (open: () => void) => {
+      // Never race a live approval or sign-in with a concurrent attempt.
+      if (boot.current?.timer === undefined) return;
+      stopBoot();
+      transition('idle');
+      open();
+    } : undefined,
     startCode, offerVirtual,
     retryVirtual: () => {
       if (!offerVirtual || virtualRetry.current) return;

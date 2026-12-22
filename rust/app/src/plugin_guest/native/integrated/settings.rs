@@ -15,6 +15,7 @@ pub(super) struct Settings {
     sharing: Option<Value>,
     transfers: Transfers,
     drops: transfer::Drops,
+    power: Option<Value>,
     devices: Option<Value>,
     apps: Option<Value>,
     discovery: Option<Value>,
@@ -29,6 +30,7 @@ impl Settings {
     pub(super) fn reset(&mut self) {
         self.connection = Uuid::new_v4();
         self.sharing = None;
+        self.power = None;
         self.paused = true;
         self.transfers = Transfers::default();
         self.drops = transfer::Drops::default();
@@ -67,6 +69,7 @@ impl Settings {
             self.transfers.clear_pending();
             self.drops = transfer::Drops::default();
         }
+        if paused { self.power = None; }
         self.paused = paused;
         if let Some(sharing) = &mut self.sharing {
             sharing["paused"] = json!(paused);
@@ -86,9 +89,10 @@ impl Settings {
         // Reopening settings starts with no active grant in the renderer.
         // It intentionally ignores transfers until it sees this exact peer.
         if !self.paused && let Some(sharing) = &self.sharing
-            && self.transfers.replay().next().is_some()
+            && (self.power.is_some() || self.transfers.replay().next().is_some())
         {
             events.push(sharing.clone());
+            events.extend(self.power.iter().cloned());
             events.extend(self.transfers.replay().cloned());
         }
         events
@@ -102,10 +106,13 @@ impl Settings {
                 let at=item["at"].as_u64().filter(|v|*v<=253402300799).ok_or(INVALID)?;
                 let action=item["action"].as_str().ok_or(INVALID)?;
                 if !matches!(action,"connected"|"disconnected"|"denied"|"paused"|"resumed"|
-                    "revoked"|"restricted"|"assistant"|"microphone"|"display"|"application"|"transfer") {
+                    "revoked"|"restricted"|"assistant"|"microphone"|"display"|"application"|"transfer"|"powerCancelled"|"restart"|"sleep"|"shutdown") {
                     return Err(INVALID.into());
                 }
                 let mut entry=json!({"at":at,"action":action});
+                if action == "denied" && matches!(item["reason"].as_str(), Some("timeout" | "cancelled")) {
+                    entry["reason"] = item["reason"].clone();
+                }
                 if action == "transfer" && transfer::valid_result(&item["result"]) {
                     entry["result"] = item["result"].clone();
                 }
@@ -135,6 +142,18 @@ impl Settings {
                 self.sharing = Some(event.clone());
             }
             Some("discovery") => self.discovery = Some(event.clone()),
+            Some("power") => {
+                if !child.supports("power") { return Err(UNSUPPORTED.into()); }
+                event = crate::native_bridge::power_event(&event)?;
+                if event["state"] == "pending" {
+                    if self.paused || !self.sharing.as_ref().is_some_and(|s|
+                        s["permissions"]["input"] == true && s["permissions"]["extra"]["power"] == true)
+                    { return Err(CLOSED.into()); }
+                    self.power = Some(event.clone());
+                } else if self.power.as_ref().is_some_and(|p| p["requestId"] == event["requestId"]) {
+                    self.power = None;
+                }
+            }
             Some("transfer") => {
                 let review = event["reviewRequested"] == true;
                 event = transfer::event(event)?;
@@ -182,6 +201,10 @@ impl Settings {
 
     fn command(&self, raw: &Value) -> Result<(Uuid, Value), String> {
         let cmd = match raw["type"].as_str() {
+            Some("power") if raw["action"] == "cancel" && !self.paused &&
+                self.power.as_ref().is_some_and(|p| p["requestId"] == raw["requestId"]) => {
+                return Ok((self.connection, json!({"type":"power","action":"cancel","requestId":raw["requestId"]})));
+            }
             Some("transfer") => {
                 let sharing = self.sharing.as_ref().filter(|_| !self.paused).ok_or(CLOSED)?;
                 let cmd = self.transfers.authorize(&sharing["permissions"], true, raw)?;
@@ -228,6 +251,7 @@ pub(super) async fn dispatch(
     let cap = |name: &str| plugin.manifest["main"]["native"]["capabilities"]
         .as_array().is_some_and(|list| list.iter().any(|v| v == name));
     if raw["type"] == "applications" && !cap("applications")
+        || raw["type"] == "power" && !cap("power")
         || raw["type"] == "micOutput" && !cap("microphone") {
         return Err(UNSUPPORTED.into());
     }

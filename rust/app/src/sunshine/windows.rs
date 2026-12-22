@@ -13,9 +13,31 @@ pub(super) struct Geometry {
     height: u32,
     #[serde(default)]
     maximized: bool,
+    #[serde(default)]
+    scale: Option<f64>,
 }
 
 impl Geometry {
+    // A window can straddle monitors or have its title bar just outside the
+    // work area. A single point would pick the wrong monitor in both cases.
+    fn overlap(&self, origin: PhysicalPosition<i32>, size: PhysicalSize<u32>) -> u64 {
+        let extent = |a: i32, w: u32, b: i32, v: u32| {
+            let start = i64::from(a.max(b));
+            let end = (i64::from(a) + i64::from(w)).min(i64::from(b) + i64::from(v));
+            (end - start).max(0) as u64
+        };
+        extent(self.x, self.width, origin.x, size.width)
+            * extent(self.y, self.height, origin.y, size.height)
+    }
+
+    fn rescale(&mut self, scale: f64) {
+        if let Some(old) = self.scale.filter(|s| (0.5..=10.0).contains(s)) {
+            self.width = (f64::from(self.width) * scale / old).round() as u32;
+            self.height = (f64::from(self.height) * scale / old).round() as u32;
+        }
+        self.scale = Some(scale);
+    }
+
     fn fit(&mut self, origin: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale: f64) {
         self.width = self
             .width
@@ -67,16 +89,44 @@ fn geometry_name(session: &Session) -> Option<String> {
     })
 }
 
-fn restore_geometry(window: &WebviewWindow, session: &Session) -> Option<()> {
+fn saved_geometry(session: &Session) -> Option<Geometry> {
     let path = hosts::directory(&session.app, &session.host_id)
         .ok()?
         .join(geometry_name(session)?);
-    let mut saved: Geometry = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    let monitor = window
-        .monitor_from_point(f64::from(saved.x) + 40.0, f64::from(saved.y) + 20.0)
-        .ok()??;
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+fn position_popup(owner: &WebviewWindow, window: &WebviewWindow, session: &Session, remember: bool) -> Option<()> {
+    let slot = session.view.lock().unwrap().geometry_slot;
+    let previous = if remember { saved_geometry(session) } else { None };
+    let target = previous.and_then(|saved| {
+        window.available_monitors().ok()?.into_iter().filter_map(|monitor| {
+            let area = monitor.work_area();
+            let overlap = saved.overlap(area.position, area.size);
+            (overlap > 0).then_some((overlap, monitor))
+        }).max_by_key(|(overlap, _)| *overlap)
+    });
+    let center = target.is_none();
+    let monitor = target.map(|(_, monitor)| monitor)
+        .or_else(|| owner.current_monitor().ok().flatten())
+        .or_else(|| window.primary_monitor().ok().flatten())?;
     let area = monitor.work_area();
-    saved.fit(area.position, area.size, monitor.scale_factor());
+    let scale = monitor.scale_factor();
+    let mut saved = previous.unwrap_or(Geometry {
+        x: 0, y: 0, width: 1280, height: 720, maximized: false, scale: Some(1.0),
+    });
+    saved.rescale(scale);
+    saved.fit(area.position, area.size, scale);
+    if center {
+        // Open new sessions on the invoking display, also after undocking.
+        let shift = if slot == 0 { 0 } else { ((slot % 6 + 1) as f64 * 20.0 * scale) as i32 };
+        saved.x = area.position.x + ((area.size.width - saved.width) / 2) as i32 + shift;
+        saved.y = area.position.y + ((area.size.height - saved.height) / 2) as i32 + shift;
+        saved.fit(area.position, area.size, scale);
+    }
+    // Let Windows process the move to the target DPI before applying the
+    // physical client size, otherwise WM_DPICHANGED rescales it a second time.
+    window.set_position(area.position).ok()?;
     window
         .set_size(PhysicalSize::new(saved.width, saved.height))
         .ok()?;
@@ -106,12 +156,17 @@ fn track_geometry(window: &WebviewWindow, session: &Session) -> Option<()> {
     }
     let pos = window.outer_position().ok()?;
     let size = window.inner_size().ok()?;
+    if size.width == 0 || size.height == 0 {
+        return Some(());
+    }
+    let scale = window.scale_factor().ok();
     session.view.lock().unwrap().window_geometry = Some(Geometry {
         x: pos.x,
         y: pos.y,
         width: size.width,
         height: size.height,
         maximized: false,
+        scale,
     });
     Some(())
 }
@@ -159,17 +214,8 @@ pub(super) fn detach(window: &WebviewWindow, session: Arc<Session>) -> Result<()
             session.view.lock().unwrap().detached = None;
             error(err)
         })?;
-    track_geometry(&popup, &session);
-    let slot = session.view.lock().unwrap().geometry_slot;
-    if !(remember && restore_geometry(&popup, &session).is_some()) && slot > 0 {
-        // A new instance should not completely obscure the first one.
-        if let (Ok(Some(monitor)), Ok(pos), Ok(size)) = (popup.current_monitor(), popup.outer_position(), popup.outer_size()) {
-            let area = monitor.work_area();
-            let shift = ((slot % 6 + 1) as f64 * 20.0 * monitor.scale_factor()) as i32;
-            let mut offset = Geometry { x: pos.x + shift, y: pos.y + shift, width: size.width, height: size.height, maximized: false };
-            offset.fit(area.position, area.size, monitor.scale_factor());
-            let _ = popup.set_position(PhysicalPosition::new(offset.x, offset.y));
-        }
+    if position_popup(window, &popup, &session, remember).is_none() {
+        track_geometry(&popup, &session);
     }
     let weak = Arc::downgrade(&session);
     let handle = app.clone();
@@ -177,7 +223,8 @@ pub(super) fn detach(window: &WebviewWindow, session: Arc<Session>) -> Result<()
     popup.on_window_event(move |event| {
         if matches!(
             event,
-            WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::CloseRequested { .. }
         ) && let Some(session) = weak.upgrade()
             && let Some(window) = handle.get_webview_window(&peer)
         {
@@ -287,6 +334,24 @@ pub(super) fn reattach(window: &WebviewWindow, session: &Session) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_bounds_follow_the_display_with_most_area_and_rescale_only_once() {
+        let mut saved: Geometry = serde_json::from_str(
+            r#"{"x":-100,"y":40,"width":1200,"height":750,"scale":1.25}"#,
+        ).unwrap();
+        let size = PhysicalSize::new(1920, 1080);
+        let origin = PhysicalPosition::new(0, 0);
+        assert_eq!(saved.overlap(PhysicalPosition::new(-1920, 0), size), 100 * 750);
+        assert_eq!(saved.overlap(origin, size), 1100 * 750);
+        assert_eq!(saved.overlap(PhysicalPosition::new(0, -1080), size), 0);
+        saved.rescale(1.5);
+        saved.rescale(1.5);
+        saved.fit(origin, size, 1.5);
+        assert_eq!((saved.x, saved.y, saved.width, saved.height), (0, 40, 1440, 900));
+        saved.rescale(1.0);
+        assert_eq!((saved.width, saved.height), (960, 600));
+    }
 
     #[test]
     fn detached_geometry_restores_legacy_bounds_and_keeps_controls_on_screen() {

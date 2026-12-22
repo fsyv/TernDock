@@ -75,7 +75,7 @@ test('sibling surface targets survive root closure without becoming vault hosts 
 });
 
 test('feature advertisements do not enable control, assistant or gamepad without matching grants', () => {
-  const grant = { input: false, assistant: true, gamepad: true, sound: true, clipboard: false };
+  const grant = { input: false, assistant: true, gamepad: true, sound: true };
   const runtime = { hasInventory: true, features: ['input', 'gamepad', 'clipboard', 'window'] };
   assert.equal(desktopCapabilities('native', runtime).independentViews, false);
   const caps = desktopCapabilities('native', { ...runtime, grant, childView: true });

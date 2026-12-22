@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { hasExtra, permissionKeys } from '../../../domain/nativeGrants';
 import { useApprovalSeconds } from '../../host/useApprovalSeconds';
 import { ShieldCheck } from 'lucide-react';
 import { useI18n } from '../../../application/i18n/I18nProvider';
@@ -23,8 +24,9 @@ export function HostApprovalDialog({ request, name, send, busy, error, unattende
   const zh = useI18n().resolvedLocale.startsWith('zh');
   const [mode, setMode] = useState<AccessMode>('once');
   const [label, setLabel] = useState('');
-  const [grant, setGrant] = useState<HostGrant>(viewOnly);
+  const [grant, setGrant] = useState<HostGrant>(request.hostDecides && request.known ? request.permissions : viewOnly);
   const remaining = useApprovalSeconds(remainingMs);
+  const pictureOnly = !permissionKeys.some(key => grant[key]) && !hasExtra(grant.extra);
   const deny = () => { if (!busy) send({ type: 'deny' }); };
   return <Dialog open onOpenChange={open => { if (!open) deny(); }}>
     <DialogContent data-host-security-surface="" className="flex max-h-[94dvh] min-h-0 flex-col gap-3 overflow-hidden p-4 sm:p-5">
@@ -66,7 +68,8 @@ export function HostApprovalDialog({ request, name, send, busy, error, unattende
         <Button variant={mode === 'unattended' ? 'destructive' : 'default'} disabled={busy || remaining === 0}
           onClick={() => send(approveHost(request, grant, mode, label))}>
           {mode === 'unattended' ? (zh ? '允许无人值守' : 'Allow unattended access')
-            : (zh ? '验证码一致，允许连接' : 'Codes match, allow')}
+            : pictureOnly ? (zh ? '验证码一致，仅允许观看' : 'Allow viewing only')
+            : (zh ? '验证码一致，允许所选权限' : 'Allow selected access')}
         </Button>
       </DialogFooter>
     </DialogContent>

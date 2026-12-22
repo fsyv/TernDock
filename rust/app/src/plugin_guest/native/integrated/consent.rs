@@ -4,6 +4,31 @@ use super::*;
 use std::time::Instant;
 use tokio::sync::oneshot;
 
+use tauri::{PhysicalPosition, PhysicalRect, PhysicalSize};
+
+// RDP can shrink the work area after Settings opened. Leave a manually
+// positioned window alone and use the separate prompt if it would clip.
+pub(super) fn can_review_in_settings(window: &tauri::WebviewWindow) -> bool {
+    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
+        return false;
+    }
+    let (Ok(Some(monitor)), Ok(pos), Ok(size)) = (
+        window.current_monitor(), window.inner_position(), window.inner_size()
+    ) else { return false };
+    fits_work_area(pos, size, monitor.work_area())
+}
+
+fn fits_work_area(
+    pos: PhysicalPosition<i32>, size: PhysicalSize<u32>, area: &PhysicalRect<i32, u32>,
+) -> bool {
+    let within = |start: i32, length: u32, origin: i32, available: u32| {
+        length > 0 && start >= origin
+            && i64::from(start) + i64::from(length) <= i64::from(origin) + i64::from(available)
+    };
+    within(pos.x, size.width, area.position.x, area.size.width)
+        && within(pos.y, size.height, area.position.y, area.size.height)
+}
+
 const GONE: &str = "连接请求已结束";
 const REVIEW: Duration = Duration::from_secs(88);
 
@@ -63,6 +88,7 @@ impl Slot {
         let Ok(window) = crate::desktop_window(app, &label, "index.html#/host-consent")
             .title("TernDock · TD Host").decorations(true).center()
             .inner_size(540., 620.).min_inner_size(340., 310.)
+            .prevent_overflow_with_margin(tauri::LogicalSize::new(16.0, 24.0))
             .focused(false).visible(false).build() else {
                 self.cancel(&label);
                 return None;
@@ -115,6 +141,21 @@ pub(crate) async fn native_host_consent(window: tauri::WebviewWindow, command: V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn review_avoids_the_taskbar_after_rdp_resizes_and_handles_an_offset_monitor() {
+        let mut area = PhysicalRect {
+            position: PhysicalPosition::new(0, 0),
+            size: PhysicalSize::new(2532, 1086),
+        };
+        let settings = PhysicalPosition::new(210, 0);
+        assert!(!fits_work_area(settings, PhysicalSize::new(1960, 1200), &area));
+        assert!(fits_work_area(settings, PhysicalSize::new(1960, 1086), &area));
+        area.position = PhysicalPosition::new(-2532, 96);
+        assert!(fits_work_area(area.position, area.size, &area));
+        assert!(!fits_work_area(PhysicalPosition::new(-2532, 95), area.size, &area));
+        assert!(!fits_work_area(PhysicalPosition::new(-2531, 96), area.size, &area));
+    }
+
     #[test]
     fn only_current_window_can_answer_the_exact_offer_once() {
         let (reply, mut response) = oneshot::channel();

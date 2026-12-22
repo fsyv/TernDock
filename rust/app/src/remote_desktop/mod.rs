@@ -471,13 +471,18 @@ pub fn remote_desktop_displays(window: WebviewWindow) -> Result<Vec<Value>, Stri
             let scale = monitor.scale_factor();
             let area = monitor.size().to_logical::<i32>(scale);
             let origin = monitor.position().to_logical::<i32>(scale);
+            // Logical origins divided by each monitor's own DPI do not share
+            // an axis. Keep the original desktop coordinates for RDP layouts.
+            let pos = monitor.position();
+            let size = monitor.size();
             let is_primary = primary.as_ref().is_some_and(|primary| {
                 primary.position() == monitor.position()
                     && primary.size() == monitor.size()
                     && primary.name() == monitor.name()
             });
             json!({ "id": index + 1, "left": origin.x, "top": origin.y, "width": area.width,
-            "height": area.height, "scaleFactor": scale, "isPrimary": is_primary })
+            "height": area.height, "scaleFactor": scale, "isPrimary": is_primary,
+            "pixelBounds": { "left": pos.x, "top": pos.y, "width": size.width, "height": size.height } })
         })
         .collect())
 }

@@ -49,6 +49,10 @@ export function withNativeDesktop(host: Host, id: string, port: number): Host {
   const clean = stripBuiltInConnectionFieldsForPluginHost({
     ...host, username: '', protocol: desktopProtocol(id), pluginConnection: { providerId, configuration: { port } },
   });
+  if (desktopPluginId(host) && (desktopPluginId(host) !== id || desktopPort(host) !== port)) {
+    delete clean.desktopWakeMac;
+    delete clean.desktopAutoWake;
+  }
   delete clean.sunshineApp;
   return clean;
 }

@@ -69,7 +69,7 @@ test("native desktop protocols share the host editor, never export credentials, 
   const input = (placeholder: string) => root.findAllByType(Input).find(field => field.props.placeholder === placeholder)!;
   const proto = "plugin:td.client.nativeDesktop";
   assert.deepEqual(tabs().map(n => n.props["data-primary-protocol"]).filter(p => p.startsWith("plugin:")),
-    [proto, "plugin:td.legacy.nativeDesktop"]);
+    [proto], "only enabled API 2 desktop viewers are connectable");
   const id = form().id;
   await act(async () => input("IP or Hostname").props.onChange({ target: { value: "8.8.8.8" } }));
   await select(proto);

@@ -48,7 +48,7 @@ export function DesktopExtensions({ manager, landing }: { manager: Manager; land
 }
 
 function DesktopCard({ plugin, manager, zh }: { plugin: NetcattyInstalledPlugin; manager: Manager; zh: boolean }) {
-  const [dialog, setDialog] = useState<'enable' | 'remove' | 'installer' | 'disable' | 'rollback' | null>(null);
+  const [dialog, setDialog] = useState<'enable' | 'remove' | 'disable' | 'rollback' | null>(null);
   const [version, setVersion] = useState('');
   const [clear, setClear] = useState(false);
   const [removeStandby, setRemoveStandby] = useState(false);
@@ -78,7 +78,7 @@ function DesktopCard({ plugin, manager, zh }: { plugin: NetcattyInstalledPlugin;
   };
   const titles = {
     enable: text('启用', 'Enable'), disable: text('停用', 'Disable'), remove: text('卸载', 'Uninstall'),
-    installer: text('在本机安装被控端', 'Install Host here'), rollback: text('切换到', 'Switch to') + ' ' + version,
+    rollback: text('切换到', 'Switch to') + ' ' + version,
   };
   return <article className="rounded-xl border bg-card p-4 space-y-3 text-sm">
     <div className="flex flex-wrap items-center gap-3">
@@ -86,10 +86,12 @@ function DesktopCard({ plugin, manager, zh }: { plugin: NetcattyInstalledPlugin;
       <span className="text-xs text-muted-foreground">{plugin.activeVersion}</span>
       <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><ShieldCheck size={14}/>{text('签名已验证', 'Signature verified')}</span>
       <span className="ml-auto text-xs">{running ? text('运行中', 'Running') : plugin.enabled ? text('已启用', 'Enabled') : text('未启用', 'Disabled')}</span>
-      <Button size="sm" variant={plugin.enabled ? 'outline' : 'default'} disabled={manager.busy} onClick={() => setDialog(plugin.enabled ? 'disable' : 'enable')}>{plugin.enabled ? titles.disable : titles.enable}</Button>
+      {entry.api === 2 && <Button size="sm" variant={plugin.enabled ? 'outline' : 'default'} disabled={manager.busy} onClick={() => setDialog(plugin.enabled ? 'disable' : 'enable')}>{plugin.enabled ? titles.disable : titles.enable}</Button>}
     </div>
     <p className="text-xs text-muted-foreground">
-      {host
+      {entry.api !== 2
+        ? text('此版本无法使用。请安装支持 API 2 的扩展包。', 'This version is unsupported. Install a desktop extension for API 2.')
+        : host
         ? text('启用后，在设置侧栏选择「被控端」管理连接与授权。', 'After enabling, open Host in the Settings sidebar to manage access.')
         : text('启用后，在「新建主机」中选择此协议，或右击已有的局域网主机进行连接。', 'After enabling, choose this protocol in New Host or right-click an existing LAN host to connect.')}
     </p>
@@ -102,9 +104,7 @@ function DesktopCard({ plugin, manager, zh }: { plugin: NetcattyInstalledPlugin;
         <Button variant="outline" size="sm" onClick={() => manager.onOpenHost?.('host:' + plugin.id)}>
           {text('打开被控端设置', 'Open Host settings')}
         </Button>}
-      {plugin.enabled && entry.api === 1 && entry.hostInstaller && <Button variant="outline" size="sm" disabled={manager.busy} onClick={() => setDialog('installer')}>{titles.installer}</Button>}
-      {plugin.enabled && <Button variant="ghost" size="sm" disabled={manager.busy} onClick={() => void run('probe')}>{text('自检', 'Self-test')}</Button>}
-      {running && entry.api === 1 && <Button variant="ghost" size="sm" disabled={manager.busy} onClick={() => void run('stop')}>{text('结束会话', 'End sessions')}</Button>}
+      {plugin.enabled && entry.api === 2 && <Button variant="ghost" size="sm" disabled={manager.busy} onClick={() => void run('probe')}>{text('自检', 'Self-test')}</Button>}
       {plugin.otherVersions?.map(v => <Button key={v} size="sm" variant="outline" disabled={manager.busy} onClick={() => {setVersion(v);setDialog('rollback');}}>{text('切换到', 'Switch to')} {v}</Button>)}
       <Button className="ml-auto text-destructive" variant="ghost" size="sm" disabled={manager.busy} onClick={() => {setClear(false);setRemoveStandby(false);setDialog('remove');}}>{titles.remove}</Button>
     </div>
@@ -121,7 +121,6 @@ function DesktopCard({ plugin, manager, zh }: { plugin: NetcattyInstalledPlugin;
               ? text('如果此前开启了自动待命，更新后启用会恢复原有共享。新设备仍需你确认。请在「设置 → 被控端」管理授权。', 'Enabling an update restores existing standby sharing if previously requested. New devices still need approval. Manage access in Settings → Host.')
               : text('在「新建主机」中选择此协议，连接另一台电脑。', 'Choose this protocol in New Host to connect to another computer.')}</p>
           </>}
-          {dialog === 'installer' && <p>{text('被控端用于让其他设备连接此电脑。只需要控制另一台电脑时，请在那台电脑上安装 Host。', 'Host allows incoming connections on this PC. To control a different PC, install Host there instead.')}</p>}
           {dialog && ['disable','rollback','remove'].includes(dialog) && <p>{text('此扩展的窗口和连接将关闭。','This will close extension windows and connections.')}</p>}
           {dialog === 'rollback' && history?.versions[version] && (
             <CapabilityReview capabilities={history.versions[version]} previous={entry.capabilities} zh={zh} />)}

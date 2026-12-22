@@ -4,7 +4,7 @@ import type { usePluginManager } from '../../../application/state/usePluginManag
 import type { StandbyInfo } from './SettingsHostTab';
 
 const groups = [
-  ['控制', 'Control', ['input', 'assistant', 'gamepad']],
+  ['控制', 'Control', ['input', 'assistant', 'gamepad', 'power']],
   ['画面与声音', 'Video and audio', ['applications', 'virtualDisplays', 'audio', 'microphone']],
   ['数据', 'Data', ['clipboard', 'images', 'files']],
   ['隐私', 'Privacy', ['curtain', 'privacy']],
@@ -17,6 +17,7 @@ const names: Record<string, [string, string]> = {
   standby: ['开机待命', 'Standby service'], images: ['剪贴板图片', 'Clipboard images'],
   files: ['文件传输', 'File transfer'], microphone: ['麦克风转发', 'Microphone forwarding'],
   applications: ['应用窗口', 'Application windows'], virtualDisplays: ['虚拟显示器', 'Virtual displays'],
+  power: ['电源管理（睡眠、重启、关机）', 'Power controls (sleep, restart, shutdown)'],
   curtain: ['遮蔽被控端物理屏幕', 'Cover physical displays'],
   privacy: ['仅采集 TD 虚拟屏', 'Restrict capture to TD virtual displays'],
   discovery: ['局域网发现', 'LAN discovery'], wake: ['网络唤醒', 'Wake on LAN'],
@@ -46,8 +47,8 @@ export function CapabilityReview({ capabilities, previous, zh }: {
       })}
     </dl>
     <p className="text-muted-foreground">{zh
-      ? '新设备首次连接默认仅观看。控制、传输等权限另行授权，已配对设备沿用原有授权。'
-      : 'New devices start in view-only mode. Control and transfers require separate approval. Paired devices keep their existing grants.'}</p>
+      ? '手动确认时默认仅观看。使用访问密码连接时，权限由被控端设置。已配对设备保留原有权限。'
+      : 'Manual approval defaults to viewing only. Password access uses the host’s settings. Paired devices keep their permissions.'}</p>
   </div>;
 }
 

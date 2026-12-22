@@ -4,20 +4,22 @@ import { useI18n } from '../../../application/i18n/I18nProvider';
 import { useNativeHost } from '../../../application/state/useNativeHost';
 import { isLanAddress } from '../../../domain/nativeDesktop';
 import { isValidPort } from '../../../domain/protocols/builtins';
-import { trustedProfile, type HostDevice, type NetworkCategory, type HostGrant } from '../../../domain/nativeHost';
-import { restrictGrant, supportsExtendedGrants } from '../../../domain/nativeGrants';
+import { trustedProfile, viewOnly, type HostDevice, type NetworkCategory, type HostGrant } from '../../../domain/nativeHost';
+import { PowerCountdown } from '../../host/DesktopPower';
+import { manifestExtra, removesAccess, restrictGrant } from '../../../domain/nativeGrants';
 import { Button } from '../../ui/button';
 import { ConfirmDialog } from '../../ui/confirm-dialog';
 import { Input } from '../../ui/input';
 import { SettingCard, SettingHint, SettingRow, SettingsSection, SettingsTabContent, Toggle } from '../settings-ui';
-import { describeGrant, NativeDesktopAccess } from '../../host/NativeDesktopAccess';
+import { describeGrant, NativeDesktopAccess, SavedAccess } from '../../host/NativeDesktopAccess';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../../ui/dialog';
 import { HostApprovalDialog } from './HostApprovalDialog';
 import { HostAllowedApplications } from './HostAllowedApplications';
 import { HostSharingHistory } from './HostSharingHistory';
 import { scrollSettingsAnchorIntoView } from '../settingsFocus';
 import { NativeTransfers } from '../../host/NativeTransfers';
-import { SunshineSelect } from '../../sunshine/SunshineSelect';
+import { HostPasswordSettings } from './HostPasswordSettings';
+import { HostDeviceSetup } from './HostDeviceSetup';
 
 export type StandbyInfo = Pick<import('../../../domain/nativeHost').HostSnapshot, 'standby' | 'standbyOwned'>
   & { id: string; digest?: string | null };
@@ -37,7 +39,7 @@ export default function SettingsHostTab({ plugin, value, onStandbyStatus, onInco
   const t = (cn: string, en: string) => zh ? cn : en;
   const name = plugin.manifest?.name || plugin.id;
   const { snapshot, approval, sharing, paused, pending, error, peerCancelled, timedOut, send, refresh,
-    discovery, applications, transfers, micOutput, transfer } = useNativeHost(plugin.id);
+    discovery, applications, transfers, micOutput, transfer, power } = useNativeHost(plugin.id);
   const standbyState = snapshot?.standby;
   const standbyOwned = snapshot?.standbyOwned;
   useEffect(() => {
@@ -67,7 +69,7 @@ export default function SettingsHostTab({ plugin, value, onStandbyStatus, onInco
     row.focus({ preventScroll: true });
     scrollSettingsAnchorIntoView(row, 'auto');
   }, [review]);
-  const [editing, setEditing] = useState<{ peerId: string; grant: HostGrant; requireConfirmation?: boolean }>();
+  const [editing, setEditing] = useState<{ peerId: string; grant: HostGrant; revision?: number; access?: HostDevice["access"]; requireConfirmation?: boolean }>();
   const group = useId();
   const [binding, setBinding] = useState<{ ip: string; name?: string; category?: NetworkCategory }>();
   const [port, setPort] = useState<string>();
@@ -90,6 +92,7 @@ export default function SettingsHostTab({ plugin, value, onStandbyStatus, onInco
   const selectedPort = port ?? String(snapshot?.port ?? plugin.manifest?.main.native?.defaultPort ?? '');
   const validPort = isValidPort(Number(selectedPort));
   const connected = !!sharing || !!snapshot?.connected;
+  const policy = plugin.id === 'terndock.host' ? snapshot?.accessPolicy : undefined;
   const awaitingPeer = !connected && pending === 'approve';
   const resuming = !connected && snapshot?.restorePending === true;
   const listening = connected || !!snapshot?.listening || resuming;
@@ -102,8 +105,6 @@ export default function SettingsHostTab({ plugin, value, onStandbyStatus, onInco
   useEffect(() => {
     if (approval || standbyUnavailable) setConfirm(undefined);
   }, [approval, standbyUnavailable]);
-  const virtualDisplay = snapshot?.virtualDisplayStatus;
-  const missingMic = !!micOutput?.endpoint && !micOutput.outputs.includes(micOutput.endpoint);
   const currentAddress = listening ? snapshot?.address : selected;
   const category = currentAddress ? categories?.[currentAddress] : undefined;
   const requiresApproval = !!currentAddress && !trustedProfile(category);
@@ -117,19 +118,37 @@ export default function SettingsHostTab({ plugin, value, onStandbyStatus, onInco
     notInstalled: t('未启用', 'Off'),
     stopped: t('服务已停止', 'Service stopped'),
     starting: t('服务正在启动', 'Starting'),
-    waitingForLogin: t('服务已启动，等待本机或 RDP 会话登录并解锁', 'Service running. Waiting for an unlocked local or RDP session'),
+    waitingForLogin: t('等待 Windows 解锁', 'Service running. Waiting for an unlocked local or RDP session'),
     available: t('服务已就绪', 'Ready'),
   };
+  const resumeHint = {
+    login: t('请在本机或通过 RDP 登录并解锁 Windows。', 'Sign in and unlock Windows locally or over RDP.'),
+    service: t('等待待命服务启动…', 'Waiting for the standby service…'),
+    network: t('等待原来的网络恢复。更换网络前请先取消恢复。', 'Waiting for the original network. Cancel resumption to switch networks.'),
+    port: t('共享端口被占用，正在重试。', 'Sharing port in use. Retrying…'),
+    retry: t('暂时无法共享，正在重试。', 'Sharing unavailable. Retrying…'),
+    checking: t('正在检查网络和桌面…', 'Checking the network and desktop…'),
+  }[snapshot?.restoreReason ?? (standby === 'waitingForLogin' ? 'login' : 'checking')];
   const status = connected ? (paused ? t('已暂停共享', 'Sharing paused') : t('正在共享桌面', 'Sharing desktop'))
+    : awaitingPeer && policy ? t('正在建立连接…', 'Starting connection…')
     : awaitingPeer ? t('等待对方确认…', 'Waiting for the other device…')
-    : resuming ? t('等待恢复待命', 'Waiting to resume standby')
-    : listening ? t('共享已开启，等待连接', 'Sharing enabled. Waiting for connection')
+    : resuming ? t('正在恢复共享', 'Waiting to resume standby')
+    : listening ? t('等待连接', 'Sharing enabled. Waiting for connection')
     : pending === 'listen' ? t('正在开启共享…', 'Starting sharing…') : t('未共享', 'Not sharing');
-  const warning = timedOut ? t('被控端未响应，请刷新状态。', 'Host did not respond. Refresh to check its status.') : error;
+  const warning = timedOut ? t('被控端未响应，请刷新。', 'Host did not respond. Refresh to check its status.') : error;
   const devices = snapshot?.devices ?? [];
   const editingDevice = devices.find(d => d.peer_id === editing?.peerId);
-  const canRequireConfirmation = !!snapshot?.canRequireConfirmation;
-  const canRestrict = (device: HostDevice) => !connected || (canRequireConfirmation && device.peer_id === sharing?.peerId);
+  const canRestrict = (device: HostDevice) => !connected || device.peer_id === sharing?.peerId;
+  const caps = plugin.manifest?.main.native?.capabilities ?? [];
+  const maximum: HostGrant = {
+    input: caps.includes('input'), sound: caps.includes('audio'), assistant: caps.includes('assistant') && caps.includes('input'),
+    gamepad: caps.includes('gamepad') && caps.includes('input'), extra: manifestExtra(caps),
+  };
+  const editAccess = !!policy && !connected && editing?.revision === policy.revision;
+  const selection = editing && editingDevice && restrictGrant(editAccess ? maximum : editingDevice.permissions, editing.grant);
+  const changed = editingDevice && selection && (removesAccess(editingDevice.permissions, selection)
+    || (editAccess && (removesAccess(selection, editingDevice.permissions) || editingDevice.access !== editing.access)));
+  const requireConfirmation = editingDevice?.access === 'unattended' && !!editing?.requireConfirmation;
   const revoke = confirm?.type === 'revoke' ? confirm.device : undefined;
 
   return <>
@@ -139,6 +158,8 @@ export default function SettingsHostTab({ plugin, value, onStandbyStatus, onInco
           <RefreshCw size={14} className={pending === 'status' ? 'animate-spin' : ''} />
           {t('刷新状态', 'Refresh')}
         </Button>}>
+        {power && sharing && !paused && <PowerCountdown key={power.requestId} event={power}
+          cancel={() => send({ type: 'power', action: 'cancel', requestId: power.requestId })} />}
         {warning && <p role="alert" className="break-words text-sm text-destructive">{warning}</p>}
         {!warning && peerCancelled && <p role="status" className="text-sm text-muted-foreground">
           {t('对方已取消本次连接。', 'The other device cancelled the request.')}
@@ -185,9 +206,7 @@ export default function SettingsHostTab({ plugin, value, onStandbyStatus, onInco
               {status}
             </span>}
             description={resuming
-              ? standby === 'available'
-                ? t('尚未监听。正在等待原专用网络或域网络与端口就绪。如需更换网络，请先取消恢复。', 'No active listener. Waiting for the original trusted network and port. Cancel resumption to change networks.')
-                : t('尚未监听。通过本机或 RDP 登录并解锁 Windows、原网卡就绪后会恢复待命。', 'No active listener. Standby resumes once a local or RDP session is unlocked and the original network adapter is ready.')
+              ? resumeHint
               : listening
               ? snapshot?.address && <span className="flex flex-wrap items-center gap-x-2">
                   <span className="select-text font-mono text-sm text-foreground" dir="ltr">{snapshot.address}:{snapshot.port}</span>
@@ -196,6 +215,7 @@ export default function SettingsHostTab({ plugin, value, onStandbyStatus, onInco
                 </span>
               : addresses.length === 0
                 ? t('未找到局域网地址。请连接可信局域网并刷新状态。', 'No LAN address found. Connect to a trusted LAN and refresh.')
+                : requiresApproval && policy?.configured ? t('当前网络每次连接都要输入访问密码。', 'Each connection on this network requires the password.')
                 : requiresApproval
                 ? t('开启后，请逐次核对连接请求。更换网络后，点击「刷新状态」。', 'Review each incoming connection. After changing networks, click Refresh status.')
                 : t('如 Windows 防火墙询问，请仅允许受信任的专用网络。请勿在公用网络上共享或将端口开放到公网。',
@@ -209,7 +229,7 @@ export default function SettingsHostTab({ plugin, value, onStandbyStatus, onInco
               </Button>
             </div> : <Button size="sm" disabled={busy || !selected || !validPort}
               onClick={() => void send({ type: 'listen', address: selected, port: Number(selectedPort), restore: canRestore && restore })}>
-              {requiresApproval ? t('开启共享（每次确认）', 'Start sharing (ask every time)') : t('开启共享', 'Start sharing')}
+              {requiresApproval && !policy?.configured ? t('开启共享（每次确认）', 'Start sharing (ask every time)') : t('开启共享', 'Start sharing')}
             </Button>}
           </SettingRow>
           {connected && <SettingRow className="flex-wrap" label={sharing?.address || t('当前连接', 'Connected device')}
@@ -231,14 +251,18 @@ export default function SettingsHostTab({ plugin, value, onStandbyStatus, onInco
             'New frames and control are paused. Disconnecting while paused stops sharing and cancels automatic resumption.')}
         </SettingHint>}
         {awaitingPeer && <SettingHint>
-          {t('对方确认后才能看到画面。取消本次连接后，仍可接收新请求。', 'The other device must confirm before it can see the screen. Cancel this request to keep listening for new requests.')}
+          {policy ? t('正在打开桌面。', 'Opening the desktop.') : t('对方确认后才能看到画面。取消本次连接后，仍可接收新请求。', 'The other device must confirm before it can see the screen. Cancel this request to keep listening for new requests.')}
         </SettingHint>}
         {listening && !resuming && !connected && !pending && !approval && <SettingHint>
-          {t('在另一台电脑的「新建主机」中选择对应协议，填写上面的地址和端口。设置关闭或最小化时，新请求会弹出独立确认窗口。',
-            'In New Host on the other computer, choose the matching protocol and enter the address and port above. New requests open a separate confirmation window when Settings is closed or minimized.')}
-          <span className="mt-1 block">{canRestore && devices.some(device => device.access === 'unattended')
-            ? t('仅已获无人值守授权的设备可免确认连接。', 'Only devices with unattended access can connect without confirmation.')
-            : t('每次连接都需要核对验证码并确认权限。关闭确认窗口将拒绝本次请求。', 'Each connection needs your approval. Closing the confirmation declines the request.')}</span>
+          {t('在控制端新建主机，选择对应协议并填写上面的地址和端口。', 'On the other computer, add a host with this protocol, address and port.')}
+          <span className="mt-1 block">{policy?.configured
+            ? t('在控制端输入访问密码即可连接。', 'Enter the access password on the viewer to connect.')
+            : <>
+              {(!requiresApproval && devices.some(device => device.access === 'unattended'))
+                ? t('可信设备可以直接连接。', 'Only devices with unattended access can connect without confirmation.')
+                : t('每次连接都需要你允许。', 'Each connection needs your approval.')}
+              {t('设置关闭或最小化时，新请求会单独弹窗。', ' New requests open a separate confirmation window when Settings is closed or minimized.')}
+            </>}</span>
           <span className="mt-1 block">{t('等待连接只表示本机已开始监听。如果没有收到请求，请查看本机 Windows 防火墙提示，并核对两端的地址、UDP 端口和允许的网络。',
             'Waiting for connection means this computer is listening. If no request arrives, check for Windows Firewall prompts here, then verify the address, UDP port and allowed networks.')}</span>
         </SettingHint>}
@@ -251,34 +275,13 @@ export default function SettingsHostTab({ plugin, value, onStandbyStatus, onInco
               onChange={enabled => void send({ type: 'discovery', enabled })} />
           </SettingRow>
         )}
-        {snapshot && plugin.manifest?.main.native?.capabilities.includes('microphone') && micOutput && (
-          <SettingRow label={t('虚拟麦克风输出', 'Virtual microphone output')} className="flex-wrap"
-            description={micOutput.error || (missingMic
-              ? t('此前选择的虚拟音频线已不可用，麦克风转发已暂停。请重新选择输出。', 'The selected virtual audio cable is unavailable. Microphone forwarding is paused. Choose another output.')
-              : micOutput.outputs.length
-              ? t('仅选择已安装的虚拟音频线。对方仍需在每次连接中主动打开麦克风。',
-                'Select an installed virtual audio cable. The viewer must enable the microphone each session.')
-              : t('没有找到可用的虚拟音频线。', 'No virtual audio cable found.'))}>
-            <SunshineSelect label={t('虚拟麦克风输出', 'Virtual microphone output')}
-              disabled={busy || connected} className="max-w-full" value={micOutput.endpoint}
-              options={[['', t('关闭', 'Off')],
-                ...(missingMic ? [[micOutput.endpoint, t('输出不可用', 'Output unavailable')] as const] : []),
-                ...Array.from(new Set(micOutput.outputs)).map(name => [name, name] as const)]}
-              onChange={endpoint => void send({ type: 'micOutput', endpoint })} />
-          </SettingRow>
-        )}
-        {snapshot?.gamepadAvailable === false && <SettingHint>
-          {t('本机暂不支持手柄转发。请检查虚拟手柄驱动。键鼠控制不受影响。',
-            'Gamepad forwarding is unavailable on this computer. Check the virtual gamepad driver. Keyboard and mouse control are unaffected.')}
-        </SettingHint>}
-        {virtualDisplay && virtualDisplay !== 'ready' && <SettingHint>
-          {virtualDisplay === 'rdp'
-            ? t('当前为 RDP 会话，无法创建虚拟扩展屏。切回本机桌面后刷新状态。', 'Virtual displays cannot be created during RDP. Switch back to the local desktop and refresh.')
-            : virtualDisplay === 'locked'
-              ? t('解锁本机后可检查虚拟显示器状态。', 'Unlock the local desktop to check virtual displays.')
-              : t('暂时无法创建虚拟扩展屏。请检查兼容的已签名虚拟显示驱动。已有显示器仍可使用。', 'Virtual display creation is unavailable. Check the compatible signed display driver. Existing displays are unaffected.')}
-        </SettingHint>}
       </SettingsSection>
+      {policy && <HostPasswordSettings key={policy.revision} policy={policy} maximum={maximum} send={send}
+        disabled={busy || connected || resuming} />}
+      {snapshot && <HostDeviceSetup anchorId={value + '-drivers'} zh={zh} snapshot={snapshot}
+        tdHost={plugin.id === 'terndock.host'} capabilities={plugin.manifest?.main.native?.capabilities ?? []}
+        microphone={micOutput} busy={busy} connected={connected} refresh={refresh}
+        onMicrophone={endpoint => void send({ type: 'micOutput', endpoint })} />}
       {snapshot && plugin.manifest?.main.native?.capabilities.includes('standby') && <SettingsSection anchorId={value + "-standby"} title={t('无人值守', 'Unattended access')}>
         <SettingCard divided>
           <SettingRow label={t('待命服务', 'Standby service')} className="flex-wrap"
@@ -302,10 +305,10 @@ export default function SettingsHostTab({ plugin, value, onStandbyStatus, onInco
           <SettingRow label={restoreTitle} description={standby === 'waitingForLogin'
             ? t('请通过本机或 RDP 登录并解锁 Windows。服务不会代你登录或解锁。', 'Sign in and unlock Windows locally or via RDP. The service cannot sign in or unlock Windows for you.')
             : requiresApproval && !snapshot.restore
-            ? t('当前网络须逐次确认。无人值守需要可信的专用网络或域网络，并保持本机或 RDP 会话已登录且已解锁。', 'This network requires confirmation for each connection. Unattended access requires a trusted private or domain network and an unlocked local or RDP session.')
+            ? t('自动待命需要专用网络或域网络。当前网络需逐次验证。', 'This network requires verification for each connection. Unattended access requires a trusted private or domain network and an unlocked local or RDP session.')
             : listening
             ? t('停止共享将取消下次恢复。如需更改，请停止后重新开启。', 'Stop sharing to cancel automatic resumption or change this setting.')
-            : canRestore ? t('勾选后点击「开启共享」。下次启动时核对原网络、网卡、地址和端口。', 'Select this before starting sharing. The original network, adapter, address and port are checked on startup.')
+            : canRestore ? t('开启共享后，下次只在原网络和网卡上恢复。', 'Select this before starting sharing. The original network, adapter, address and port are checked on startup.')
             : standby === 'available' ? t('请先选择已识别的专用网络或域网络。', 'Select a recognized private or domain network first.')
             : t('请先启用服务，并通过本机或 RDP 登录和解锁 Windows。', 'Enable the service, then sign in and unlock Windows locally or via RDP.')}>
             {listening
@@ -315,57 +318,80 @@ export default function SettingsHostTab({ plugin, value, onStandbyStatus, onInco
           </SettingRow>
         </SettingCard>
         <SettingHint>{connected ? t('请先断开当前连接再更改服务。', 'Disconnect before changing the service.')
-          : t('重启后通过本机或 RDP 登录 Windows。请开启「登录 Windows 后启动 TernDock」和「随 TernDock 恢复待命」。待命服务不会自动登录或解锁。锁定或完全退出 TernDock 时无法连接。', 'After a reboot, sign in locally or via RDP. Enable launch at sign-in and resume sharing at startup. The service does not sign in to Windows or unlock the session. Devices cannot connect while TernDock is locked or has quit.')}</SettingHint>
+          : t('重启后，登录 Windows 才能恢复共享。锁屏或退出 TernDock 会暂停远程访问。', 'Sign in to Windows after restarting. Locking the PC or quitting TernDock stops remote access.')}</SettingHint>
         {(restore || snapshot.restore) && !autoLaunch && <p className="text-xs text-amber-600 dark:text-amber-400">
           {t('当前未开启登录启动。登录后需手动打开 TernDock 才能恢复。', 'Launch at login is off. Open TernDock manually after signing in to resume.')}
         </p>}
       </SettingsSection>}
       {snapshot && plugin.manifest?.main.native?.capabilities.includes('applications') &&
         <HostAllowedApplications anchorId={value + "-applications"} applications={applications} busy={busy} connected={connected} send={send} />}
-      {snapshot && <SettingsSection anchorId={value + "-devices"} title={t('已配对设备', 'Paired devices')} leading={<ShieldCheck size={16} />}>
+      {/* The always-on-top Host notice covers the lower right of small RDP desktops.
+          Keep the last actions scrollable above it even when history is collapsed. */}
+      {snapshot && <SettingsSection anchorId={value + "-devices"} title={t('已配对设备', 'Paired devices')}
+        className={listening && plugin.id === 'terndock.host' ? 'pb-32' : undefined}
+        leading={<ShieldCheck size={16} />}>
         <SettingCard divided>
           {!devices.length && <p className="py-4 text-sm text-muted-foreground">
             {t('还没有已配对设备。仅允许一次的连接不会保存在这里。', 'No paired devices. One-time connections are never saved here.')}
           </p>}
           {devices.map(device => <SettingRow key={device.peer_id} label={<span className="break-words">{device.label}</span>}
             description={<>
-              <span>{device.access === 'unattended' ? t('无人值守', 'Unattended') : t('每次确认', 'Ask every time')} · {describeGrant(device.permissions, zh)}</span>
+              <SavedAccess grant={device.permissions} zh={zh} verification={device.access === 'unattended' && !requiresApproval
+                ? t('可信设备', 'Trusted device')
+                : policy?.configured ? t('每次输入密码', 'Password required') : t('每次确认', 'Ask every time')} />
               <span className="mt-1 block select-text font-mono" title={device.peer_id}>{device.peer_id.slice(0, 12)}…</span>
             </>}>
             <div className="flex flex-wrap gap-2">
-            {(canRequireConfirmation || device.permissions.extra || supportsExtendedGrants(plugin.manifest?.main.native?.capabilities)) && <Button size="sm" variant="outline" disabled={busy || !canRestrict(device)}
-              onClick={() => setEditing({ peerId: device.peer_id, grant: device.permissions })}>
-              {t('收紧权限', 'Limit access')}
+            {((policy && !connected) || device.access === 'unattended' || removesAccess(device.permissions, viewOnly)) && <Button size="sm" variant="outline" disabled={busy || !canRestrict(device)}
+              onClick={() => setEditing({ peerId: device.peer_id, grant: device.permissions, access: device.access, revision: policy?.revision })}>
+              {policy && !connected ? t('编辑权限', 'Edit access') : t('收紧权限', 'Limit access')}
             </Button>}
-            <Button size="sm" variant="outline" disabled={busy || (connected && device.peer_id !== sharing?.peerId)}
+            <Button size="sm" variant="outline" disabled={busy || !canRestrict(device)}
               onClick={() => setConfirm({ type: 'revoke', device })}>{t('撤销授权', 'Revoke')}</Button>
             </div>
           </SettingRow>)}
         </SettingCard>
+        {!connected && devices.length > 0 && <SettingHint>
+          {t('设备权限决定可用功能的上限。控制端可以在连接偏好中关闭不需要的功能。', 'Device access sets the limit. The viewer can turn features off in Connection preferences.')}
+        </SettingHint>}
         {connected && devices.some(device => device.peer_id !== sharing?.peerId) && <SettingHint>
           {t('共享期间只能撤销当前设备的授权。', 'While sharing, you can revoke only the connected device.')}
         </SettingHint>}
         {snapshot.audit && <HostSharingHistory entries={snapshot.audit} />}
       </SettingsSection>}
     </SettingsTabContent>
-    {editing && editingDevice && !approval && canRestrict(editingDevice) && <Dialog open onOpenChange={open => { if (!open) setEditing(undefined); }}>
-      <DialogContent data-host-security-surface="" className="max-h-[90vh] overflow-y-auto">
-        <DialogHeader><DialogTitle>{t('收紧设备权限', 'Limit access')} · <bdi>{editingDevice.label}</bdi></DialogTitle></DialogHeader>
-        <p className="text-xs text-muted-foreground">{t('移除的权限需要重新配对才能恢复。', 'Restoring removed permissions requires pairing again.')}</p>
-        {connected && <p className="text-sm text-destructive">{t('保存会立即断开当前连接。', 'Saving ends the current connection immediately.')}</p>}
-        {canRequireConfirmation && editingDevice.access === 'unattended' && <label className="flex items-center gap-2 rounded-lg border p-3 text-sm">
-          <input type="checkbox" disabled={busy} checked={!!editing.requireConfirmation}
-            onChange={e => setEditing({ ...editing, requireConfirmation: e.target.checked })} />
-          {t('关闭此设备的无人值守，每次连接都要确认', 'Require approval every time this device connects')}
-        </label>}
-        <NativeDesktopAccess known host restricting disabled={busy} allowed={editingDevice.permissions}
-          permissions={restrictGrant(editingDevice.permissions, editing.grant)} mode="once" setMode={() => {}}
-          setPermissions={grant => setEditing({ ...editing, grant })} />
-        <DialogFooter>
+    {editing && editingDevice && selection && !approval && canRestrict(editingDevice) && <Dialog open onOpenChange={open => { if (!open) setEditing(undefined); }}>
+      <DialogContent data-host-security-surface="" className="flex max-h-[94dvh] min-h-0 flex-col gap-3 overflow-hidden p-4 sm:p-5">
+        <DialogHeader className="shrink-0 pr-8">
+          <DialogTitle className="break-words line-clamp-2">{editAccess ? t('编辑设备权限', 'Edit device access') : t('收紧设备权限', 'Limit access')} · <bdi>{editingDevice.label}</bdi></DialogTitle>
+        </DialogHeader>
+        <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain px-1 pb-1">
+          {editAccess && <SettingRow label={t('信任此设备', 'Trust this device')}
+            description={t('共享开启时，允许这台设备在专用网络或域网络上直接连接。', 'Allow this device to connect automatically on private or domain networks while sharing is on.')}>
+            <Toggle checked={editing.access === 'unattended'} disabled={busy} ariaLabel={t('信任此设备', 'Trust this device')}
+              onChange={checked => setEditing({ ...editing, access: checked ? 'unattended' : 'confirm_each_time' })} />
+          </SettingRow>}
+          {connected && <p className="text-sm text-destructive">{t('保存会立即断开当前连接。', 'Saving ends the current connection immediately.')}</p>}
+          {!editAccess && editingDevice.access === 'unattended' && <label className="flex items-center gap-2 rounded-lg border p-3 text-sm">
+            <input type="checkbox" disabled={busy} checked={requireConfirmation}
+              onChange={e => setEditing({ ...editing, requireConfirmation: e.target.checked })} />
+            {t('关闭此设备的免密连接，每次重新验证', 'Require verification on every connection')}
+          </label>}
+          <NativeDesktopAccess known host restricting disabled={busy} allowed={editAccess ? maximum : editingDevice.permissions}
+            permissions={selection} mode="once" setMode={() => {}}
+            setPermissions={grant => setEditing({ ...editing, grant })} />
+        </div>
+        <DialogFooter className="shrink-0 flex-row flex-wrap items-center justify-end gap-2 border-t pt-3 sm:space-x-0">
+          {editing.revision !== policy?.revision
+            ? <span role="alert" className="mr-auto text-xs text-destructive">{t('权限已更新，请重新打开。', 'Access changed. Reopen to edit.')}</span>
+            : (changed || requireConfirmation) && <span role="status" className="mr-auto text-xs text-muted-foreground">{t('尚未保存', 'Unsaved changes')}</span>}
           <Button variant="outline" onClick={() => setEditing(undefined)}>{t('取消', 'Cancel')}</Button>
-          <Button disabled={busy} onClick={() => {
-            void send({ type: 'restrict', peerId: editing.peerId, permissions: restrictGrant(editingDevice.permissions, editing.grant),
-              ...(editing.requireConfirmation && canRequireConfirmation ? { requireConfirmation: true as const } : {}) });
+          <Button disabled={busy || (!requireConfirmation && !changed) || editing.revision !== policy?.revision} onClick={() => {
+            if (editAccess && policy && editing.access) {
+              void send({ type: 'deviceAccess', peerId: editing.peerId, permissions: selection,
+                access: editing.access, revision: policy.revision });
+            } else void send({ type: 'restrict', peerId: editing.peerId, permissions: selection,
+              ...(requireConfirmation && { requireConfirmation: true as const }) });
             setEditing(undefined);
           }}>{t('保存权限', 'Save permissions')}</Button>
         </DialogFooter>
@@ -385,7 +411,9 @@ export default function SettingsHostTab({ plugin, value, onStandbyStatus, onInco
         : confirm.type === 'standby' && confirm.enabled
           ? snapshot?.standbyUpdate ? t('更新并启动待命服务？', 'Update and start the service?') : t('启用开机待命？', 'Enable standby?')
           : t('移除待命服务？', 'Remove standby service?')}
-      message={revoke ? revoke.label + ' · ' + t('此设备需要重新配对，正在使用的连接将会断开。', 'This device will need to pair again. An active connection will end.')
+      message={revoke ? revoke.label + ' · ' + (policy?.configured
+        ? t('当前连接将断开。如果对方知道访问密码，仍可重新连接。需要阻止连接时请一并更换密码。', 'This ends the current session. Change the password too if the device should no longer be able to connect.')
+        : t('此设备需要重新配对，正在使用的连接将会断开。', 'This device will need to pair again. An active connection will end.'))
         : confirm.type === 'standby' && confirm.enabled
           ? t('需要 Windows 管理员确认。操作期间暂停监听。若已开启恢复待命，成功后会重新检查网络及登录状态再恢复。',
             'Requires Windows administrator approval. Listening pauses during setup. If automatic standby is on, the network and sign-in will be checked before resuming.')

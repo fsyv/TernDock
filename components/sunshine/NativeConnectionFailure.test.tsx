@@ -11,6 +11,9 @@ import { desktopPort, withNativeDesktop } from '../../domain/nativeDesktop';
 import { nativeLan } from '../../application/state/nativeDesktops';
 import { NativeDesktopHost } from '../NativeDesktopHost';
 import { installDomEnvironment } from '../test-support/renderReactDom';
+import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
+import { DesktopPower } from '../host/DesktopPower';
+import type { PowerEvent, PowerRequest } from '../../domain/nativePower';
 import { NativeConnectionFailure } from './NativeConnectionFailure';
 
 const ssh: Host = { id: 'saved', label: 'Office', hostname: '192.168.1.7', username: 'user',
@@ -58,6 +61,26 @@ function setup(t: test.TestContext, saved: Host) {
     button: (label: string) => renderer!.root.findAllByType('button').find(n => n.props.children === label)!,
   };
 }
+
+test('only an unanswered connection offers wake, while a refusal points to sharing and the endpoint', async t => {
+  const app = setup(t, host);
+  const wake = t.mock.fn();
+  const show = (failureCode: string) => app.render(<NativeConnectionFailure host={host}
+    sessionId={app.session.id} failedAt="connecting" failureCode={failureCode} detail="UDP 45970"
+    onWake={wake} onClose={() => assert.fail()} onRetry={() => assert.fail()} />);
+  await show('connection_refused');
+  assert.match(app.text(), /Connection refused.*sharing.*address and port/);
+  assert.doesNotMatch(app.text(), /No response|Wake and connect/);
+  assert.ok(app.button('Edit host'));
+  await show('network_timeout');
+  assert.match(app.root.findByProps({ role: 'alert' }).children.join(''), /No response.*firewall prompt/);
+  await act(async () => app.button('Wake and connect').props.onClick());
+  assert.equal(wake.mock.callCount(), 1);
+  await show('network_unreachable');
+  assert.match(app.root.findByProps({ role: 'alert' }).children.join(''), /Host unreachable.*LAN address/);
+  assert.doesNotMatch(app.text(), /firewall prompt/);
+  assert.ok(app.button('Wake and connect'));
+});
 
 test('failure shows the reached step, hides EOF, and repairs the same saved host without resetting preferences', async t => {
   const app = setup(t, host);
@@ -115,4 +138,54 @@ test('manual address and port edits clear discovery messages and invalidate pend
   await act(async () => { finish(); });
   assert.doesNotMatch(app.text(), /No computers found/);
   assert.equal(app.button('Find nearby computers').props.disabled, false);
+});
+
+test('wake uses the detected adapter without requiring the user to open Advanced or type an address', async t => {
+  const app = setup(t, host);
+  const form = { ...host, desktopWakeMac: undefined };
+  t.mock.method(localStorageAdapter, 'readString', (key: string) => key.startsWith('terndock.wake.v1.') ? '001122334455' : null);
+  const wake = t.mock.method(nativeLan, 'wake', async () => {});
+  const provider = { id: 'td.client', name: 'Desktop', enabled: true, capabilities: ['wake'], defaultPort: 45970 };
+  await app.render(<NativeDesktopHost form={form} id={provider.id} provider={provider} setForm={() => {}} />);
+  assert.match(app.text(), /Network adapter detected/);
+  assert.ok(!app.root.findAllByType('details').some(detail => detail.props.open));
+  assert.equal(wake.mock.callCount(), 0);
+  await act(async () => app.button('Wake computer').props.onClick());
+  assert.deepEqual(wake.mock.calls[0].arguments, [provider.id, host.hostname, '001122334455', true]);
+});
+
+test('selecting a power action does not send it, and cancellation addresses the announced request only', async t => {
+  const app = setup(t, host);
+  const sent: PowerRequest[] = [];
+  const render = (event?: PowerEvent) => app.render(<DesktopPower name="Office" event={event}
+    send={async request => { sent.push(request); }} />);
+  await render();
+  const restart = app.root.findAllByType('button').find(button => button.children.includes('Restart'))!;
+  await act(async () => restart.props.onClick());
+  assert.match(app.text(), /Restart Office/);
+  assert.deepEqual(sent, []);
+  await act(async () => app.button('Back').props.onClick());
+  assert.deepEqual(sent, []);
+  await render({ type: 'power', action: 'restart', state: 'pending', requestId: 44, seconds: 15, deadline: Date.now() + 15000 });
+  await act(async () => app.button('Cancel restart').props.onClick());
+  assert.deepEqual(sent, [{ action: 'cancel', requestId: 44 }]);
+  await render({ type: 'power', action: 'restart', state: 'pending', requestId: 45, seconds: 15, deadline: Date.now() - 1000 });
+  assert.equal(app.button('Cancel restart'), undefined);
+  assert.match(app.text(), /Waiting for the remote PC/);
+  await render({ type: 'power', action: 'restart', state: 'cancelled', requestId: 45, seconds: 0 });
+  assert.match(app.text(), /Cancelled/);
+});
+
+test('a stalled live desktop gives a retry path without suggesting wake or firewall changes', async t => {
+  const app = setup(t, host);
+  const retry = t.mock.fn();
+  await app.render(<NativeConnectionFailure host={host} sessionId={app.session.id} failedAt="playing"
+    detail="deadline has elapsed" onClose={() => assert.fail()} onRetry={retry} onWake={() => assert.fail()} />);
+  const message = app.root.findByProps({ role: 'alert' }).children.join('');
+  assert.match(message, /desktop stopped responding/i);
+  assert.doesNotMatch(message, /deadline|firewall/i);
+  assert.doesNotMatch(app.text(), /Wake and connect/);
+  assert.match(app.text(), /deadline has elapsed/);
+  await act(async () => app.button('Reconnect').props.onClick());
+  assert.equal(retry.mock.callCount(), 1);
 });

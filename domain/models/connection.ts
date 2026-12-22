@@ -356,6 +356,8 @@ export interface Host {
   desktopPreferences?: Record<string, SunshineConfig>;
   /** Manual LAN wake only. Never part of the desktop stream configuration. */
   desktopWakeMac?: string;
+  /** Wake once when a user-initiated connection times out. */
+  desktopAutoWake?: boolean;
   // SFTP specific configuration
   sftpSudo?: boolean; // Use sudo for SFTP operations (requires password)
   // Remote file browser protocol: Auto tries SFTP then falls back to SCP-mode

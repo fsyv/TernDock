@@ -14,8 +14,7 @@ import { sanitizeHostIconFields } from '../../domain/hostIcon';
 import { resolveEffectiveTerminalProtocol } from '../../domain/terminalProtocol';
 import { isPluginHostProtocol } from '../../domain/pluginConnection';
 import { desktopPluginId } from '../../domain/nativeDesktop';
-import { isIntegratedDesktop, openNativeDesktop } from '../state/nativeDesktops';
-import { toast as desktopToast } from '../../components/ui/toast';
+import { isNativeDesktopEnabled } from '../state/nativeDesktops';
 import {
   applyHostDefaultConnectProtocol,
   resolveHostDefaultConnectProtocol,
@@ -1444,20 +1443,20 @@ export function handleCreateLocalTerminalImpl(
 
 export function handleConnectToHostImpl(getCtx: AppContextGetter, host: Host, hidden = false) {
   if (desktopPluginId(host)) {
-    if (isIntegratedDesktop(host)) {
-      if (hidden) return null;
-      const { connectToHost, addConnectionLog, systemInfoRef } = getCtx();
-      const sessionId = connectToHost(host);
-      if (!sessionId) return null;
-      addConnectionLog({
-        sessionId, hostId: host.id, hostLabel: host.label || host.hostname, hostname: host.hostname,
-        username: '', protocol: host.protocol!, ...getLogHostVisualSnapshot(host), startTime: Date.now(),
-        localUsername: systemInfoRef.current.username, localHostname: systemInfoRef.current.hostname, saved: false,
-      });
-      return sessionId;
+    if (hidden) return null;
+    const { connectToHost, addConnectionLog, systemInfoRef, toast, t } = getCtx();
+    if (!isNativeDesktopEnabled(host)) {
+      toast?.error?.(t?.('hostDetails.plugin.unavailable') ?? 'Enable the desktop extension in Settings → Plugins.');
+      return null;
     }
-    if (!hidden) void openNativeDesktop(host).catch(cause => desktopToast.error(String(cause)));
-    return null;
+    const sessionId = connectToHost(host);
+    if (!sessionId) return null;
+    addConnectionLog({
+      sessionId, hostId: host.id, hostLabel: host.label || host.hostname, hostname: host.hostname,
+      username: '', protocol: host.protocol!, ...getLogHostVisualSnapshot(host), startTime: Date.now(),
+      localUsername: systemInfoRef.current.username, localHostname: systemInfoRef.current.hostname, saved: false,
+    });
+    return sessionId;
   }
   const { addConnectionLog, connectToHost, discoveredShells, identities, keys, resolveEffectiveHost, resolveHostAuth, resolveShellSetting, setProtocolSelectHost, systemInfoRef, terminalSettings } = getCtx();
 {

@@ -14,7 +14,7 @@ export function HostCover({layout, send, viewOnly}: {
   const sequence = useRef(0);
   const snapshot = useRef(layout);
   const [failed,setFailed] = useState(false);
-  const known = typeof layout?.curtain === 'boolean';
+  const known = !!layout;
   const covered = layout?.curtain === true;
   function request(next: boolean | 'read') {
     const token = ++sequence.current;

@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
+import { parseQuickConnectInputWithWarnings } from "../domain/quickConnect";
 import type { Identity, Host } from "../types";
 
 async function withWizard(
   run: (fixture: Awaited<ReturnType<typeof mountWizard>>) => Promise<void>,
   identities: Identity[] = [],
+  address = "example.com",
 ) {
-  const fixture = await mountWizard(identities);
+  const fixture = await mountWizard(identities, address);
   try {
     await run(fixture);
   } finally {
@@ -15,7 +17,7 @@ async function withWizard(
   }
 }
 
-async function mountWizard(identities: Identity[]) {
+async function mountWizard(identities: Identity[], address: string) {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
     url: "http://localhost", pretendToBeVisual: true,
   });
@@ -35,7 +37,8 @@ async function mountWizard(identities: Identity[]) {
   const { createRoot } = await import("react-dom/client");
   const { I18nProvider } = await import("../application/i18n/I18nProvider");
   const { default: QuickConnectWizard } = await import("./QuickConnectWizard");
-  const target = { hostname: "example.com" };
+  const { target, warnings } = parseQuickConnectInputWithWarnings(address);
+  assert.ok(target);
   const connected: Host[] = [];
   const saved: Host[] = [];
   let closeCount = 0;
@@ -44,7 +47,7 @@ async function mountWizard(identities: Identity[]) {
     return (
       <I18nProvider locale="en">
         {open && <QuickConnectWizard
-          open target={target} keys={[]} identities={identities}
+          open target={target!} warnings={warnings} keys={[]} identities={identities}
           onConnect={(host) => connected.push(host)}
           onSaveHost={(host) => saved.push(host)}
           onClose={() => { closeCount++; setOpen(false); }}
@@ -252,3 +255,35 @@ for (const step of ["username", "auth"]) {
     });
   });
 }
+
+test("an explicit SSH command skips supplied fields and keeps them editable before connecting", async () => {
+  await withWizard(async f => {
+    assert.equal(f.input("#quick-password").type, "password");
+    await f.click(f.button("Show password"));
+    assert.equal(f.input("#quick-password").type, "text");
+    await f.click(f.button("Hide password"));
+    assert.equal(f.input("#quick-password").type, "password");
+    assert.match(f.overlay().textContent!, /SSH alice@example.com:2222/);
+    assert.equal(f.connected.length, 0);
+    await f.click(f.button("Back"));
+    assert.equal(f.input("#quick-username").value, "alice");
+    await f.type("#quick-username", "bob");
+    await f.click(f.button("Continue"));
+    await f.type("#quick-password", "fixture-only");
+    await f.click(f.button("Continue"));
+    assert.equal(f.connected.length, 1);
+    assert.equal(f.connected[0].username, "bob");
+    assert.equal(f.connected[0].port, 2222);
+  }, [], "ssh -p 2222 alice@example.com");
+});
+
+test("incomplete SSH starts at username and an ambiguous address retains protocol selection", async () => {
+  await withWizard(async f => {
+    assert.equal(f.input("#quick-username").value, "");
+    await f.click(f.button("Back"));
+    assert.equal(f.input('input[type="number"]').value, "22");
+  }, [], "ssh example.com");
+  await withWizard(async f => {
+    assert.ok(f.input('input[type="number"]'));
+  }, [], "alice@example.com");
+});

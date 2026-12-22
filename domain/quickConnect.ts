@@ -4,7 +4,7 @@ export interface QuickConnectTarget {
   hostname: string;
   username?: string;
   port?: number;
-  protocol?: "rdp" | "vnc";
+  protocol?: "ssh" | "rdp" | "vnc";
   domain?: string;
   /** The @ separators in the address are part of a JumpServer login name. */
   isJumpServerLogin?: true;
@@ -329,6 +329,7 @@ const parseSshCommand = (input: string): QuickConnectParseResult | null => {
 
   return {
     target: {
+      protocol: "ssh",
       hostname: base.hostname,
       username: optionUsername || username || base.username,
       port: resolvedPort,

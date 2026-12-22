@@ -107,11 +107,23 @@ impl Player {
         })
     }
     async fn send(&mut self, p: &Packet) -> Result<(), String> {
-        tokio::time::timeout(Duration::from_secs(2), p.send(&mut self.input))
-            .await
-            .map_err(error)?
-            .map_err(error)
+        write_player_packet(p, &mut self.input).await
     }
+}
+
+// The embedded renderer pumps window messages and video on the same thread.
+// A slow restore can fill its pipe. Keep the original write in flight: retrying
+// a partially written packet would desynchronise the entire stream.
+#[cfg(windows)]
+async fn write_player_packet(
+    packet: &Packet,
+    input: &mut (impl tokio::io::AsyncWrite + Unpin),
+) -> Result<(), String> {
+    let limit = if packet.0 == 0 { 2 } else { 6 };
+    tokio::time::timeout(Duration::from_secs(limit), packet.send(input))
+        .await
+        .map_err(|_| "本机播放器长时间无响应，请重新连接。".to_owned())?
+        .map_err(|_| "本机播放器已停止，请重新连接。".to_owned())
 }
 #[cfg(target_os = "macos")]
 struct Player {
@@ -148,8 +160,8 @@ fn allowed(config: &Value, grant: &Value, paused: bool) -> Value {
     c["gamepad"] = json!(pad);
     c["rumble"] = json!(pad && config["rumble"] == true);
     c["audio"] = json!(!paused && grant["sound"] == true && config["audio"] != false);
-    c["clipboard"] = json!(!paused && config["clipboard"] == true && (
-        text_allowed(grant, "toViewer") || text_allowed(grant, "toHost")));
+    c["clipboard"] = json!(!paused && (text_enabled(config, grant, "toViewer")
+        || text_enabled(config, grant, "toHost")));
     if !input {
         c["lockMouse"] = json!(false);
         c["remoteKeys"] = json!(false);
@@ -402,7 +414,7 @@ pub(super) async fn run(
                     }
                     Some("selectDisplay") if video && !paused && input["nativeSurfaceId"].is_null()=>{child.send(&cmd).await?;}
                     Some("discover") if !grant.is_null() && !paused=>{child.send(&json!({"type":"discover"})).await?;}
-                    Some("displayLayout"|"transfer"|"microphone") if !paused && !grant.is_null()=>{
+                    Some("displayLayout"|"transfer"|"microphone"|"power") if !paused && !grant.is_null()=>{
                         if extras::current(&s.view.lock().unwrap(),&cmd) {
                             cmd.as_object_mut().unwrap().remove("connection");
                             child.send(&cmd).await?;
@@ -460,7 +472,14 @@ pub(super) async fn run(
                     if !video || grant.is_null(){return Err("扩展在授权前发送数据".into())}
                     if fallback && packet.0==1 {continue}
                     if !paused && (packet.0==1 || grant["sound"]==true && config["audio"]!=false){
-                        player.send(&packet).await?;
+                        // Closing a view or losing the grant must preempt a blocked media write.
+                        // Both branches leave the loop and drop this player and its pipe.
+                        tokio::select! {
+                            biased;
+                            _=s.adapter_stop.cancelled()=>return Ok(()),
+                            _=cancel.cancelled()=>return Err(child.reason()),
+                            result=player.send(&packet)=>result?,
+                        }
                     }
                     continue
                 }
@@ -468,6 +487,10 @@ pub(super) async fn run(
                 if matches!(event["type"].as_str(),Some("video"|"pause")){confirmed.cancel();}
                 match event["type"].as_str(){
                     Some("approval") if grant.is_null()=>{
+                        if (event["passwordRequired"] == true || event["waitingForHost"] == true || event["hostDecides"] == true)
+                            && input["nativePluginId"] != "terndock.remote" {
+                            return Err("此扩展不支持 TD Host 验证".into());
+                        }
                         s.view.lock().unwrap().adapter_approval.request(&event)?;
                         expired=Instant::now()+Duration::from_secs(95);s.emit(event);
                     }
@@ -542,11 +565,17 @@ pub(super) async fn run(
                     Some("transfer") if !grant.is_null()=>{
                         s.transfer_events.send(&s.view, Some(event), |event| s.emit(event));
                     }
+                    Some("power") if grant["input"] == true && grant["extra"]["power"] == true
+                        && input["nativeSurfaceId"].is_null() => {
+                        let event = crate::native_bridge::power_event(&event)?;
+                        s.view.lock().unwrap().adapter_power = (event["state"] == "pending").then(|| event.clone());
+                        s.emit(event);
+                    }
                     Some("displayLayout"|"microphone") if !grant.is_null()=>{
                         {
                             let mut view=s.view.lock().unwrap();
                             if event["type"]=="microphone" {view.adapter_microphone=Some(event.clone());}
-                            if event["type"]=="displayLayout" {view.adapter_layout=Some(event.clone());}
+                            if event["type"]=="displayLayout" {view.adapter_layout=Some(extras::layout_snapshot(&event));}
                         }
                         s.emit(event);
                     }
@@ -577,7 +606,13 @@ pub(super) async fn run(
                         paused=event["paused"]==true;
                         if paused {
                             timing=HostTiming::default();
-                            s.desktop.pause(&mut s.view.lock().unwrap(),&event);
+                            let mut view=s.view.lock().unwrap();
+                            view.adapter_power = None;
+                            // Invalidate again in packet order, after any old layout
+                            // queued when the hub first observed the interruption.
+                            if event["recovering"] == true { view.adapter_layout = None; }
+                            s.desktop.pause(&mut view,&event);
+                            drop(view);
                             attention.clipboard.baseline(None);
                         }
                         player.command(&json!({"type":"configure","config":allowed(&config,&grant,paused)})).await?;
@@ -600,6 +635,46 @@ pub(super) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stalled_player_preserves_framing_after_a_slow_restore() {
+        use tokio::io::AsyncReadExt;
+        let (mut writer, mut reader) = tokio::io::duplex(16);
+        let packet = Packet(1, vec![0x52; 1024]);
+        let next = Packet(2, vec![0x83; 12]);
+        let send = async {
+            write_player_packet(&packet, &mut writer).await.unwrap();
+            write_player_packet(&next, &mut writer).await.unwrap();
+        };
+        let receive = async {
+            assert_eq!(reader.read_u32().await.unwrap(), 1025);
+            assert_eq!(reader.read_u8().await.unwrap(), 1);
+            tokio::time::sleep(Duration::from_millis(2150)).await;
+            let mut body = [0; 1024];
+            reader.read_exact(&mut body).await.unwrap();
+            assert_eq!(body, [0x52; 1024]);
+            assert_eq!(reader.read_u32().await.unwrap(), 13);
+            assert_eq!(reader.read_u8().await.unwrap(), 2);
+            let mut tail = [0; 12];
+            reader.read_exact(&mut tail).await.unwrap();
+            assert_eq!(tail, [0x83; 12]);
+        };
+        tokio::join!(send, receive);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stalled_player_times_out_control_and_reports_a_closed_pipe_separately() {
+        let (mut writer, reader) = tokio::io::duplex(1);
+        let request = Packet::json(&json!({"type":"focus"})).unwrap();
+        let error = write_player_packet(&request, &mut writer).await.unwrap_err();
+        assert!(error.contains("本机播放器") && error.contains("无响应"));
+        drop(reader);
+        let (mut writer, reader) = tokio::io::duplex(1);
+        drop(reader);
+        assert!(write_player_packet(&request, &mut writer).await.unwrap_err().contains("已停止"));
+    }
 
     #[test]
     fn host_timing_is_bounded_to_one_report_and_does_not_count_capture_twice() {
@@ -629,7 +704,7 @@ mod tests {
             ..Default::default()
         };
         for (input, clipboard) in [(true, false), (false, true), (false, false), (true, true)] {
-            view.adapter_grant = Some(json!({"permissions":{"input":input,"clipboard":clipboard}}));
+            view.adapter_grant = Some(json!({"permissions":{"input":input,"extra":{"clipboard":{"toHost":clipboard,"toViewer":false}}}}));
             assert_eq!(paste_target(&view, "popup").is_some(), input && clipboard);
         }
         assert!(paste_target(&view, "main").is_none());
@@ -688,8 +763,21 @@ mod tests {
         for k in ["audio", "mcp", "clipboard", "remoteKeys"] {
             assert_eq!(none[k], false);
         }
-        let full = json!({"input":true,"sound":true,"assistant":true,"clipboard":true});
+        let off = json!({"toHost":false,"toViewer":false});
+        let full = json!({"input":true,"sound":true,"assistant":true,"gamepad":false,
+            "extra":{
+                "clipboard":{"toHost":true,"toViewer":false},"images":off,"files":off,
+                "microphone":false,"applications":false,"virtualDisplays":false,
+                "privacy":false,"curtain":false,"power":false
+            }});
         assert!(check_grant(&full));
+        assert_eq!(allowed(&wide, &full, false)["clipboard"], false);
+        let mut one_way = wide.clone();
+        one_way["extra"] = full["extra"].clone();
+        assert_eq!(allowed(&one_way, &full, false)["clipboard"], true);
+        assert_eq!(allowed(&one_way, &full, true)["clipboard"], false);
+        one_way["extra"]["clipboard"] = json!({"toHost":false,"toViewer":true});
+        assert_eq!(allowed(&one_way, &full, false)["clipboard"], false);
         assert_eq!(allowed(&wide, &full, true)["viewOnly"], true);
         assert_eq!(allowed(&wide, &full, false)["viewOnly"], false);
         assert!(!check_video(

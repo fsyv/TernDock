@@ -310,7 +310,7 @@ fn verify_manifest_assets<R: Read + std::io::Seek>(
             ))
             && !companions.contains_key(path.as_str())
             && !(manifest["main"]["native"].is_object()
-                && matches!(path.as_str(), "client.exe" | "client" | "host-setup.exe" | "broker.exe"))
+                && matches!(path.as_str(), "client.exe" | "client" | "broker.exe"))
         {
             return Err(format!(
                 "Executable file is not declared as a companion: {path}"

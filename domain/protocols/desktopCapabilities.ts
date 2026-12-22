@@ -45,8 +45,8 @@ export const desktopProviders = providerCatalog({
     const has = (feature: string) => runtime.features?.includes(feature) === true;
     return {
       ...common, input, sound: grant?.sound === true,
-      clipboard: grant?.clipboard === true || !!extra?.clipboard.toHost || !!extra?.clipboard.toViewer,
-      paste: input && (grant?.clipboard === true || !!extra?.clipboard.toHost),
+      clipboard: !!extra?.clipboard.toHost || !!extra?.clipboard.toViewer,
+      paste: input && !!extra?.clipboard.toHost,
       microphone: !!extra?.microphone && has('microphone'),
       nativeTransfers: transfer && has('transfers'),
       nativeDisplays: !!extra?.virtualDisplays && has('displayManager'),

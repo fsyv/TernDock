@@ -8,12 +8,15 @@ import type { useSunshineDesktop } from '../../application/state/useSunshineDesk
 import type { SunshineConfig } from '../../domain/sunshine';
 import type { DesktopSurface } from '../../domain/desktopSurfaces';
 import type { DisplayLayout, LayoutRequest, NativeShortcut, Transfer, TransferRequest, WindowAction } from '../../domain/nativeWorkspace';
+import { clipboardSyncDirections } from '../../domain/nativeGrants';
 import { desktopCapabilities } from '../../domain/protocols/desktopCapabilities';
 import type { NativePermissions, SunshineEvent } from '../../infrastructure/sunshine/bridge';
 import { usesSunshineWebInput } from '../../infrastructure/sunshine/availability';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { Switch } from '../ui/switch';
+import type { PowerEvent, PowerRequest } from '../../domain/nativePower';
+import { DesktopPower } from '../host/DesktopPower';
 import { NativeDesktopPreferences } from '../host/NativeDesktopPreferences';
 import { DesktopSurfacePicker } from '../host/DesktopSurfacePicker';
 import { NativeTransfers } from '../host/NativeTransfers';
@@ -30,7 +33,7 @@ import { releaseShortcut, useSunshineText } from './useSunshineText';
 import { SunshineWaitingBar, SunshineWindowControls } from './SunshineWindowControls';
 
 export type SunshinePanel = 'settings' | 'sound' | 'clipboard' | 'displays' | 'surfaces' | 'folders' | 'usb'
-  | 'nativeLayout' | 'privacy' | 'transfers' | 'shortcuts' | 'closeWindow' | SessionOptionsGroup | null;
+  | 'power' | 'nativeLayout' | 'privacy' | 'transfers' | 'shortcuts' | 'closeWindow' | SessionOptionsGroup | null;
 
 interface ToolbarProps {
   application?: boolean;
@@ -46,6 +49,8 @@ interface ToolbarProps {
   onOpenSurface?: (id: string, newInstance?: boolean) => Promise<void>;
   onWindowAction?: (action: WindowAction) => void;
   onShortcut?: (chord: NativeShortcut) => void;
+  nativePower?: PowerEvent;
+  onNativePower?: (request: PowerRequest) => Promise<void>;
   nativeLayout?: DisplayLayout;
   nativeLayoutKey?: string;
   onNativeLayout?: (request: LayoutRequest) => Promise<void>;
@@ -153,7 +158,7 @@ export function SunshineToolbar({
   panel, setPanel, onHover, onFullscreen, onMove, onOpenApps, onClose, onReconnect, onCommand,
   reconnectSeconds, onCancelReconnect = onClose, native, nativePreferences, nativeCapabilities, selectedDisplay, onSelectDisplay,
   surfaces, surfaceFeatures, currentSurfaceId, nativePeerId, windowPlacement, windowMinimized, onOpenSurface, onRefreshSurfaces, onWindowAction, onShortcut,
-  nativeLayout, nativeLayoutKey, onNativeLayout, nativeTransfers, onNativeTransfer, onNativeMicrophone,
+  nativePower, onNativePower, nativeLayout, nativeLayoutKey, onNativeLayout, nativeTransfers, onNativeTransfer, onNativeMicrophone,
 }: ToolbarProps) {
   const text = useSunshineText();
   const latency = stats?.latency;
@@ -187,6 +192,7 @@ export function SunshineToolbar({
     surfaces: text('屏幕与应用', 'Displays and apps'),
     transfers: text('文件与图片', 'Files and images'),
     privacy: text('隐私与控制', 'Privacy and control'),
+    power: text('电源管理', 'Power'),
     nativeLayout: text('屏幕布局', 'Screen layout'),
     closeWindow: text('关闭远端窗口？', 'Close remote window?'),
     shortcuts: text('发送快捷键', 'Send shortcut'),
@@ -201,23 +207,30 @@ export function SunshineToolbar({
     features: surfaceFeatures, webInput: usesSunshineWebInput(),
   });
   const displayState = useSunshineDisplays(sessionId, playing && tools.displayManager, config.displayId, panel === 'displays');
-  const { input: canControl, sound: canHear, assistant: canAssist, clipboard: canSyncClipboard } = tools;
+  const { input: canControl, sound: canHear, assistant: canAssist, clipboard: hasClipboardAccess } = tools;
+  const syncDirections = native && clipboardSyncDirections(config.extra, native.extra);
   const canOpenView = tools.independentViews && playing && !!onOpenSurface && !!onRefreshSurfaces;
   const canManageWindow = tools.windowActions && !windowMinimized && surfaces?.some(s => s.id === currentSurfaceId && s.kind !== 'display');
   const desktopTarget = !currentSurfaceId || surfaces?.some(s => s.id === currentSurfaceId && s.kind === 'display');
   const canSendKeys = !!native && playing && !!onShortcut && canControl && !config.viewOnly;
   const canTransfer = tools.nativeTransfers && playing && !!onNativeTransfer;
+  const showPower = !!native && !currentSurfaceId && playing && !!onNativePower
+    && (nativeCapabilities?.includes('power') === true || surfaceFeatures?.includes('power') === true);
+  const protectedDesktop = nativeLayout?.curtain || nativeLayout?.screens.some(screen => screen.private);
+  const canPower = showPower && native?.input && native.extra?.power && (nativePower?.state === 'pending'
+    || (!config.viewOnly && !protectedDesktop && surfaceFeatures?.includes('power')));
   const canArrange = tools.nativeDisplays && !config.viewOnly && playing && !!onNativeLayout && !!nativeLayoutKey;
   const incoming = canTransfer && nativeTransfers?.some(item => item.incoming && item.state === 'offered');
   useLayoutEffect(() => {
     if ((!canOpenView && panel === 'surfaces') || (!tools.displayManager && panel === 'displays')
       || (!canManageWindow && panel === 'closeWindow') || (!canTransfer && panel === 'transfers')
       || (!canSendKeys && panel === 'shortcuts')
+      || (!showPower && panel === 'power')
       || (!canArrange && panel === 'nativeLayout') || (!tools.nativeCurtain && panel === 'privacy')
       || (!tools.folders && panel === 'folders') || (!tools.usb && panel === 'usb')
       || (!canControl && panel === 'input') || (!canHear && (panel === 'sound' || panel === 'audio'))
-      || (!canSyncClipboard && panel === 'clipboard')) setPanel(null);
-  }, [tools.nativeCurtain, canSendKeys, canManageWindow, canOpenView, canArrange, canTransfer, tools.displayManager, tools.folders, tools.usb, canControl, canHear, canSyncClipboard, panel, setPanel]);
+      || (!hasClipboardAccess && panel === 'clipboard')) setPanel(null);
+  }, [showPower, tools.nativeCurtain, canSendKeys, canManageWindow, canOpenView, canArrange, canTransfer, tools.displayManager, tools.folders, tools.usb, canControl, canHear, hasClipboardAccess, panel, setPanel]);
   const gameLabel = text('游戏操控', 'Game controls');
   const inputDisabled = !playing || config.viewOnly;
   const clipboardDisabled = !playing || (!native && config.viewOnly);
@@ -423,7 +436,7 @@ export function SunshineToolbar({
                 onClick={() => configure(gameControls(!config.gameMode))}>
                 <Gamepad2 size={16} />
               </Button>}
-              {canSyncClipboard && <Button type="button" variant="ghost" size="icon" className={iconButton} disabled={clipboardDisabled}
+              {hasClipboardAccess && <Button type="button" variant="ghost" size="icon" className={iconButton} disabled={clipboardDisabled}
                 title={clipboardDisabled ? viewOnlyLabel : titles.clipboard} aria-label={titles.clipboard}
                 data-sunshine-panel-toggle aria-expanded={panel === 'clipboard'} onClick={() => setPanel(panel === 'clipboard' ? null : 'clipboard')}>
                 <ClipboardPaste size={15} />
@@ -433,9 +446,13 @@ export function SunshineToolbar({
                 <Camera size={15} />
               </Button>
             </div>}
-            {!canControl ? <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-1 text-xs">
+            {!canControl ? <button type="button" data-sunshine-panel-toggle
+              className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-1 text-xs hover:bg-foreground/10"
+              aria-label={text('查看仅观看原因', 'View only details')} aria-expanded={panel === 'settings'}
+              title={text('查看本次连接权限', 'Show session permissions')}
+              onClick={() => setPanel(panel === 'settings' ? null : 'settings')}>
               <Eye size={14} />{viewOnlyLabel}
-            </span> : <Button type="button" variant="ghost" size="icon" disabled={!playing}
+            </button> : <Button type="button" variant="ghost" size="icon" disabled={!playing}
               className={cn(iconButton, config.viewOnly && 'w-auto gap-1 bg-primary/10 px-1.5 text-xs text-primary')}
               title={config.viewOnly ? text('退出仅观看', 'Exit view only') : viewOnlyLabel}
               aria-label={viewOnlyLabel} aria-pressed={config.viewOnly}
@@ -541,12 +558,26 @@ export function SunshineToolbar({
               {canAssist && <label className="flex items-center justify-between gap-3">{text('禁止 AI 读屏和控制', 'Block AI reading and control')}
                 <Switch checked={desktop.blocked} onCheckedChange={desktop.toggle} /></label>}
             </div>
+          ) : panel === 'power' ? showPower && onNativePower && (
+            canPower ? <DesktopPower name={hostLabel} event={nativePower} send={onNativePower} />
+              : <div className="space-y-3 p-3 text-xs">
+                <p>{!native?.extra?.power
+                  ? nativePreferences?.extra?.power
+                    ? text('请在被控电脑的「已配对设备」中检查电源权限。', 'Check power access under Paired devices on the host.')
+                    : text('下次连接前，先允许键鼠控制和电源操作。', 'Enable input and power access before reconnecting.')
+                  : config.viewOnly ? text('请先退出「仅观看」。', 'Exit view-only mode first.')
+                  : protectedDesktop ? text('请先关闭屏幕遮蔽或私密虚拟屏。', 'Turn off screen cover or private displays first.')
+                  : text('此连接暂不支持电源操作。', 'Power controls are unavailable for this session.')}</p>
+                {!native?.extra?.power && nativePreferences &&
+                  <NativeDesktopPreferences grant={native} preferences={nativePreferences}
+                    capabilities={nativeCapabilities} onChange={configure} />}
+              </div>
           ) : panel === 'nativeLayout' ? canArrange && onNativeLayout && nativeLayoutKey && (
-            <NativeDisplayLayout layout={nativeLayout} layoutKey={nativeLayoutKey} physicalAllowed={canControl && !config.viewOnly}
+            <NativeDisplayLayout layout={nativeLayout} peerId={nativePeerId} layoutKey={nativeLayoutKey} physicalAllowed={canControl && !config.viewOnly}
               privateAllowed={tools.nativePrivacy} onRequest={onNativeLayout} />
           ) : panel === 'closeWindow' ? canManageWindow && onWindowAction && (
             <div className="space-y-2 p-3 text-xs">
-              <p>{text('将请求应用关闭远端窗口。只想停止观看时，请使用断开连接。', 'This asks the app to close its remote window. Use Disconnect to end only this view.')}</p>
+              <p>{text('会关闭远端的应用窗口。只想离开，请选「断开连接」。', 'This asks the app to close its remote window. Use Disconnect to end only this view.')}</p>
               <div className="flex justify-end gap-2">
                 <Button size="sm" variant="outline" onClick={() => setPanel(null)}>{text('取消', 'Cancel')}</Button>
                 <Button size="sm" variant="destructive" disabled={inputDisabled} onClick={() => onWindowAction('close')}>{text('关闭远端窗口', 'Close remote window')}</Button>
@@ -567,16 +598,23 @@ export function SunshineToolbar({
             </div>
           ) : panel === 'clipboard' ? (
             <div className="space-y-1 p-2">
-              {tools.paste && canControl && canSyncClipboard && <Action disabled={inputDisabled} icon={<ClipboardPaste size={14} />} label={pasteLabel}
+              {tools.paste && canControl && hasClipboardAccess && <Action disabled={inputDisabled} icon={<ClipboardPaste size={14} />} label={pasteLabel}
                 onClick={() => onCommand('paste')} />}
-              {native?.extra && !native.clipboard && <p className="px-2 text-xs text-muted-foreground">
-                {native.extra.clipboard.toHost ? text('仅本机到远端', 'Local to remote only') : text('仅远端到本机', 'Remote to local only')}
+              {syncDirections && syncDirections.toHost !== syncDirections.toViewer && <p className="px-2 text-xs text-muted-foreground">
+                {syncDirections.toHost ? text('仅本机到远端', 'Local to remote only') : text('仅远端到本机', 'Remote to local only')}
               </p>}
-              <label className="flex items-center justify-between gap-2 px-2 py-1 text-xs">
-                {text('剪贴板同步', 'Sync clipboard')}
-                <Switch checked={config.clipboard} disabled={clipboardDisabled}
-                  aria-label={text('剪贴板同步', 'Sync clipboard')} onCheckedChange={clipboard => configure({ clipboard })} />
-              </label>
+              {native && !syncDirections ? (
+                <p className="px-2 py-1 text-xs text-muted-foreground">
+                  {text('本次授权与所选的同步方向不一致。请在主窗口的「更多 → 下次连接」中调整。',
+                    'No clipboard direction matches this session’s access. Check More → Next connection in the main session.')}
+                </p>
+              ) : (
+                <label className="flex items-center justify-between gap-2 px-2 py-1 text-xs">
+                  {text('剪贴板同步', 'Sync clipboard')}
+                  <Switch checked={config.clipboard} disabled={clipboardDisabled}
+                    aria-label={text('剪贴板同步', 'Sync clipboard')} onCheckedChange={clipboard => configure({ clipboard })} />
+                </label>
+              )}
             </div>
           ) : panel === 'sound' ? (
             <div className="space-y-2 p-3">
@@ -606,6 +644,18 @@ export function SunshineToolbar({
             </div>
           ) : (
             <>
+              {native && playing && (!canControl || !canHear) && (
+                <div className="space-y-1 border-b border-border/60 p-3 text-xs">
+                  <p className="font-medium">{!canControl && !canHear
+                    ? text('本次未授权键鼠和声音', 'Keyboard, mouse and audio access not granted')
+                    : !canControl ? text('本次未授权键鼠', 'Keyboard and mouse access not granted')
+                      : text('本次未授权声音', 'Audio access not granted')}</p>
+                  <p className="text-muted-foreground">{text(
+                    '先检查本机的「连接偏好」。如果仍然只能观看，请在被控电脑的「设置 → 被控端 → 已配对设备」中检查键鼠权限，再重新连接。',
+                    'Check Connection preferences. If you still have view-only access, check the device under Settings → Host → Paired devices on the host and reconnect.',
+                  )}</p>
+                </div>
+              )}
               {windowed && playing && <div className="border-b border-border/60 p-2 @min-[56rem]:hidden">
                 <SunshineSettings native={native} config={config} onChange={configure} inSession section="display" />
               </div>}
@@ -616,6 +666,9 @@ export function SunshineToolbar({
                 {canArrange && <Action icon={<MonitorCog size={14} />} label={titles.nativeLayout} next onClick={() => setPanel('nativeLayout')} />}
                 {tools.nativeCurtain && <Action icon={<Shield size={14}/>} label={titles.privacy} next onClick={() => setPanel('privacy')} />}
                 {canTransfer && <Action icon={<FolderOpen size={14} />} label={titles.transfers} next onClick={() => setPanel('transfers')} />}
+                {showPower && <Action icon={<Power size={14} />} next
+                  label={nativePower?.state === 'pending' ? text('查看电源操作', 'View power action') : titles.power}
+                  onClick={() => setPanel('power')} />}
                 {native && tools.microphone && onNativeMicrophone && <label className="flex items-center justify-between px-2 py-1.5 text-xs">
                   <span>{text('转发本机麦克风', 'Forward local microphone')}
                     <span className="block text-muted-foreground">{text('切换窗口或断开后停止', 'Stops on focus loss or disconnect')}</span>
@@ -653,7 +706,7 @@ export function SunshineToolbar({
                   onClick={() => onCommand('ctrlAltDel')} />}
                 {!native && <Action disabled={inputDisabled} icon={<ClipboardPaste size={14} />} label={pasteLabel}
                   onClick={() => onCommand('paste')} />}
-                {native && canSyncClipboard && <Action disabled={clipboardDisabled} icon={<ClipboardPaste size={14} />}
+                {native && hasClipboardAccess && <Action disabled={clipboardDisabled} icon={<ClipboardPaste size={14} />}
                   label={titles.clipboard} next onClick={() => setPanel('clipboard')} />}
                 <Action disabled={!playing} icon={<Camera size={14} />} label={screenshotLabel} onClick={() => onCommand('screenshot')} />
               </div>

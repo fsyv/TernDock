@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import { ChevronDown, RotateCcw } from "lucide-react";
 import { estimateSunshineBitrate, NATIVE_MAX_FPS, NATIVE_MAX_PIXELS, normalizeStreamPreferences, normalizeSunshineConfig, type SunshineConfig, VIRTUAL_SECONDARY_ID } from "../../domain/sunshine";
+import { clipboardSyncDirections } from "../../domain/nativeGrants";
 import { usesSunshineWebInput } from "../../infrastructure/sunshine/availability";
 import type { NativePermissions, SunshineDisplay, SunshineEvent } from "../../infrastructure/sunshine/bridge";
 import { cn } from "../../lib/utils";
@@ -374,13 +375,13 @@ function AdvancedSettings({ application, child, native, config, onChange, displa
         {!prefs.viewOnly && (prefs.remoteKeys || prefs.lockMouse) && <p className="text-xs text-muted-foreground">{text(`按 ${releaseShortcut()} 释放键鼠`, `Press ${releaseShortcut()} to release input`)}</p>}
         {(!native || native.gamepad) && toggle("gamepad", text("手柄转发", "Gamepad"), prefs.viewOnly)}
         {native?.input && !native.gamepad && <p className="text-xs text-muted-foreground">
-          {text("本次连接未启用手柄。如需使用，请在被控端设置中查看手柄支持情况，重新连接时在两端确认手柄权限。",
-            "Gamepad input is not enabled for this connection. Check gamepad support in Host settings and approve gamepad input on both devices when reconnecting.")}
+          {text("请在连接偏好中开启手柄转发，在被控电脑上检查驱动和手柄权限后重连。",
+            "Gamepad input is not enabled for this connection. Enable forwarding in Connection preferences, check the host driver and access, then reconnect.")}
         </p>}
         {prefs.gamepad && (!native || (native.gamepad && (!mac ||
           (typeof Gamepad !== 'undefined' && 'vibrationActuator' in Gamepad.prototype)))) &&
           toggle("rumble", text("手柄振动", "Vibration"), prefs.viewOnly || (mac && !native))}
-        {(!native || native.clipboard || native.extra?.clipboard.toHost || native.extra?.clipboard.toViewer) &&
+        {(!native || clipboardSyncDirections(prefs.extra, native.extra)) &&
           toggle("clipboard", text("剪贴板同步", "Sync clipboard"), !native && prefs.viewOnly)}
       </section>}
       {(!page || page === "audio") && <section className={group}>
@@ -410,7 +411,7 @@ function AdvancedSettings({ application, child, native, config, onChange, displa
         <h4 className={heading}>{text("其他", "Other")}</h4>
         {toggle("autoReconnect", text("自动重连", "Auto reconnect"))}
         {native && prefs.autoReconnect && <p className="text-xs text-muted-foreground">
-          {text("双方允许无人值守时可恢复短暂断网。被控端开启自动恢复待命后，切换桌面时最多等待 3 分钟。暂停或主动断开将取消重连。", "Both devices must allow unattended access. Remote retries brief network interruptions and, with automatic standby enabled, waits up to 3 minutes for the same desktop to unlock. Pausing or disconnecting cancels recovery.")}
+          {text("被控端已启用待命的可信设备可在短暂断网后重连。被控端开启自动恢复待命后，切换桌面时最多等待 3 分钟。暂停或主动断开将取消重连。", "Automatic recovery requires a trusted device and host standby. Remote retries brief network interruptions and, with automatic standby enabled, waits up to 3 minutes for the same desktop to unlock. Pausing or disconnecting cancels recovery.")}
         </p>}
         {toggle("statistics", text("显示性能统计", "Show statistics"))}
         {!inSession && <NumberField value={prefs.port} label={text("连接端口", "Port")} min={1} max={65535} onCommit={(port) => onChange({ port })} />}

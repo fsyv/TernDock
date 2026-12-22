@@ -122,7 +122,7 @@ export function DesktopSurfacePicker({ text, surfaces: inventoryRows, applicatio
             return <div key={s.id} className="flex items-center">
               <button type="button" title={s.title} disabled={!!pending || selected || (kind === 'app' && !canLaunch)}
               aria-current={selected || undefined} onClick={() => void request(s.id)}
-              className="flex min-w-0 flex-1 items-center gap-2 rounded-md p-2 text-left enabled:hover:bg-accent disabled:text-muted-foreground">
+              className="flex min-w-0 flex-1 items-center gap-2 rounded-md p-2 text-left enabled:hover:bg-foreground/5 disabled:text-muted-foreground">
               <Icon size={15} className="shrink-0" />
               <span className="min-w-0 flex-1">
                 <bdi className="block truncate text-sm">{s.title}</bdi>

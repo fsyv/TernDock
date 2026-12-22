@@ -126,6 +126,7 @@ import { getVaultHostGridColumnCount } from "./vault/vaultHostGridLayout";
 import { HostTreeView } from "./HostTreeView";
 import {
   isQuickConnectInput,
+  type QuickConnectTarget,
   parseQuickConnectInputWithWarnings,
 } from "../domain/quickConnect";
 import { LazyNotesManager as NotesManager } from "./notes/LazyNotesManager";
@@ -638,11 +639,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
     [proxyProfiles],
   );
   // Quick connect state
-  const [quickConnectTarget, setQuickConnectTarget] = useState<{
-    hostname: string;
-    username?: string;
-    port?: number;
-  } | null>(null);
+  const [quickConnectTarget, setQuickConnectTarget] = useState<QuickConnectTarget | null>(null);
   const [isQuickConnectOpen, setIsQuickConnectOpen] = useState(false);
   const [quickConnectWarnings, setQuickConnectWarnings] = useState<string[]>(
     [],

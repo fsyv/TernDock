@@ -26,6 +26,9 @@ impl Approval {
     pub(super) fn request(&mut self, event: &Value) -> Result<(), String> {
         if !matches!(self, Self::Initial)
             || !check_grant(&event["permissions"])
+            || (event["waitingForHost"] == true && (event["hostDecides"] != true
+                || event["passwordRequired"] == true || event["identityChanged"] == true))
+            || (event["passwordRequired"] == true && event["hostDecides"] != true)
             || ["peerId", "code", "address"]
                 .iter()
                 .any(|&k| event[k].as_str().is_none_or(|v| v.trim().is_empty()))
@@ -41,6 +44,15 @@ impl Approval {
         if reply["peerId"] != request["peerId"] || reply["code"] != request["code"] {
             return Err("远程设备或确认码已变更，请重新连接。".into());
         }
+        if reply["type"] == "approve" && (request["waitingForHost"] == true
+            || if request["passwordRequired"] == true {
+                reply["password"].as_str().is_none_or(|p| p.is_empty() || p.len() > 128)
+            } else { !reply["password"].is_null() }) {
+            return Err("请检查连接方式或访问密码".into());
+        }
+        if reply["type"] != "approve" && !reply["password"].is_null() {
+            return Err("无效的连接请求".into());
+        }
         *self = match reply["type"].as_str() {
             Some("deny") => Self::Declined,
             Some("approve") if within(&reply["permissions"], &request["permissions"]) => {
@@ -51,8 +63,12 @@ impl Approval {
         Ok(())
     }
 
-    pub(super) fn verify(&self, granted: &Value) -> Result<(), String> {
+    pub(super) fn verify(&mut self, granted: &Value) -> Result<(), String> {
         match self {
+            Self::Pending(event) if event["waitingForHost"] == true && within(granted, &event["permissions"]) => {
+                *self = Self::Accepted(granted.clone());
+                Ok(())
+            }
             // Paired unattended sessions negotiate directly in the adapter.
             Self::Initial if check_grant(granted) => Ok(()),
             Self::Accepted(selection) if within(granted, selection) => Ok(()),
@@ -68,7 +84,7 @@ mod tests {
 
     fn prompt() -> Value {
         json!({"type":"approval","peerId":"peer","code":"101 202","address":"192.168.0.5",
-            "permissions":{"input":true,"sound":true,"clipboard":false,"assistant":false,"gamepad":false}})
+            "permissions":{"input":true,"sound":true,"assistant":false,"gamepad":false}})
     }
 
     #[test]
@@ -103,9 +119,9 @@ mod tests {
             stale[field] = "another".into();
             assert!(a.decide(&stale).is_err());
         }
-        answer["permissions"]["clipboard"] = true.into();
+        answer["permissions"]["gamepad"] = true.into();
         assert!(a.decide(&answer).is_err());
-        answer["permissions"]["clipboard"] = false.into();
+        answer["permissions"]["gamepad"] = false.into();
         answer["permissions"]["input"] = false.into();
         a.decide(&answer).unwrap();
         assert!(a.pending().is_none());
@@ -114,5 +130,32 @@ mod tests {
         assert!(a.verify(&answer["permissions"]).is_ok());
         answer["permissions"]["sound"] = false.into();
         assert!(a.verify(&answer["permissions"]).is_ok());
+    }
+    #[test]
+    fn waiting_uses_the_offer_without_a_second_decision_and_passwords_are_prompt_bound() {
+        let mut event = prompt();
+        event["hostDecides"] = true.into();
+        event["waitingForHost"] = true.into();
+        let mut waiting = Approval::default();
+        waiting.request(&event).unwrap();
+        let mut wider = event["permissions"].clone();
+        wider["assistant"] = true.into();
+        assert!(waiting.verify(&wider).is_err());
+        waiting.verify(&event["permissions"]).unwrap();
+        assert!(waiting.pending().is_none());
+
+        event["passwordRequired"] = true.into();
+        let mut password = Approval::default();
+        assert!(password.request(&event).is_err());
+        event["waitingForHost"] = false.into();
+        password.request(&event).unwrap();
+        let mut reply = event.clone();
+        reply["type"] = "approve".into();
+        assert!(password.decide(&reply).is_err());
+        assert!(password.verify(&reply["permissions"]).is_err());
+        reply["password"] = "only in this test".into();
+        password.decide(&reply).unwrap();
+        assert!(password.pending().is_none());
+        password.verify(&reply["permissions"]).unwrap();
     }
 }

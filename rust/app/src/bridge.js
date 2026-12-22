@@ -871,7 +871,12 @@
       previewLocalPlugin: (archivePath) => plugins("previewLocal", { archivePath }),
       installPluginPackage: (archivePath, options) => plugins("install", { archivePath, enable: options?.enable === true,
         ...(options?.reviewed ? { reviewed: options.reviewed } : {}) }),
-      nativeDesktop: (pluginId, action, options) => plugins("native", { ...options, pluginId, action }),
+      nativeDesktop: (pluginId, action, options) => {
+        if (action === "enable") return plugins("native", { pluginId, action, archiveSha256: options?.archiveSha256 });
+        if (action === "rollback") return plugins("native", { pluginId, action, version: options?.version });
+        if (action === "probe") return plugins("native", { pluginId, action });
+        return Promise.reject(new Error("Unsupported desktop extension action"));
+      },
       setPluginEnabled: (pluginId, enabled) => plugins("enabled", { pluginId, enabled }),
       uninstallPlugin: (pluginId, clearNative, standbyArchiveSha256) => plugins("uninstall", {
         pluginId, clearNative, ...(standbyArchiveSha256 === undefined ? {} : { standbyArchiveSha256 }),

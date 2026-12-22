@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { extraGrant, manifestExtra, restrictGrant, validExtra } from './nativeGrants';
+import { extraGrant, manifestExtra, removesAccess, restrictGrant, validExtra } from './nativeGrants';
 import { approveHost, hostEvent, validHostEvent, viewOnly, type HostApproval } from './nativeHost';
+import { bootDelay, mayAutoWake } from './nativeBoot';
+import { validPowerEvent } from './nativePower';
 import { nearbyDesktops, wakeAddress } from './nativeLan';
 import { canTransfer, compatibleLayout, loadLayoutPreset, mergeTransfers, validWorkspaceEvent, type Screen, type Transfer } from './nativeWorkspace';
 import { desktopCapabilities } from './protocols/desktopCapabilities';
@@ -10,14 +12,14 @@ test('one way transfers and optional grants never expand after selection', () =>
   const offered = { ...viewOnly, extra: extraGrant({
     clipboard: { toHost: true }, files: { toViewer: true }, microphone: true, privacy: true,
   }) };
-  const selected = { ...viewOnly, input: true, clipboard: true, extra: manifestExtra([
+  const selected = { ...viewOnly, input: true, extra: manifestExtra([
     'clipboard', 'images', 'files', 'virtualDisplays', 'privacy', 'applications',
   ]) };
   const grant = restrictGrant(offered, selected);
   assert.equal(grant.input, false);
-  assert.equal(grant.clipboard, false);
+  assert.equal(Object.hasOwn(grant, 'clipboard'), false);
   assert.deepEqual(grant.extra?.clipboard, { toHost: true, toViewer: false });
-  assert.deepEqual(extraGrant(grant.extra, true).clipboard, grant.extra?.clipboard);
+  assert.deepEqual(extraGrant(grant.extra).clipboard, grant.extra?.clipboard);
   assert.equal(grant.extra?.privacy, false);
   assert.ok(canTransfer(grant, true, false, 'file'));
   assert.ok(canTransfer(grant, false, true, 'file'));
@@ -79,11 +81,15 @@ test('a local screen preset cannot remove a physical display, elevate privacy or
   const old: Screen = { id: 'display:1', primary: true, virtual: false, private: false,
     width: 1920, height: 1080, dpi: 100, x: 0, y: 0, fps: 60, rotation: 0 };
   const virtual = { ...old, id: 'new:1', x: 1920, private: true, virtual: true, primary: false };
-  const layout = { type: 'displayLayout' as const, screens: [old], canCreate: true };
+  const layout = { type: 'displayLayout' as const, screens: [old], revision: 1, available: 1, curtain: false };
   assert.ok(validWorkspaceEvent(layout));
+  assert.ok(!validWorkspaceEvent({ ...layout, revision: undefined }));
+  assert.ok(!validWorkspaceEvent({ ...layout, revision: 0 }));
+  assert.ok(!validWorkspaceEvent({ ...layout, available: undefined }));
+  assert.ok(!validWorkspaceEvent({ ...layout, curtain: undefined }));
   assert.ok(!compatibleLayout([virtual], layout, true));
   assert.ok(!compatibleLayout([old, virtual], layout, false));
-  assert.ok(!compatibleLayout([old, virtual], { ...layout, canCreate: false }, true));
+  assert.ok(!compatibleLayout([old, virtual], { ...layout, available: 0 }, true));
   assert.ok(compatibleLayout([old, virtual], layout, true));
   const screens = [old, ...[1, 2, 3, 4].map(i => ({ ...virtual, id: 'new:' + i, x: i * 1920 }))];
   assert.ok(!compatibleLayout(screens, { ...layout, available: 3 }, true));
@@ -98,5 +104,95 @@ test('a local screen preset cannot remove a physical display, elevate privacy or
   const requested = loadLayoutPreset(previousLayout, layout);
   assert.equal(requested[1].id, 'new:1');
   assert.ok(compatibleLayout(requested, layout, true));
-  assert.ok(!compatibleLayout(requested, { ...layout, canCreate: false }, true));
+  assert.ok(!compatibleLayout(requested, { ...layout, available: 0 }, true));
+});
+
+test('one-way clipboard grants neither imply their reverse nor permit typing without the correct direction', () => {
+  const allow = { ...viewOnly, input: true, extra: manifestExtra(['clipboard']) };
+  for (const toHost of [true, false]) {
+    const clipboard = { toHost, toViewer: !toHost };
+    const oneWay = { ...allow, extra: extraGrant({ clipboard }) };
+    const opposite = { ...allow, extra: extraGrant({ clipboard: { toHost: !toHost, toViewer: toHost } }) };
+    assert.ok(removesAccess(allow, oneWay));
+    assert.ok(!removesAccess(oneWay, restrictGrant(allow, oneWay)));
+    assert.ok(removesAccess(oneWay, viewOnly));
+    for (const grant of [restrictGrant(oneWay, allow), restrictGrant(allow, oneWay)]) {
+      assert.deepEqual(grant.extra?.clipboard, clipboard);
+      const caps = desktopCapabilities('native', { grant });
+      assert.equal(caps.clipboard, true);
+      assert.equal(caps.paste, toHost);
+    }
+    for (const grant of [restrictGrant(oneWay, opposite), restrictGrant(oneWay, viewOnly), restrictGrant(viewOnly, oneWay)]) {
+      const caps = desktopCapabilities('native', { grant });
+      assert.equal(caps.clipboard, false);
+      assert.equal(caps.paste, false);
+    }
+  }
+});
+
+test('incomplete native grants are rejected at approval, sharing and saved-device boundaries', () => {
+  const permissions = { ...viewOnly, input: true, extra: extraGrant() };
+  const request = { type: 'approval', peerId: 'a'.repeat(64), address: '192.168.1.1',
+    known: true, code: '123456', permissions };
+  assert.ok(validHostEvent(request));
+  assert.equal(permissions.extra.curtain, false);
+  assert.equal(permissions.extra.power, false);
+  const snapshot = { type: 'state', listening: false, connected: false, standby: 'notInstalled',
+    addresses: [], port: 45970, devices: [{ peer_id: request.peerId, access: 'confirm_each_time', label: 'PC', permissions }] };
+  assert.ok(validHostEvent(snapshot));
+  for (const malformed of [
+    { ...permissions, gamepad: undefined },
+    { ...permissions, extra: { ...permissions.extra, curtain: undefined } },
+    { ...permissions, extra: { ...permissions.extra, power: undefined } },
+    { ...permissions, extra: { ...permissions.extra, clipboard: { toHost: false } } },
+    { ...permissions, extra: { ...permissions.extra, clipboard: { toViewer: true } } },
+    { ...permissions, input: false, extra: { ...permissions.extra, curtain: true } },
+    { ...permissions, input: false, extra: { ...permissions.extra, power: true } },
+  ]) {
+    const invalid = JSON.parse(JSON.stringify(malformed));
+    assert.equal(validHostEvent({ ...request, permissions: invalid }), false);
+    assert.equal(validHostEvent({ type: 'sharing', address: request.address, permissions: invalid }), false);
+    assert.equal(validHostEvent({ ...snapshot, devices: [{ ...snapshot.devices[0], permissions: invalid }] }), false);
+  }
+});
+
+test('power and curtain require bilateral grants and are revoked with control', () => {
+  const limited = { ...viewOnly, input: true, extra: extraGrant({ applications: true }) };
+  const request = { ...limited, extra: manifestExtra(['applications', 'power', 'curtain']) };
+  const granted = restrictGrant(request, request);
+  assert.equal(granted.extra?.power, true);
+  assert.equal(granted.extra?.curtain, true);
+  for (const result of [restrictGrant(limited, request), restrictGrant(request, limited),
+    restrictGrant(request, { ...request, input: false })]) {
+    assert.equal(result.extra?.applications, true);
+    assert.equal(result.extra?.power, false);
+    assert.equal(result.extra?.curtain, false);
+    assert.ok(validExtra(result.extra));
+  }
+  assert.equal(validExtra({ ...request.extra, power: 'true' }), false);
+});
+
+test('an action cannot be invented by a malformed or stale countdown', () => {
+  const event = { type: 'power', state: 'pending', action: 'restart', seconds: 15, requestId: 4, deadline: Date.now() + 15000 };
+  assert.ok(validPowerEvent(event));
+  assert.ok(validPowerEvent({ ...event, state: 'confirming', seconds: 0, deadline: undefined }));
+  for (const patch of [{ seconds: 16 }, { seconds: -1 }, { state: 'requested' },
+    { action: 'logoff' }, { requestId: 0 }, { requestId: 2 ** 32 }, { deadline: NaN }, { deadline: 0 }, { deadline: undefined }]) {
+    assert.equal(validPowerEvent({ ...event, ...patch }), false);
+  }
+});
+
+test('automatic wake is bounded and only applies to a manually opened, unreachable desktop', () => {
+  assert.ok(mayAutoWake('network_timeout', true, true, 'connecting', true));
+  assert.ok(mayAutoWake('network_unreachable', true, true, 'connecting', true));
+  for (const code of ['host_busy', 'connection_refused', 'network_disconnected', 'peerCancelled', 'approval_timeout', 'denied', 'unpaired', undefined]) {
+    assert.ok(!mayAutoWake(code, true, true, 'connecting', true));
+  }
+  assert.ok(!mayAutoWake('network_timeout', false, true, 'connecting', true));
+  assert.ok(!mayAutoWake('network_timeout', true, false, 'connecting', true));
+  assert.ok(!mayAutoWake('network_timeout', true, true, 'connecting', false));
+  assert.ok(!mayAutoWake('network_timeout', true, true, 'recovering', true));
+  assert.equal(bootDelay('restart', 0, 120000), 15000);
+  assert.equal(bootDelay('login', 0, 120000), 1500);
+  assert.equal(bootDelay('wake', 9, 12000), undefined);
 });

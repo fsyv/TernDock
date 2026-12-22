@@ -1,6 +1,5 @@
-//! Version 2 packages run one headless adapter per viewer or local host.
-//! Command lines and storage are owned by TD. The one-shot v1 entry remains
-//! available to old packages but cannot be used to start a v2 listener.
+//! One headless adapter per viewer or local host. TD owns command lines,
+//! session windows and storage.
 use super::*;
 use crate::native_bridge::Child;
 use tauri::EventTarget;
@@ -33,31 +32,46 @@ fn runtime_directory(data: &std::path::Path, host: bool) -> Result<tempfile::Tem
     // recurse into an unknown folder. A running process locks its executable.
     use std::os::windows::fs::MetadataExt;
     let stale = data.join(HOST_RUNTIME);
-    let msg = "被控端尚未退出或运行目录异常，请稍后重试";
+    let msg = "无法安全清理被控端的旧运行目录，请检查目录内容与访问权限。";
     let meta = fs::symlink_metadata(&stale).map_err(|_| msg)?;
     const REPARSE_POINT: u32 = 0x400;
     if !meta.is_dir() || meta.file_attributes() & REPARSE_POINT != 0 {
         return Err(msg.into());
     }
     let mut previous = Vec::new();
+    let mut has_cache = false;
     for entry in fs::read_dir(&stale).map_err(|_| msg)? {
         let entry = entry.map_err(|_| msg)?;
         let meta = entry.metadata().map_err(|_| msg)?;
-        if !matches!(
+        if meta.file_attributes() & REPARSE_POINT != 0 {
+            return Err(msg.into());
+        }
+        // GPU drivers can create their own subdirectories in the working
+        // directory. Never traverse or load them, even after a crash.
+        if meta.is_dir() {
+            has_cache = true;
+            continue;
+        }
+        if !meta.is_file() || !matches!(
             entry.file_name().to_str(),
             Some(HOST_EXE | "broker.exe" | "broker.ed25519" | "previous.ed25519")
-        ) || !meta.is_file()
-            || meta.file_attributes() & REPARSE_POINT != 0
-        {
+        ) {
             return Err(msg.into());
         }
         previous.push(entry.path());
     }
     previous.sort_by_key(|path| !path.ends_with(HOST_EXE));
     for path in previous {
-        fs::remove_file(path).map_err(|_| msg)?;
+        fs::remove_file(path).map_err(|_| "旧版被控端或其文件仍在使用中，请关闭后刷新。")?;
     }
-    fs::remove_dir(&stale).map_err(|_| msg)?;
+    if has_cache {
+        // Preserve the whole remainder under the same plugin data root.
+        // Nothing from this directory enters the fresh executable directory.
+        let saved = data.join(format!("host-runtime-old-{}", Uuid::new_v4()));
+        fs::rename(&stale, saved).map_err(|_| msg)?;
+    } else {
+        fs::remove_dir(&stale).map_err(|_| msg)?;
+    }
     builder.tempdir_in(data).map_err(|_| msg.into())
 }
 
@@ -67,6 +81,12 @@ pub(super) struct HostControl {
     recovery: RestartGate,
     settings: Arc<Mutex<settings::Settings>>,
     consent: consent::Slot,
+}
+
+impl HostControl {
+    pub(super) fn sharing(&self) -> bool {
+        self.settings.try_lock().map_or(true, |settings| settings.sharing())
+    }
 }
 
 // All changes happen under native.state, including the enqueue of the command.
@@ -85,7 +105,7 @@ impl RestartGate {
 
     fn command(&mut self, command: &mut Value) {
         match command["type"].as_str() {
-            Some("stopSharing" | "standby" | "revoke" | "restrict" | "disconnect") => *self = Self::Off,
+            Some("stopSharing" | "standby" | "revoke" | "restrict" | "deviceAccess" | "accessPolicy" | "disconnect") => *self = Self::Off,
             Some("pause") => {
                 command.as_object_mut().unwrap().remove("resumeTicket");
                 if command["paused"] == true && !matches!(self, Self::Off) {
@@ -202,14 +222,16 @@ pub(crate) async fn open(
 fn valid_restriction(last_state: Option<&Value>, request: &Value) -> bool {
     let Some(state) = last_state else { return false };
     let Some(peer) = request["peerId"].as_str().filter(|s| !s.is_empty()) else { return false };
-    if request.get("requireConfirmation").is_some()
-        && (state["canRequireConfirmation"] != true || request["requireConfirmation"] != true)
-    {
-        return false;
-    }
-    state["devices"].as_array().is_some_and(|devices| devices.iter().any(|d|
-        d["peer_id"] == peer &&
-            crate::native_bridge::within_grant(&request["permissions"], &d["permissions"])))
+    let confirm = request["requireConfirmation"] == true;
+    if request.get("requireConfirmation").is_some() && !confirm { return false; }
+    let next = &request["permissions"];
+    state["devices"].as_array().is_some_and(|devices| devices.iter().any(|device| {
+        let saved = &device["permissions"];
+        device["peer_id"] == peer
+            && crate::native_bridge::within_grant(next, saved)
+            && if confirm { device["access"] == "unattended" }
+               else { !crate::native_bridge::within_grant(saved, next) }
+    }))
 }
 
 fn standby_removed(event: &Value) -> Result<bool, String> {
@@ -297,7 +319,7 @@ impl Plugins {
         };
         {
             let state = self.native.state.lock().unwrap();
-            if state.existing(id, &endpoint).is_some() {
+            if state.connected(id, &endpoint) {
                 return Err("此桌面已有活动连接".into());
             }
             if state.processes.len() >= 8 {
@@ -394,7 +416,6 @@ impl Plugins {
                 key,
                 NativeProcess {
                     owner: id.to_owned(),
-                    pid: child.pid(),
                     endpoint,
                     token,
                 },
@@ -430,9 +451,12 @@ pub(crate) async fn native_host(
             | "stopSharing"
             | "standby"
             | "restrict"
+            | "accessPolicy"
+            | "deviceAccess"
             | "discovery"
             | "transfer"
             | "applications"
+            | "power"
             | "micOutput"
             | "disconnect"
             | "pause"
@@ -443,7 +467,22 @@ pub(crate) async fn native_host(
     {
         return Err("未知的共享操作".into());
     }
-    if matches!(action, "approve" | "restrict") {
+    if matches!(action, "accessPolicy" | "deviceAccess") {
+        if plugin_id != "terndock.host" || command["revision"].as_u64().is_none() {
+            return Err("请从 TD Host 设置管理设备权限".into());
+        }
+        if action == "accessPolicy" && (!command["remember"].is_boolean()
+            || !command["enabled"].is_boolean()
+            || (command["enabled"] == true && command["password"].as_str().is_none_or(|s| s.len() > 128))
+            || (command["enabled"] == false && !command["password"].is_null())) {
+            return Err("请检查访问密码设置".into());
+        }
+        if action == "deviceAccess" && (!matches!(command["access"].as_str(), Some("confirm_each_time" | "unattended"))
+            || !command["peerId"].is_string()) {
+            return Err("无效的设备权限".into());
+        }
+    }
+    if matches!(action, "approve" | "restrict" | "accessPolicy" | "deviceAccess") {
         validate("NativeDesktopGrant", &command["permissions"])?;
     }
     if matches!(action, "discovery" | "standby") && !command["enabled"].is_boolean()
@@ -452,7 +491,7 @@ pub(crate) async fn native_host(
     }
     let app = window.app_handle().clone();
     let plugins = app.try_state::<Plugins>().ok_or("扩展不可用")?;
-    if matches!(action, "transfer" | "applications" | "micOutput") {
+    if matches!(action, "transfer" | "applications" | "micOutput" | "power") {
         return settings::dispatch(&plugins, &window, &plugin_id, &command).await;
     }
     // The settings view subscribes before requesting status. Startup and
@@ -471,7 +510,7 @@ pub(super) async fn manage(
     app.state::<AppLock>().require_unlocked()?;
     {
         let mut state = plugins.native.state.lock().unwrap();
-        let cancel_recovery = matches!(action, "stopSharing" | "standby" | "revoke" | "restrict");
+        let cancel_recovery = matches!(action, "stopSharing" | "standby" | "revoke" | "restrict" | "deviceAccess" | "accessPolicy");
         if cancel_recovery { state.retries.remove(&plugin_id); }
         if let Some(host) = state.hosts.get_mut(&plugin_id).filter(|h| !h.tx.is_closed()) {
             let permit = host.tx.try_reserve().map_err(|_| "共享设置正忙，请稍后重试".to_owned())?;
@@ -558,7 +597,7 @@ pub(super) async fn manage(
                         if lifetime.should_exit(){return}
                         continue
                     }
-                    if matches!(msg["type"].as_str(),Some("transfer" | "applications" | "micOutput")) {
+                    if matches!(msg["type"].as_str(),Some("transfer" | "applications" | "micOutput" | "power")) {
                         if !settings.lock().unwrap().current(&msg) {
                             let _=send(json!({"type":"error","message":"设备或共享状态已变化，请重新操作"}));
                             continue;
@@ -572,6 +611,13 @@ pub(super) async fn manage(
                     }
                     if msg["type"]=="discovery" && !child.supports("discovery") {
                         let _=send(json!({"type":"error","message":"当前扩展不支持设备发现"}));
+                        continue
+                    }
+                    if matches!(msg["type"].as_str(),Some("deviceAccess" | "accessPolicy")) &&
+                        (plugin_id != "terndock.host" || approving || prompt.is_some() || settings.lock().unwrap().sharing()
+                        || !child.allows(&msg["permissions"]) || !msg["revision"].is_u64()
+                        || last_state.as_ref().is_none_or(|state|state["accessPolicy"]["revision"] != msg["revision"])) {
+                        let _=send(json!({"type":"error","message":"请在连接结束后刷新设备列表再修改权限。"}));
                         continue
                     }
                     if msg["type"]=="restrict" && (!child.allows(&msg["permissions"])
@@ -608,7 +654,7 @@ pub(super) async fn manage(
                 packet=child.packets.recv()=>{
                     let Some(packet)=packet else{unexpected_eof=true;break};
                     let Ok(event)=packet.value()else{break};
-                    if !matches!(event["type"].as_str(),Some("state"|"error"|"approval"|"sharing"|"pause"|"discovery"|"transfer"|"applications"|"micOutput")) ||
+                    if !matches!(event["type"].as_str(),Some("state"|"error"|"approval"|"sharing"|"pause"|"discovery"|"transfer"|"applications"|"micOutput"|"power")) ||
                        app.state::<AppLock>().require_unlocked().is_err(){break}
                     if event["type"]=="discovery"
                         && (!event["enabled"].is_boolean() || event["enabled"]==true && !child.supports("discovery")){break}
@@ -617,6 +663,7 @@ pub(super) async fn manage(
                     // A progress notification may already be in the pipe
                     // when the user disconnects. Do not resurrect the offer
                     // or terminate the still-authorized listener.
+                    if event["type"]=="power" && !settings.lock().unwrap().sharing() { continue; }
                     if event["type"]=="transfer" {
                         let current = settings.lock().unwrap();
                         if !current.sharing() || event["reviewRequested"] == true && !current.can_review(&event) {continue}
@@ -670,7 +717,7 @@ pub(super) async fn manage(
                     }
                     if let Some(payload)=event.as_object_mut() { payload.remove("resumeTicket"); }
                     if event["type"]=="approval"{
-                        let window=app.get_webview_window(&label).filter(|w|settings_ready && w.is_visible().unwrap_or(false)&&!w.is_minimized().unwrap_or(true));
+                        let window=app.get_webview_window(&label).filter(|w|settings_ready && consent::can_review_in_settings(w));
                         let Some(window)=window else{
                             prompt.take();
                             prompt=consent.open(&app,&event);
@@ -790,14 +837,17 @@ mod tests {
     }
 
     #[test]
-    fn settings_can_only_restrict_existing_devices_with_supported_options() {
-        let view = json!({"input":false,"sound":false,"clipboard":false,"assistant":false,"gamepad":false});
-        let mut state = json!({"devices":[{"peer_id":"test","permissions":view}]});
+    fn unchanged_access_cannot_disconnect_a_desktop_and_restrictions_cannot_add_rights() {
+        let view = json!({"input":false,"sound":false,"assistant":false,"gamepad":false});
+        let mut state = json!({"devices":[{"peer_id":"test","permissions":view,"access":"confirm_each_time"}]});
         let mut command = json!({"type":"restrict","peerId":"test","permissions":view});
+        assert!(!valid_restriction(Some(&state), &command));
+        state["devices"][0]["permissions"]["sound"] = true.into();
         assert!(valid_restriction(Some(&state), &command));
         command["requireConfirmation"] = true.into();
         assert!(!valid_restriction(Some(&state), &command));
-        state["canRequireConfirmation"] = true.into();
+        state["devices"][0]["access"] = "unattended".into();
+        state["devices"][0]["permissions"] = view.clone();
         assert!(valid_restriction(Some(&state), &command));
         command["permissions"]["input"] = true.into();
         assert!(!valid_restriction(Some(&state), &command));
@@ -843,6 +893,23 @@ mod tests {
         assert!(!restoring.should_exit());
         restoring.snapshot(&json!({"listening":false}));
         assert!(restoring.should_exit());
+    }
+
+    #[test]
+    fn restarting_host_preserves_driver_cache_outside_the_fresh_runtime() {
+        let data = tempfile::tempdir().unwrap();
+        let runtime = runtime_directory(data.path(), true).unwrap().keep();
+        let cache = std::path::Path::new("NVIDIA Corporation").join("cache");
+        fs::create_dir_all(runtime.join(&cache)).unwrap();
+        fs::write(runtime.join(&cache).join("untouched"), b"saved").unwrap();
+        fs::write(runtime.join(HOST_EXE), b"old").unwrap();
+        let fresh = runtime_directory(data.path(), true).unwrap();
+        assert_eq!(fresh.path(), runtime);
+        assert_eq!(fs::read_dir(&runtime).unwrap().count(), 0);
+        let archived = fs::read_dir(data.path()).unwrap()
+            .map(|item| item.unwrap().path()).find(|path| *path != runtime).unwrap();
+        assert!(!archived.join(HOST_EXE).exists());
+        assert_eq!(fs::read(archived.join(cache).join("untouched")).unwrap(), b"saved");
     }
 
     #[test]

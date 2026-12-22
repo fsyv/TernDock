@@ -80,6 +80,16 @@ test('minimizing without an animation frame releases Sunshine focus and keeps on
   }
   let hidden = false;
   Object.defineProperty(env.document, 'hidden', { get: () => hidden });
+  let scaleQuery: EventTarget | undefined;
+  Object.defineProperty(env.window, 'matchMedia', { configurable: true, value: (query: string) => {
+    assert.equal(query, `(resolution: ${env.window.devicePixelRatio}dppx)`);
+    scaleQuery = new env.window.EventTarget();
+    return scaleQuery;
+  } });
+  const moveAcrossScreens = (ratio: number) => {
+    Object.defineProperty(env.window, 'devicePixelRatio', { configurable: true, value: ratio });
+    scaleQuery?.dispatchEvent(new env.window.Event('change'));
+  };
   t.mock.method(env.window.HTMLElement.prototype, 'getBoundingClientRect', () => new env.window.DOMRect(0, 0, 960, 540));
   t.mock.method(sunshine, 'subscribe', () => () => {});
   const layout = t.mock.method(sunshine, 'layout', async () => {});
@@ -113,6 +123,14 @@ test('minimizing without an animation frame releases Sunshine focus and keeps on
   assert.deepEqual(layout.mock.calls.at(-1)?.arguments[1].cutouts, [
     { x: 30, y: 51, width: 180, height: 240, radius: 12 },
   ]);
+  // No resize, mutation, visibility change or animation frame on this move.
+  moveAcrossScreens(2);
+  assert.deepEqual(layout.mock.calls.at(-1)?.arguments[1], {
+    x: 0, y: 0, width: 1920, height: 1080, visible: true, focused: false,
+    cutouts: [{ x: 40, y: 68, width: 240, height: 320, radius: 16 }],
+  });
+  moveAcrossScreens(1.5);
+  assert.equal(layout.mock.calls.at(-1)?.arguments[1].width, 1440);
   list.setAttribute('style', 'border-top-left-radius: 8px');
   await measure();
   assert.deepEqual(layout.mock.calls.at(-1)?.arguments[1].cutouts, [
@@ -132,6 +150,8 @@ test('minimizing without an animation frame releases Sunshine focus and keeps on
   assert.equal(focus(), false);
   await renderer.render(<Probe visible={false} playing />);
   const count = layout.mock.callCount();
+  moveAcrossScreens(1.25);
+  assert.equal(layout.mock.callCount(), count);
   await runWithAct(async () => {
     const result = await handleRemoteDesktopActionRequest('remoteDesktop.act', {
       sessionId: id, actions: JSON.stringify([{ type: 'type', text: '后台' }]),

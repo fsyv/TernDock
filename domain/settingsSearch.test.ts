@@ -406,7 +406,12 @@ test("Host sharing and app windows outrank unrelated Chinese matches and honor p
   for (const query of ["允许启动的应用", "应用窗口", "allowed applications"]) {
     assert.equal(search(query)[0]?.entry.id, "host:terndock.host-applications");
   }
+  capabilities.push("gamepad", "microphone", "virtualDisplays");
+  for (const query of ["扩展屏", "ViGEmBus", "手柄", "VB-CABLE", "麦克风"]) {
+    assert.equal(search(query)[0]?.entry.id, "host:terndock.host-drivers");
+  }
   capabilities.length = 0;
+  assert.ok(!search("麦克风").some(hit => hit.entry.tab.startsWith("host:")));
   assert.equal(search("应用窗口").some(hit => hit.entry.tab.startsWith("host:")), false);
   host.enabled = false;
   assert.deepEqual(search("TD Host").map(hit => hit.entry.id), ["plugins-root"]);

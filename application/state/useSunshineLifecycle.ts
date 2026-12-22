@@ -11,6 +11,7 @@ import { forgetSunshinePrivacy } from '../../infrastructure/sunshine/desktopCont
 import type { useAppVaultRuntime, AppSessionRuntime } from './appRuntimeBridge';
 import { activeTabStore } from './activeTabStore';
 import { forgetQuickLaunch, updateQuickLaunch } from './nativeQuickLaunch';
+import { forgetWake, learnWake, wakeEndpoint } from './nativeWake';
 import { rememberViewSettings } from './nativeViewSettings';
 import { getConnectionLogsActions, getConnectionLogsSnapshot } from './connectionLogsStore';
 
@@ -60,6 +61,25 @@ export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime
       if (type === 'ready') runtime.updateSessionStatus(id, 'connected');
       if (type === 'reconnecting') runtime.updateSessionStatus(id, 'connecting');
       if (type === 'error') runtime.updateSessionStatus(id, 'disconnected');
+    }
+    if (type === 'approval' && event.identityChanged && !session.desktopView && desktopPluginId(session)) {
+      const host = vault.hosts.find(h => h.id === hostId && h.hostname === session.hostname);
+      if (host) forgetWake(host);
+    }
+    if (type === 'ready' && !session.desktopView && desktopPluginId(session)) {
+      const plugin = desktopPluginId(session);
+      const port = desktopPort(session);
+      const currentTarget = () => {
+        const saved = latest.current.vault.hosts.find(h => h.id === hostId && h.hostname === session.hostname);
+        return saved && wakeEndpoint(saved, plugin, port);
+      };
+      const target = currentTarget();
+      if (target) void learnWake(target, id, () => {
+        const current = currentTarget();
+        return current?.key === target.key && !current.manual &&
+          latest.current.runtime.sessions.some(s => s.id === id && s.hostId === hostId && s.hostname === target.address
+            && desktopPluginId(s) === plugin && desktopPort(s) === port && s.status !== 'disconnected');
+      });
     }
     if (type === 'ready' && !opened.current.has(id)) {
       opened.current.add(id);
@@ -141,6 +161,10 @@ export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime
       const host = hosts.get(hostId);
       if (previous === host) continue;
       const changed = !host || previous.hostname !== host.hostname;
+      if (!host || changed || desktopPluginId(previous) !== desktopPluginId(host)
+        || desktopPort(previous) !== desktopPort(host) || host.desktopWakeMac !== previous.desktopWakeMac) {
+        forgetWake(previous);
+      }
       const removed = !host || !hasSunshine(host);
       const changedSunshine = hasSunshine(previous) &&
         (changed || removed || getSunshinePort(previous) !== getSunshinePort(host));

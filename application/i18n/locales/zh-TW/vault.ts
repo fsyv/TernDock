@@ -647,7 +647,7 @@ export const zhTWVaultMessages: Messages = {
   'terminal.hostKey.changedTitle': '主機指紋已變化',
   'terminal.hostKey.unknownDescription': '尚未確認 {host} 的真實性。',
   'terminal.hostKey.changedDescription': '{host} 的已儲存指紋與目前伺服器不一致。',
-  'terminal.hostKey.fingerprintLabel': '{keyType} 指紋為 SHA256：',
+  'terminal.hostKey.fingerprintLabel': '{keyType} 主機金鑰指紋',
   'terminal.hostKey.savedFingerprintLabel': '已儲存的指紋',
   'terminal.hostKey.unknownHint': '如果這個指紋屬於你預期連線的伺服器，可以記住它。',
   'terminal.hostKey.changedHint': '只有在你確認這台主機確實變更過時才繼續。',

@@ -1,6 +1,7 @@
 import { Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
+import { nextVirtualDisplay, placeOnEdge, placementSides } from '../../domain/nativeScreenPlacement';
 import { compatibleLayout, loadLayoutPreset, maxLayoutScreens, screenRequest, validScreen, type DisplayLayout, type LayoutRequest, type Screen } from '../../domain/nativeWorkspace';
 import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
 import { SunshineSelect } from '../sunshine/SunshineSelect';
@@ -31,6 +32,7 @@ function ScreenMap({ screens, active, onActivate }: {
   return <div className="flex justify-center rounded-lg bg-muted p-2">
     <div className="relative max-w-full" style={{ width: scale * w, height: scale * h }}>
       {screens.map((screen, i) => <button type="button" key={screen.id} aria-pressed={screen.id === active}
+        title={`${i + 1} · ${screen.width} × ${screen.height} · ${screen.fps} Hz · ${screen.dpi}%`}
         className="absolute overflow-hidden rounded border-2 border-background bg-secondary font-medium aria-pressed:bg-primary aria-pressed:text-primary-foreground"
         style={{ left: ((screen.x - left) / w) * 100 + '%', top: ((screen.y - top) / h) * 100 + '%',
           width: (screen.width / w) * 100 + '%', height: (screen.height / h) * 100 + '%' }}
@@ -39,17 +41,30 @@ function ScreenMap({ screens, active, onActivate }: {
   </div>;
 }
 
-export function NativeDisplayLayout({ layout, layoutKey, privateAllowed, physicalAllowed, onRequest }: {
+interface LayoutProps {
   layout?: DisplayLayout;
-  layoutKey: string;
   privateAllowed: boolean;
   physicalAllowed: boolean;
   onRequest: (request: LayoutRequest) => Promise<void>;
+}
+
+export function NativeDisplayLayout({ layoutKey, peerId, ...props }: LayoutProps & {
+  layoutKey: string;
+  peerId?: string;
+}) {
+  // Screen numbers are local to the authenticated Host. Re-pairing a saved
+  // endpoint must never carry a physical layout or draft to another machine.
+  const peer = peerId && /^[a-f0-9]{64}$/.test(peerId) ? peerId : undefined;
+  const scope = JSON.stringify([layoutKey, peer]);
+  return <LayoutEditor key={scope} {...props} storageKey={peer && 'terndock.display-presets.' + scope} />;
+}
+
+function LayoutEditor({ layout, storageKey, privateAllowed, physicalAllowed, onRequest }: LayoutProps & {
+  storageKey?: string;
 }) {
   const zh = useI18n().resolvedLocale.startsWith('zh');
   const t = (cn: string, en: string) => zh ? cn : en;
-  const key = 'terndock.display-presets.v1.' + layoutKey;
-  const [saved, setSaved] = useState(() => presets(key));
+  const [saved, setSaved] = useState(() => storageKey ? presets(storageKey) : []);
   const [name, setName] = useState('');
   const [draft, setDraft] = useState<Screen[]>();
   const [selected, select] = useState<string>();
@@ -60,8 +75,9 @@ export function NativeDisplayLayout({ layout, layoutKey, privateAllowed, physica
   const screens = draft ?? layout?.screens ?? [];
   const current = screens.find(s => s.id === selected) ?? screens[0];
   const ready = !!layout && !pending;
-  const remaining = Math.max(0, (layout?.available ?? (layout?.canCreate ? 1 : 0))
-    - screens.filter(screen => screen.id.startsWith('new:')).length);
+  const slots = layout?.available ?? 0;
+  const remaining = Math.max(0, Math.min(maxLayoutScreens - screens.length,
+    slots - screens.filter(screen => screen.id.startsWith('new:')).length));
   const locked = !current?.virtual && !physicalAllowed;
   async function run(command: LayoutRequest) {
     setPending(command.action);
@@ -78,10 +94,9 @@ export function NativeDisplayLayout({ layout, layoutKey, privateAllowed, physica
     // different window must not discard edits or acknowledge an in-flight apply.
     const old = previous.current;
     previous.current = layout;
-    const changed = !old || !layout || old.revision !== layout.revision
-      || JSON.stringify(old.screens) !== JSON.stringify(layout.screens);
+    const changed = !old || !layout || old.revision !== layout.revision;
     if (changed) setDraft(undefined);
-    setPending(action => changed || layout?.error || action === 'read' || layout?.revision === undefined
+    setPending(action => changed || layout?.error || action === 'read'
       ? undefined : action);
   }, [layout]);
   useEffect(() => {
@@ -100,17 +115,18 @@ export function NativeDisplayLayout({ layout, layoutKey, privateAllowed, physica
   const change = (patch: Partial<Screen>) =>
     setDraft(screens.map(s => s.id === current?.id ? { ...s, ...patch } : s));
   function addScreen() {
-    let sequence = 1;
-    while (screens.some(s => s.id === 'new:' + sequence)) sequence++;
-    const id = 'new:' + sequence;
-    const next: Screen = { id, virtual: true, private: false, primary: !screens.length, width: 1920, height: 1080, rotation: 0,
-      x: Math.max(0, ...screens.map(screen => screen.x + screen.width)), y: 0, fps: 60, dpi: 100 };
+    const next = nextVirtualDisplay(screens);
+    if (!next) {
+      setMessage(t('屏幕布局过大。请先调整屏幕位置。', 'Move the displays closer together first.'));
+      return;
+    }
+    setMessage('');
     setDraft([...screens, next]);
-    select(id);
+    select(next.id);
   }
   const compatible = (items: Screen[]) => !!layout && compatibleLayout(items, layout, privateAllowed, physicalAllowed);
   function store(next: Preset[]) {
-    if (localStorageAdapter.writeString(key, JSON.stringify(next))) {
+    if (storageKey && localStorageAdapter.writeString(storageKey, JSON.stringify(next))) {
       setSaved(next);
       setName('');
     } else setMessage(t('无法保存本地布局。', 'Cannot save the local preset.'));
@@ -121,22 +137,27 @@ export function NativeDisplayLayout({ layout, layoutKey, privateAllowed, physica
     ['height', t('高度', 'Height'), 64, current?.id.startsWith('new:') ? 8192 : 16384],
     ['x', t('横坐标', 'X'), -32768, 32767], ['y', t('纵坐标', 'Y'), -32768, 32767],
     ['fps', t('刷新率 (Hz)', 'Refresh rate (Hz)'), 1, current?.id.startsWith('new:') ? 240 : 1000],
-    ['dpi', t('缩放 (%)', 'Scale (%)'), 100, 500],
   ] as const;
+  const sides = { left: t('最左', 'Left'), right: t('最右', 'Right'), above: t('顶部', 'Top'), below: t('底部', 'Bottom') };
+  // Offer actual Windows scaling steps. Keep the current monitor's value if
+  // it reports a custom scale, but don't offer it to other displays.
+  const scales = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+  const originalScale = layout?.screens.find(s => s.id === current?.id)?.dpi;
+  if (originalScale && !scales.includes(originalScale)) scales.push(originalScale);
   return <div className="space-y-3 p-3 text-xs">
     <div className="flex flex-wrap gap-1">
       <Button type="button" size="sm" variant="outline" disabled={!!pending} onClick={() => void run({ action: 'read' })}>
         <RefreshCw size={13} />{t('刷新', 'Refresh')}
       </Button>
-      {layout?.canCreate && <Button type="button" size="sm" variant="outline" disabled={!ready || !remaining || screens.length >= maxLayoutScreens || !screens.every(validScreen)} onClick={addScreen}>
+      {slots > 0 && <Button type="button" size="sm" variant="outline" disabled={!ready || !remaining || !screens.every(validScreen)} onClick={addScreen}>
         <Plus size={13} />{t('添加虚拟屏', 'Add virtual display')}
       </Button>}
     </div>
-    {layout?.canCreate && <p className="text-muted-foreground">{t('还可添加', 'Available slots')} {remaining}{zh ? ' 块虚拟屏' : ''}</p>}
+    {slots > 0 && <p className="text-muted-foreground">{t('还可添加', 'Available slots')} {remaining}{zh ? ' 块虚拟屏' : ''}</p>}
     {pending && <p role="status">{t('正在等待主机确认…', 'Waiting for host…')}</p>}
-    {layout && !layout.canCreate && !pending && !layout.error && <p className="text-muted-foreground">
-      {t('暂时不能添加虚拟屏。请检查被控电脑是否已回到本机桌面、是否有兼容的已签名驱动及空闲接口。',
-        'To add a virtual display, check the host’s local desktop, signed display driver and available connectors.')}
+    {layout && !slots && !pending && !layout.error && <p className="text-muted-foreground">
+      {t('暂无可用扩展屏。请在远端「设置 → 被控端 → 设备与驱动」检查。',
+        'No virtual display slots available. Check Settings → Host → Devices and drivers on the other PC.')}
     </p>}
     {(message || layout?.error) && <p role="alert" className="break-words text-destructive">{message || layout?.error}</p>}
     <ScreenMap screens={screens} active={current?.id} onActivate={select} />
@@ -144,8 +165,19 @@ export function NativeDisplayLayout({ layout, layoutKey, privateAllowed, physica
       <SunshineSelect label={t('当前屏幕', 'Selected display')} value={current.id} disabled={!ready}
         onChange={value => select(value)} className="w-full"
         options={screens.map((s, i) => [s.id, (i + 1) + ' · ' + (s.virtual ? t('虚拟屏', 'Virtual') : t('物理屏', 'Physical'))
-          + (s.primary ? t(' · 主屏', ' · Primary') : '')] as const)} />
+          + (s.primary ? t(' · 主屏', ' · Primary') : '')
+          + (validScreen(s) ? ` · ${s.width}×${s.height} · ${s.fps} Hz` : '')] as const)} />
       {locked && <p className="text-muted-foreground">{t('修改物理屏幕需要键鼠控制权限。', 'Editing a physical screen requires input access.')}</p>}
+      {current.virtual && !current.primary && <div role="group" aria-label={t('排列位置', 'Display position')}
+        className="flex flex-wrap items-center gap-1">
+        <span className="mr-1">{t('移到', 'Move to')}</span>
+        {placementSides.map(side => {
+          const position = placeOnEdge(screens, current, side);
+          return <Button key={side} type="button" size="sm" variant="outline" className="h-7 px-2 text-xs"
+            disabled={!position || (position.x === current.x && position.y === current.y)}
+            onClick={() => position && change(position)}>{sides[side]}</Button>;
+        })}
+      </div>}
       <div className="grid grid-cols-2 gap-2">
         {fields.map(([field, label, min, max]) => <label key={field} className="space-y-1">
           <span>{label}</span>
@@ -154,6 +186,12 @@ export function NativeDisplayLayout({ layout, layoutKey, privateAllowed, physica
             value={Number.isFinite(current[field]) ? current[field] : ''}
             onChange={e => change({ [field]: e.target.valueAsNumber })} />
         </label>)}
+        <div className="space-y-1">
+          <span>{t('缩放', 'Scale')}</span>
+          <SunshineSelect label={t('缩放', 'Scale')} value={String(current.dpi)} disabled={!ready || locked}
+            options={scales.sort((a, b) => a - b).map(dpi => [String(dpi), dpi + '%'] as const)}
+            onChange={value => change({ dpi: Number(value) })} />
+        </div>
       </div>
       <div className="flex items-center justify-between">
         {t('旋转角度', 'Rotation')}
@@ -170,7 +208,11 @@ export function NativeDisplayLayout({ layout, layoutKey, privateAllowed, physica
         <p className="text-muted-foreground">{t('仅共享选中的独立虚拟屏，其他远程视图可能关闭。物理显示器仍会正常显示。', 'Only private displays will be shared. Other views may close. Physical displays remain visible.')}</p>
       </>}
       {current.virtual && !current.primary && <Button type="button" variant="outline" size="sm"
-        onClick={() => setDraft(screens.filter(s => s.id !== current.id))}>
+        onClick={() => {
+          const left = screens.filter(s => s.id !== current.id);
+          setDraft(left);
+          select(left.find(s => s.virtual && !s.primary)?.id);
+        }}>
         <Trash2 size={13} />{t('移除此虚拟屏', 'Remove virtual display')}
       </Button>}
     </fieldset>}
@@ -180,11 +222,15 @@ export function NativeDisplayLayout({ layout, layoutKey, privateAllowed, physica
     {draft && !valid && <p role="alert" className="text-destructive">{t('屏幕不能重叠。请检查尺寸、坐标和主机权限。', 'Screens cannot overlap. Check sizes, positions and access.')}</p>}
     <div className="flex flex-wrap gap-2">
       <Button type="button" size="sm" disabled={!ready || !draft || !valid}
-        onClick={() => void run({ action: 'apply', revision: layout?.revision, screens: screens.map(screenRequest) })}>{t('应用布局', 'Apply layout')}</Button>
+        onClick={() => { if (layout) void run({ action: 'apply', revision: layout.revision, screens: screens.map(screenRequest) }); }}>{t('应用布局', 'Apply layout')}</Button>
+      {draft && <Button type="button" size="sm" variant="ghost" disabled={!ready}
+        onClick={() => { setDraft(undefined); setMessage(''); select(undefined); }}>
+        {t('放弃修改', 'Discard edits')}
+      </Button>}
       <Button type="button" size="sm" variant="outline" disabled={!ready}
         onClick={() => void run({ action: 'restore' })}>{t('还原连接前布局', 'Restore original layout')}</Button>
     </div>
-    <details className="border-t pt-2">
+    {storageKey && <details className="border-t pt-2">
       <summary className="cursor-pointer">{t('本机保存的布局', 'Local presets')}</summary>
       <div className="my-2 flex gap-1">
         <Input value={name} maxLength={48} placeholder={t('布局名称', 'Preset name')} className="h-8 text-xs"
@@ -199,6 +245,6 @@ export function NativeDisplayLayout({ layout, layoutKey, privateAllowed, physica
         <Button type="button" size="icon" variant="ghost" aria-label={t('删除布局', 'Delete preset') + ' ' + preset.name}
           onClick={() => store(saved.filter((_, i) => i !== index))}><Trash2 size={13} /></Button>
       </div>)}
-    </details>
+    </details>}
   </div>;
 }

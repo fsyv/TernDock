@@ -83,6 +83,7 @@ export interface RemoteDesktopStatsEvent {
 
 export interface RemoteDesktopLocalDisplay {
   id: number;
+  pixelBounds?: { left: number; top: number; width: number; height: number };
   left: number;
   top: number;
   width: number;

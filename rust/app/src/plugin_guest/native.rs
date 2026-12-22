@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 pub(crate) mod integrated;
 pub(crate) mod lan;
+pub(crate) mod driver;
 use integrated::HostControl;
 pub(crate) use integrated::open;
 
@@ -40,15 +41,11 @@ struct State {
 struct NativeProcess {
     owner: String,
     token: CancellationToken,
-    pid: u32,
     endpoint: Option<(String, u16)>,
 }
 
 pub(super) fn replacing_host(old: &InstalledPlugin, next: &InstalledPlugin) -> bool {
-    old.id == next.id && [old, next].iter().all(|p| {
-        let entry = &p.manifest["main"]["native"];
-        entry["api"] == 2 && entry["kind"] == "host" && entry["platform"] == "windows-x86_64"
-    })
+    old.id == next.id && [old, next].iter().all(|p| offers_standby(&p.manifest["main"]["native"]))
 }
 
 fn offers_standby(entry: &Value) -> bool {
@@ -87,16 +84,10 @@ fn desktop_data_path(base: &std::path::Path, id: &str) -> Result<PathBuf, String
 }
 
 impl State {
-    fn existing(&self, owner: &str, endpoint: &Option<(String, u16)>) -> Option<u32> {
-        let endpoint = endpoint.as_ref()?;
-        self.processes
-            .values()
-            .find(|process| {
-                process.owner == owner
-                    && !process.token.is_cancelled()
-                    && process.endpoint.as_ref() == Some(endpoint)
-            })
-            .map(|process| process.pid)
+    fn connected(&self, owner: &str, endpoint: &Option<(String, u16)>) -> bool {
+        endpoint.is_some() && self.processes.values().any(|process| {
+            process.owner == owner && !process.token.is_cancelled() && &process.endpoint == endpoint
+        })
     }
 }
 
@@ -171,8 +162,7 @@ impl Plugins {
         for plugin in plugins {
             let entry = &plugin.manifest["main"]["native"];
             if plugin.enabled
-                && entry["api"] == 2
-                && entry["kind"] == "host"
+                && offers_standby(entry)
                 && self.desktop_restore_enabled(&plugin.id)
                 && let Err(error) = integrated::manage(
                     app.clone(),
@@ -250,16 +240,19 @@ impl Plugins {
             if !replacing_host(&plugin, &restored) { self.clear_desktop_standby(id)?; }
             return Ok(self.installed(restored));
         }
-        if op == "stop" {
-            self.native.stop_and_wait(id).await;
-            self.clear_desktop_standby(id)?;
-            return Ok(self.installed(plugin));
+        // Connections and incoming sharing are owned by the integrated
+        // session and Host settings, never the package-management bridge.
+        if !matches!(op, "enable" | "probe") {
+            return Err("此桌面扩展不支持该操作".into());
+        }
+        if plugin.manifest["main"]["native"]["api"] != 2 {
+            return Err("请安装支持 API 2 的桌面扩展包。".into());
         }
         if op == "enable" {
             if req["archiveSha256"] != plugin.archive_sha256 {
                 return Err("扩展已更新，请重新检查权限".into());
             }
-            if let Err(error) = self.run_native(app, &plugin, "probe", req).await {
+            if let Err(error) = self.probe_native(app, &plugin).await {
                 app.state::<AppLock>().require_unlocked()?;
                 return Err(self.store.failed_native_enable(&plugin, error));
             }
@@ -271,53 +264,19 @@ impl Plugins {
         if !plugin.enabled {
             return Err("此桌面扩展已停用。请前往「设置 → 插件 → 桌面扩展」重新启用。".into());
         }
-        if !matches!(op, "connect" | "installer" | "probe") {
-            return Err("此桌面扩展不支持该操作".into());
-        }
-        if plugin.manifest["main"]["native"]["api"] == 2 && op != "probe" {
-            return Err("请从会话标签或扩展设置打开此功能".into());
-        }
-        self.run_native(app, &plugin, op, req).await?;
+        self.probe_native(app, &plugin).await?;
         Ok(self.installed(plugin))
     }
-    async fn run_native(
+    async fn probe_native(
         &self,
         app: &AppHandle,
         plugin: &InstalledPlugin,
-        op: &str,
-        req: &Value,
     ) -> Result<(), String> {
         let entry = &plugin.manifest["main"]["native"];
         let id = plugin.id.clone();
-        let installer = op == "installer";
-        if installer && entry["hostInstaller"] != true {
-            return Err("此扩展没有被控端安装包".into());
-        }
         let path = self.native_path(&id)?;
-        let port = match req.get("port") {
-            None | Some(Value::Null) => entry["defaultPort"].as_u64().ok_or("缺少端口")?,
-            Some(v) => v
-                .as_u64()
-                .filter(|p| (1..=65535).contains(p))
-                .ok_or("端口范围为 1–65535")?,
-        };
-        let target = if op == "connect" {
-            address(field(req, "address")?)?
-        } else {
-            String::new()
-        };
-        let endpoint = (op == "connect").then(|| (target.clone(), port as u16));
-        // The request handler serializes mutations. A second click, even through
-        // another surface, should reveal the existing session, not start a second handshake.
-        let existing = self.native.state.lock().unwrap().existing(&id, &endpoint);
-        if let Some(_pid) = existing {
-            #[cfg(windows)]
-            netcatty_windows_webview::processes::focus_child_window(_pid);
-            return Ok(());
-        }
-        let params = json!({"api":entry["api"],"operation":if op=="connect" {"connect"} else {"probe"},
-            "address":target,
-            "dataDir":path,"port":port,"capabilities":entry["capabilities"]});
+        let params = json!({"api":2,"operation":"probe","address":"",
+            "dataDir":path,"port":entry["defaultPort"],"capabilities":entry["capabilities"]});
         validate("NativeDesktopOpen", &params)?;
         let package = self.store.open_active(&id)?;
         if package.inspection.archive_sha256 != plugin.archive_sha256 {
@@ -328,33 +287,25 @@ impl Plugins {
             .prefix("td-")
             .tempdir_in(&path)
             .map_err(|e| e.to_string())?;
-        let name = if installer {
-            "host-setup.exe"
-        } else {
-            "client.exe"
-        };
-        let assets: &[&str] = if op == "probe" && offers_standby(entry) {
+        let assets: &[&str] = if offers_standby(entry) {
             &["client.exe", "broker.exe", "broker.ed25519"]
-        } else if installer {
-            &["host-setup.exe"]
         } else {
-            &["client.exe", "turbojpeg.dll"]
+            &["client.exe"]
         };
         for &asset in assets {
-            if asset == "turbojpeg.dll" && !package.inspection.file_hashes.contains_key(asset) {
-                continue;
-            }
             fs::write(
                 dir.path().join(asset),
                 package.read_file(asset, 50 * 1024 * 1024)?,
             )
             .map_err(|e| e.to_string())?;
         }
-        let mut command = Command::new(dir.path().join(name));
+        let mut command = Command::new(dir.path().join("client.exe"));
         command
             .current_dir(dir.path())
             .env_clear()
             .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null());
         for k in [
             "SYSTEMROOT",
@@ -372,12 +323,6 @@ impl Plugins {
                 command.env(k, v);
             }
         }
-        if installer {
-            command.stdin(Stdio::null()).stdout(Stdio::null());
-        } else {
-            command.stdin(Stdio::piped()).stdout(Stdio::piped());
-        }
-        #[cfg(windows)]
         command.creation_flags(0x08000000);
         let key = Uuid::new_v4();
         let token = CancellationToken::new();
@@ -393,110 +338,61 @@ impl Plugins {
                 return Err("请先关闭未使用的扩展窗口".into());
             }
             let child = command.spawn().map_err(|e| format!("无法启动扩展 · {e}"))?;
-            let pid = child.id().ok_or("扩展进程已退出")?;
             state.processes.insert(
                 key,
                 NativeProcess {
                     owner: id.clone(),
                     token: token.clone(),
-                    pid,
-                    endpoint,
+                    endpoint: None,
                 },
             );
             state.errors.remove(&id);
             Ok(child)
         })?;
-        if !installer {
-            let handshake = async {
-                let request =
-                    json!({"jsonrpc":"2.0","id":1,"method":"native.open","params":params})
-                        .to_string();
-                let wire = format!("Content-Length: {}\r\n\r\n{}", request.len(), request);
-                child
-                    .stdin
-                    .as_mut()
-                    .unwrap()
-                    .write_all(wire.as_bytes())
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let out = child.stdout.as_mut().unwrap();
-                let mut header = Vec::new();
-                while header.len() < 64 && !header.ends_with(b"\r\n\r\n") {
-                    header.push(out.read_u8().await.map_err(|e| e.to_string())?)
-                }
-                let len = std::str::from_utf8(&header)
-                    .ok()
-                    .and_then(|h| h.strip_prefix("Content-Length: "))
-                    .and_then(|v| v.strip_suffix("\r\n\r\n"))
-                    .and_then(|v| v.parse::<usize>().ok())
-                    .filter(|v| *v <= 4096)
-                    .ok_or("扩展响应格式错误")?;
-                let mut bytes = vec![0; len];
-                out.read_exact(&mut bytes)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let reply: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-                if op == "probe" && offers_standby(entry) && reply["error"]["code"] == -32011 {
-                    return Err("待命服务文件无法读取或发布者签名不匹配，请重新导入完整的 TD Host 扩展包。".into());
-                }
-                if reply["jsonrpc"] != "2.0" || reply["id"] != 1 || reply.get("error").is_some() {
-                    return Err("扩展握手失败".to_string());
-                }
-                validate("NativeDesktopReady", &reply["result"])?;
-                if reply["result"]["api"] != params["api"] {
-                    return Err("扩展接口版本不匹配".into());
-                }
-                if op == "probe" && !child.wait().await.map_err(|e| e.to_string())?.success() {
-                    return Err("扩展自检未通过".to_string());
-                }
-                Ok(())
-            };
-            let result = tokio::select! {
-                _=token.cancelled()=>Err("扩展已停止".to_string()),
-                r=timeout(Duration::from_secs(10),handshake)=>r.unwrap_or_else(|_|Err("扩展启动超时".into()))
-            };
-            if result.is_err() || op == "probe" {
-                if result.is_err() {
-                    let _ = child.kill().await;
-                }
-                let mut state = self.native.state.lock().unwrap();
-                state.processes.remove(&key);
-                if let Err(e) = &result {
-                    state.errors.insert(id, e.clone());
-                }
-                return result;
+        let handshake = async {
+            let request = json!({"jsonrpc":"2.0","id":1,"method":"native.open","params":params}).to_string();
+            let wire = format!("Content-Length: {}\r\n\r\n{}", request.len(), request);
+            child.stdin.as_mut().unwrap().write_all(wire.as_bytes()).await.map_err(|e| e.to_string())?;
+            let out = child.stdout.as_mut().unwrap();
+            let mut header = Vec::new();
+            while header.len() < 64 && !header.ends_with(b"\r\n\r\n") {
+                header.push(out.read_u8().await.map_err(|e| e.to_string())?)
             }
+            let len = std::str::from_utf8(&header)
+                .ok()
+                .and_then(|h| h.strip_prefix("Content-Length: "))
+                .and_then(|v| v.strip_suffix("\r\n\r\n"))
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|v| *v <= 4096)
+                .ok_or("扩展响应格式错误")?;
+            let mut bytes = vec![0; len];
+            out.read_exact(&mut bytes).await.map_err(|e| e.to_string())?;
+            let reply: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            if offers_standby(entry) && reply["error"]["code"] == -32011 {
+                return Err("待命服务文件无法读取或发布者签名不匹配，请重新导入完整的 TD Host 扩展包。".into());
+            }
+            if reply["jsonrpc"] != "2.0" || reply["id"] != 1 || reply.get("error").is_some() {
+                return Err("扩展握手失败".to_string());
+            }
+            validate("NativeDesktopReady", &reply["result"])?;
+            if !child.wait().await.map_err(|e| e.to_string())?.success() {
+                return Err("扩展自检未通过".to_string());
+            }
+            Ok(())
+        };
+        let result = tokio::select! {
+            _ = token.cancelled() => Err("扩展已停止".to_string()),
+            r = timeout(Duration::from_secs(10), handshake) => r.unwrap_or_else(|_| Err("扩展启动超时".into()))
+        };
+        if result.is_err() {
+            let _ = child.kill().await;
         }
-        let app = app.clone();
-        let native = self.native.clone();
-        tauri::async_runtime::spawn(async move {
-            // The open pipe is the client's lifetime lease. Child::wait()
-            // closes stdin on its first poll unless ownership is taken here.
-            let lease = child.stdin.take();
-            let failed = tokio::select! {
-                _=token.cancelled()=>{
-                    drop(lease);
-                    if timeout(Duration::from_secs(1),child.wait()).await.is_err(){
-                        let _=child.kill().await;
-                    }
-                    false
-                },
-                r=child.wait()=>!r.is_ok_and(|s|s.success()) && !token.is_cancelled()
-            };
-            drop(child);
-            drop(dir);
-            {
-                let mut state = native.state.lock().unwrap();
-                state.processes.remove(&key);
-                if failed {
-                    state
-                        .errors
-                        .insert(id, "扩展意外退出，请重试或切换版本".into());
-                }
-            }
-            let _ = app.emit("netcatty:plugins:contributions-changed", json!({}));
-        });
-        Ok(())
+        let mut state = self.native.state.lock().unwrap();
+        state.processes.remove(&key);
+        if let Err(e) = &result {
+            state.errors.insert(id, e.clone());
+        }
+        result
     }
 }
 
@@ -535,7 +431,7 @@ mod tests {
         assert!(verify_standby_removal(Some(&plugin), "settings", &digest).is_err());
     }
     #[test]
-    fn duplicate_launch_reuses_only_the_same_live_endpoint() {
+    fn only_the_same_live_viewer_endpoint_blocks_a_new_connection() {
         let mut state = State::default();
         let token = CancellationToken::new();
         let endpoint = Some(("192.168.1.10".to_string(), 1234));
@@ -543,20 +439,16 @@ mod tests {
             Uuid::new_v4(),
             NativeProcess {
                 owner: "test.viewer".into(),
-                pid: 42,
                 endpoint: endpoint.clone(),
                 token: token.clone(),
             },
         );
-        assert_eq!(state.existing("test.viewer", &endpoint), Some(42));
-        assert_eq!(state.existing("test.viewer", &None), None);
-        assert_eq!(
-            state.existing("test.viewer", &Some(("192.168.1.10".into(), 1200))),
-            None
-        );
-        assert_eq!(state.existing("other.viewer", &endpoint), None);
+        assert!(state.connected("test.viewer", &endpoint));
+        assert!(!state.connected("test.viewer", &None));
+        assert!(!state.connected("test.viewer", &Some(("192.168.1.10".into(), 1200))));
+        assert!(!state.connected("other.viewer", &endpoint));
         token.cancel();
-        assert_eq!(state.existing("test.viewer", &endpoint), None);
+        assert!(!state.connected("test.viewer", &endpoint));
     }
     #[test]
     fn strict_address() {
