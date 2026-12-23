@@ -94,6 +94,12 @@ impl Retries {
             self.stable_since = None;
         }
     }
+
+    // Only an explicit refusal proves the previous Resume didn't start.
+    // Never clear this guard on a timeout or a dropped reply.
+    fn rejected_resume(&mut self) -> bool {
+        std::mem::take(&mut self.final_resume_pending)
+    }
 }
 
 pub(super) use deskferry_stream::BlackWatch;
@@ -469,18 +475,37 @@ impl Session {
                     crate::recovery_log::record("virtual-topology-rejected");
                     return;
                 }
+                let retry = stream::StartRetry::for_error(&error);
+                // Once the targeted display adjustment has been attempted,
+                // let Windows finish switching desktops. Subsequent attempts
+                // recheck the identity, running app and current display; they
+                // cannot create another automatic VDD or cancel a session.
+                if self.settings.auto_reconnect
+                    && self.rollback.is_none()
+                    && self.switch_at.is_none()
+                    && self.settings.profile.display_id.is_empty()
+                    && self.recovery.matches_desktop("")
+                    && self.recovery.options.display == DisplayTarget::Default
+                    && (retry.is_none() || self.start_budget != stream::StartBudget::Available)
+                    && stream::StartRetry::can_wait_for_capture(&error, self.retries.had_frame)
+                {
+                    crate::recovery_log::record("waiting-for-capture");
+                    self.recovery.resume_after_interruption(&self.settings.profile);
+                    let sole_virtual = self.retries.rejected_resume();
+                    self.connection_failed(events, error.to_string());
+                    if sole_virtual && self.retry_at.is_some() {
+                        self.start_retry = Some(stream::StartRetry::ContinueDefault);
+                        self.retries.final_resume_pending = true;
+                    }
+                    return;
+                }
                 let code = match &error {
                     deskferry_sunshine::Error::DisplayDeferred { .. } => "DISPLAY_CONFIG_DEFERRED",
                     deskferry_sunshine::Error::NoActiveDisplay { .. } => "NO_ACTIVE_DISPLAY",
                     deskferry_sunshine::Error::NoAppToResume => "NO_APP_TO_RESUME",
                     _ => "START_FAILED",
                 };
-                self.start_failed(
-                    events,
-                    error.to_string(),
-                    code,
-                    stream::StartRetry::for_error(&error),
-                );
+                self.start_failed(events, error.to_string(), code, retry);
             }
             Err(stream::OpenError::Unavailable(error)) => {
                 self.start_failed(events, error, "DISPLAY_UNAVAILABLE", None);
@@ -511,11 +536,10 @@ impl Session {
                     self.retries.final_resume_pending = true;
                     self.start_retry = Some(stream::StartRetry::ContinueDefault);
                     status("正在等待主机确认桌面画面…");
-                    self.retry_at = Some(
-                        Instant::now()
-                            + deskferry_sunshine::DISPLAY_INVENTORY_CACHE
-                            + Duration::from_millis(100),
-                    );
+                    // CapturePlan::verify has already waited out the full
+                    // inventory cache. Only allow the previous RTSP session
+                    // to drain before checking the sole active output again.
+                    self.retry_at = Some(Instant::now() + Duration::from_millis(1100));
                 } else {
                     self.start_failed(events, error, "DISPLAY_UNAVAILABLE", None);
                 }
@@ -820,7 +844,7 @@ impl Session {
             if watch.sample(bitrate.is_some_and(|rate| rate > 3.0), || {
                 self.video.as_mut().is_some_and(Video::is_black)
             }) {
-                crate::recovery_log::record("black-keyframe");
+                crate::recovery_log::record(if prompted { "wake-keyframe" } else { "black-keyframe" });
                 let _ = connection.request_keyframe();
             }
             if prompted != watch.confirmed() {

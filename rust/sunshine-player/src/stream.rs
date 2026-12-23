@@ -80,6 +80,17 @@ impl StartBudget {
 }
 
 impl StartRetry {
+    // A service restart during Windows sign-in may expose HTTPS seconds
+    // before capture becomes available. Never retry a generic 503.
+    pub(super) fn can_wait_for_capture(error: &HostError, had_frame: bool) -> bool {
+        match error {
+            HostError::DisplayDeferred { recoverable: true, .. }
+            | HostError::NoActiveDisplay { .. } => true,
+            HostError::CaptureNotReady { .. } | HostError::VirtualTopology { .. } => had_frame,
+            _ => false,
+        }
+    }
+
     pub(super) fn for_error(error: &HostError) -> Option<Self> {
         match error {
             HostError::DisplayDeferred {
@@ -311,19 +322,6 @@ impl Recovery {
     ) -> Result<(Config, CapturePlan), OpenError> {
         // The failed managed connection is already gone. Probe live paths
         // after cache expiry, then re-check the app and pin before Resume.
-        if retry == Some(StartRetry::ContinueDefault)
-            && (self.options.display != DisplayTarget::Default
-                || self.fixed_display.is_some()
-                || self.display_state.temporary_virtual
-                || !self
-                    .client
-                    .observe_display_layout()
-                    .is_ok_and(|layout| layout.has_only_stable_virtual_display()))
-        {
-            return Err(OpenError::Display(
-                "无法确认虚拟屏是唯一活动屏幕，已停止自动恢复。请检查主机显示器后重新连接。".into(),
-            ));
-        }
         if retry == Some(StartRetry::RebuildDesktop) {
             self.rebuild_desktop(cancel)?;
         }
@@ -390,6 +388,21 @@ impl Recovery {
         }
         if cancel.load(Ordering::Acquire) {
             return Err(OpenError::Retry("已取消".into()));
+        }
+        // Read the live layout *after* serverinfo. The HTTPS service may
+        // disappear for several seconds while the console is handed over.
+        if retry == Some(StartRetry::ContinueDefault)
+            && (self.options.display != DisplayTarget::Default
+                || self.fixed_display.is_some()
+                || self.display_state.temporary_virtual
+                || !self
+                    .client
+                    .observe_display_layout()
+                    .is_ok_and(|layout| layout.has_only_stable_virtual_display()))
+        {
+            return Err(OpenError::Display(
+                "无法确认虚拟屏是唯一活动屏幕，已停止自动恢复。请检查主机显示器后重新连接。".into(),
+            ));
         }
         if self.is_resuming() {
             crate::recovery_log::record("desktop-available");
@@ -487,6 +500,7 @@ impl Recovery {
         }
         .map_err(|err| match err {
             HostError::DisplayDeferred { .. }
+            | HostError::CaptureNotReady { .. }
             | HostError::VirtualTopology { .. }
             | HostError::NoActiveDisplay { .. }
             | HostError::Host { .. }
@@ -925,6 +939,24 @@ mod retry_tests {
             || panic!("cancelled attempt"),
             |_| panic!("late reply"),
         );
+    }
+
+    #[test]
+    fn encoder_and_topology_recovery_need_a_previously_working_stream() {
+        for error in [
+            HostError::CaptureNotReady { stage: "resume" },
+            HostError::VirtualTopology { stage: "launch" },
+        ] {
+            assert!(!StartRetry::can_wait_for_capture(&error, false));
+            assert!(StartRetry::can_wait_for_capture(&error, true));
+        }
+        for error in [
+            HostError::Host { stage: "resume", status: 503, message: "other".into() },
+            HostError::DisplayDeferred { stage: "resume", recoverable: false },
+            HostError::Timeout("resume"),
+        ] {
+            assert!(!StartRetry::can_wait_for_capture(&error, true));
+        }
     }
 
     #[test]

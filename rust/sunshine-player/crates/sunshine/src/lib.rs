@@ -73,6 +73,8 @@ pub enum Error {
     },
     #[error("主机没有可采集的活动显示器（{stage}，503）。请确认主机已连接并启用显示器。")]
     NoActiveDisplay { stage: &'static str },
+    #[error("主机暂时无法采集或编码桌面（{stage}，503）。请检查主机的显示器和编码器。")]
+    CaptureNotReady { stage: &'static str },
     #[error("主机暂时无法调整虚拟屏布局（{stage}，503）。请检查主机显示器状态。")]
     VirtualTopology { stage: &'static str },
     #[error("上次的桌面会话已结束（resume，503），请重新连接。")]
@@ -960,6 +962,13 @@ pub(crate) fn xml_document<'a>(
             if reason == "NO_ACTIVE_DISPLAY" && recoverable {
                 return Err(Error::NoActiveDisplay { stage });
             }
+            // Only Foundation's explicit transient signals qualify. In
+            // particular, unsupported codecs and missing drivers need a fix.
+            if field(root, "sunshine_recoverable") == "1"
+                && matches!(reason, "NO_WORKING_ENCODER" | "VIDEO_INITIALIZATION_FAILED")
+            {
+                return Err(Error::CaptureNotReady { stage });
+            }
             if stage == "resume" && reason == "NO_APP_TO_RESUME" && recoverable {
                 return Err(Error::NoAppToResume);
             }
@@ -985,6 +994,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn capture_handoff_requires_explicit_recoverability_and_a_start_response() {
+        for reason in ["NO_WORKING_ENCODER", "VIDEO_INITIALIZATION_FAILED"] {
+            let xml = format!(r#"<root status_code="503"><sunshine_error_code>{reason}</sunshine_error_code><sunshine_recoverable>1</sunshine_recoverable></root>"#);
+            assert!(matches!(xml_document(&xml, "resume"), Err(Error::CaptureNotReady { .. })));
+            assert!(matches!(xml_document(&xml, "serverinfo"), Err(Error::Host { .. })));
+            for other in [xml.replace(">1<", ">0<"), xml.replace(">1<", "><"), xml.replace(reason, "CONFIGURED_ENCODER_UNAVAILABLE")] {
+                assert!(matches!(xml_document(&other, "launch"), Err(Error::Host { .. })));
+            }
+        }
+    }
+
+    #[test]
     fn virtual_topology_failure_requires_a_recoverable_start_rejection() {
         let body = r#"<root status_code="503"><sunshine_error_code>DISPLAY_TOPOLOGY_FAILED</sunshine_error_code><sunshine_recoverable>1</sunshine_recoverable></root>"#;
         assert!(matches!(xml_document(body, "launch"), Err(Error::VirtualTopology { .. })));
@@ -1007,7 +1028,7 @@ mod tests {
             }
             assert!(matches!(
                 xml_document(&other, endpoint),
-                Err(Error::Host { status: 503, .. })
+                Err(Error::CaptureNotReady { stage }) if stage == endpoint
             ));
             assert!(matches!(
                 xml_document(&deferred.replace("DISPLAY_CONFIG_DEFERRED", "NO_ACTIVE_DISPLAY"), endpoint),

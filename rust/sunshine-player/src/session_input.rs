@@ -535,6 +535,14 @@ impl Session {
         self.sync_native_focus(false);
         // Only intervention in this remote surface preempts automation.
         // Movement elsewhere on the local desktop never reaches this path.
+        if self.metrics.black.confirmed()
+            && self.accepts_session_input()
+            && matches!(&event, WindowEvent::CursorMoved { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::KeyboardInput { is_synthetic: false, .. })
+        {
+            self.metrics.black.note_input();
+        }
         if self.visible
             && (matches!(&event, WindowEvent::MouseInput { .. })
                 || (self.accepts_session_input()
