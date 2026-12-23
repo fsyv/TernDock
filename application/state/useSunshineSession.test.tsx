@@ -64,6 +64,24 @@ function setup(t: TestContext) {
   };
 }
 
+test('a rejected Sunshine identity waits for explicit pairing and rechecks before starting', async t => {
+  const s = setup(t);
+  let rejected = true;
+  s.probe.mock.mockImplementation(async () => ({
+    name: host.label, paired: !rejected, pairingRejected: rejected, displays: [],
+  }));
+  await s.render({});
+  assert.equal(s.current.phase, 'failed');
+  assert.equal(s.current.failureCode, 'pairing_rejected');
+  assert.equal(s.start.mock.callCount(), 0);
+  await act(async () => s.current.pair());
+  assert.equal(s.current.phase, 'pairing');
+  rejected = false;
+  await act(async () => s.current.reconnect());
+  assert.equal(s.current.failureCode, undefined);
+  assert.equal(s.start.mock.callCount(), 1);
+});
+
 test('a saved link-local desktop fails before opening the adapter, then retries once after editing', async t => {
   const s = setup(t);
   const desktop = (hostname: string, port: number) => ({

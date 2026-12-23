@@ -53,6 +53,26 @@ const press = async (node: Element) => {
 const tick = async () => { await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); }); };
 const combo = (label: string) => document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="' + label + '"]')!;
 const byText = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent?.trim() === name)!;
+
+test('a rejected pairing offers one recovery action, without starting another PIN or stream', async t => {
+  const { default: SunshinePane } = await import('./SunshinePane');
+  const render = mount(t);
+  t.mock.method(sunshine, 'subscribe', () => () => {});
+  t.mock.method(sunshine, 'layout', async () => {});
+  t.mock.method(sunshine, 'probe', async () => ({
+    name: 'PC', paired: false, pairingRejected: true, displays: [],
+  }));
+  const start = t.mock.method(sunshine, 'start', async () => {});
+  const pair = t.mock.method(sunshine, 'pair', async () => {});
+  await render(<SunshinePane sessionId="expired" isVisible isFocused onCloseSession={() => {}}
+    host={{ id: 'pc', label: 'PC', hostname: 'pc.invalid', username: '', protocol: 'sunshine', os: 'windows', tags: [] }} />);
+  assert.match(document.querySelector('[role=alert]')?.textContent ?? '', /Sunshine is online/);
+  assert.ok(byText('Pair again'));
+  assert.equal(byText('Reconnect'), undefined);
+  assert.equal(byText('Remote apps'), undefined);
+  assert.equal(start.mock.callCount(), 0);
+  assert.equal(pair.mock.callCount(), 0);
+});
 const clipboardDirection = (label: 'To host' | 'To viewer') =>
   document.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="Clipboard text · ' + label + '"]');
 const toolbarButton = (name: string) => {

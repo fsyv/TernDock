@@ -81,6 +81,13 @@ export async function checkSunshinePairTab(evaluate, rdpId, profile) {
     await until(() => server.appRequests === 1, "resume desktop negotiation on return");
     assert.equal(server.challenges, expected);
     if (dropPairReceipt) console.log("Recovered an absent HTTP receipt via pinned TLS without replaying the signature.");
+    server.revoke();
+    const probe = await evaluate(`window.__TAURI__.core.invoke('sunshine', {
+      action:'probe', input:{hostId:'test-sunshine',address:'127.0.0.1',port:${port}} })`);
+    assert.equal(probe.paired, false);
+    assert.equal(probe.pairingRejected, true);
+    assert.equal(await pairing("hasPairing"), true);
+    assert.equal(server.challenges, expected, "probe must not start another pairing");
     await pairing("forget");
     assert.equal(await pairing("hasPairing"), false);
     await clickTab(rdpId);

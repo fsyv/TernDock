@@ -20,7 +20,7 @@ export async function sunshineLoopback(profile, { dropPairReceipt = false, refus
   const serverCert = new X509Certificate(tls.cert);
   const secret = randomBytes(16), challenge = randomBytes(16);
   let pending, client, key, clientHash, requestName, verified = false;
-  let challenges = 0, signatures = 0, applicationRequests = 0;
+  let challenges = 0, signatures = 0, applicationRequests = 0, revoked = false;
   const info = authorized => xml('<appversion>7.1.1.0</appversion><uniqueid>test-office</uniqueid>' +
     '<hostname>Sunshine Test</hostname><HttpsPort>' + secure.address().port + '</HttpsPort>' +
     '<PairStatus>' + Number(authorized) + '</PairStatus><state>SUNSHINE_SERVER_FREE</state>');
@@ -30,7 +30,8 @@ export async function sunshineLoopback(profile, { dropPairReceipt = false, refus
       return;
     }
     const path = new URL(req.url, 'https://127.0.0.1').pathname;
-    if (path === '/serverinfo') res.end(info(!(refuseFirstConfirmation && challenges === 1)));
+    if (path === '/serverinfo' && revoked) res.end('<root status_code="401" status_message="Certificate verification failed."/>');
+    else if (path === '/serverinfo') res.end(info(!(refuseFirstConfirmation && challenges === 1)));
     else if (path === '/pair') res.end(paired());
     else if (path === '/displays') res.end(JSON.stringify({status_code:200,displays:[]}));
     else if (path === '/applist') {
@@ -85,6 +86,7 @@ export async function sunshineLoopback(profile, { dropPairReceipt = false, refus
   }
   return {
     port:server.address().port, approve:pin => pending(pin),
+    revoke() { revoked = true; },
     get challenges() { return challenges; },
     get signatures() { return signatures; },
     get requestName() { return requestName; },

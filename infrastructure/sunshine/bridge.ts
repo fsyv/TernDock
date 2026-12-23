@@ -201,7 +201,7 @@ export const sunshine = {
     request<{ ok: boolean; error?: string; png?: string }>('desktopRequest', { sessionId, op, event }),
   discover: () => request<{ name: string; address: string; port: number }[]>('discover'),
   probe: (hostId: string, address: string, port: number) =>
-    request<SunshineDisplays & { name: string; paired: boolean }>('probe', { hostId, address, port }),
+    request<SunshineDisplays & { name: string; paired: boolean; pairingRejected?: boolean }>('probe', { hostId, address, port }),
   displays: (sessionId: string) => request<SunshineDisplays>('displays', { sessionId }),
   displayScale: (sessionId: string, displayId: string, scale: number) =>
     request<{ effective: boolean; restartRequired: boolean }>('displayScale', { sessionId, displayId, scale }),

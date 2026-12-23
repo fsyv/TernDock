@@ -289,6 +289,7 @@ function StreamingPane(props: SunshinePaneProps) {
     onCloseSession(sessionId);
   };
   const failed = phase === 'failed';
+  const pairingRejected = failed && !native && session.failureCode === 'pairing_rejected';
   const nativeFailure = failed && !!native && !props.nativeTarget;
   const endedByPower = nativeFailure && (session.failureCode === 'shutdown_sent' || session.failureCode === 'sleep_sent');
   const waiting = phase === 'idle';
@@ -422,7 +423,7 @@ function StreamingPane(props: SunshinePaneProps) {
             <span role="status" className="max-w-sm">
               {confirmRepair
                 ? text('重建会断开这台主机上的所有 Sunshine 串流，不会重启电脑。', 'Rebuilding disconnects all Sunshine streams on this host. The PC will stay on.')
-                : text('画面持续全黑。如果桌面没有响应，可以重建串流。', 'Still seeing a black screen? Rebuild the stream if the desktop is unresponsive.')}
+                : text('屏幕可能已熄灭。先在画面内移动鼠标，仍然黑屏再重建串流。', 'The display may be asleep. Move the pointer over the desktop first. If it stays black, rebuild the stream.')}
             </span>
             <Button type="button" variant="ghost" size="sm" onClick={() => confirmRepair ? setConfirmRepair(false) : setDismissed(true)}>
               {confirmRepair ? text('取消', 'Cancel') : text('忽略', 'Dismiss')}
@@ -518,7 +519,10 @@ function StreamingPane(props: SunshinePaneProps) {
                     onReattach={detached ? move : undefined} />}
                   {failed && !nativeFailure && (
                     <p role="alert" className="max-w-full break-words text-sm text-muted-foreground">
-                      {!native && host.sunshineApp && session.startCode === 'START_UNCONFIRMED'
+                      {pairingRejected
+                        ? text('Sunshine 在线，但已拒绝这台电脑的配对。请重新配对，并在主机上确认新的 PIN。',
+                          'Sunshine is online but rejected this computer’s pairing. Pair again and confirm the new PIN on the host.')
+                        : !native && host.sunshineApp && session.startCode === 'START_UNCONFIRMED'
                         ? text('主机未确认应用已启动。如果刚使用过 RDP，请在「远程应用」中打开 Desktop，解锁 Windows 后再切换到该应用。',
                           'The host did not confirm the app started. After using RDP, open Desktop in Remote apps, unlock Windows, then switch to this app.')
                         : detail || text('连接中断', 'Connection interrupted')}
@@ -540,13 +544,14 @@ function StreamingPane(props: SunshinePaneProps) {
                   )}
                   {!nativeFailure && <div className="flex flex-wrap justify-center gap-2">
                     <Button type="button" variant="outline" size="sm" onClick={() => void close()}>{text('关闭', 'Close')}</Button>
-                    {failed && !native && !detached && <Button variant="outline" size="sm" onClick={()=>showApps(host)}>{text('远程应用','Remote apps')}</Button>}
-                    {failed && !native && !session.startCode && <Button type="button" variant="outline" size="sm" onClick={session.pair}>{text('重新配对', 'Pair again')}</Button>}
+                    {failed && !native && !detached && !pairingRejected && <Button variant="outline" size="sm" onClick={()=>showApps(host)}>{text('远程应用','Remote apps')}</Button>}
+                    {failed && !native && !session.startCode && !pairingRejected && <Button type="button" variant="outline" size="sm" onClick={session.pair}>{text('重新配对', 'Pair again')}</Button>}
                     {session.offerVirtual && <Button type="button" variant="outline" size="sm" onClick={session.retryVirtual}>
                       {text('改用虚拟副屏', 'Try virtual display')}
                     </Button>}
-                    <Button type="button" size="sm" onClick={reconnect}>
-                      {failed && props.nativeTarget?.nativeNewInstance ? text('重试新建窗口', 'Retry new window')
+                    <Button type="button" size="sm" onClick={pairingRejected ? session.pair : reconnect}>
+                      {pairingRejected ? text('重新配对', 'Pair again')
+                        : failed && props.nativeTarget?.nativeNewInstance ? text('重试新建窗口', 'Retry new window')
                         : failed ? text('重新连接', 'Reconnect') : text('连接桌面', 'Connect to desktop')}
                     </Button>
                   </div>}

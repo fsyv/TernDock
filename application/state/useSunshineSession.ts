@@ -427,6 +427,10 @@ export function useSunshineSession(options: Options) {
         setDisplays(peer.displays ?? []);
         const supported = peer.vddState === 'ready' && !peer.captureOutputId;
         setVirtualAvailable(supported);
+        if (peer.pairingRejected) {
+          fail('', undefined, 'pairing_rejected');
+          return;
+        }
         if (!peer.paired) {
           virtualRetry.current = false;
           transition('pairing');

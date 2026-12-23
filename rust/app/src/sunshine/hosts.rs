@@ -239,9 +239,17 @@ pub(super) fn probe(app: &AppHandle, input: &Value) -> Result<Value, String> {
     let mut paired = false;
     if let Some((pair, _)) = read_pair(app, &dir)? {
         let client = pair.authenticate(&host)?;
-        let info = client
-            .info()
-            .map_err(|err| format!("无法验证已配对主机，请检查连接或重新配对。{err}"))?;
+        let info = match client.info() {
+            Ok(info) => info,
+            // Only a response from the pinned peer can reject a saved pairing.
+            // Keep it until a replacement has passed the full pairing handshake.
+            Err(deskferry_sunshine::Error::Host { status: 401, .. }) => {
+                result["paired"] = json!(false);
+                result["pairingRejected"] = json!(true);
+                return Ok(result);
+            }
+            Err(err) => return Err(format!("无法验证已配对主机。{err}")),
+        };
         paired = info.paired && info.id == pair.server_id;
         if paired && let Ok(list) = client.displays() {
             result["captureOutputId"] = json!(info.capture_output_id);
