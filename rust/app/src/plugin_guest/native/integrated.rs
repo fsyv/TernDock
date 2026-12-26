@@ -166,8 +166,11 @@ pub(super) fn retry_listener(app: AppHandle, plugins: &Plugins, id: &str) {
             if state.retries.get(&id).is_none_or(|r| r.ticket != ticket)
                 || state.hosts.get(&id).is_some_and(|h| !h.tx.is_closed()) { return; }
         }
-        if !plugins.started.load(std::sync::atomic::Ordering::Acquire)
-            || !plugins.renderer_attached.load(std::sync::atomic::Ordering::Acquire)
+        let ready = plugins.started.load(std::sync::atomic::Ordering::Acquire)
+            && plugins.renderer_attached.load(std::sync::atomic::Ordering::Acquire);
+        let background = id == super::TD_HOST
+            && plugins.host_background.load(std::sync::atomic::Ordering::Acquire);
+        if !(ready || background)
             || !plugins.desktop_restore_enabled(&id)
             || app.state::<AppLock>().require_unlocked().is_err()
             || !plugins.store.get(&id).ok().flatten().is_some_and(|p| {
@@ -177,6 +180,44 @@ pub(super) fn retry_listener(app: AppHandle, plugins: &Plugins, id: &str) {
             retry_listener(app.clone(), &plugins, &id);
         }
     });
+}
+
+/// Only an explicit Settings command followed by an acknowledged listener
+/// can opt into login startup. Status replay and plugin events cannot do so.
+#[derive(Default)]
+struct LoginRequest {
+    pending: bool,
+    restoring: bool,
+}
+
+impl LoginRequest {
+    fn command(&mut self, msg: &mut Value) {
+        let requested = msg.as_object_mut().and_then(|obj| obj.remove("startAtLogin"));
+        match msg["type"].as_str().unwrap_or_default() {
+            "listen" => {
+                self.pending = msg["restore"] == true && requested == Some(Value::Bool(true));
+            }
+            "stopSharing" | "standby" => self.pending = false,
+            _ => {}
+        }
+    }
+
+    fn acknowledge(&mut self, event: &Value, bound: bool) -> Option<bool> {
+        if event["type"] == "error" { self.pending = false; }
+        if event["type"] != "state" { return None; }
+        let was_restoring = self.restoring;
+        self.restoring = event["restore"] == true;
+        if self.pending && event["listening"] == true {
+            self.pending = false;
+            if bound && self.restoring && event["standby"] == "available"
+                && event["standbyOwned"] == true {
+                return Some(true);
+            }
+        }
+        // Only an acknowledged stop removes the entry. Cancelling the
+        // Windows service prompt may restore the previous listener.
+        (was_restoring && !self.restoring && !bound).then_some(false)
+    }
 }
 
 // The initial state can arrive after both "listen" and "settingsClosed".
@@ -524,7 +565,7 @@ pub(super) async fn manage(
         if !plugins.store.get(&plugin_id)?.is_some_and(|p| p.manifest["main"]["native"]["kind"] == "host") {
             return Err("未找到被控端扩展".into());
         }
-        return plugins.clear_desktop_standby(&plugin_id);
+        return plugins.clear_desktop_standby(&app, &plugin_id);
     }
     if !matches!(action, "status" | "listen" | "standby") {
         return Err("当前没有可管理的共享".into());
@@ -558,6 +599,7 @@ pub(super) async fn manage(
         };
         let cancel = child.cancel.clone();
         let mut lifetime = HostLifetime::default();
+        let mut login = LoginRequest::default();
         let mut approving = false;
         let mut prompt: Option<consent::Prompt> = None;
         let mut last_state: Option<Value> = None;
@@ -649,6 +691,7 @@ pub(super) async fn manage(
                         for event in cached {let _=send(event);}
                     }
                     if app.state::<AppLock>().require_unlocked().is_err(){break}
+                    if plugin_id == super::TD_HOST { login.command(&mut msg); }
                     if child.send(&msg).await.is_err(){unexpected_eof=true;break}
                 }
                 packet=child.packets.recv()=>{
@@ -669,6 +712,19 @@ pub(super) async fn manage(
                         if !current.sharing() || event["reviewRequested"] == true && !current.can_review(&event) {continue}
                     }
                     let Ok(mut event)=settings.lock().unwrap().receive(&child,event) else{break};
+                    if plugin_id == super::TD_HOST && matches!(event["type"].as_str(), Some("state" | "error")) {
+                        let bound = app.try_state::<Plugins>().is_some_and(|p| p.desktop_restore_enabled(&plugin_id));
+                        if cancel.is_cancelled() { break; }
+                        let update = login.acknowledge(&event, bound);
+                        if event["type"] == "state" {
+                            let identifier = &app.config().identifier;
+                            let registered = crate::auto_launch::host_launch(identifier, update);
+                            if let Err(ref error) = registered {
+                                eprintln!("TD Host login preference unavailable: {error}");
+                            }
+                            event["startAtLogin"] = json!(registered.unwrap_or(false));
+                        }
+                    }
                     if event["type"]=="transfer" && event["reviewId"].is_string() {
                         // Restore the window before selecting a tab. Otherwise WebView
                         // focus restoration can reactivate the old sidebar selection.
@@ -770,6 +826,32 @@ pub(super) async fn manage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_login_requires_an_explicit_request_and_an_owned_binding() {
+        let mut login = LoginRequest::default();
+        let ready = json!({"type":"state","listening":true,"restore":true,"standby":"available","standbyOwned":true});
+        assert_eq!(login.acknowledge(&ready, true), None);
+        let mut request = json!({"type":"listen","restore":true,"startAtLogin":true});
+        login.command(&mut request);
+        assert!(request.get("startAtLogin").is_none());
+        assert_eq!(login.acknowledge(&json!({"type":"state","listening":false}), true), None);
+        assert_eq!(login.acknowledge(&ready, true), Some(true));
+        assert_eq!(login.acknowledge(&ready, true), None);
+        for fail in [json!({"type":"error"}),json!({"type":"state","listening":true,"restore":true,"standby":"available","standbyOwned":false})] {
+            login.command(&mut json!({"type":"listen","restore":true,"startAtLogin":true}));
+            assert_eq!(login.acknowledge(&fail, true), None);
+            assert_eq!(login.acknowledge(&ready, true), None);
+        }
+        for mut cancel in [json!({"type":"stopSharing"}),json!({"type":"standby","enabled":false}),json!({"type":"listen","restore":false})] {
+            login.command(&mut json!({"type":"listen","restore":true,"startAtLogin":true}));
+            login.command(&mut cancel);
+            assert_eq!(login.acknowledge(&ready, true), None);
+        }
+        let idle = json!({"type":"state","listening":false,"restore":false});
+        assert_eq!(login.acknowledge(&idle, false), Some(false));
+        assert_eq!(login.acknowledge(&idle, false), None);
+    }
 
     fn resume(gate: &mut RestartGate) -> Value {
         let mut cmd = json!({"type":"pause","paused":false,"resumeTicket":"untrusted"});

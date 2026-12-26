@@ -324,17 +324,12 @@ impl Hub {
         if matches!(kind, "error" | "closed") {
             // Never infer a network timeout from translated error text. A
             // rejected approval, a lost view or a busy Host must not wake a PC.
-            if kind == "error" && route.is_none()
-                && let Some(root) = self.lanes.get(&0).filter(|lane| !lane.granted)
+            if route.is_none()
+                && let Some(root) = self.lanes.get(&0)
                 && let Some(session) = root.session.upgrade()
             {
-                session.view.lock().unwrap().adapter_network_error = match event["code"].as_str() {
-                    Some("host_busy") => Some("host_busy"),
-                    Some("connection_refused") => Some("connection_refused"),
-                    Some("network_timeout") => Some("network_timeout"),
-                    Some("network_unreachable") => Some("network_unreachable"),
-                    _ => None,
-                };
+                session.view.lock().unwrap().adapter_network_error =
+                    root_disconnect_code(root.granted, kind, event["code"].as_str());
             }
             let reason = event["message"].as_str().unwrap_or("对方已结束共享");
             if let Some(id) = route {
@@ -434,6 +429,17 @@ impl Hub {
     }
 }
 
+fn root_disconnect_code(granted: bool, kind: &str, code: Option<&str>) -> Option<&'static str> {
+    match (granted, kind, code) {
+        (false, "error", Some("host_busy")) => Some("host_busy"),
+        (false, "error", Some("connection_refused")) => Some("connection_refused"),
+        (false, "error", Some("network_timeout")) => Some("network_timeout"),
+        (false, "error", Some("network_unreachable")) => Some("network_unreachable"),
+        (true, "closed", Some("power_disconnected")) => Some("power_disconnected"),
+        _ => None,
+    }
+}
+
 fn ended_app(id: u32, event: &Value, input: &Value) -> bool {
     id != 0 && event["type"] == "closed" && event["code"] == "window_closed"
         && input["nativePluginId"] == "terndock.remote"
@@ -515,6 +521,17 @@ impl Lane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_disconnect_cannot_replace_an_approval_error_or_generic_close() {
+        let code = Some("power_disconnected");
+        assert_eq!(root_disconnect_code(true, "closed", code), code);
+        assert_eq!(root_disconnect_code(false, "closed", code), None);
+        assert_eq!(root_disconnect_code(true, "error", code), None);
+        assert_eq!(root_disconnect_code(true, "closed", None), None);
+        assert_eq!(root_disconnect_code(true, "error", Some("network_timeout")), None);
+        assert_eq!(root_disconnect_code(false, "error", Some("network_timeout")), Some("network_timeout"));
+    }
 
     #[test]
     fn only_finished_remote_app_children_close_without_retry() {

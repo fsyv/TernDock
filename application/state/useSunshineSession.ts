@@ -11,7 +11,7 @@ import { parseSurfaceCatalog, parseSurfaceFeatures, validSurfaceTarget, type Des
 import { getSunshinePort, normalizeStreamPreferences, VIRTUAL_SECONDARY_ID, type SunshineConfig } from '../../domain/sunshine';
 import { sunshine, type NativeApproval, type NativePermissions, type SunshineEvent } from '../../infrastructure/sunshine/bridge';
 import { validPowerEvent, type PowerEvent } from '../../domain/nativePower';
-import { bootDelay, isUnanswered, mayAutoWake, type BootReason } from '../../domain/nativeBoot';
+import { BOOT_WINDOW_MS, bootDelay, isUnanswered, mayAutoWake, type BootProgress, type BootReason } from '../../domain/nativeBoot';
 import { wakeAdapterChanged, wakeMac } from './nativeWake';
 import { nativeLan } from '../../infrastructure/services/nativeLan';
 import { terminalReconnectRegistry } from './terminalReconnectRegistry';
@@ -71,8 +71,7 @@ export function useSunshineSession(options: Options) {
     return stage.current;
   }, []);
   const [attempt, setAttempt] = useState(0);
-  const [booting, setBooting] = useState<BootReason>();
-  const [betweenAttempts, setBetweenAttempts] = useState(false);
+  const [bootProgress, setBootProgress] = useState<BootProgress>();
   const boot = useRef<{ reason: BootReason; until: number; tries: number; timer?: number } | undefined>(undefined);
   // Only an actual handoff can explain a disconnect. Starting or cancelling
   // a countdown never arms a restart or changes a later failure message.
@@ -83,8 +82,7 @@ export function useSunshineSession(options: Options) {
     window.clearTimeout(boot.current?.timer);
     boot.current = undefined;
     handoff.current = undefined;
-    setBooting(undefined);
-    setBetweenAttempts(false);
+    setBootProgress(undefined);
   }, []);
   const [detail, setDetail] = useState('');
   // Failure clears all grant and media state. Keep only the last reached
@@ -190,19 +188,27 @@ export function useSunshineSession(options: Options) {
     const { host, nativeTarget } = latest.current;
     if (!nativePluginId || nativeTarget) return false;
     if (first) {
+      if (boot.current) return false;
       stopBoot();
-      boot.current = { reason, until: Date.now() + 120000, tries: 0 };
+      boot.current = { reason, until: Date.now() + BOOT_WINDOW_MS, tries: 0 };
       triedWake.current = true;
     }
     const job = boot.current;
-    if (!job) return false;
-    const delay = bootDelay(reason, job.tries++, job.until - Date.now());
-    if (delay === undefined) return false;
+    if (!job || job.reason !== reason) return false;
+    // Ignore a duplicate network notification for the attempt that already
+    // finished. In particular it must not bypass an in-flight wake request.
+    if (job.timer !== undefined) return true;
+    const delay = bootDelay(reason, job.tries, job.until - Date.now());
+    if (delay === undefined) {
+      fail('', undefined, 'boot_timeout');
+      return true;
+    }
+    const attempt = ++job.tries;
+    const { until } = job;
     transition('starting');
     setHasFrame(false);
     setNativeState(initialNative);
     setDetail('');
-    setBooting(reason);
     // A suspended WebView may deliver a timer or wake reply minutes later.
     // An expired attempt must not start a new connection on resume.
     const expired = () => {
@@ -214,21 +220,25 @@ export function useSunshineSession(options: Options) {
     const queue = () => {
       if (expired()) return;
       window.clearTimeout(job.timer);
-      setBetweenAttempts(true);
-      job.timer = window.setTimeout(() => {
-        if (expired()) return;
+      const nextAt = Math.min(Date.now() + delay, until);
+      const connectNow = () => {
+        if (job.tries !== attempt || job.timer === undefined || expired()) return;
+        window.clearTimeout(job.timer);
         job.timer = undefined;
-        setBetweenAttempts(false);
+        setBootProgress({ reason, until, state: 'connecting', attempt });
         setAttempt(count => count + 1);
-      }, Math.min(delay, job.until - Date.now()));
+      };
+      job.timer = window.setTimeout(connectNow, nextAt - Date.now());
+      setBootProgress({ reason, until, state: 'waiting', attempt, nextAt, connectNow });
     };
     if (first && reason === 'wake') {
+      setBootProgress({ reason, until, state: 'waking' });
       job.timer = window.setTimeout(() => {
         if (boot.current === job) fail('', undefined, 'boot_timeout');
       }, job.until - Date.now());
       void nativeLan.wake(nativePluginId, host.hostname, wakeMac(host), !host.desktopWakeMac).then(queue, error => {
         if (!expired()) fail(wakeAdapterChanged(error)
-          ? '此地址的网卡已变更。请核对主机地址并重新连接。' : '无法唤醒。请检查专用网络和网卡设置。');
+          ? '这台电脑的网卡已变更。请先核对主机地址。' : '未能发送唤醒请求。请确认两台电脑在同一局域网。');
       });
     } else queue();
     return true;
@@ -293,7 +303,7 @@ export function useSunshineSession(options: Options) {
         // The root shell owns new windows, even when requested by a detached player.
         break;
       case 'power':
-        if (!nativePluginId || latest.current.nativeTarget || stage.current.phase === 'failed' || !validPowerEvent(event)) break;
+        if (!nativePluginId || latest.current.nativeTarget || boot.current || stage.current.phase === 'failed' || !validPowerEvent(event)) break;
         handoff.current = event.state === 'confirming' || event.state === 'requested'
           ? { action: event.action, until: Date.now() + 30000 } : undefined;
         setNativeState(state => ({ ...state, power: event }));
@@ -341,6 +351,7 @@ export function useSunshineSession(options: Options) {
         break;
       case 'ready':
         if (stage.current.phase === 'failed') break;
+        if (boot.current) stopBoot();
         if (nativePluginId) nativeProgress.current = 'playing';
         setHasFrame(true);
         if (virtualRetry.current) {
@@ -353,9 +364,12 @@ export function useSunshineSession(options: Options) {
         setDetail('');
         break;
       case 'error': {
-        if (nativePluginId && !latest.current.nativeTarget && stage.current.phase !== 'failed') {
+        if (nativePluginId && stage.current.phase === 'failed') break;
+        if (nativePluginId && !latest.current.nativeTarget) {
           const sent = handoff.current;
-          if (sent && sent.until > Date.now()) {
+          // A recent restart alone is not a reason to re-request access.
+          // Require the adapter to confirm the transport actually timed out.
+          if (sent && sent.until > Date.now() && event.code === 'power_disconnected') {
             if (sent.action === 'restart' && scheduleBoot('restart', true)) break;
             if (sent.action !== 'restart') {
               fail('', undefined, sent.action === 'shutdown' ? 'shutdown_sent' : 'sleep_sent');
@@ -363,7 +377,7 @@ export function useSunshineSession(options: Options) {
             }
           }
           const job = boot.current;
-          if (job && nativeProgress.current === 'connecting' && isUnanswered(event.code)) {
+          if (job && isUnanswered(event.code) && (job.timer !== undefined || nativeProgress.current === 'connecting')) {
             if (scheduleBoot(job.reason)) break;
           } else if (!job && !triedWake.current && !latest.current.detached &&
             mayAutoWake(event.code, latest.current.host.desktopAutoWake === true,
@@ -497,6 +511,16 @@ export function useSunshineSession(options: Options) {
     if (stage.current.phase === 'failed' || stage.current.phase === 'idle') scheduleBoot('login', true);
   }, [scheduleBoot]);
 
+  // A boot can be initiated outside TD. Wait for this endpoint without
+  // sending a wake packet, opening an RDP session or assuming it's logged out.
+  const failedRequest = stage.current;
+  const waitForHost = nativePluginId === 'terndock.remote' && !options.nativeTarget
+    && !options.nativeCatalog && phase === 'failed'
+    && (failureCode === 'boot_timeout' || (failedAt === 'connecting' && isUnanswered(failureCode)))
+    ? () => {
+      if (failedRequest === stage.current && stage.current.phase === 'failed') scheduleBoot('ready', true);
+    } : undefined;
+
   const status = native?.recovering ? 'connecting' : playing || (options.nativeCatalog && native?.surfaces && native.granted && phase !== 'failed') ? 'connected' : phase === 'failed' || phase === 'idle' ? 'disconnected' : 'connecting';
   const lastReported = useRef<SunshineSessionStatus | undefined>(undefined);
   const reportStatus = phase !== 'idle' || restoredDisconnected || attempt > 0;
@@ -531,15 +555,28 @@ export function useSunshineSession(options: Options) {
       ...(usesSunshineWebInput() && { codec: config.codec === 'av1' ? 'auto' as const : config.codec,
         channels: 2 as const, hdr: false, chroma444: false }),
     } : config,
-    configure, stats, displays, notify, notice, reconnect, booting,
-    wakeAndConnect: () => scheduleBoot('wake', true),
-    afterLogin,
-    waitForLogin: betweenAttempts ? (open: () => void) => {
-      // Never race a live approval or sign-in with a concurrent attempt.
-      if (boot.current?.timer === undefined) return;
+    configure, stats, displays, notify, notice, reconnect, booting: bootProgress?.reason, bootProgress,
+    wakeAndConnect: () => {
+      if (stage.current.phase === 'failed' && !latest.current.detached && wakeMac(latest.current.host)) {
+        scheduleBoot('wake', true);
+      }
+    },
+    cancelBoot: () => {
+      // Invalidate the timer before asynchronously leaving fullscreen.
+      // The owning tab closes the transport, just as for a normal connection.
+      if (!boot.current) return false;
       stopBoot();
       transition('idle');
-      open();
+      return true;
+    },
+    afterLogin, waitForHost,
+    waitForLogin: bootProgress?.state === 'waiting' ? (open: () => boolean | void) => {
+      // Never race a live approval or sign-in with a concurrent attempt.
+      const job = boot.current;
+      if (job?.timer === undefined || job.tries !== bootProgress.attempt || job.until !== bootProgress.until) return;
+      if (open() === false || job !== boot.current) return;
+      stopBoot();
+      transition('idle');
     } : undefined,
     startCode, offerVirtual,
     retryVirtual: () => {

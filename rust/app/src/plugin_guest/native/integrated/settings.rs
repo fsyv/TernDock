@@ -316,7 +316,7 @@ pub(super) async fn dispatch(
         let state = settings.lock().unwrap();
         let (context,cmd) = state.command(raw)?;
         let peer = state.sharing.as_ref().and_then(|s|s["address"].as_str()).unwrap_or_default();
-        (context,cmd,state.drops.clone(),peer.to_owned())
+        (context,cmd,state.drops.clone(),transfer::destination(peer, None))
     };
     let mut cmd = if raw["type"] == "transfer" {
         let Some(selected) = drops.select(window.clone(),context,cmd,raw,&peer).await?

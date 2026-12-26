@@ -20,6 +20,7 @@ import { DesktopPower } from '../host/DesktopPower';
 import { NativeDesktopPreferences } from '../host/NativeDesktopPreferences';
 import { DesktopSurfacePicker } from '../host/DesktopSurfacePicker';
 import { NativeTransfers } from '../host/NativeTransfers';
+import type { NativeTransferControls } from '../../application/state/useNativeTransfers';
 import { HostCover } from '../host/HostCover';
 import { NativeDisplayLayout } from '../host/NativeDisplayLayout';
 import { gameControls, ScalingSelect, SunshineSettings, type SessionOptionsGroup } from './SunshineSettings';
@@ -55,6 +56,8 @@ interface ToolbarProps {
   nativeLayoutKey?: string;
   onNativeLayout?: (request: LayoutRequest) => Promise<void>;
   nativeTransfers?: Transfer[];
+  transferControls?: NativeTransferControls;
+  pasteKind?: Transfer['kind'];
   onNativeTransfer?: (request: TransferRequest) => Promise<void>;
   onNativeMicrophone?: (enabled: boolean) => void;
   onRefreshSurfaces?: () => Promise<void>;
@@ -159,6 +162,7 @@ export function SunshineToolbar({
   reconnectSeconds, onCancelReconnect = onClose, native, nativePreferences, nativeCapabilities, selectedDisplay, onSelectDisplay,
   surfaces, surfaceFeatures, currentSurfaceId, nativePeerId, windowPlacement, windowMinimized, onOpenSurface, onRefreshSurfaces, onWindowAction, onShortcut,
   nativePower, onNativePower, nativeLayout, nativeLayoutKey, onNativeLayout, nativeTransfers, onNativeTransfer, onNativeMicrophone,
+  transferControls, pasteKind,
 }: ToolbarProps) {
   const text = useSunshineText();
   const latency = stats?.latency;
@@ -221,6 +225,18 @@ export function SunshineToolbar({
     || (!config.viewOnly && !protectedDesktop && surfaceFeatures?.includes('power')));
   const canArrange = tools.nativeDisplays && !config.viewOnly && playing && !!onNativeLayout && !!nativeLayoutKey;
   const incoming = canTransfer && nativeTransfers?.some(item => item.incoming && item.state === 'offered');
+  const activeTransfer = nativeTransfers?.find(item => ['sending', 'receiving', 'paused', 'offered', 'preparing', 'resuming'].includes(item.state));
+  const preparing = transferControls?.task;
+  const transferLabel = incoming ? text('待接收', 'Incoming')
+    : preparing && preparing.phase !== 'request' ? text('准备发送', 'Preparing') +
+      (preparing.phase === 'stage' ? ' ' + preparing.progress + '%' : '…')
+    : activeTransfer?.state === 'offered' ? text('待对方接收', 'Awaiting acceptance')
+    : activeTransfer?.state === 'paused' ? text('已暂停', 'Paused')
+    : activeTransfer ? text('传输中', 'Transferring') +
+      (activeTransfer.size > 0 ? ' ' + Math.floor(activeTransfer.done / activeTransfer.size * 100) + '%' : '')
+    : transferControls?.error || nativeTransfers?.some(item => item.state === 'failed')
+      ? text('查看传输', 'Review transfer')
+    : undefined;
   useLayoutEffect(() => {
     if ((!canOpenView && panel === 'surfaces') || (!tools.displayManager && panel === 'displays')
       || (!canManageWindow && panel === 'closeWindow') || (!canTransfer && panel === 'transfers')
@@ -399,9 +415,10 @@ export function SunshineToolbar({
               title={cancelLabel} aria-label={cancelLabel} onClick={onCancelReconnect}>
               <X size={14} /> <span className="hidden @3xl:inline">{cancelLabel}</span>
             </Button>}
-            {incoming && <Button type="button" size="sm" data-sunshine-panel-toggle
-              className="h-7 gap-1 text-xs" onClick={() => setPanel('transfers')}>
-              <FolderOpen size={14} />{text('待接收', 'Incoming')}
+            {canTransfer && transferLabel && <Button type="button" size="sm" data-sunshine-panel-toggle
+              variant={incoming ? 'default' : 'outline'} aria-expanded={panel === 'transfers'}
+              className="h-7 gap-1 text-xs" onClick={() => setPanel(panel === 'transfers' ? null : 'transfers')}>
+              <FolderOpen size={14} />{transferLabel}
             </Button>}
             {native && tools.microphone && config.microphone && onNativeMicrophone &&
               <Button type="button" size="sm" variant="destructive" className="h-7 text-xs" data-sunshine-panel-toggle
@@ -553,7 +570,7 @@ export function SunshineToolbar({
               <Action icon={<Keyboard size={14} />} label={text('取消', 'Escape')} shortcut="Esc" onClick={() => onShortcut('escape')} />
             </div>
           ) : panel === 'transfers' ? canTransfer && native && onNativeTransfer && (
-            <NativeTransfers grant={native} transfers={nativeTransfers} onRequest={onNativeTransfer} />
+            <NativeTransfers grant={native} transfers={nativeTransfers} controls={transferControls} pasteKind={pasteKind} onRequest={onNativeTransfer} />
           ) : panel === 'privacy' ? tools.nativeCurtain && onNativeLayout && (
             <div className="space-y-3 p-3 text-sm">
               <HostCover layout={nativeLayout} send={onNativeLayout} viewOnly={!!config.viewOnly} />

@@ -1194,23 +1194,26 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   );
 
   const handleAuthCancel = useCallback(() => {
+    // Cancelling a retry must not leave a rejected password armed for Reconnect.
+    if (isRdp) setCredentials(previous => ({ ...previous, password: '' }));
     setNeedsAuthPrompt(false);
     setConnectionIntent('idle');
     setDisconnectError(tr(t, 'remoteDesktop.auth.cancelled', 'Authentication cancelled.'));
     updateStatus('disconnected');
-  }, [t, updateStatus]);
+  }, [isRdp, t, updateStatus]);
 
   const handleReconnect = useCallback(() => {
     setDisconnectError(null);
     setAutoFallbackStage('none');
-    if (initialAction === 'wait' && (!credentials.username || !credentials.password)) {
+    if (isRdp && (!credentials.username || !credentials.password)) {
+      setAuthErrorMessage(null);
       setNeedsAuthPrompt(true);
       setConnectionIntent('idle');
       return;
     }
     setConnectionIntent('active');
     setConnectAttempt((n) => n + 1);
-  }, [initialAction, credentials]);
+  }, [isRdp, credentials]);
 
   const handleDisconnect = useCallback(() => {
     releaseKeyboardGrab();

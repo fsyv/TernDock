@@ -12,7 +12,9 @@ test('drag and drop sends relative metadata and bounded ordered chunks after app
   const calls: TransferRequest[] = [];
   const transfer = transferOf('photo.png', 192 * 1024 + 1);
   const signal = new AbortController().signal;
-  await stageNativeDrop(transfer, async command => { calls.push(command); }, signal, () => {});
+  const phases: string[] = [];
+  await stageNativeDrop(transfer, async command => { calls.push(command); }, signal, () => {}, phase => phases.push(phase));
+  assert.deepEqual(phases, ['confirm', 'stage', 'commit']);
   assert.deepEqual(calls.map(c => c.action), ['dropBegin', 'dropChunk', 'dropChunk', 'dropCommit']);
   const [begin, first, second] = calls;
   assert.ok(begin.action === 'dropBegin' && first.action === 'dropChunk' && second.action === 'dropChunk');
@@ -22,6 +24,16 @@ test('drag and drop sends relative metadata and bounded ordered chunks after app
   assert.equal(first.data.length, 256 * 1024);
   assert.equal(second.data, 'AA==');
   assert.ok(calls.every(c => 'dropId' in c && begin.dropId === c.dropId));
+});
+
+test('a cancelled confirmation cannot commit an empty file or read the next item', async () => {
+  const controller = new AbortController();
+  const calls: string[] = [];
+  await assert.rejects(stageNativeDrop(transferOf('empty.txt', 0), async command => {
+    calls.push(command.action);
+    if (command.action === 'dropBegin') controller.abort();
+  }, controller.signal, () => {}));
+  assert.deepEqual(calls, ['dropBegin', 'dropCancel']);
 });
 
 test('drag and drop rejects path components, cancels a revoked stream and never commits partial data', async () => {

@@ -202,8 +202,10 @@ export function DesktopSurfacePicker({ link, text, surfaces: inventoryRows, appl
                 onClick={async () => {
                   setError(''); setNotice(''); setPending({ action: 'link', id: s.id });
                   try {
-                    await createApplicationLink(link.sessionId, scope, link.address, peerId, application);
-                    setNotice(text('已在本机桌面创建快捷方式。', 'Shortcut created on your desktop.'));
+                    const { created } = await createApplicationLink(link.sessionId, scope, link.address, peerId, application);
+                    setNotice(created
+                      ? text('快捷方式已添加到本机桌面。', 'Shortcut added to your desktop.')
+                      : text('本机桌面已有这个快捷方式。', 'This shortcut is already on your desktop.'));
                   } catch { setError(text('没有创建快捷方式，请刷新列表后重试。', 'Shortcut not created. Refresh and try again.')); }
                   finally { setPending(undefined); }
                 }}>{working === 'link' ? <LoaderCircle size={15} className="animate-spin" /> : <FileSymlink size={15} />}</Button>}

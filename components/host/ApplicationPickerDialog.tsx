@@ -19,9 +19,9 @@ export function ApplicationPickerDialog({ hosts }: { hosts: readonly Host[] }) {
   useEffect(() => {
     if (!initialized) return;
     let disposed = false;
-    const subscription = sunshine.receiveAppLaunch(key => {
+    const subscription = sunshine.receiveAppLaunch(async key => {
       if (disposed) return;
-      void launchAppLink(key, current.current.hosts).catch(error => {
+      await launchAppLink(key, current.current.hosts).catch(error => {
         if (disposed) return;
         const t = current.current.text;
         toast.error(error instanceof SharingPausedError

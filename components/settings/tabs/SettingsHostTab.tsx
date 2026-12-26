@@ -27,8 +27,9 @@ export type HostSettingsInfo = Pick<import('../../../domain/nativeHost').HostSna
 
 type Confirmation = { type: 'standby'; enabled: boolean } | { type: 'revoke'; device: HostDevice };
 
-export default function SettingsHostTab({ plugin, value, onHostStatus, onIncoming, onReviewTransfers, autoLaunch, setAutoLaunch, closeToTray, setCloseToTray }: {
+export default function SettingsHostTab({ plugin, value, onHostStatus, onIncoming, onReviewTransfers, autoLaunch, setAutoLaunch, closeToTray, setCloseToTray, appLockEnabled }: {
   plugin: NetcattyInstalledPlugin; value: string; autoLaunch?: boolean;
+  appLockEnabled?: boolean;
   closeToTray?: boolean;
   onHostStatus?: (info?: HostSettingsInfo) => void;
   onReviewTransfers?: (value: string) => void;
@@ -127,7 +128,8 @@ export default function SettingsHostTab({ plugin, value, onHostStatus, onIncomin
   const category = currentAddress && !loopback ? categories?.[currentAddress] : undefined;
   const showOptions = advanced || !selected || !validPort;
   const requiresApproval = !!currentAddress && !trustedProfile(category);
-  const canRestore = !loopback && standby === 'available' && trustedProfile(category)
+  const ownService = !automatic || standbyOwned === true;
+  const canRestore = !loopback && standby === 'available' && ownService && trustedProfile(category)
     && !!plugin.manifest?.main.native?.capabilities.includes('standby');
   useEffect(() => {
     if (!canRestore || listening) setRestore(false);
@@ -135,24 +137,32 @@ export default function SettingsHostTab({ plugin, value, onHostStatus, onIncomin
   const automaticTargets = automatic && !localTest ? snapshot?.automaticAddresses : undefined;
   const endpoints = snapshot?.listeningAddresses?.length ? snapshot.listeningAddresses
     : snapshot?.address ? [snapshot.address] : [];
-  const startSharing = () => void send({ type: 'listen', address: selected, port: Number(selectedPort),
-    restore: canRestore && restore, ...(automaticTargets && { automaticAddresses: automaticTargets }) });
+  const startSharing = (atLogin = false) => void send({ type: 'listen', address: selected, port: Number(selectedPort),
+    restore: canRestore && (automatic ? atLogin : restore),
+    ...(automatic && canRestore && atLogin && { startAtLogin: true as const }),
+    ...(automaticTargets && { automaticAddresses: automaticTargets }) });
   const accessHint = policy?.configured
     ? t('输入访问密码即可连接，无需再次确认。', 'Connect with the access password. No further approval is needed.')
     : !requiresApproval && snapshot?.devices?.some(device => device.access === 'unattended')
     ? t('已允许无人值守的设备可直接连接，其他设备需你确认。', 'Unattended devices can connect directly. Other requests need your approval.')
     : t('每次连接都需要你确认。', 'You approve each connection.');
-  const restoreTitle = t('随 TernDock 恢复待命', 'Resume sharing when TernDock starts');
+  const restoreTitle = automatic
+    ? t('登录 Windows 后自动共享', 'Share automatically at Windows sign-in')
+    : t('随 TernDock 恢复待命', 'Resume sharing when TernDock starts');
+  const hostLogin = automatic && snapshot?.restore && snapshot.startAtLogin === true;
+  const canConnectAlone = policy?.configured || snapshot?.devices?.some(device => device.access === 'unattended');
   const standbyLabels = {
     notInstalled: t('未启用', 'Off'),
     stopped: t('服务已停止', 'Service stopped'),
     starting: t('服务正在启动', 'Starting'),
     waitingForLogin: t('等待 Windows 解锁', 'Service running. Waiting for an unlocked local or RDP session'),
-    available: t('服务已就绪', 'Ready'),
+    available: ownService ? t('服务已运行', 'Service running') : t('无法确认服务归属，请检查安装版本。', 'Could not verify this installation owns the service.'),
   };
   const resumeHint = {
     login: t('请在本机或通过 RDP 登录并解锁 Windows。', 'Sign in and unlock Windows locally or over RDP.'),
-    service: t('等待待命服务启动…', 'Waiting for the standby service…'),
+    service: standby === 'stopped'
+      ? t('待命服务尚未运行。服务启动后会自动重试。', 'The service is stopped. Sharing will retry when it starts.')
+      : t('等待待命服务启动…', 'Waiting for the standby service…'),
     network: t('等待原来的网络恢复。更换网络前请先取消恢复。', 'Waiting for the original network. Cancel resumption to switch networks.'),
     port: t('共享端口被占用，正在重试。', 'Sharing port in use. Retrying…'),
     retry: t('暂时无法共享，正在重试。', 'Sharing unavailable. Retrying…'),
@@ -216,6 +226,11 @@ export default function SettingsHostTab({ plugin, value, onHostStatus, onIncomin
         {power && sharing && !paused && <PowerCountdown key={power.requestId} event={power}
           cancel={() => send({ type: 'power', action: 'cancel', requestId: power.requestId })} />}
         {warning && <p role="alert" className="break-words text-sm text-destructive">{warning}</p>}
+        {!warning && snapshot?.restoreFailed && <p role="status" className="text-sm text-amber-800 dark:text-amber-300">
+          {standby === 'stopped' || standby === 'notInstalled'
+            ? t('自动共享已停止。请先启用待命服务，再开启自动共享。', 'Automatic sharing stopped. Enable the standby service, then start automatic sharing again.')
+            : t('未能恢复共享。请检查网络和待命服务，再开启自动共享。', 'Sharing did not resume. Check the network and standby service, then start automatic sharing again.')}
+        </p>}
         {!warning && peerCancelled && <p role="status" className="text-sm text-muted-foreground">
           {t('对方已取消本次连接。', 'The other device cancelled the request.')}
         </p>}
@@ -228,7 +243,7 @@ export default function SettingsHostTab({ plugin, value, onHostStatus, onIncomin
               : t('网络类型未知，请确认当前网络可信。', 'The network type is unknown. Check that this adapter is on a trusted LAN.')}
           </p>}
           <SettingRow className="flex-wrap [&>div:first-child]:basis-48" label={<span role="status" className="flex items-center gap-2">
-              <span className={`h-2 w-2 rounded-full ${connected ? 'bg-amber-500' : listening ? 'bg-emerald-500' : 'bg-muted-foreground'}`} />
+              <span className={`h-2 w-2 rounded-full ${connected || resuming ? 'bg-amber-500' : listening ? 'bg-emerald-500' : 'bg-muted-foreground'}`} />
               {status}
             </span>}
             description={resuming
@@ -271,8 +286,9 @@ export default function SettingsHostTab({ plugin, value, onHostStatus, onIncomin
               {t('高级设置', 'Advanced settings')}
             </Button>}
             <Button size="sm" disabled={busy || !selected || !validPort}
-              onClick={startSharing}>
-              {!automatic && requiresApproval && !loopback && !policy?.configured ? t('开启共享（每次确认）', 'Start sharing (ask every time)') : t('开启共享', 'Start sharing')}
+              onClick={() => startSharing()}>
+              {automatic && canRestore ? t('仅本次共享', 'Share this time')
+                : !automatic && requiresApproval && !loopback && !policy?.configured ? t('开启共享（每次确认）', 'Start sharing (ask every time)') : t('开启共享', 'Start sharing')}
             </Button></div>}
           </SettingRow>
           {automatic && listening && !resuming && !loopback && endpoints.length > 0 &&
@@ -373,6 +389,8 @@ export default function SettingsHostTab({ plugin, value, onHostStatus, onIncomin
         microphone={micOutput} busy={busy} connected={connected} refresh={refresh}
         onMicrophone={endpoint => void send({ type: 'micOutput', endpoint })} />}
       {snapshot && (!localTest || (standby && standby !== 'notInstalled')) && plugin.manifest?.main.native?.capabilities.includes('standby') && <SettingsSection anchorId={value + "-standby"} title={t('无人值守', 'Unattended access')}>
+        {automatic && <SettingHint>{t('重启后，登录 Windows 才能恢复共享。TD Host 无法显示 Windows 登录界面。',
+          'Sharing resumes only after Windows sign-in. TD Host cannot show the Windows sign-in screen.')}</SettingHint>}
         <SettingCard divided>
           <SettingRow label={t('待命服务', 'Standby service')} className="flex-wrap"
             description={standby ? standbyLabels[standby] : t('无法读取服务状态', 'Service status unavailable')}>
@@ -385,33 +403,53 @@ export default function SettingsHostTab({ plugin, value, onHostStatus, onIncomin
                 onClick={() => setConfirm({ type: 'standby', enabled: false })}>{t('移除服务', 'Remove service')}</Button>}
             </div>
           </SettingRow>
-          {setCloseToTray && <SettingRow label={t('关闭主窗口后驻留托盘', 'Keep running in the tray')}
+          {!automatic && setCloseToTray && <SettingRow label={t('关闭主窗口后驻留托盘', 'Keep running in the tray')}
             description={t('关闭窗口时继续等待连接。完全退出后将停止共享。', 'Keep waiting after the window closes. Quitting stops sharing.')}>
             <Toggle checked={!!closeToTray} ariaLabel={t('关闭主窗口后驻留托盘', 'Keep running in the tray')} onChange={setCloseToTray} />
           </SettingRow>}
-          {setAutoLaunch && <SettingRow label={t('登录 Windows 后启动 TernDock', 'Launch TernDock at Windows sign-in')}>
+          {!automatic && setAutoLaunch && <SettingRow label={t('登录 Windows 后启动 TernDock', 'Launch TernDock at Windows sign-in')}>
             <Toggle checked={!!autoLaunch} ariaLabel={t('登录 Windows 后启动 TernDock', 'Launch TernDock at Windows sign-in')} onChange={setAutoLaunch} />
           </SettingRow>}
-          <SettingRow label={restoreTitle} description={standby === 'waitingForLogin'
+          <SettingRow label={restoreTitle} description={automatic && !ownService && standby === 'available'
+            ? t('请先确认待命服务属于当前版本的 TD Host。', 'Verify the standby service belongs to this TD Host installation.')
+            : standby === 'waitingForLogin'
             ? t('请通过本机或 RDP 登录并解锁 Windows。服务不会代你登录或解锁。', 'Sign in and unlock Windows locally or via RDP. The service cannot sign in or unlock Windows for you.')
             : loopback ? t('仅本机连接无需开机待命。', 'Local testing does not use standby.')
             : requiresApproval && !snapshot.restore
             ? automatic ? t('当前连接需要每次验证，暂时无法自动待命。', 'Sharing cannot resume automatically on this connection.')
             : t('自动待命需要专用网络或域网络。当前网络需逐次验证。', 'This network requires verification for each connection. Unattended access requires a trusted private or domain network and an unlocked local or RDP session.')
+            : automatic && listening
+            ? hostLogin ? t('停止共享会同时取消自动启动。', 'Stop sharing to turn off automatic startup.')
+              : snapshot.restore ? t('当前需打开 TernDock 才能恢复。请检查 Windows 启动应用，再停止并重新开启共享。', 'Open TernDock to resume. Check Windows Startup apps, then stop and restart sharing.')
+              : t('本次为手动共享。请先停止共享，再开启此选项。', 'Stop sharing before turning this on.')
             : listening
             ? t('停止共享将取消下次恢复。如需更改，请停止后重新开启。', 'Stop sharing to cancel automatic resumption or change this setting.')
+            : automatic && canRestore
+            ? t('立即共享并添加 TD Host 启动项。下次登录此账户时，仅在原网络恢复共享。', 'Share now and add TD Host to Windows Startup apps. Resume on this network when you sign in to this account.')
             : canRestore ? t('下次启动时，只在原来的可信网络上恢复共享。', 'Resume sharing only on the original trusted network.')
             : standby === 'available' ? t('连接到可信的家庭或工作网络后可用。', 'Available on trusted home and work networks.')
             : t('请先启用服务，并通过本机或 RDP 登录和解锁 Windows。', 'Enable the service, then sign in and unlock Windows locally or via RDP.')}>
             {listening
-              ? <span className="text-sm">{snapshot.restore ? t('已开启', 'On') : t('已关闭', 'Off')}</span>
+              ? <span className="text-sm">{(automatic ? hostLogin : snapshot.restore) ? t('已开启', 'On') : t('已关闭', 'Off')}</span>
+              : automatic ? <Button size="sm" disabled={!canRestore || !canStartSharing}
+                  onClick={() => startSharing(true)}>{t('开启自动共享', 'Start automatic sharing')}</Button>
               : <Toggle checked={restore && canRestore} onChange={setRestore}
                   disabled={!canRestore || busy} ariaLabel={restoreTitle} />}
           </SettingRow>
         </SettingCard>
-        <SettingHint>{connected ? t('请先断开当前连接再更改服务。', 'Disconnect before changing the service.')
-          : t('重启后，登录 Windows 才能恢复共享。锁屏或退出 TernDock 会暂停远程访问。', 'Sign in to Windows after restarting. Locking the PC or quitting TernDock stops remote access.')}</SettingHint>
-        {(restore || snapshot.restore) && !autoLaunch && <p className="text-xs text-amber-600 dark:text-amber-400">
+        {connected && <SettingHint>{t('请先断开当前连接再更改服务。', 'Disconnect before changing the service.')}</SettingHint>}
+        {automatic && (canRestore || snapshot.restore) && !canConnectAlone && <p role="status" className="text-xs text-amber-800 dark:text-amber-300">
+          {t('连接仍需确认。离开前请设置访问密码，或允许已配对设备无人值守。', 'Connections still need approval. Set an access password or allow unattended access for a paired device before leaving.')}
+        </p>}
+        {automatic && (canRestore || snapshot.restore) && appLockEnabled && <p role="status" className="text-xs text-amber-800 dark:text-amber-300">
+          {t('关闭窗口触发应用锁时，共享会暂停。登录后请先解锁 TernDock。', 'App lock can pause sharing when you close the window. Unlock TernDock after sign-in to resume sharing.')}
+        </p>}
+        <details className="text-xs text-muted-foreground">
+          <summary className="w-fit cursor-pointer">{t('重启后怎么连接？', 'How do I connect after a restart?')}</summary>
+          <p className="mt-2">{t('先登录 Windows。人不在电脑旁时，可通过已配置的 Windows 远程桌面登录同一账户，保持连接，再切回 TD Remote。', 'Sign in to Windows after restarting. You can use Windows Remote Desktop to sign in to the same account. Leave that connection open and switch back to TD Remote.')}</p>
+          <p className="mt-1">{t('锁屏或完全退出 TernDock 后，远程访问会停止。', 'Locking the PC or quitting TernDock stops remote access.')}</p>
+        </details>
+        {!automatic && (restore || snapshot.restore) && !autoLaunch && <p className="text-xs text-amber-600 dark:text-amber-400">
           {t('当前未开启登录启动。登录后需手动打开 TernDock 才能恢复。', 'Launch at login is off. Open TernDock manually after signing in to resume.')}
         </p>}
       </SettingsSection>}
@@ -500,7 +538,7 @@ export default function SettingsHostTab({ plugin, value, onHostStatus, onIncomin
     {confirm && !approval && !standbyUnavailable && <ConfirmDialog open hostSecuritySurface busy={!!pending}
       title={revoke ? t('撤销设备授权？', 'Revoke access?')
         : confirm.type === 'standby' && confirm.enabled
-          ? snapshot?.standbyUpdate ? t('更新并启动待命服务？', 'Update and start the service?') : t('启用开机待命？', 'Enable standby?')
+          ? snapshot?.standbyUpdate ? t('更新并启动待命服务？', 'Update and start the service?') : t('启用待命服务？', 'Enable standby?')
           : t('移除待命服务？', 'Remove standby service?')}
       message={revoke ? deviceLabel(revoke.label) + ' · ' + (policy?.configured
         ? t('当前连接将断开。如果对方知道访问密码，仍可重新连接。需要阻止连接时请一并更换密码。', 'This ends the current session. Change the password too if the device should no longer be able to connect.')

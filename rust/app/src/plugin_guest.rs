@@ -100,6 +100,7 @@ pub(crate) struct Plugins {
     badges: crate::plugin_view_badges::ViewBadges,
     started: AtomicBool,
     renderer_attached: AtomicBool,
+    host_background: AtomicBool,
 }
 
 #[derive(Clone, Copy)]
@@ -164,12 +165,35 @@ impl Plugins {
             badges: crate::plugin_view_badges::ViewBadges::default(),
             started: AtomicBool::new(false),
             renderer_attached: AtomicBool::new(false),
+            host_background: AtomicBool::new(false),
         };
         // Store lock acquired, no live guests yet. Snapshot only previous runs.
         if let Ok(cache) = app.path().app_cache_dir() {
             crate::webview_profile::recover_plugin_cache(&cache.join("plugin-runtime"));
         }
         Ok(host)
+    }
+
+    /// A login item is a request to restore one approved binding, never a
+    /// blanket grant to run installed plugins before their renderer exists.
+    pub(crate) fn start_background_host(app: &AppHandle) -> bool {
+        let Some(host) = app.try_state::<Self>() else { return false };
+        if !host.has_host_binding() { return false; }
+        host.host_background.store(true, Ordering::Release);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let host = app.state::<Self>();
+            let _mutation = host.mutation.lock().await;
+            if host.renderer_attached.load(Ordering::Acquire)
+                || !host.host_background.load(Ordering::Acquire)
+                || app.state::<AppLock>().require_unlocked().is_err() {
+                return;
+            }
+            if let Ok(Some(plugin)) = host.store.get(native::TD_HOST) {
+                host.restore_desktops(&app, &[plugin]).await;
+            }
+        });
+        true
     }
 
     pub(crate) fn renderer_ready(app: &AppHandle) {
@@ -221,6 +245,7 @@ impl Plugins {
 
     pub(crate) fn close_windows(app: &AppHandle) {
         if let Some(host) = app.try_state::<Self>() {
+            host.host_background.store(false, Ordering::Release);
             host.renderer_attached.store(false, Ordering::Release);
             host.started.store(false, Ordering::Release);
             host.native.stop(None);
@@ -337,7 +362,7 @@ impl Plugins {
     async fn stop_runtime(&self, app: &AppHandle, id: &str, replacing_host: bool) -> Result<(), String> {
         self.native.stop_and_wait(id).await;
         // Finish revoking every resource even if local storage is read-only.
-        let standby = if replacing_host { Ok(()) } else { self.clear_desktop_standby(id) };
+        let standby = if replacing_host { Ok(()) } else { self.clear_desktop_standby(app, id) };
         self.permissions.revoke(id);
         self.interactions.cancel(Some(id));
         self.release_plugin_ai(app, Some(id));

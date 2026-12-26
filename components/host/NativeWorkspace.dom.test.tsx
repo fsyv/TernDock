@@ -160,6 +160,16 @@ test('peer pause cannot be undone locally and copy always requires consent', asy
   assert.equal(calls.length,1);
   await runWithAct(() => byText('Save and copy to clipboard…')!.click());
   assert.deepEqual(calls[1],{type:'transfer',id:6,action:'acceptCopy'});
+  const conflict = { ...item, state: 'failed', result: 'nameConflict' } as const;
+  await show(conflict);
+  assert.equal(byText('Keep both…'), undefined);
+  await show({ ...conflict, canKeepBoth: true });
+  assert.equal(byText('Continue receiving'), undefined);
+  assert.equal(calls.length, 2);
+  await runWithAct(() => byText('Keep both…')!.click());
+  assert.deepEqual(calls[2], { type: 'transfer', id: 6, action: 'acceptKeepBoth' });
+  await show({ ...conflict, incoming: false, canKeepBoth: true });
+  assert.equal(byText('Keep both…'), undefined);
 });
 
 test('transfer outcomes explain who declined or withdrew and keep receipts read-only in history', async t => {

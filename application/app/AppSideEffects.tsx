@@ -127,6 +127,7 @@ const HOTKEY_DEBUG =
 
 import { ApplicationPickerDialog } from '../../components/host/ApplicationPickerDialog';
 import { RemoteApplications } from '../../components/sunshine/RemoteApplications';
+import { useSunshineText } from '../../components/sunshine/useSunshineText';
 
 export function AppSideEffects() {
   const settings = useAppSettingsRuntime();
@@ -1555,7 +1556,11 @@ export function AppSideEffects() {
     }), connectionHost, hidden);
   }, [addConnectionLog, appendHostToWorkspaceConfirmed, connectToHost, resolveEffectiveHost, identities, keys, discoveredShells]);
 
-  useSunshineLifecycle(vaultState, sessionState);
+  const desktopText = useSunshineText();
+  useSunshineLifecycle(vaultState, sessionState, () => toast.warning(desktopText(
+    '无法切换到该窗口，请在「远程应用」里重新选择。',
+    'Unable to switch to this window. Choose it again in Remote apps.',
+  )));
 
   const handleConnectRemoteDesktop = useCallback((
     host: Host,

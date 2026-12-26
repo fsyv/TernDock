@@ -8,7 +8,7 @@ export type TransferResult = typeof transferResults[number];
 export function validTransferResult(raw: unknown): raw is TransferResult {
   return transferResults.includes(raw as TransferResult);
 }
-export type TransferAction = 'send' | 'sendFolder' | 'sendImage' | 'sendClipboardFiles' | 'accept' | 'acceptCopy' | 'pause' | 'resume' | 'acceptImage' | 'reject' | 'retry' | 'cancel';
+export type TransferAction = 'send' | 'sendFolder' | 'sendImage' | 'sendClipboardFiles' | 'accept' | 'acceptCopy' | 'acceptKeepBoth' | 'pause' | 'resume' | 'acceptImage' | 'reject' | 'retry' | 'cancel';
 export type DropEntry = { parts: string[]; size: number; directory?: boolean };
 export type TransferRequest = { type: 'transfer'; action: TransferAction; id?: number }
   | { type: 'transfer'; action: 'dropBegin'; dropId: string; entries: DropEntry[] }
@@ -17,6 +17,7 @@ export type TransferRequest = { type: 'transfer'; action: TransferAction; id?: n
 export type Transfer = {
   result?: TransferResult;
   reviewId?: string;
+  canKeepBoth?: boolean;
   type: 'transfer'; id: number; kind: 'file' | 'image'; state: TransferState;
   name: string; size: number; done: number; incoming: boolean; error?: string;
   folder?: boolean; entries?: number; localHold?: boolean; peerHold?: boolean;
@@ -92,6 +93,7 @@ export function validWorkspaceEvent(raw: unknown): raw is WorkspaceEvent {
         && e.outputs.every(name => text(name) && name.trim());
     case 'transfer':
       return (e.result === undefined || done.has(e.state) && validTransferResult(e.result))
+        && (e.canKeepBoth === undefined || typeof e.canKeepBoth === 'boolean')
         && (e.reviewId === undefined || text(e.reviewId, 64)) && (busy.has(e.state) || done.has(e.state)) && typeof e.incoming === 'boolean'
         && (e.state !== 'paused' || (typeof e.localHold === 'boolean' && typeof e.peerHold === 'boolean'))
         && (e.folder === undefined || (typeof e.folder === 'boolean' && (!e.folder || e.kind === 'file')))

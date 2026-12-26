@@ -5,7 +5,6 @@ import type { Host } from '../../types';
 
 // Desktop actions shared by the session, host list and settings.
 export { nativeLan } from '../../infrastructure/services/nativeLan';
-export { stageNativeDrop } from '../../infrastructure/services/nativeDrop';
 
 let snapshot: NetcattyInstalledPlugin[] = [];
 let generation = 0;

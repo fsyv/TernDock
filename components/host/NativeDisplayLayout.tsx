@@ -1,24 +1,13 @@
 import { Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
+import { maxDisplayPresetName, maxDisplayPresets, readDisplayPresets, writeDisplayPresets, type DisplayPreset } from '../../application/state/nativeDisplayPresets';
 import { nextVirtualDisplay, placeOnEdge, placementSides } from '../../domain/nativeScreenPlacement';
 import { compatibleLayout, loadLayoutPreset, maxLayoutScreens, screenRequest, validScreen, type DisplayLayout, type LayoutRequest, type Screen } from '../../domain/nativeWorkspace';
-import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
 import { SunshineSelect } from '../sunshine/SunshineSelect';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Switch } from '../ui/switch';
-
-type Preset = { name: string; screens: Screen[] };
-function presets(key: string): Preset[] {
-  try {
-    const items: unknown = JSON.parse(localStorageAdapter.readString(key) ?? '[]');
-    return Array.isArray(items) ? items.slice(0, 12).filter(item => item && typeof item.name === 'string'
-      && item.name.length <= 48 && Array.isArray(item.screens) && item.screens.length <= maxLayoutScreens && item.screens.every(validScreen)) : [];
-  } catch {
-    return [];
-  }
-}
 
 function ScreenMap({ screens, active, onActivate }: {
   screens: Screen[]; active?: string; onActivate: (id: string) => void;
@@ -56,15 +45,15 @@ export function NativeDisplayLayout({ layoutKey, peerId, ...props }: LayoutProps
   // endpoint must never carry a physical layout or draft to another machine.
   const peer = peerId && /^[a-f0-9]{64}$/.test(peerId) ? peerId : undefined;
   const scope = JSON.stringify([layoutKey, peer]);
-  return <LayoutEditor key={scope} {...props} storageKey={peer && 'terndock.display-presets.' + scope} />;
+  return <LayoutEditor key={scope} {...props} presetScope={peer && scope} />;
 }
 
-function LayoutEditor({ layout, storageKey, privateAllowed, physicalAllowed, onRequest }: LayoutProps & {
-  storageKey?: string;
+function LayoutEditor({ layout, presetScope, privateAllowed, physicalAllowed, onRequest }: LayoutProps & {
+  presetScope?: string;
 }) {
   const zh = useI18n().resolvedLocale.startsWith('zh');
   const t = (cn: string, en: string) => zh ? cn : en;
-  const [saved, setSaved] = useState(() => storageKey ? presets(storageKey) : []);
+  const [saved, setSaved] = useState(() => presetScope ? readDisplayPresets(presetScope) : []);
   const [name, setName] = useState('');
   const [draft, setDraft] = useState<Screen[]>();
   const [selected, select] = useState<string>();
@@ -104,14 +93,15 @@ function LayoutEditor({ layout, storageKey, privateAllowed, physicalAllowed, onR
     requested.current = true;
     void run({ action: 'read' });
   });
+  const timeoutMessage = t('未收到主机确认，请刷新后检查实际布局。', 'No response. Refresh to check the active layout.');
   useEffect(() => {
     if (!pending) return;
     const timeout = window.setTimeout(() => {
       setPending(undefined);
-      setMessage(t('未收到主机确认，请刷新后检查实际布局。', 'No response. Refresh to check the active layout.'));
+      setMessage(timeoutMessage);
     }, 15000);
     return () => window.clearTimeout(timeout);
-  }, [pending, zh]);
+  }, [pending, timeoutMessage]);
   const change = (patch: Partial<Screen>) =>
     setDraft(screens.map(s => s.id === current?.id ? { ...s, ...patch } : s));
   function addScreen() {
@@ -125,8 +115,8 @@ function LayoutEditor({ layout, storageKey, privateAllowed, physicalAllowed, onR
     select(next.id);
   }
   const compatible = (items: Screen[]) => !!layout && compatibleLayout(items, layout, privateAllowed, physicalAllowed);
-  function store(next: Preset[]) {
-    if (storageKey && localStorageAdapter.writeString(storageKey, JSON.stringify(next))) {
+  function store(next: DisplayPreset[]) {
+    if (presetScope && writeDisplayPresets(presetScope, next)) {
       setSaved(next);
       setName('');
     } else setMessage(t('无法保存本地布局。', 'Cannot save the local preset.'));
@@ -230,12 +220,12 @@ function LayoutEditor({ layout, storageKey, privateAllowed, physicalAllowed, onR
       <Button type="button" size="sm" variant="outline" disabled={!ready}
         onClick={() => void run({ action: 'restore' })}>{t('还原连接前布局', 'Restore original layout')}</Button>
     </div>
-    {storageKey && <details className="border-t pt-2">
+    {presetScope && <details className="border-t pt-2">
       <summary className="cursor-pointer">{t('本机保存的布局', 'Local presets')}</summary>
       <div className="my-2 flex gap-1">
-        <Input value={name} maxLength={48} placeholder={t('布局名称', 'Preset name')} className="h-8 text-xs"
+        <Input value={name} maxLength={maxDisplayPresetName} placeholder={t('布局名称', 'Preset name')} className="h-8 text-xs"
           onChange={e => setName(e.target.value)} />
-        <Button type="button" size="sm" disabled={!ready || !valid || !name.trim() || saved.length >= 12 || saved.some(p => p.name === name.trim())}
+        <Button type="button" size="sm" disabled={!ready || !valid || !name.trim() || saved.length >= maxDisplayPresets || saved.some(p => p.name === name.trim())}
           onClick={() => store([...saved, { name: name.trim(), screens }])}>{t('保存', 'Save')}</Button>
       </div>
       {saved.map(preset => layout ? { ...preset, screens: loadLayoutPreset(preset.screens, layout) } : preset).map((preset, index) => <div key={index} className="flex items-center gap-1">

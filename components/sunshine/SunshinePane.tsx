@@ -4,8 +4,10 @@ import { createPortal } from 'react-dom';
 import { useSunshineSession, type SunshineSessionStatus } from '../../application/state/useSunshineSession';
 import { PowerCountdown } from '../host/DesktopPower';
 import { wakeMac } from '../../application/state/nativeWake';
+import { isUnanswered } from '../../domain/nativeBoot';
 import { useRdpLogin } from '../../application/state/sunshinePairing';
-import { useNativeDesktopCapabilities, stageNativeDrop } from '../../application/state/nativeDesktops';
+import { useNativeDesktopCapabilities } from '../../application/state/nativeDesktops';
+import { useNativeTransferControls } from '../../application/state/useNativeTransfers';
 import { DesktopSurfacePicker, isFilteringSurfaces } from '../host/DesktopSurfacePicker';
 import { desktopScope } from '../../application/state/nativeQuickLaunch';
 import { subscribeWindowFullscreenChanged, watchPaneTopEdge } from '../../application/state/useWindowControls';
@@ -22,6 +24,8 @@ import { Button } from '../ui/button';
 import { SunshinePairDialog } from './SunshinePairDialog';
 import { NativeApprovalCard } from './NativeApprovalCard';
 import { NativeConnectionFailure } from './NativeConnectionFailure';
+import { RdpLoginAction } from './RdpPairingHint';
+import { NativeBootStatus } from './NativeBootStatus';
 import { SunshineToolbar, type SunshinePanel } from './SunshineToolbar';
 import { useSunshineWebInput } from './useSunshineWebInput';
 import { useSunshineLayout } from './useSunshineLayout';
@@ -86,9 +90,17 @@ function StreamingPane(props: SunshinePaneProps) {
     const timeout = window.setTimeout(() => setRestoring(false), 2000);
     return () => window.clearTimeout(timeout);
   }, [restoring, minimized, paused]);
-  const dropTask = useRef<AbortController | undefined>(undefined);
-  const canDrop = playing && !paused && native?.permissions.extra?.files.toHost === true;
-  useEffect(() => () => dropTask.current?.abort(), [sessionId, canDrop]);
+  const [pasteKind, setPasteKind] = useState<SunshineEvent['pasteKind']>();
+  const transferControls = useNativeTransferControls({
+    scope: JSON.stringify([sessionId, native?.peerId]),
+    disabled: !playing || paused || !native?.granted || !!props.nativeCatalog || !native.features?.includes('transfers'),
+    grant: native?.permissions, transfers: native?.transfers,
+    onRequest: request => sunshine.nativeTransfer(sessionId, request),
+  });
+  useEffect(() => {
+    if (panel !== 'transfers' || transferControls.task || transferControls.sending) setPasteKind(undefined);
+  }, [panel, transferControls.task, transferControls.sending]);
+  useEffect(() => { setPasteKind(undefined); }, [sessionId, native?.peerId]);
   const adapter = desktopPluginId(host);
   const capabilities = useNativeDesktopCapabilities(adapter);
   const assistant = !adapter || (!!native?.permissions.input && native.permissions.assistant && !paused && !minimized && !config.viewOnly);
@@ -166,6 +178,17 @@ function StreamingPane(props: SunshinePaneProps) {
     if (!usesSunshineWebInput()) return watchPaneTopEdge(reveal, 250, true);
   }, [autoHide, fullscreen, playing, isVisible, panel, audit, reveal, detached, props.nativeTarget]);
 
+  // A drop on the Windows video surface bypasses DOM drag events. Show the
+  // receipt briefly without taking focus from the app or pinning its toolbar.
+  const attention = native?.transfers?.find(item => item.state === 'failed'
+    || (!item.incoming && item.state === 'offered'));
+  const receipt = attention && [attention.incoming, attention.id, attention.state].join(':');
+  const lastReceipt = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (receipt && receipt !== lastReceipt.current && isVisible && playing && !panel) reveal();
+    lastReceipt.current = receipt;
+  }, [receipt, isVisible, playing, panel, reveal]);
+
   useSunshineWebInput({
     sessionId, sourceKey, native: !!native, surface, enabled: isVisible && playing && !paused && !inputBlocked,
     fullscreen, config, detached,
@@ -219,8 +242,9 @@ function StreamingPane(props: SunshinePaneProps) {
         onFocus?.();
         break;
       case 'pasteOffer':
-        if (native && playing && !paused && props.nativeTarget) {
+        if (native?.granted && playing && !paused && props.nativeTarget && native.features?.includes('transfers')) {
           reveal();
+          setPasteKind(event.pasteKind);
           setPanel('transfers');
         }
         break;
@@ -301,33 +325,34 @@ function StreamingPane(props: SunshinePaneProps) {
   const failed = phase === 'failed';
   const pairingRejected = failed && !native && session.failureCode === 'pairing_rejected';
   const nativeFailure = failed && !!native && !props.nativeTarget;
-  const endedByPower = nativeFailure && (session.failureCode === 'shutdown_sent' || session.failureCode === 'sleep_sent');
   const waiting = phase === 'idle';
-  const login = useRdpLogin(native && !detached && !props.nativeTarget
+  const login = useRdpLogin(adapter === 'terndock.remote' && !detached && !props.nativeTarget
     ? sessionId : undefined, host.hostname, failed || waiting ? session.afterLogin : undefined);
+  const offerLogin = waiting || (nativeFailure && (session.failureCode === 'boot_timeout'
+    || isUnanswered(session.failureCode) || session.failureCode === 'connection_refused'
+    || (!session.failureCode && (session.failedAt === 'firstFrame' || session.failedAt === 'recovering'))));
   const title = desktopDisplayName(host);
   const content = (
     <div
       data-section="sunshine-pane"
       data-session-id={sessionId}
       data-sunshine-state={phase}
-      onDragOver={canDrop ? e => {
+      onDragOver={native ? e => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
-          e.dataTransfer.dropEffect = dropTask.current ? 'none' : 'copy';
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = transferControls.canDrop ? 'copy' : 'none';
         }
       } : undefined}
-      onDrop={canDrop ? e => {
+      onDrop={native ? e => {
         if (!e.dataTransfer.types.includes('Files')) return;
         e.preventDefault();
         e.stopPropagation();
-        if (dropTask.current) return;
-        const task = new AbortController();
-        dropTask.current = task;
-        void stageNativeDrop(e.dataTransfer, request => sunshine.nativeTransfer(sessionId, request),
-          task.signal, () => {}).catch(reason => {
-          if (!task.signal.aborted) notify(reason instanceof Error ? reason.message : String(reason));
-        }).finally(() => { if (dropTask.current === task) dropTask.current = undefined; });
+        if (!transferControls.canDrop) return;
+        setPasteKind(undefined);
+        reveal();
+        setPanel('transfers');
+        void transferControls.drop(e.dataTransfer);
       } : undefined}
       onPointerDownCapture={event => {
         if (!(event.target as Element).closest('[data-sunshine-stop-ai]')) stopControl();
@@ -352,6 +377,8 @@ function StreamingPane(props: SunshinePaneProps) {
         nativeLayout={native?.layout}
         nativeLayoutKey={desktopScope(adapter, host.id, config.port)}
         nativeTransfers={native?.transfers}
+        transferControls={transferControls}
+        pasteKind={pasteKind}
         onNativeLayout={request => sunshine.nativeDisplayLayout(sessionId, request)}
         onNativeTransfer={request => sunshine.nativeTransfer(sessionId, request)}
         onNativeMicrophone={enabled => {
@@ -461,7 +488,7 @@ function StreamingPane(props: SunshinePaneProps) {
             </div>
           </div>
         ) : paused ? (
-          <div role="status" className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background p-5 text-center">
+          <div role="status" className="absolute inset-0 flex flex-col items-center gap-3 overflow-auto bg-background p-5 text-center [&>*]:shrink-0 [&>:first-child]:mt-auto [&>:last-child]:mb-auto">
             {native?.recovering
               ? <LoaderCircle size={22} className="animate-spin text-muted-foreground" />
               : <Pause size={22} className="text-muted-foreground" />}
@@ -476,11 +503,7 @@ function StreamingPane(props: SunshinePaneProps) {
               : native?.recovering
               ? text('已暂停键盘和鼠标输入。', 'Keyboard and mouse input are on hold until the connection resumes.')
               : text('对方继续共享后，画面将自动恢复。', 'Video will resume when the host continues sharing.')}</p>
-            {native?.waitingDesktop && login &&
-              <Button variant="outline" size="sm" onClick={login.open}>
-                {login.connected ? text('切换到 RDP', 'Switch to RDP') : text('通过 RDP 登录', 'Sign in with RDP')}
-                <bdi className="max-w-44 truncate">{login.label}</bdi>
-              </Button>}
+            {native?.waitingDesktop && <RdpLoginAction targets={login} />}
             <Button variant="outline" size="sm" onClick={() => void close()}>{text('断开连接', 'Disconnect')}</Button>
           </div>
         ) : props.nativeCatalog && native?.granted && native.surfaces && !failed ? (
@@ -542,6 +565,7 @@ function StreamingPane(props: SunshinePaneProps) {
                 <>
                   {nativeFailure && <NativeConnectionFailure host={host} sessionId={sessionId}
                     failedAt={session.failedAt} failureCode={session.failureCode} detail={detail} onClose={close} onRetry={reconnect}
+                    onWait={session.waitForHost}
                     onWake={!detached && capabilities?.includes('wake') && wakeMac(host)
                       ? session.wakeAndConnect : undefined}
                     onReattach={detached ? move : undefined} />}
@@ -556,14 +580,7 @@ function StreamingPane(props: SunshinePaneProps) {
                         : detail || text('连接中断', 'Connection interrupted')}
                     </p>
                   )}
-                  {login && !endedByPower && session.failureCode !== 'host_busy' && <div className="space-y-2 rounded-lg border p-3 text-xs text-muted-foreground">
-                    <p>{text('还没登录 Windows？用 RDP 登录后点「返回远程连接」。RDP 可能切换当前桌面。',
-                      'Sign in and unlock Windows via RDP. Keep that session connected and choose Return to Remote to try again. RDP may switch the active desktop.')}</p>
-                    <Button type="button" variant="outline" size="sm" onClick={login.open}>
-                      {login.connected ? text('切换到 RDP', 'Switch to RDP') : text('通过 RDP 登录', 'Sign in with RDP')}
-                      <bdi className="max-w-44 truncate">{login.label}</bdi>
-                    </Button>
-                  </div>}
+                  {offerLogin && <RdpLoginAction targets={login} />}
                   {session.offerVirtual && (
                     <p className="text-xs leading-relaxed text-muted-foreground">
                       {text('试用虚拟副屏不会切断 RDP。连接成功后会记住选择。',
@@ -586,23 +603,20 @@ function StreamingPane(props: SunshinePaneProps) {
                 </>
               ) : (
                 <>
+                  {session.bootProgress ? <NativeBootStatus progress={session.bootProgress} visible={isVisible} /> :
                   <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
                     <LoaderCircle className="shrink-0 animate-spin" size={15} />
-                    {session.booting === 'wake' ? text('正在唤醒电脑…', 'Waiting for the computer to wake…')
-                      : session.booting === 'restart' ? text('正在等待电脑重启…', 'Waiting for the computer to restart…')
-                      : session.booting === 'login' ? text('正在等待共享恢复…', 'Waiting for sharing to resume…')
-                      : detail || (phase === 'probing'
+                    {detail || (phase === 'probing'
                       ? text('正在检查主机…', 'Checking host…')
                       : props.nativeCatalog ? text('正在获取应用列表…', 'Loading apps…')
                       : props.nativeTarget && !props.nativeTarget.nativeSurfaceId.startsWith('display:') || !native && host.sunshineApp ? text('正在连接应用…','Connecting to app…') : text('正在连接远程桌面…', 'Connecting to desktop…'))}
-                  </div>
-                  {login && session.waitForLogin && session.booting !== 'login' &&
-                    <Button type="button" variant="outline" size="sm" onClick={() => session.waitForLogin?.(login.open)}>
-                      {login.connected ? text('切换到 RDP', 'Switch to RDP') : text('通过 RDP 登录 Windows', 'Sign in with RDP')}
-                      <bdi className="max-w-44 truncate">{login.label}</bdi>
-                    </Button>}
-                  <Button type="button" variant="ghost" size="sm" onClick={() => void close()}>
-                    {text('取消', 'Cancel')}
+                  </div>}
+                  {session.waitForLogin && session.booting !== 'login'
+                    && <RdpLoginAction targets={login} onWait={session.waitForLogin} />}
+                  <Button type="button" variant="ghost" size="sm" onClick={() => {
+                    if (!session.bootProgress || session.cancelBoot()) void close();
+                  }}>
+                    {session.bootProgress ? text('停止重连并关闭', 'Stop reconnecting and close') : text('取消', 'Cancel')}
                   </Button>
                 </>
               )}

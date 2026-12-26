@@ -554,6 +554,10 @@ test('a wake is sent once, the same-host login handoff cancels pending attempts,
   await s.emit('error', { code: 'network_timeout' });
   assert.equal(wake.mock.callCount(), 1);
   assert.equal(s.current.booting, 'wake');
+  const waiting = s.current.bootProgress;
+  assert.equal(waiting?.state, 'waiting');
+  await act(async () => { s.current.waitForLogin?.(() => false); });
+  assert.equal(s.current.bootProgress, waiting);
   const open = t.mock.fn();
   await act(async () => { s.current.waitForLogin?.(open); });
   assert.equal(open.mock.callCount(), 1);
@@ -565,6 +569,112 @@ test('a wake is sent once, the same-host login handoff cancels pending attempts,
   assert.equal(s.current.booting, undefined);
   assert.equal(s.current.phase, 'failed');
   assert.equal(wake.mock.callCount(), 1);
+});
+
+test('cancel stops a pending wake and a late wake reply cannot start a connection', async t => {
+  const s = setup(t);
+  let finish!: () => void;
+  const wake = t.mock.method(nativeLan, 'wake', () => new Promise<void>(resolve => { finish = resolve; }));
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: { ...desktop, desktopWakeMac: '02:01:02:03:04:05' } });
+  await s.emit('error', { code: 'network_timeout' });
+  const click = s.current.wakeAndConnect;
+  await act(async () => { click(); click(); });
+  assert.equal(wake.mock.callCount(), 1);
+  assert.equal(s.current.bootProgress?.state, 'waking');
+  await s.emit('error', { code: 'network_timeout' });
+  assert.equal(s.current.bootProgress?.state, 'waking');
+  await act(async () => { s.current.cancelBoot(); finish(); });
+  assert.equal(s.current.bootProgress, undefined);
+  assert.equal(s.start.mock.callCount(), 1);
+});
+
+test('connect now consumes a single retry and never sends another wake or reopens a refused request', async t => {
+  const s = setup(t);
+  const wake = t.mock.method(nativeLan, 'wake', async () => {});
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: { ...desktop, desktopAutoWake: true, desktopWakeMac: '02:01:02:03:04:05' } });
+  await s.emit('error', { code: 'network_timeout' });
+  const first = s.current.bootProgress;
+  assert.equal(first?.state, 'waiting');
+  await act(async () => { first.connectNow(); first.connectNow(); });
+  const connecting = s.current.bootProgress;
+  assert.equal(connecting?.state, 'connecting');
+  assert.equal(s.start.mock.callCount(), 2);
+  await s.emit('error', { code: 'network_unreachable' });
+  const second = s.current.bootProgress;
+  assert.equal(second?.state, 'waiting');
+  assert.equal(second.attempt, 2);
+  assert.equal(second.until, first.until);
+  await act(async () => { first.connectNow(); });
+  assert.equal(s.start.mock.callCount(), 2);
+  await s.emit('error', { code: 'connection_refused' });
+  await act(async () => { second.connectNow(); });
+  assert.equal(s.current.failureCode, 'connection_refused');
+  assert.equal(s.current.bootProgress, undefined);
+  assert.equal(s.start.mock.callCount(), 2);
+  assert.equal(wake.mock.callCount(), 1);
+});
+
+test('waiting for a host started outside TD never wakes it and stops on a real reply', async t => {
+  const s = setup(t);
+  const wake = t.mock.method(nativeLan, 'wake', async () => {});
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'terndock.remote', 45970);
+  await s.render({ host: desktop });
+  await s.emit('error', { code: 'network_timeout' });
+  const wait = s.current.waitForHost;
+  assert.ok(wait);
+  await act(async () => { wait(); wait(); });
+  const first = s.current.bootProgress;
+  assert.equal(first?.state, 'waiting');
+  assert.equal(first.reason, 'ready');
+  await act(async () => { first.connectNow(); });
+  await s.emit('error', { code: 'network_unreachable' });
+  const next = s.current.bootProgress;
+  assert.equal(next?.state, 'waiting');
+  assert.equal(next.until, first.until);
+  await act(async () => { next.connectNow(); });
+  await s.emit('error', { code: 'denied' });
+  assert.equal(s.current.waitForHost, undefined);
+  await act(async () => { wait(); next.connectNow(); });
+  assert.equal(s.current.phase, 'failed');
+  assert.equal(s.current.bootProgress, undefined);
+  assert.equal(s.start.mock.callCount(), 3);
+  assert.equal(wake.mock.callCount(), 0);
+});
+
+test('a timed out wait can be renewed and then cancelled without a late connection', async t => {
+  const s = setup(t);
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'terndock.remote', 45970);
+  await s.render({ host: desktop });
+  await s.emit('error', { code: 'network_timeout' });
+  await act(async () => { s.current.waitForHost?.(); });
+  const first = s.current.bootProgress;
+  assert.equal(first?.state, 'waiting');
+  t.mock.method(Date, 'now', () => first.until + 1);
+  await act(async () => { first.connectNow(); });
+  assert.equal(s.current.failureCode, 'boot_timeout');
+  await act(async () => { s.current.waitForHost?.(); });
+  const renewed = s.current.bootProgress;
+  assert.equal(renewed?.state, 'waiting');
+  assert.ok(renewed.until > first.until);
+  await act(async () => { s.current.cancelBoot(); renewed.connectNow(); });
+  assert.equal(s.current.phase, 'idle');
+  assert.equal(s.start.mock.callCount(), 1);
+});
+
+test('a late wake timer cannot connect after the retry deadline', async t => {
+  const s = setup(t);
+  t.mock.method(nativeLan, 'wake', async () => {});
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: { ...desktop, desktopAutoWake: true, desktopWakeMac: '02:01:02:03:04:05' } });
+  await s.emit('error', { code: 'network_timeout' });
+  const waiting = s.current.bootProgress;
+  assert.equal(waiting?.state, 'waiting');
+  t.mock.method(Date, 'now', () => waiting.until + 1);
+  await act(async () => { waiting.connectNow(); });
+  assert.equal(s.current.failureCode, 'boot_timeout');
+  assert.equal(s.start.mock.callCount(), 1);
 });
 
 test('a restart waits for confirmation and can reconnect without a second wake', async t => {
@@ -591,10 +701,35 @@ test('a restart waits for confirmation and can reconnect without a second wake',
   await s.emit('ready');
   await send('pending');
   await send('confirming');
-  await s.emit('error', { message: 'Connection closed' });
+  await s.emit('error', { code: 'power_disconnected' });
   assert.equal(s.current.booting, 'restart');
   assert.equal(s.current.native?.permissions.input, false);
+  const waiting = s.current.bootProgress;
+  assert.equal(waiting?.state, 'waiting');
+  await s.emit('error', { code: 'network_timeout' });
+  assert.equal(s.current.bootProgress, waiting);
+  await act(async () => { s.current.cancelBoot(); waiting.connectNow(); });
+  assert.equal(s.current.booting, undefined);
+  assert.equal(s.start.mock.callCount(), 2);
   assert.equal(wake.mock.callCount(), 0);
+});
+
+test('restart handoff cannot turn a denial, revocation, identity error or unknown close into a fresh connection', async t => {
+  const s = setup(t);
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: desktop });
+  for (const code of ['denied', 'peerCancelled', 'unpaired', 'identity_changed', undefined]) {
+    await act(async () => { s.current.reconnect(); });
+    await s.emit('grant', { permissions: { input: true, assistant: false, sound: false, gamepad: false,
+      extra: extraGrant({ power: true }) } });
+    await s.emit('ready');
+    await s.emit('power', { type: 'power', state: 'requested', action: 'restart', requestId: 1,
+      seconds: 0 } as SunshineEvent & PowerEvent);
+    await s.emit('error', { code, message: 'Connection closed' });
+    assert.equal(s.current.phase, 'failed');
+    assert.equal(s.current.failureCode, code);
+    assert.equal(s.current.bootProgress, undefined);
+  }
 });
 
 test('the viewer never wakes a computer back up after a user-requested shutdown', async t => {
@@ -607,7 +742,7 @@ test('the viewer never wakes a computer back up after a user-requested shutdown'
   await s.emit('ready');
   await s.emit('power', { type: 'power', action: 'shutdown', requestId: 7,
     state: 'requested', seconds: 0 } as SunshineEvent & PowerEvent);
-  await s.emit('error', { code: 'network_timeout' });
+  await s.emit('error', { code: 'power_disconnected' });
   assert.equal(s.current.failureCode, 'shutdown_sent');
   assert.equal(s.current.booting, undefined);
   assert.equal(wake.mock.callCount(), 0);

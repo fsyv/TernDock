@@ -60,6 +60,7 @@ export interface SunshineEvent {
     | 'folderProgress' | 'reconnecting' | 'desktopPreempt' | 'pasteOffer'
     | 'approval' | 'grant' | 'video' | 'pause' | 'rumble' | 'surfaces' | 'openNativeSurface' | 'windowState'
     | 'microphone' | 'transfer' | 'displayLayout' | 'power';
+  pasteKind?: 'file' | 'image';
   surfaces?: DesktopSurface[];
   boundWindow?: string;
   followWindow?: boolean;
@@ -242,14 +243,28 @@ export const sunshine = {
   },
   supportsAppLinks: () => !!applicationLinkApi(),
   createAppLink: (sessionId: string, id: string, title: string, peer: string, key: string) =>
-    request('createAppLink', { sessionId, id, title, peer, key }),
-  async receiveAppLaunch(handler: (key: string) => void, disposed = () => false) {
+    request<{ created: boolean }>('createAppLink', { sessionId, id, title, peer, key }),
+  async receiveAppLaunch(handler: (key: string) => Promise<void>, disposed = () => false) {
     const api = applicationLinkApi();
     if (!api || api.webviewWindow.getCurrentWebviewWindow().label !== 'main') return;
+    // One authorization may still be in flight when the second shortcut arrives.
+    // Do not race two consumers for the same catalog or miss a wake-up at the end.
+    let draining = false;
+    let notified = false;
     const take = async () => {
-      if (disposed()) return;
-      const key = await request<string | null>('takeAppLaunch');
-      if (key && /^[0-9a-f]{32}$/.test(key)) handler(key);
+      notified = true;
+      if (draining) return;
+      draining = true;
+      try {
+        while (!disposed()) {
+          notified = false;
+          const key = await request<string | null>('takeAppLaunch');
+          if (!key && !notified) return;
+          if (key && /^[0-9a-f]{32}$/.test(key) && !disposed()) await handler(key);
+        }
+      } finally {
+        draining = false;
+      }
     };
     const stop = await api.webviewWindow.getCurrentWebviewWindow().listen('terndock:app-launch', () => void take().catch(console.error));
     void take().catch(console.error);

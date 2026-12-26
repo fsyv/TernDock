@@ -11,7 +11,8 @@ import { desktopPort, withNativeDesktop } from '../../domain/nativeDesktop';
 import { nativeLan } from '../../application/state/nativeDesktops';
 import { NativeDesktopHost } from '../NativeDesktopHost';
 import { installDomEnvironment } from '../test-support/renderReactDom';
-import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
+import { learnWake, wakeEndpoint } from '../../application/state/nativeWake';
+import { installTestLocalStorage } from '../../application/state/testSupport/localStorage';
 import { DesktopPower } from '../host/DesktopPower';
 import type { PowerEvent, PowerRequest } from '../../domain/nativePower';
 import { NativeConnectionFailure } from './NativeConnectionFailure';
@@ -143,7 +144,11 @@ test('manual address and port edits clear discovery messages and invalidate pend
 test('wake uses the detected adapter without requiring the user to open Advanced or type an address', async t => {
   const app = setup(t, host);
   const form = { ...host, desktopWakeMac: undefined };
-  t.mock.method(localStorageAdapter, 'readString', (key: string) => key.startsWith('terndock.wake.v1.') ? '001122334455' : null);
+  t.after(installTestLocalStorage());
+  const target = wakeEndpoint(form);
+  assert.ok(target);
+  t.mock.method(nativeLan, 'learnWake', async () => '001122334455');
+  await learnWake(target, app.session.id, () => true);
   const wake = t.mock.method(nativeLan, 'wake', async () => {});
   const provider = { id: 'td.client', name: 'Desktop', enabled: true, capabilities: ['wake'], defaultPort: 45970 };
   await app.render(<NativeDesktopHost form={form} id={provider.id} provider={provider} setForm={() => {}} />);

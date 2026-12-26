@@ -48,6 +48,8 @@ pub(super) fn replacing_host(old: &InstalledPlugin, next: &InstalledPlugin) -> b
     old.id == next.id && [old, next].iter().all(|p| offers_standby(&p.manifest["main"]["native"]))
 }
 
+pub(super) const TD_HOST: &str = "terndock.host";
+
 fn offers_standby(entry: &Value) -> bool {
     entry["api"] == 2 && entry["kind"] == "host" && entry["platform"] == "windows-x86_64"
         && entry["capabilities"].as_array().is_some_and(|items| items.iter().any(|c| c == "standby"))
@@ -153,6 +155,13 @@ impl Native {
     }
 }
 impl Plugins {
+    pub(crate) fn has_host_binding(&self) -> bool {
+        self.desktop_restore_enabled(TD_HOST)
+            && self.store.get(TD_HOST).ok().flatten().is_some_and(|p| {
+                p.enabled && offers_standby(&p.manifest["main"]["native"])
+            })
+    }
+
     fn desktop_restore_enabled(&self, id: &str) -> bool {
         let Ok(path) = self.native_path(id) else { return false };
         matches!(path.join("desktop-standby.disabled").try_exists(), Ok(false))
@@ -160,6 +169,13 @@ impl Plugins {
     }
     pub(super) async fn restore_desktops(&self, app: &AppHandle, plugins: &[InstalledPlugin]) {
         for plugin in plugins {
+            // A separate Windows startup choice takes priority over the
+            // desktop's --hidden launch, even when it wins the instance race.
+            if plugin.id == TD_HOST && (crate::auto_launch::launched_hidden() || crate::auto_launch::launched_for_host())
+                && !crate::auto_launch::host_launch(&app.config().identifier, None).unwrap_or(false)
+            {
+                continue;
+            }
             let entry = &plugin.manifest["main"]["native"];
             if plugin.enabled
                 && offers_standby(entry)
@@ -180,7 +196,12 @@ impl Plugins {
             }
         }
     }
-    pub(super) fn clear_desktop_standby(&self, id: &str) -> Result<(), String> {
+    pub(super) fn clear_desktop_standby(&self, app: &AppHandle, id: &str) -> Result<(), String> {
+        let startup = if id == TD_HOST {
+            crate::auto_launch::host_launch(&app.config().identifier, Some(false)).map(|_| ())
+        } else {
+            Ok(())
+        };
         let dir = self.native_path(id)?;
         for name in ["desktop-standby.json", "local-discovery.json"] {
             let path = dir.join(name);
@@ -193,7 +214,7 @@ impl Plugins {
                 return Err(format!("未能取消自动待命配置，请检查目录权限。{e} / {block}"));
             }
         }
-        Ok(())
+        startup
     }
     pub(super) fn ensure_native_stopped(&self, id: &str) -> Result<(), String> {
         if self.native.state.lock().unwrap().processes.values().any(|p| p.owner == id) {
@@ -246,7 +267,7 @@ impl Plugins {
             let restored =
                 self.store
                     .restore_active_version(id, &plugin.active_version, previous)?;
-            if !replacing_host(&plugin, &restored) { self.clear_desktop_standby(id)?; }
+            if !replacing_host(&plugin, &restored) { self.clear_desktop_standby(app, id)?; }
             return Ok(self.installed(restored));
         }
         // Connections and incoming sharing are owned by the integrated

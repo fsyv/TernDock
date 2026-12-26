@@ -1,5 +1,9 @@
 export const NATIVE_APP_LINK = 'terndock.app-link.v1.';
-export const NATIVE_APP_RECENT = 'terndock.app-recent.v1.';
+export const NATIVE_APP_RECENT = 'terndock.app-recent.v2.';
+export const NATIVE_APP_OWNER = 'terndock.app-owner.v1.';
+export const NATIVE_APP_FAVORITES = 'terndock.favorite-apps.v1.';
+export const NATIVE_APP_PINNED = 'terndock.favorite-launch.v1.';
+export const NATIVE_DISPLAY_PRESETS = 'terndock.display-presets.';
 export const STORAGE_KEY_HOSTS = 'netcatty_hosts_v1';
 export const STORAGE_KEY_KEYS = 'netcatty_keys_v1';
 export const STORAGE_KEY_GROUPS = 'netcatty_groups_v1';

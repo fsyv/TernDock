@@ -10,7 +10,7 @@ import { Input } from '../ui/input';
 import { isImeKey } from '../ui/imeKey';
 import { useSunshineText } from './useSunshineText';
 
-export function NativeConnectionFailure({ host, sessionId, failedAt, failureCode, detail, onClose, onRetry, onWake, onReattach }: {
+export function NativeConnectionFailure({ host, sessionId, failedAt, failureCode, detail, onClose, onRetry, onWake, onWait, onReattach }: {
   host: Host;
   sessionId: string;
   failedAt: NativeStage;
@@ -19,6 +19,7 @@ export function NativeConnectionFailure({ host, sessionId, failedAt, failureCode
   onClose: () => void;
   onRetry: () => void;
   onWake?: () => void;
+  onWait?: () => void;
   onReattach?: () => void;
 }) {
   const t = useSunshineText();
@@ -45,8 +46,8 @@ export function NativeConnectionFailure({ host, sessionId, failedAt, failureCode
   const wake = power || (failedAt === 'connecting' && unanswered) ? onWake : undefined;
   const summary = failureCode === 'sleep_sent' ? t('已发送睡眠请求，连接已断开。', 'Sleep requested. Connection closed.')
     : failureCode === 'shutdown_sent' ? t('已发送关机请求，连接已断开。', 'Shutdown requested. Connection closed.')
-    : failureCode === 'boot_timeout' ? t('等待已超时，已停止自动重连。确认对方已开机并开启共享后，请重试。',
-      'Automatic retries timed out. Once the computer is on and sharing, try again.')
+    : failureCode === 'boot_timeout' ? t('仍未收到响应，已停止重连。请确认电脑已开机并开启共享后再试。',
+      'No response. Automatic retries have stopped. Check that the computer is on and sharing, then try again.')
     : failureCode === 'host_busy' ? t('这台电脑正在共享中，请稍后重试。', 'This computer is already sharing. Try again later.')
     : failureCode === 'connection_refused'
       ? t('连接被拒绝。请确认被控端已开启共享，并核对地址和端口。', 'Connection refused. Check that sharing is on and the address and port are correct.')
@@ -125,6 +126,7 @@ export function NativeConnectionFailure({ host, sessionId, failedAt, failureCode
         setEditor(next);
       }}>{onReattach ? t('返回标签页编辑', 'Return to tab to edit') : t('编辑主机', 'Edit host')}</Button>}
       {wake && <Button type="button" variant={power ? "default" : "outline"} size="sm" onClick={wake}>{t('唤醒并连接', 'Wake and connect')}</Button>}
+      {onWait && <Button type="button" variant="outline" size="sm" onClick={onWait}>{t('等待主机就绪', 'Wait for host')}</Button>}
       {failedAt !== 'endpoint' && <Button type="button" variant={power && wake ? 'outline' : 'default'} size="sm" onClick={onRetry}>{t('重新连接', 'Reconnect')}</Button>}
     </div>
   </>;

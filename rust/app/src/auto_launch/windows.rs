@@ -27,6 +27,27 @@ impl<'a> LoginItem<'a> {
         })
     }
 
+    pub fn for_host(name: &'a str) -> io::Result<Self> {
+        Ok(Self {
+            command: launch_command(&std::env::current_exe()?, super::HOST_ARG),
+            ..Self::for_app(name)?
+        })
+    }
+
+    // A Host preference must never override a disabled Windows startup entry.
+    pub fn set_host_enabled(&self, enabled: bool) -> io::Result<()> {
+        if enabled {
+            let (run, _) = self.root.create_subkey_with_flags(self.run, KEY_SET_VALUE)?;
+            run.set_value(self.name, &self.command)?;
+            if !self.enabled()? {
+                return Err(io::Error::other("请在 Windows「启动应用」中允许 TD Host 启动。"));
+            }
+        } else if self.is_registered()? {
+            self.delete_value(self.run)?;
+        }
+        Ok(())
+    }
+
     pub fn enabled(&self) -> io::Result<bool> {
         if !self.is_registered()? {
             return Ok(false);
@@ -80,10 +101,14 @@ impl<'a> LoginItem<'a> {
 }
 
 fn hidden_command(executable: &Path) -> OsString {
+    launch_command(executable, super::HIDDEN_ARG)
+}
+
+fn launch_command(executable: &Path, arg: &str) -> OsString {
     let mut command = OsString::from("\"");
     command.push(executable);
     command.push("\" ");
-    command.push(OsStr::new(super::HIDDEN_ARG));
+    command.push(OsStr::new(arg));
     command
 }
 
@@ -106,6 +131,30 @@ mod tests {
         fn drop(&mut self) {
             let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.0);
         }
+    }
+
+    #[test]
+    fn host_login_keeps_the_desktop_and_windows_choice() -> io::Result<()> {
+        let fixture = TestKey(format!("Software\\TernDockTest-{}", uuid::Uuid::new_v4()));
+        let (root, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(&fixture.0)?;
+        let host = LoginItem {
+            root, run: "Run", approved: "Approved", name: "TD Host",
+            command: launch_command(Path::new(r"C:\应用目录\TernDock.exe"), super::super::HOST_ARG),
+        };
+        assert_eq!(host.command, r#""C:\应用目录\TernDock.exe" --td-host"#);
+        let (run, _) = host.root.create_subkey(host.run)?;
+        run.set_value("TernDock", &"unchanged")?;
+        host.set_host_enabled(true)?;
+        assert!(host.enabled()?);
+        let (approval, _) = host.root.create_subkey(host.approved)?;
+        approval.set_raw_value(host.name, &RegValue { bytes: vec![3,0,0,0].into(), vtype: REG_BINARY })?;
+        assert!(host.set_host_enabled(true).is_err());
+        assert!(!host.enabled()?);
+        host.set_host_enabled(false)?;
+        assert!(!host.is_registered()?);
+        assert_eq!(approval.get_raw_value(host.name)?.bytes[0], 3);
+        assert_eq!(run.get_value::<String,_>("TernDock")?, "unchanged");
+        Ok(())
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AppWindow, ArrowRight, Loader2, Monitor, RefreshCw, Search, Star } from 'lucide-react';
+import { AppWindow, ArrowRight, Loader2, Monitor, RefreshCw, Search, Star, X } from 'lucide-react';
 import type { Host } from '../../domain/models';
 import { browseApplications, useQuickLaunch } from '../../application/state/nativeQuickLaunch';
 import { useNativeDesktopCapabilities } from '../../application/state/nativeDesktops';
@@ -28,6 +28,7 @@ import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
 import { SunshineSelect } from './SunshineSelect';
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem } from '../ui/context-menu';
 import { Button } from '../ui/button';
+import { ConfirmDialog } from '../ui/confirm-dialog';
 import { useSunshineText } from './useSunshineText';
 
 const isDesktop = (app: RemoteApplication) =>
@@ -79,12 +80,18 @@ function NativeLibraryRow({host, close, query, filter, disabled}: {host: Host; c
   const plugin = 'terndock.remote';
   const t = useSunshineText();
   const quick = useQuickLaunch(host, plugin, desktopPort(host));
+  const [clearHistory, setClearHistory] = useState(false);
   const matches = (value: string) => value.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
   const byHost = matches(desktopDisplayName(host)) || matches(host.hostname);
   const ids = filter === 'recent' ? quick?.recent : filter === 'star' ? quick?.favorites : undefined;
   const apps = quick?.apps.filter(a => (!ids || ids.includes(a.id)) && (byHost || matches(a.title))) ?? [];
   if (ids) apps.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
-  if (!apps.length && (!byHost || filter !== 'all')) return null;
+  const recent = filter === 'recent';
+  const canClear = recent && !!quick?.recent.length && !query.trim();
+  if (!apps.length && !canClear && (!byHost || filter !== 'all')) return null;
+  function forget(id?: string) {
+    if (!quick?.forgetRecent(id)) toast.error(t('未能更新最近记录，请重试。', 'Could not update recent apps. Try again.'));
+  }
   function open(task: Promise<void>) {
     close();
     void task.catch(() => toast.error(t('应用或授权已变化，请重新选择。','App or access changed. Choose the app again.')));
@@ -96,9 +103,22 @@ function NativeLibraryRow({host, close, query, filter, disabled}: {host: Host; c
       <span className="text-xs text-muted-foreground">{t('浏览应用和窗口','Browse apps and windows')}</span>
       <ArrowRight size={14} />
     </Button>
-    {quick && apps.map(a => <Button variant="outline" disabled={disabled} key={a.id} title={a.title} className="min-w-0 max-w-52 gap-1" onClick={() => open(quick.launch(a))}>
-      {quick.favorites.includes(a.id) ? <Star size={14} className="fill-amber-500 text-amber-500"/> : <AppWindow size={14}/>}<bdi className="truncate">{a.title}</bdi>
-    </Button>)}
+    {quick && apps.map(a => <div key={a.id} className="flex min-w-0 max-w-full items-center">
+      <Button variant="outline" disabled={disabled} title={a.title} className={`min-w-0 max-w-52 gap-1 ${recent ? 'rounded-r-none' : ''}`} onClick={() => open(quick.launch(a))}>
+        {quick.favorites.includes(a.id) ? <Star size={14} className="fill-amber-500 text-amber-500"/> : <AppWindow size={14}/>}<bdi className="truncate">{a.title}</bdi>
+      </Button>
+      {recent && <Button variant="outline" disabled={disabled} className="-ml-px shrink-0 rounded-l-none px-2"
+        title={t('从最近使用中移除', 'Remove from recent apps')}
+        aria-label={t('从最近使用中移除', 'Remove from recent apps') + ' · ' + a.title}
+        onClick={() => forget(a.id)}><X size={14} /></Button>}
+    </div>)}
+    {canClear && <Button variant="ghost" disabled={disabled} className="ml-auto text-xs text-muted-foreground" onClick={() => setClearHistory(true)}>
+      {t('清空最近记录', 'Clear recent apps')}
+    </Button>}
+    {canClear && <ConfirmDialog open={clearHistory} onOpenChange={setClearHistory}
+      title={t('清空最近记录？', 'Clear recent apps?')}
+      message={t('仅清空这台主机的最近记录，保留收藏和快捷方式。', 'Only recent apps for this host will be cleared. Favorites and shortcuts will stay.')}
+      confirmLabel={t('清空', 'Clear')} onConfirm={() => { setClearHistory(false); forget(); }} />}
   </section>;
 }
 

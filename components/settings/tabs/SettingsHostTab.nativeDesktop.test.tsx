@@ -115,6 +115,9 @@ test('waiting for login is distinct from a paused session or a pending service u
     assert.ok(validHostEvent({ ...pending, restoreReason: reason }));
   }
   assert.ok(!validHostEvent({ ...pending, restoreReason: 'other' }));
+  assert.ok(validHostEvent({ ...idle, restoreFailed: true }));
+  assert.ok(!validHostEvent({ ...pending, restoreFailed: true }));
+  assert.ok(!validHostEvent({ ...idle, restoreFailed: 'false' }));
   assert.ok(!validHostEvent({ ...idle, restoreReason: 'login' }));
   assert.ok(!validHostEvent({ ...pending, connected: true }));
   assert.ok(!validHostEvent({ ...pending, listening: true }));
@@ -507,6 +510,49 @@ test('cached expired app choices cannot be approved and a rescan requires fresh 
   assert.equal(disabled(), false);
   await click('Allow selected');
   assert.deepEqual(commands.at(-1), { type: 'applications', action: 'allow', ids: ['fresh'] });
+});
+
+test('TD Host login startup is opt-in, separate from desktop startup and verified against Windows', async t => {
+  const host = { ...plugin, id: 'terndock.host' };
+  const { renderer, I18nProvider, Tabs, SettingsHostTab, emit, click, commands } = await hostSettings(t, host.id);
+  await renderer.render(<I18nProvider locale="en"><Tabs defaultValue="host">
+    <SettingsHostTab plugin={host} value="host" appLockEnabled autoLaunch
+      setAutoLaunch={() => assert.fail('must not change desktop startup')}
+      setCloseToTray={() => assert.fail('must not change tray preferences')} />
+  </Tabs></I18nProvider>);
+  const network = { ...idle, automaticAddresses: idle.addresses, standby: 'available' as const, standbyOwned: true };
+  const start = () => Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Start automatic sharing')!;
+  assert.equal(validHostEvent({ ...network, startAtLogin: 'true' }), false);
+  await emit({ ...network, standbyOwned: false });
+  assert.ok(start().disabled);
+  await emit({ ...network, restoreFailed: true });
+  assert.match(document.body.textContent!, /Sharing did not resume/);
+  assert.ok(!start().disabled);
+  await emit(network);
+  assert.doesNotMatch(document.body.textContent!, /Sharing did not resume/);
+  assert.ok(!start().disabled);
+  assert.doesNotMatch(document.body.textContent!, /Launch TernDock at Windows sign-in|Keep running in the tray/);
+  assert.match(document.body.textContent!, /TD Host cannot show the Windows sign-in screen/);
+  assert.match(document.body.textContent!, /Connections still need approval/);
+  assert.match(document.body.textContent!, /Unlock TernDock after sign-in/);
+  await click('Start automatic sharing');
+  assert.deepEqual(commands.at(-1), { type: 'listen', address: idle.addresses[0], port: 45970,
+    restore: true, startAtLogin: true, automaticAddresses: idle.addresses });
+  const live = { ...network, listening: true, address: idle.addresses[0], restore: true };
+  await emit({ ...live, startAtLogin: false });
+  assert.match(document.body.textContent!, /Check Windows Startup apps/);
+  await emit({ ...live, startAtLogin: true, devices: [
+    { peer_id: peerId, label: 'Laptop', access: 'unattended', permissions: viewOnly },
+  ] });
+  assert.doesNotMatch(document.body.textContent!, /Connections still need approval|Check Windows Startup apps/);
+  assert.match(document.body.textContent!, /Stop sharing to turn off automatic startup/);
+  await click('Stop sharing');
+  assert.deepEqual(commands.at(-1), { type: 'stopSharing' });
+  await emit({ ...network, startAtLogin: false });
+  assert.ok(!start().disabled);
+  await click('Share this time');
+  assert.deepEqual(commands.at(-1), { type: 'listen', address: idle.addresses[0], port: 45970,
+    restore: false, automaticAddresses: idle.addresses });
 });
 
 test('TD Host starts directly across eligible routes and keeps addresses in details only', async t => {

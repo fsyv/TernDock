@@ -229,15 +229,19 @@ impl Drops {
         let raw = raw.clone();
         let action = action.to_string();
         let drops = self.clone();
-        let peer = peer.parse::<std::net::IpAddr>().map(|ip|ip.to_string())
-            .unwrap_or_else(|_|"当前已授权设备".to_string());
+        let peer = peer.to_owned();
         tauri::async_runtime::spawn_blocking(move || {
             if action == "dropBegin" {
                 let (items,bytes) = plan(&raw)?;
                 if drops.0.lock().unwrap().is_some() {return Err(BUSY.into());}
-                let first = items[0].parts.join("/");
+                let first = &items[0].parts[0];
+                let roots = items.iter().filter(|item| item.parts.len() == 1).count();
+                let selection = if roots > 1 { format!("「{first}」等 {roots} 项") } else { format!("「{first}」") };
+                let size = if bytes >= 1024 * 1024 { format!("{:.1} MiB", bytes as f64 / 1048576.0) }
+                    else if bytes >= 1024 { format!("{:.1} KiB", bytes as f64 / 1024.0) }
+                    else { format!("{bytes} B") };
                 if !window.dialog()
-                    .message(format!("将拖入的 {} 项（{} 字节）发送至 {}？\n第一项为「{}」。",items.len(),bytes,peer,first))
+                    .message(format!("将{selection}发送到{peer}？\n共 {} 项，{size}。对方确认后开始传输。",items.len()))
                     .title("发送文件").parent(&window)
                     .buttons(MessageDialogButtons::OkCancelCustom("发送".into(),"取消".into()))
                     .blocking_show() {return Err("已取消发送".into());}

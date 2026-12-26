@@ -1,4 +1,4 @@
-import { NATIVE_APP_LINK, NATIVE_APP_RECENT } from '../../infrastructure/config/storageKeys';
+import { NATIVE_APP_FAVORITES, NATIVE_APP_LINK, NATIVE_APP_OWNER, NATIVE_APP_PINNED, NATIVE_APP_RECENT } from '../../infrastructure/config/storageKeys';
 import { useSyncExternalStore } from 'react';
 import { parseDesktopSurface, parseSurfaceCatalog, parseSurfaceFeatures, windowOwnerId, type DesktopSurface } from '../../domain/desktopSurfaces';
 import { desktopPluginId, desktopPort, withNativeDesktop } from '../../domain/nativeDesktop';
@@ -15,6 +15,7 @@ export function desktopScope(plugin: string | undefined, hostId: string, port: n
 const stable = (id: unknown): id is string => typeof id === 'string' && /^app:[a-zA-Z0-9_-]{1,96}$/.test(id);
 const fingerprint = (id: unknown): id is string => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
 function favorites(raw: string): string[] {
+  if (!raw) return [];
   try {
     const list = JSON.parse(raw);
     return Array.isArray(list) ? [...new Set(list.filter(stable))] : [];
@@ -34,21 +35,58 @@ type Shortcut = { id: string; title: string; peerId: string };
 
 export class SharingPausedError extends Error {}
 
+function parseShortcuts(data: unknown): Shortcut[] {
+  if (!Array.isArray(data)) return [];
+  return data.flatMap(item => {
+    const app = parseDesktopSurface({ kind: 'app', id: item?.id, title: item?.title });
+    return app && stable(app.id) && fingerprint(item?.peerId)
+      ? [{ id: app.id, title: app.title, peerId: item.peerId as string }] : [];
+  });
+}
+
 function shortcuts(raw: string): Shortcut[] {
+  if (!raw) return [];
+  try { return parseShortcuts(JSON.parse(raw)); }
+  catch { return []; }
+}
+
+function recentApps(raw: string, peerId?: string, address?: string): Shortcut[] {
+  if (!raw) return [];
   try {
     const data = JSON.parse(raw);
-    if (!Array.isArray(data)) return [];
-    return data.flatMap(item => {
-      const app = parseDesktopSurface({ kind: 'app', id: item?.id, title: item?.title });
-      return app && stable(app.id) && fingerprint(item?.peerId)
-        ? [{ id: app.id, title: app.title, peerId: item.peerId as string }] : [];
-    });
+    if (!fingerprint(data?.peerId) || (!address && !peerId) ||
+        (address && data.address !== address) || (peerId && data.peerId !== peerId)) return [];
+    return parseShortcuts(data.apps).filter(app => app.peerId === data.peerId).slice(0, 8);
   } catch { return []; }
 }
 
-export function useFavoriteApps(scope?: string, peerId?: string) {
-  const key = 'terndock.favorite-apps.v1.' + scope;
-  const pinned = 'terndock.favorite-launch.v1.' + scope;
+export function forgetApplicationEndpoint(host: Host) {
+  // A host saved as SSH or RDP may have opened apps on a plugin's default port.
+  // Do not infer that port from the primary protocol.
+  try {
+    for (const prefix of [NATIVE_APP_OWNER, NATIVE_APP_RECENT]) {
+      for (const key of localStorageAdapter.keysByPrefix(prefix)) {
+        try {
+          const scope = JSON.parse(key.slice(prefix.length));
+          if (Array.isArray(scope) && scope[1] === host.id) localStorageAdapter.remove(key);
+        } catch { /* Leave unrelated or malformed keys alone. */ }
+      }
+    }
+  } catch { /* A host edit should not depend on storage availability. */ }
+}
+
+function savedOwner(raw: string, address?: string): string | undefined {
+  if (!raw || !address) return;
+  try {
+    const data = JSON.parse(raw);
+    if (data?.address === address && fingerprint(data.peerId)) return data.peerId;
+  } catch { /* Do not offer offline shortcuts until the device is verified. */ }
+}
+
+export function useFavoriteApps(scope?: string, peerId?: string, address?: string) {
+  const key = NATIVE_APP_FAVORITES + scope;
+  const pinned = NATIVE_APP_PINNED + scope;
+  const recentKey = NATIVE_APP_RECENT + scope;
   function read(name: string) {
     if (!scope) return '';
     try { return localStorageAdapter.readString(name) ?? ''; }
@@ -56,19 +94,30 @@ export function useFavoriteApps(scope?: string, peerId?: string) {
   }
   const raw = useSyncExternalStore(subscribeStorage, () => read(key), () => '');
   const saved = useSyncExternalStore(subscribeStorage, () => read(pinned), () => '');
+  const recentRaw = useSyncExternalStore(subscribeStorage, () => read(recentKey), () => '');
+  const ownerRaw = useSyncExternalStore(subscribeStorage, () => read(NATIVE_APP_OWNER + scope), () => '');
+  const owner = peerId ?? savedOwner(ownerRaw, address);
+  const history = owner ? recentApps(recentRaw, owner, address) : [];
   const bindings = shortcuts(saved);
-  const otherPeer = (item: Shortcut) => !!peerId && item.peerId !== peerId;
+  const otherPeer = (item: Shortcut) => !!owner && item.peerId !== owner;
   const foreign = new Set(bindings.filter(otherPeer).map(item => item.id));
   const ids = favorites(raw).filter(id => !foreign.has(id));
   const pinnedIds = new Set(ids);
-  const savedApps = bindings.filter(app => pinnedIds.has(app.id) && !otherPeer(app));
-  // Offline, only display history for shortcuts bound to one known device.
-  const owner = peerId ?? (savedApps.every(app => app.peerId === savedApps[0]?.peerId) ? savedApps[0]?.peerId : undefined);
-  const recentKey = NATIVE_APP_RECENT + JSON.stringify([scope, owner]);
-  const recent = useSyncExternalStore(subscribeStorage, () => owner ? read(recentKey) : '', () => '');
+  const savedApps = bindings.filter(app => pinnedIds.has(app.id) && app.peerId === owner);
   return {
-    ids, recent: favorites(recent),
-    shortcuts: savedApps,
+    ids, recent: history.map(item => item.id),
+    shortcuts: [...savedApps, ...history.filter(item => !savedApps.some(app => app.id === item.id))],
+    forgetRecent(id?: string) {
+      if (!scope || !address || !owner) return false;
+      try {
+        const current = recentApps(read(recentKey), owner, address);
+        if (!current.length) return false;
+        const apps = id ? current.filter(item => item.id !== id) : [];
+        if (apps.length) return localStorageAdapter.write(recentKey, { peerId: owner, address, apps });
+        localStorageAdapter.remove(recentKey);
+        return true;
+      } catch { return false; }
+    },
     toggle(app: DesktopSurface) {
       if (!scope || app.kind !== 'app' || !stable(app.id)) return false;
       const current = favorites(read(key));
@@ -97,6 +146,7 @@ type Live = {
   features?: readonly string[];
   canView?: boolean;
   boundWindow?: string;
+  recentRecorded?: boolean;
   apps: readonly DesktopSurface[];
 };
 type Intent = {
@@ -150,6 +200,26 @@ function checkIntent(view: Live) {
 }
 const views = new Map<string, Live>();
 let picker: { id: string; appId?: string } | undefined;
+
+function recordRecentApp(view: Live, surface: TerminalSession['desktopView']) {
+  if (!surface || !view.ready || view.recentRecorded || !view.peerId || !view.canView || view.paused) return;
+  const id = surface.kind === 'app' ? surface.nativeSurfaceId : surface.kind === 'window' ? surface.parentId : undefined;
+  if (!stable(id)) return;
+  // Only a catalog can supply a name. A window title may contain a private document path.
+  const source = [view, views.get(surface.nativeParentSessionId), views.get(surface.groupId)].find(candidate => candidate?.canView && !candidate.paused &&
+    candidate.peerId === view.peerId && candidate.hostId === view.hostId && candidate.address === view.address &&
+    candidate.plugin === view.plugin && candidate.port === view.port && candidate.apps.some(app => app.id === id));
+  const app = source?.apps.find(item => item.id === id);
+  if (!app) return;
+  view.recentRecorded = true;
+  const key = NATIVE_APP_RECENT + desktopScope(view.plugin, view.hostId, view.port);
+  const { peerId, address } = view;
+  try {
+    const prior = recentApps(localStorageAdapter.readString(key) ?? '', peerId, address);
+    const apps = [{ id, title: app.title, peerId }, ...prior.filter(item => item.id !== id)].slice(0, 8);
+    localStorageAdapter.write(key, { peerId, address, apps });
+  } catch { /* Storage is optional. Never interrupt an active window. */ }
+}
 
 function applicationWindows(view: Live, appId: string) {
   return view.surfaces?.filter(item => item.kind === 'window' && windowOwnerId(item) === appId) ?? [];
@@ -257,6 +327,13 @@ export function updateQuickLaunch(session: TerminalSession, event: SunshineEvent
   switch (event.type) {
     case 'approval':
       if (session.id === picker?.id) picker = undefined;
+      if (next.root && event.identityChanged) {
+        const scope = desktopScope(plugin, next.hostId, next.port);
+        try {
+          localStorageAdapter.remove(NATIVE_APP_OWNER + scope);
+          localStorageAdapter.remove(NATIVE_APP_RECENT + scope);
+        } catch { /* A blocked local store must not block approval. */ }
+      }
       if (views.delete(session.id)) changed();
       if (pending.has(session.id) && event.peerId !== pending.get(session.id)?.app.peerId) cancel(session.id);
       return;
@@ -268,6 +345,19 @@ export function updateQuickLaunch(session: TerminalSession, event: SunshineEvent
       next.peerId = fingerprint(event.peerId) ? event.peerId : undefined;
       next.canView = event.permissions?.extra?.applications === true;
       next.granted = event.permissions?.input === true && event.permissions.extra?.applications === true;
+      if (next.root) {
+        const scope = desktopScope(plugin, next.hostId, next.port);
+        const key = NATIVE_APP_RECENT + scope;
+        try {
+          const ownerKey = NATIVE_APP_OWNER + scope;
+          if (!next.canView || !next.peerId) localStorageAdapter.remove(ownerKey);
+          else if (!localStorageAdapter.write(ownerKey, { address: next.address, peerId: next.peerId })) {
+            localStorageAdapter.remove(ownerKey);
+          }
+          const raw = localStorageAdapter.readString(key);
+          if (raw && (!next.peerId || !next.canView || !recentApps(raw, next.peerId, next.address).length)) localStorageAdapter.remove(key);
+        } catch { /* A blocked local store must not block a connection. */ }
+      }
       if (!next.granted || pending.has(next.id) && pending.get(next.id)?.app.peerId !== next.peerId) cancel(next.id);
       if (previous && (previous.peerId !== next.peerId || previous.canView && !next.canView)) {
         if (next.id === picker?.id) picker = undefined;
@@ -281,18 +371,8 @@ export function updateQuickLaunch(session: TerminalSession, event: SunshineEvent
       if (!session.desktopView || session.desktopView.kind !== 'app' || !event.boundWindow?.startsWith('window:')) return;
       next.boundWindow = event.boundWindow;
       break;
-    case 'ready': {
+    case 'ready':
       next.ready = true;
-      const surface = session.desktopView;
-      const appId = surface?.kind === 'app' ? surface.nativeSurfaceId : surface?.parentId;
-      if (stable(appId) && next.peerId) {
-        const key = NATIVE_APP_RECENT + JSON.stringify([desktopScope(plugin, session.hostId, next.port), next.peerId]);
-        try {
-          const prior = favorites(localStorageAdapter.readString(key) || '');
-          localStorageAdapter.write(key, [appId, ...prior.filter(id => id !== appId)].slice(0, 8));
-        } catch { /* history is optional */ }
-      }
-    }
       break;
     case 'pause':
       next.paused = event.paused !== false;
@@ -323,6 +403,8 @@ export function updateQuickLaunch(session: TerminalSession, event: SunshineEvent
     default: return;
   }
   views.set(session.id, next);
+  // A detached view may replay ready before its catalog or grant arrives.
+  if (session.desktopView) recordRecentApp(next, session.desktopView);
   checkIntent(next);
   changed();
 }
@@ -347,11 +429,25 @@ export function canCreateApplicationLink(scope?: string, peerId?: string) {
 export async function createApplicationLink(sessionId: string, nativeScope: string, address: string, peerId: string, app: DesktopSurface) {
   const [plugin, hostId, port] = JSON.parse(nativeScope);
   if (plugin !== 'terndock.remote' || !stable(app.id) || !fingerprint(peerId)) throw new Error('Invalid app');
-  const key = crypto.randomUUID().replaceAll('-', '');
   const item: AppLink = { id: app.id, title: app.title, peerId, hostId, port, address };
-  if (!localStorageAdapter.write(NATIVE_APP_LINK + key, item)) throw new Error('Unavailable storage');
-  try { await sunshine.createAppLink(sessionId, app.id, app.title, peerId, key); }
-  catch (error) { localStorageAdapter.remove(NATIVE_APP_LINK + key); throw error; }
+  const create = async () => {
+    // Never repoint an existing shortcut after a device, host or application change.
+    const saved = localStorageAdapter.keysByPrefix(NATIVE_APP_LINK).find(name => {
+      if (!/^[0-9a-f]{32}$/.test(name.slice(NATIVE_APP_LINK.length))) return false;
+      const entry = localStorageAdapter.read<AppLink>(name);
+      return entry?.peerId === peerId && entry.hostId === hostId && entry.address === address &&
+        entry.port === port && entry.id === app.id && entry.title === app.title;
+    });
+    const key = saved?.slice(NATIVE_APP_LINK.length) ?? crypto.randomUUID().replaceAll('-', '');
+    if (!saved && !localStorageAdapter.write(NATIVE_APP_LINK + key, item)) throw new Error('Unavailable storage');
+    try { return await sunshine.createAppLink(sessionId, app.id, app.title, peerId, key); }
+    catch (error) {
+      if (!saved) localStorageAdapter.remove(NATIVE_APP_LINK + key);
+      throw error;
+    }
+  };
+  return typeof navigator !== 'undefined' && navigator.locks
+    ? navigator.locks.request('terndock-create-app-link', create) : create();
 }
 
 export async function launchAppLink(key: string, hosts: readonly Host[]) {
@@ -385,13 +481,14 @@ export function useQuickLaunch(host: Host, plugin: string, defaultPort?: number)
   useSyncExternalStore(subscribe, () => revision, () => 0);
   const view = quickLaunchTarget(host, plugin);
   const port = view?.port ?? (desktopPluginId(host) ? desktopPort(host) : defaultPort);
-  const favorite = useFavoriteApps(port ? desktopScope(plugin, host.id, port) : undefined, view?.peerId);
+  const favorite = useFavoriteApps(port ? desktopScope(plugin, host.id, port) : undefined, view?.peerId, host.hostname);
   if (!view && port && defaultPort && favorite.shortcuts.length && !existingCatalog(host, plugin, port)) {
     return {
       offline: true,
       apps: favorite.shortcuts.map(app => ({ ...app, kind: 'app' as const })),
       favorites: favorite.ids,
       recent: favorite.recent,
+      forgetRecent: favorite.forgetRecent,
       async launch(app: DesktopSurface) {
         const item = favorite.shortcuts.find(s => s.id === app.id && s.title === app.title);
         if (!item || quickLaunchTarget(host, plugin)) throw new Error('Reopen the host menu');
@@ -414,6 +511,7 @@ export function useQuickLaunch(host: Host, plugin: string, defaultPort?: number)
     apps: [...view.apps].sort((a, b) => Number(favorite.ids.includes(b.id)) - Number(favorite.ids.includes(a.id))),
     favorites: favorite.ids,
     recent: favorite.recent,
+    forgetRecent: favorite.forgetRecent,
     async launch(app: DesktopSurface) {
       const live = quickLaunchTarget(host, plugin);
       if (!live || live.id !== view.id || live.peerId !== view.peerId || !live.apps.some(a => a.id === app.id && a.title === app.title)) {

@@ -662,8 +662,8 @@ export const useSessionState = ({
       && sameDesktopGroup(parent, s) && s.status !== 'disconnected');
     const create = options?.newInstance === true && surface.kind === 'app';
     if (current && !create) {
-      if (current.poppedOut) void sunshine.activate(current.id).catch(console.error);
-      else setActiveTabId(current.workspaceId || current.id);
+      if (current.poppedOut) return sunshine.activate(current.id);
+      setActiveTabId(current.workspaceId || current.id);
       return;
     }
     const key = JSON.stringify([parent.hostId, desktopPluginId(parent), viewGroup(parent), surface.id, create]);

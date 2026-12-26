@@ -66,6 +66,10 @@ Var TernDockPriorInstallDir
       DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${BUNDLEID}"
       DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${BUNDLEID}"
     ${EndIf}
+    ReadRegStr $R0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "TernDock TD Host (${BUNDLEID})"
+    ${If} $R0 == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --td-host"
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "TernDock TD Host (${BUNDLEID})"
+    ${EndIf}
     !insertmacro TernDockRemoveShellEntries "Software\Classes"
     !insertmacro TernDockRemoveShellEntries "Software\${BUNDLEID}\ShellClasses"
     Pop $R0

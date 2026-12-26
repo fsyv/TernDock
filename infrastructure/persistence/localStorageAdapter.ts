@@ -108,6 +108,9 @@ export const localStorageAdapter = {
     localStorage.removeItem(key);
     emitLocalStorageAdapterChanged(key);
   },
+  keysByPrefix(prefix: string) {
+    return prefix ? Object.keys(localStorage).filter(key => key.startsWith(prefix)) : [];
+  },
   removeByPrefix(prefix: string) {
     if (!prefix) return;
     for (const key of Object.keys(localStorage)) {

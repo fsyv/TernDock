@@ -7,6 +7,8 @@ import { extraGrant } from '../../domain/nativeGrants';
 import { normalizeStreamPreferences, normalizeSunshineConfig, type SunshineConfig } from '../../domain/sunshine';
 import type { SunshinePanel } from './SunshineToolbar';
 import type { SunshineEvent } from '../../infrastructure/sunshine/bridge';
+import type { Host, TerminalSession } from '../../domain/models';
+import type { AppSessionRuntime, AppVaultRuntime } from '../../application/state/appRuntimeBridge';
 
 const dom = new JSDOM('<div id="root"></div><div id="portal"></div>', {
   url: 'http://localhost/', pretendToBeVisual: true,
@@ -279,6 +281,122 @@ test('host display selection preserves an inactive saved screen but cannot newly
   assert.doesNotMatch(list.textContent!, /Dock|Fallback|Virtual secondary display/);
   await key(list, 'Escape');
   await tick();
+});
+
+test('TD Remote offers only saved matching RDP endpoints, and the user chooses both sign-in and return', async t => {
+  const { default: SunshinePane } = await import('./SunshinePane');
+  const { RdpPairingHint } = await import('./RdpPairingHint');
+  const { registerAppHandlers } = await import('../../application/app/appHandlersBridge');
+  const { resolveTerminalSessionHost } = await import('../../domain/terminalHostResolution');
+  const { resolveRemoteDesktopConnectionSpec, initialRemoteDesktopAction } = await import('../../domain/remoteDesktop');
+  const { registerAppSessionRuntime, registerAppVaultRuntime } = await import('../../application/state/appRuntimeBridge');
+  const { activeTabStore } = await import('../../application/state/activeTabStore');
+  const { createRemoteDesktopSession } = await import('../../application/state/sessionFactories');
+  const render = mount(t);
+  const previous = activeTabStore.getActiveTabId();
+  const saved: Host = { id: 'one', label: 'Work PC', hostname: '192.168.0.20', username: '', port: 3389,
+    protocol: 'rdp', os: 'windows', tags: [] };
+  const second = { ...saved, id: 'two', port: 3390 };
+  const connect = t.mock.fn((_host: Host, _effective: boolean) => 'rdp');
+  registerAppHandlers({ handleConnectToHost: connect });
+  const sessions = (...list: TerminalSession[]) =>
+    registerAppSessionRuntime({ sessions: list } as AppSessionRuntime);
+  const vault = (...hosts: Host[]) => registerAppVaultRuntime({ hosts } as AppVaultRuntime);
+  t.after(() => {
+    registerAppHandlers(null);
+    registerAppVaultRuntime(null);
+    registerAppSessionRuntime(null);
+    activeTabStore.setActiveTabId(previous);
+  });
+  let emit: (event: SunshineEvent) => void;
+  t.mock.method(sunshine, 'subscribe', (_: string, listener: typeof emit) => { emit = listener; return () => {}; });
+  t.mock.method(sunshine, 'layout', async () => {});
+  t.mock.method(sunshine, 'start', async () => {});
+  const show = async (adapter: string, code: string, hostname = saved.hostname) => {
+    const host = withNativeDesktop({ ...saved, id: 'pc', hostname }, adapter, 45970);
+    await render(<>
+      <SunshinePane key={adapter + code + hostname} sessionId="td" host={host} isVisible isFocused onCloseSession={() => {}} />
+      <RdpPairingHint sessionId="rdp" />
+    </>);
+    await act(async () => emit({ type: 'error', sessionId: 'td', hostId: 'pc', code }));
+  };
+  const actions = () => [...document.querySelectorAll('button')].filter(b => b.textContent?.includes('Windows Remote Desktop'));
+  activeTabStore.setActiveTabId('td');
+  sessions();
+  vault(saved);
+  await show('td.client', 'network_timeout');
+  assert.equal(actions().length, 0);
+  await act(async () => vault({ ...saved, hostname: '127.0.0.1' }));
+  await show('terndock.remote', 'network_timeout', '127.0.0.1');
+  assert.equal(actions().length, 0);
+  await act(async () => vault(saved));
+  await show('terndock.remote', 'host_busy');
+  assert.equal(actions().length, 0);
+  await show('terndock.remote', 'network_timeout');
+  const ssh: Host = { ...saved, protocol: 'ssh', port: 22, rdpConfig: { enabled: true, tunnelTargetHost: 'other' } };
+  await act(async () => vault({ ...saved, hostname: '192.168.0.2' }, { ...second, ephemeral: true }, ssh));
+  assert.equal(actions().length, 0);
+  await act(async () => vault({ ...ssh, rdpConfig: { enabled: true, tunnelViaHostSsh: false } }));
+  assert.equal(actions().length, 1);
+  await act(async () => vault(saved, { ...saved, id: 'duplicate' }));
+  assert.equal(actions().length, 0);
+  const stored = { ...second, username: 'private', password: 'test-only', identityId: 'identity' };
+  await act(async () => vault(saved, stored));
+  assert.equal(actions().length, 2);
+  assert.equal(connect.mock.callCount(), 0);
+  await click(actions().find(b => b.textContent?.includes('3390'))!);
+  const [temporary, effective] = connect.mock.calls[0].arguments;
+  assert.equal(effective, true);
+  assert.equal(temporary.ephemeral, true);
+  assert.equal(temporary.savePassword, false);
+  assert.notEqual(temporary.id, stored.id);
+  const live: TerminalSession = { ...createRemoteDesktopSession('rdp', temporary, 'rdp'), status: 'connected' };
+  const resolved = resolveTerminalSessionHost({
+    session: live, hosts: [saved, stored, temporary], groupConfigs: [], proxyProfiles: [], localOs: 'windows',
+  });
+  const spec = resolveRemoteDesktopConnectionSpec(resolved, 'rdp');
+  assert.equal(spec.hostname, stored.hostname);
+  assert.equal(spec.port, 3390);
+  assert.equal(spec.username, '');
+  assert.equal(spec.password, undefined);
+  assert.equal(resolved.identityId, undefined);
+  assert.equal(initialRemoteDesktopAction(spec, false, false), 'prompt');
+  await act(async () => { activeTabStore.setActiveTabId('rdp'); sessions({ ...live, hostId: 'unsaved' }); });
+  assert.equal(actions().length, 0);
+  assert.equal(byText('Back to TD Remote'), undefined);
+  await act(async () => sessions({ ...live, port: 3389 }));
+  assert.equal(byText('Back to TD Remote'), undefined);
+  await act(async () => sessions({ ...live, id: 'other-rdp' }));
+  assert.equal(actions().length, 0);
+  assert.equal(byText('Back to TD Remote'), undefined);
+  await act(async () => sessions(live));
+  assert.equal(activeTabStore.getActiveTabId(), 'rdp');
+  await click(byText('Back to TD Remote'));
+  assert.equal(activeTabStore.getActiveTabId(), 'td');
+  assert.equal(actions().length, 0, 'do not interrupt the post-login retry with another login prompt');
+  await act(async () => emit({ type: 'error', sessionId: 'td', hostId: 'pc', code: 'connection_refused' }));
+  assert.match(actions()[0].textContent!, /Switch to Windows Remote Desktop/);
+  await click(actions()[0]);
+  assert.equal(activeTabStore.getActiveTabId(), 'rdp');
+  assert.equal(connect.mock.callCount(), 1);
+});
+
+test('cancelling Windows sign-in and choosing Reconnect reopens credentials without starting RDP', async t => {
+  const { RemoteDesktopPane } = await import('../remoteDesktop/RemoteDesktopPane');
+  const { TooltipProvider } = await import('../ui/tooltip');
+  const { buildStandaloneRdpHost } = await import('../../domain/remoteDesktop');
+  const host = buildStandaloneRdpHost({ hostname: '192.168.0.20', port: 3390, ephemeral: true, savePassword: false });
+  const status = t.mock.fn();
+  await mount(t)(<TooltipProvider>
+    <RemoteDesktopPane sessionId="signin" protocol="rdp" host={host} identities={[]} keys={[]}
+      isVisible isFocused onStatusChange={status} />
+  </TooltipProvider>);
+  assert.ok(document.querySelector('#rd-auth-password'));
+  await click(byText('Cancel'));
+  assert.equal(document.querySelector('#rd-auth-password'), null);
+  await click(byText('Reconnect'));
+  assert.ok(document.querySelector('#rd-auth-password'));
+  assert.equal(status.mock.calls.some(call => call.arguments[1] === 'connecting'), false);
 });
 
 test('a native desktop requests only the selected permissions and attaches video before the first frame', async t => {

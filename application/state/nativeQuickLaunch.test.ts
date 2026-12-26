@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { withNativeDesktop } from '../../domain/nativeDesktop';
+import { surfaceSession } from '../../domain/desktopSurfaces';
 import { extraGrant } from '../../domain/nativeGrants';
 import { viewOnly } from '../../domain/nativeHost';
 import { sunshine, type SunshineEvent } from '../../infrastructure/sunshine/bridge';
 import { createElement } from 'react';
 import { installDomEnvironment, createDomRenderer } from '../../components/test-support/renderReactDom';
 import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
-import { useFavoriteApps, forgetQuickLaunch, launchWhenReady, openCatalogItem, quickLaunchTarget, updateQuickLaunch } from './nativeQuickLaunch';
+import { desktopScope, useFavoriteApps, forgetQuickLaunch, launchWhenReady, openCatalogItem, quickLaunchTarget, updateQuickLaunch } from './nativeQuickLaunch';
 import { presentationSettings, viewPreferenceKey } from './nativeViewSettings';
 import { createHostTerminalSession } from './sessionFactories';
 
@@ -171,4 +172,54 @@ test('starred apps survive reopening beyond the first 32 without leaking shortcu
   assert.equal(apps.ids.length, 40);
   assert.equal(apps.shortcuts.length, 40);
   assert.equal(apps.shortcuts[39].id, 'app:0');
+});
+
+test('recent windows use catalog names and clearing history never unbinds favorites from their device', async t => {
+  const dom = installDomEnvironment();
+  const renderer = await createDomRenderer(document);
+  const plugin = 'terndock.remote';
+  const host = withNativeDesktop({
+    id: 'studio', label: 'Studio', hostname: '192.168.1.11', os: 'windows', username: '', tags: [],
+  }, plugin, 45678);
+  const app = { id: 'app:editor', title: 'Editor', kind: 'app' } as const;
+  const root = createHostTerminalSession('studio-root', host);
+  const child = surfaceSession(root, { kind: 'window', id: 'window:1', parentId: app.id, title: 'private.txt' }, 'studio-child');
+  const peer = 'c'.repeat(64);
+  const saved = new Map<string, string>();
+  t.mock.method(localStorageAdapter, 'readString', (key: string) => saved.get(key) ?? null);
+  t.mock.method(localStorageAdapter, 'write', (key: string, value: unknown) => {
+    saved.set(key, JSON.stringify(value));
+    return true;
+  });
+  t.mock.method(localStorageAdapter, 'remove', (key: string) => { saved.delete(key); });
+  t.after(async () => {
+    await renderer.unmount();
+    forgetQuickLaunch(root.id);
+    forgetQuickLaunch(child.id);
+    dom.cleanup();
+  });
+  let apps!: ReturnType<typeof useFavoriteApps>;
+  function Probe({ live }: { live?: string }) {
+    apps = useFavoriteApps(desktopScope(plugin, host.id, 45678), live, host.hostname);
+    return null;
+  }
+  const grant = (session: typeof root, peerId: string) => updateQuickLaunch(session, {
+    type: 'grant', sessionId: session.id, hostId: host.id, peerId,
+    permissions: { ...viewOnly, input: true, extra: extraGrant({ applications: true }) },
+  });
+  grant(root, peer);
+  updateQuickLaunch(root, { type: 'surfaces', sessionId: root.id, hostId: host.id, capabilities: ['window'], surfaces: [app] });
+  updateQuickLaunch(child, { type: 'ready', sessionId: child.id, hostId: host.id });
+  grant(child, peer);
+  await renderer.render(createElement(Probe, { live: peer }));
+  assert.deepEqual(apps.recent, [app.id]);
+  assert.equal([...saved.values()].some(raw => raw.includes('private.txt')), false);
+  assert.ok(apps.toggle(app));
+  assert.ok(apps.forgetRecent());
+  await renderer.render(createElement(Probe, {}));
+  assert.deepEqual(apps.recent, []);
+  assert.deepEqual(apps.shortcuts.map(item => item.title), ['Editor']);
+  grant(root, 'd'.repeat(64));
+  await renderer.render(createElement(Probe, {}));
+  assert.deepEqual(apps.shortcuts, []);
 });

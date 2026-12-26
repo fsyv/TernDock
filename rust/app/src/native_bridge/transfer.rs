@@ -41,6 +41,18 @@ pub(crate) fn safe_text(v: &Value, max: usize) -> bool {
         c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')))
 }
 
+/// Use the saved local host label, never the title of a remote window.
+pub(crate) fn destination(address: &str, local_label: Option<&Value>) -> String {
+    let ip = address.parse::<std::net::IpAddr>().ok();
+    if ip.is_some_and(|address| address.is_loopback()) { return "本机".into(); }
+    if let Some(label) = local_label.filter(|label| safe_text(label, 192))
+        .and_then(Value::as_str).map(str::trim)
+        .filter(|label| !label.is_empty() && label.parse::<std::net::IpAddr>().is_err()) {
+        return format!("「{label}」");
+    }
+    ip.map(|address| address.to_string()).unwrap_or_else(|| "当前已授权设备".into())
+}
+
 pub(crate) fn event(mut value: Value) -> Result<Value, String> {
     if value["type"] != "transfer" || !valid_id(&value["id"]) || !value["incoming"].is_boolean()
         || !matches!(value["kind"].as_str(), Some("file" | "image"))
@@ -58,9 +70,15 @@ pub(crate) fn event(mut value: Value) -> Result<Value, String> {
     if !value["error"].is_null() && !safe_text(&value["error"], 1024) {
         value["error"] = json!("传输失败，请稍后重试");
     }
+    // Older adapters can report a conflict without supporting an alternate
+    // name. Only a failed incoming file can grant this one local action.
+    let can_keep_both = value["incoming"] == true && value["kind"] == "file"
+        && value["state"] == "failed" && value["result"] == "nameConflict"
+        && value["canKeepBoth"] == true;
     value.as_object_mut().unwrap().retain(|k,v| !v.is_null() && matches!(k.as_str(),
         "type" | "id" | "incoming" | "state" | "kind" | "name" | "size" | "done" | "error"
             | "folder" | "entries" | "localHold" | "peerHold" | "result"));
+    if can_keep_both { value["canKeepBoth"] = json!(true); }
     Ok(value)
 }
 
@@ -117,6 +135,8 @@ impl Transfers {
                 let offered = matches!(slot["state"].as_str(), Some("offered" | "failed"));
                 match action {
                     "accept" | "acceptCopy" if incoming && !image && offered => (),
+                    "acceptKeepBoth" if incoming && !image && slot["state"] == "failed"
+                        && slot["result"] == "nameConflict" && slot["canKeepBoth"] == true => (),
                     "pause" if !image && matches!(slot["state"].as_str(),Some("receiving"|"sending")) => (),
                     "resume" if !image && slot["state"]=="paused" && slot["localHold"]==true => (),
                     "acceptImage" if incoming && image && slot["state"] == "offered" => (),
@@ -149,7 +169,7 @@ pub(crate) async fn choose(window: WebviewWindow, mut cmd: Value) -> Result<Opti
         return Err("请在当前窗口发起文件操作".into());
     }
     let action = cmd["action"].as_str().ok_or(INVALID)?.to_owned();
-    if !matches!(action.as_str(), "send" | "sendFolder" | "accept" | "acceptCopy" | "add") { return Ok(Some(cmd)); }
+    if !matches!(action.as_str(), "send" | "sendFolder" | "accept" | "acceptCopy" | "acceptKeepBoth" | "add") { return Ok(Some(cmd)); }
     tauri::async_runtime::spawn_blocking(move || {
         let dialog = window.dialog().file().set_parent(&window);
         match action.as_str() {
@@ -171,8 +191,11 @@ pub(crate) async fn choose(window: WebviewWindow, mut cmd: Value) -> Result<Opti
                 cmd["paths"] = serde_json::to_value([selected.into_path().map_err(|_| INVALID)?])
                     .map_err(|_| INVALID)?;
             }
-            "accept" | "acceptCopy" => {
-                let Some(selected) = dialog.set_title("选择接收文件夹").blocking_pick_folder() else {
+            "accept" | "acceptCopy" | "acceptKeepBoth" => {
+                let title = if action == "acceptKeepBoth" {
+                    "选择接收文件夹，重名时自动编号"
+                } else { "选择接收文件夹" };
+                let Some(selected) = dialog.set_title(title).blocking_pick_folder() else {
                     return Ok(None);
                 };
                 cmd["directory"] = serde_json::to_value(selected.into_path().map_err(|_| INVALID)?)
@@ -208,6 +231,25 @@ mod tests {
             assert_eq!(clean["result"], result);
             assert!(clean.get("directory").is_none());
         }
+    }
+
+    #[test]
+    fn keep_both_requires_a_supported_conflict_and_current_receive_permission() {
+        let mut state = Transfers::default();
+        let grant = json!({"extra":{"files":{"toViewer":true}}});
+        let request = json!({"action":"acceptKeepBoth","id":1,"directory":"untrusted","canKeepBoth":true});
+        let mut offer = json!({"type":"transfer","id":1,"name":"a","size":6,"done":0,
+            "incoming":true,"kind":"file","state":"failed","result":"nameConflict"});
+        state.record(&event(offer.clone()).unwrap());
+        assert!(state.authorize(&grant, false, &request).is_err());
+        offer["canKeepBoth"] = json!(true);
+        state.record(&event(offer.clone()).unwrap());
+        assert!(state.authorize(&grant, true, &request).is_err());
+        assert_eq!(state.authorize(&grant, false, &request).unwrap(),
+            json!({"type":"transfer","action":"acceptKeepBoth","id":1}));
+        offer["result"] = json!("diskFull");
+        state.record(&event(offer).unwrap());
+        assert!(state.authorize(&grant, false, &request).is_err());
     }
 
     #[test]

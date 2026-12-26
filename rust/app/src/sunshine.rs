@@ -309,6 +309,7 @@ impl Session {
         sessions.remove(&self.id);
         drop(sessions);
         self.stop();
+        windows::remember_closed_app(self);
         self.emit(json!({"type":"closed"}));
         let popup = self.view.lock().unwrap().detached.clone();
         if let Some(popup) = popup
@@ -530,15 +531,25 @@ impl Session {
             let view = sessions.get(parent)?.view.lock().unwrap();
             windows::geometry_scope(&view, input["nativeSurfaceId"].as_str()?)
         });
+        // A detached reconnect keeps its physical window. Reusing its slot
+        // also keeps a sibling closing first from changing this window's key.
+        let retained = sessions.get(&id).and_then(|old| {
+            let view = old.view.lock().unwrap();
+            (view.detached.is_some() && view.app_placement.is_some()
+                && geometry_scope.is_some() && geometry_scope == view.geometry_scope)
+                .then_some((view.geometry_slot, view.window_geometry, view.app_placement))
+        });
         let mut occupied = std::collections::HashSet::new();
         let mut peers = Vec::new();
         for other in sessions.values().filter(|s| s.id != id) {
             let view = other.view.lock().unwrap();
+            if (!view.stopped || (view.detached.is_some() && view.app_placement.is_some()))
+                && geometry_scope.is_some() && other.host_id == host_id && geometry_scope == view.geometry_scope
+            {
+                occupied.insert(view.geometry_slot);
+            }
             if view.stopped {
                 continue;
-            }
-            if geometry_scope.is_some() && other.host_id == host_id && geometry_scope == view.geometry_scope {
-                occupied.insert(view.geometry_slot);
             }
             if other.host_id == host_id && adapter_link.is_none() {
                 return Err("此主机已在另一个窗口中连接".into());
@@ -553,6 +564,12 @@ impl Session {
                 peers.push(view.input.clone());
             }
         }
+        let (geometry_slot, window_geometry, app_placement) = retained
+            .filter(|(slot, _, _)| !occupied.contains(slot))
+            .unwrap_or_else(|| {
+                let slot = (0..=occupied.len()).find(|slot| !occupied.contains(slot)).unwrap_or(0);
+                (slot, None, None)
+            });
         #[cfg(windows)]
         let (player, receiver) = player::Control::new();
         #[cfg(target_os = "macos")]
@@ -581,7 +598,9 @@ impl Session {
             view: Mutex::new(View {
                 adapter_link,
                 geometry_scope,
-                geometry_slot: (0..=occupied.len()).find(|slot| !occupied.contains(slot)).unwrap_or(0),
+                geometry_slot,
+                window_geometry,
+                app_placement,
                 owner: window.label().to_owned(),
                 detached,
                 layout,
@@ -638,11 +657,15 @@ pub fn close_owner(app: &AppHandle, label: &str) {
         .retain(|_, (_, owner)| owner != label);
     let mut sessions = state.sessions.lock().unwrap();
     let mut popups = Vec::new();
+    let mut closed_apps = Vec::new();
     sessions.retain(|_, session| {
         let view = session.view.lock().unwrap();
         let owns = session.root == label || view.owner == label;
         if session.root == label {
             popups.extend(view.detached.clone());
+        }
+        if owns && view.detached.is_some() && view.app_placement.is_some() {
+            closed_apps.push(session.clone());
         }
         drop(view);
         if owns {
@@ -654,6 +677,9 @@ pub fn close_owner(app: &AppHandle, label: &str) {
         !owns
     });
     drop(sessions);
+    for session in closed_apps {
+        windows::remember_closed_app(&session);
+    }
     for popup in popups {
         if let Some(window) = app.get_webview_window(&popup) {
             let _ = window.destroy();
@@ -667,6 +693,7 @@ pub fn shutdown(app: &AppHandle) {
     let sessions = std::mem::take(&mut *state.sessions.lock().unwrap());
     for session in sessions.into_values() {
         session.stop();
+        windows::remember_closed_app(&session);
         session.emit(json!({"type":"closed"}));
         let popup = session.view.lock().unwrap().detached.clone();
         if let Some(label) = popup
@@ -869,10 +896,9 @@ pub async fn sunshine(
         "detach" => windows::detach(&window, session)?,
         "reattach" => windows::reattach(&window, &session)?,
         "activate" => {
-            if let Some(target) = app.get_webview_window(&owner) {
-                target.unminimize().map_err(error)?;
-                target.set_focus().map_err(error)?;
-            }
+            let target = app.get_webview_window(&owner).ok_or("应用窗口已关闭")?;
+            target.unminimize().map_err(error)?;
+            target.set_focus().map_err(error)?;
         }
         "layout" => {
             let layout: Layout = serde_json::from_value(input["layout"].clone()).map_err(error)?;

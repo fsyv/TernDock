@@ -10,7 +10,7 @@ import { isSunshineAvailable } from '../../infrastructure/sunshine/availability'
 import { forgetSunshinePrivacy } from '../../infrastructure/sunshine/desktopController';
 import type { useAppVaultRuntime, AppSessionRuntime } from './appRuntimeBridge';
 import { activeTabStore } from './activeTabStore';
-import { forgetQuickLaunch, updateQuickLaunch } from './nativeQuickLaunch';
+import { forgetApplicationEndpoint, forgetQuickLaunch, updateQuickLaunch } from './nativeQuickLaunch';
 import { forgetWake, learnWake, wakeEndpoint } from './nativeWake';
 import { rememberViewSettings } from './nativeViewSettings';
 import { getConnectionLogsActions, getConnectionLogsSnapshot } from './connectionLogsStore';
@@ -34,9 +34,9 @@ function visibleParent(session: TerminalSession, sessions: readonly TerminalSess
 
 // The shell owns a stream for the whole tab lifetime. A pane may unmount when
 // moved to another window, so only the shell can determine when to stop it.
-export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime>, runtime: AppSessionRuntime) {
-  const latest = useRef({ vault, runtime });
-  latest.current = { vault, runtime };
+export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime>, runtime: AppSessionRuntime, onWindowUnavailable?: () => void) {
+  const latest = useRef({ vault, runtime, onWindowUnavailable });
+  latest.current = { vault, runtime, onWindowUnavailable };
   const existing = useRef(new Set<string>());
   const opened = useRef(new Set<string>());
   const known = useRef(new Map<string, Host>());
@@ -55,9 +55,10 @@ export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime
       const adapter = desktopPluginId(session);
       if (surface && surface.id === event.id && adapter) {
         const host = vault.hosts.find(h => h.id === hostId && h.hostname === session.hostname);
-        runtime.openNativeSurface(id, surface, host?.desktopPreferences?.[adapter], {
+        const activation = runtime.openNativeSurface(id, surface, host?.desktopPreferences?.[adapter], {
           newInstance: event.newInstance === true, peerId: event.peerId, viewOnly: event.viewOnly === true,
         });
+        void Promise.resolve(activation).catch(() => latest.current.onWindowUnavailable?.());
       }
       return;
     }
@@ -180,8 +181,10 @@ export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime
       const host = hosts.get(hostId);
       if (previous === host) continue;
       const changed = !host || previous.hostname !== host.hostname;
-      if (!host || changed || desktopPluginId(previous) !== desktopPluginId(host)
-        || desktopPort(previous) !== desktopPort(host) || host.desktopWakeMac !== previous.desktopWakeMac) {
+      const changedEndpoint = !host || changed || desktopPluginId(previous) !== desktopPluginId(host)
+        || desktopPort(previous) !== desktopPort(host);
+      if (changedEndpoint) forgetApplicationEndpoint(previous);
+      if (changedEndpoint || host?.desktopWakeMac !== previous.desktopWakeMac) {
         forgetWake(previous);
       }
       const removed = !host || !hasSunshine(host);

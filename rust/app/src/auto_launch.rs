@@ -7,6 +7,67 @@ use tauri::WebviewWindow;
 mod windows;
 
 pub const HIDDEN_ARG: &str = "--hidden";
+#[cfg(windows)]
+pub const HOST_ARG: &str = "--td-host";
+
+#[cfg(windows)]
+pub(crate) fn launched_for_host() -> bool {
+    std::env::args_os().skip(1).any(|arg| arg == HOST_ARG)
+}
+
+#[cfg(windows)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StartMode {
+    Desktop,
+    Host,
+    Both,
+    Ignore,
+}
+
+#[cfg(windows)]
+pub(crate) fn start_mode(host_arg: bool, desktop_item: bool, active_host: bool) -> StartMode {
+    match (host_arg && !desktop_item, active_host) {
+        (true, true) => StartMode::Host,
+        (true, false) => StartMode::Ignore,
+        (false, true) => StartMode::Both,
+        (false, false) => StartMode::Desktop,
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn host_login_is_independent_of_desktop_autostart_and_launch_order() {
+    assert_eq!(start_mode(true, false, true), StartMode::Host);
+    assert_eq!(start_mode(true, false, false), StartMode::Ignore);
+    for first_is_host in [false, true] {
+        assert_eq!(start_mode(first_is_host, true, true), StartMode::Both);
+        assert_eq!(start_mode(first_is_host, true, false), StartMode::Desktop);
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn host_launch(identifier: &str, enabled: Option<bool>) -> Result<bool, String> {
+    if cfg!(debug_assertions) {
+        return if enabled == Some(true) {
+            Err("请使用安装版开启登录后自动共享。".into())
+        } else {
+            Ok(false)
+        };
+    }
+    let name = format!("TernDock TD Host ({identifier})");
+    let item = windows::LoginItem::for_host(&name).map_err(|e| e.to_string())?;
+    if let Some(value) = enabled {
+        item.set_host_enabled(value).map_err(|e| e.to_string())?;
+    }
+    item.enabled().map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+pub(crate) fn also_launch_desktop(identifier: &str) -> bool {
+    windows::LoginItem::for_app(identifier)
+        .and_then(|item| item.enabled())
+        .unwrap_or(false)
+}
 
 pub fn launched_hidden() -> bool {
     #[cfg(target_os = "macos")]

@@ -159,7 +159,7 @@ pub(in crate::sunshine) async fn dispatch(
     let (connection, mut cmd, selection) = {
         let view = session.view.lock().unwrap();
         let selection = view.adapter_link.as_ref().map(|link|
-            (link.drops.clone(),view.input["address"].as_str().unwrap_or_default().to_owned()));
+            (link.drops.clone(),transfer::destination(view.input["address"].as_str().unwrap_or_default(), view.input.get("label"))));
         (view.connection_id, prepare(&view,window.label(),action,input)?,selection)
     };
     if action == "nativeTransfer" {
@@ -187,16 +187,18 @@ pub(super) async fn confirm_drop(session:&Session,mut event:Value)->Result<(),St
     let (owner,connection,peer,mut cmd)={
         let view=session.view.lock().unwrap();
         if event["desktopGeneration"]!=view.desktop_generation {return Err(DENIED.into());}
-        (view.owner.clone(),view.connection_id,view.input["address"].as_str().unwrap_or_default().to_string(),
+        let address = view.input["address"].as_str().ok_or(DENIED)?;
+        address.parse::<std::net::IpAddr>().map_err(|_| DENIED)?;
+        (view.owner.clone(),view.connection_id,transfer::destination(address, view.input.get("label")),
          prepare(&view,&view.owner,"nativeTransfer",&json!({"action":"send"}))?)
     };
     let window=session.app.get_webview_window(&owner).ok_or(DENIED)?;
-    let addr=peer.parse::<std::net::IpAddr>().map(|ip|ip.to_string()).map_err(|_|DENIED)?;
     let name=std::path::Path::new(list[0].as_str().unwrap()).file_name()
         .and_then(|s|s.to_str()).filter(|s|transfer::safe_text(&json!(s),1024)).ok_or(DENIED)?;
-    let text=format!("将拖入的 {} 项发送至 {}？\n第一项为「{}」。对方需确认接收。",list.len(),addr,name);
+    let selection = if list.len() > 1 { format!("「{name}」等 {} 项", list.len()) } else { format!("「{name}」") };
+    let text=format!("将{selection}发送到{peer}？\n对方确认后开始传输。");
     if !tauri::async_runtime::spawn_blocking(move ||window.dialog().message(text)
-        .title("发送到远程桌面").parent(&window)
+        .title("发送文件").parent(&window)
         .buttons(MessageDialogButtons::OkCancelCustom("发送".into(),"取消".into())).blocking_show()
     ).await.map_err(|_|DENIED)? { return Ok(()); }
     session.app.state::<AppLock>().require_unlocked()?;

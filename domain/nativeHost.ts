@@ -56,8 +56,10 @@ export interface HostSnapshot {
   type: 'state';
   listening: boolean;
   restore?: boolean;
+  startAtLogin?: boolean;
   discovery?: boolean;
   restorePending?: boolean;
+  restoreFailed?: boolean;
   restoreReason?: 'checking' | 'login' | 'network' | 'service' | 'port' | 'retry' | null;
   gamepadAvailable?: boolean;
   virtualDisplayStatus?: 'ready' | 'locked' | 'rdp' | 'unavailable' | null;
@@ -143,6 +145,9 @@ export function validHostEvent(value: unknown): value is HostEvent {
           && validGrant(event.accessPolicy.permissions)))
         && (event.discovery === undefined || typeof event.discovery === 'boolean')
         && (event.restore == null || typeof event.restore === 'boolean')
+        && (event.startAtLogin === undefined || typeof event.startAtLogin === 'boolean')
+        && (event.restoreFailed === undefined || event.restoreFailed === false
+          || (event.restoreFailed === true && !event.restore && !event.restorePending && !event.listening && !event.connected))
         && (event.restoreReason == null || (event.restorePending === true
           && ['checking', 'login', 'network', 'service', 'port', 'retry'].includes(event.restoreReason)))
         && (event.restorePending == null || event.restorePending === false
@@ -187,7 +192,7 @@ export type HostCommand =
   | TransferRequest | HostApplicationsRequest
   | { type: 'micOutput'; endpoint: string }
   | { type: 'status' | 'stopSharing' | 'disconnect' | 'deny' }
-  | { type: 'listen'; address: string; port: number; restore: boolean; automaticAddresses?: string[] }
+  | { type: 'listen'; address: string; port: number; restore: boolean; startAtLogin?: true; automaticAddresses?: string[] }
   | { type: 'pause'; paused: boolean }
   | { type: 'revoke'; peerId: string }
   | { type: 'standby'; enabled: boolean }

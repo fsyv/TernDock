@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type DragEvent, type Ref } from 'react';
+import { useState, type Ref } from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import type { HostGrant } from '../../domain/nativeHost';
-import { canTransfer, type Transfer, type TransferAction, type TransferRequest } from '../../domain/nativeWorkspace';
-import { stageNativeDrop } from '../../application/state/nativeDesktops';
+import { canTransfer, type Transfer, type TransferRequest } from '../../domain/nativeWorkspace';
+import { useNativeTransferControls, type NativeTransferControls, type TransferIssue } from '../../application/state/useNativeTransfers';
+import { formatFileSize } from '../../application/state/sftp/utils';
 import { Button } from '../ui/button';
 import { transferHint, transferLabel } from './transferResult';
 
@@ -13,63 +14,55 @@ const states = {
   complete: ['已完成', 'Complete'], cancelled: ['已取消', 'Cancelled'], failed: ['失败', 'Failed'],
 };
 
-export function NativeTransfers({ host = false, grant, transfers = [], onRequest, disabled, reviewRef }: {
+const issues: Record<Exclude<TransferIssue, 'tooMany'>, [string, string]> = {
+  dropSize: ['拖放上限为 256 MiB。请改用「发送文件」或「发送文件夹」。', 'Drops are limited to 256 MiB. Use Send files or Send folder.'],
+  dropCount: ['拖放最多 256 项，含子文件夹。请分批拖放或用按钮选择。', 'Drop up to 256 items including subfolders. Split the drop or use a picker.'],
+  dropDepth: ['文件夹超过 12 层，请分开选择子文件夹。', 'Drops support up to 12 levels. Select subfolders separately.'],
+  dropDuplicate: ['有同名项目，请改名或分开发送。', 'Rename duplicate items or send them separately.'],
+  dropInvalid: ['无法读取拖放内容。请检查文件名和路径，或用按钮选择。', 'Check the file names and paths or use a picker.'],
+  drop: ['拖放失败。请检查连接，或用按钮选择文件。', 'Drop failed. Check the connection or use a picker.'],
+  focus: ['文件尚未发出。请重新拖入，准备期间保持窗口在前台。', 'Nothing sent. Drop again and keep this window active during preparation.'],
+  busy: ['已有文件正在准备或发送。请完成或取消当前传输。', 'Finish or cancel the current transfer first.'],
+  request: ['操作失败，请检查连接和传输权限。', 'Check access and connection and try again.'],
+};
+
+type TransferProps = {
   host?: boolean;
   reviewRef?: Ref<HTMLDivElement>;
   grant: HostGrant;
   transfers?: readonly Transfer[];
   onRequest: (command: TransferRequest) => Promise<void>;
   disabled?: boolean;
-}) {
+  controls?: NativeTransferControls;
+  pasteKind?: Transfer['kind'];
+};
+
+export function NativeTransfers(props: TransferProps) {
+  return props.controls ? <TransferPanel {...props} controls={props.controls} /> : <HostTransfers {...props} />;
+}
+
+function HostTransfers(props: TransferProps) {
+  const controls = useNativeTransferControls(props);
+  return <TransferPanel {...props} controls={controls} />;
+}
+
+function TransferPanel({ host = false, grant, transfers = [], controls, disabled, reviewRef, pasteKind }:
+  TransferProps & { controls: NativeTransferControls }) {
   const zh = useI18n().resolvedLocale.startsWith('zh');
   const t = (cn: string, en: string) => zh ? cn : en;
-  const [error, setError] = useState<'request' | 'drop' | 'tooMany'>();
-  const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [progress, setProgress] = useState<number>();
-  const active = useRef<AbortController | undefined>(undefined);
+  const { task, error, sending, drop, canDrop, cancel, request } = controls;
   const sendFiles = canTransfer(grant, host, false, 'file');
   const sendImage = canTransfer(grant, host, false, 'image');
   const incoming = canTransfer(grant, host, true, 'file') || canTransfer(grant, host, true, 'image');
-  const sending = transfers.some(item => !item.incoming && ['preparing', 'offered', 'sending', 'paused', 'resuming'].includes(item.state));
-  useEffect(() => () => { active.current?.abort(); }, []);
-  useEffect(() => {
-    if (!sendFiles || disabled) active.current?.abort();
-  }, [sendFiles, disabled]);
   if (!incoming && !sendFiles && !sendImage) return null;
-  async function request(action: TransferAction, id?: number) {
-    if (active.current || busy || disabled) return;
-    setError(undefined);
-    setBusy(true);
-    try {
-      await onRequest({ type: 'transfer', action, id });
-    } catch (cause) {
-      const reason = cause instanceof Error ? cause.message : String(cause);
-      setError(reason.includes('2048 项') ? 'tooMany' : 'request');
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function drop(event: DragEvent<HTMLDivElement>) {
-    event.preventDefault();
-    event.stopPropagation();
-    setDragging(false);
-    if (!sendFiles || active.current || busy || disabled || sending) return;
-    const controller = new AbortController();
-    active.current = controller;
-    setProgress(0);
-    setError(undefined);
-    try {
-      await stageNativeDrop(event.dataTransfer, onRequest, controller.signal, setProgress);
-    } catch (cause) {
-      const detail = cause instanceof Error ? cause.message : String(cause);
-      if (!controller.signal.aborted && detail !== '已取消发送') setError('drop');
-    } finally {
-      active.current = undefined;
-      setProgress(undefined);
-    }
-  }
+  const pasteFiles = !sending && sendFiles && pasteKind === 'file';
+  const pasteImage = !sending && sendImage && pasteKind === 'image';
   return <div className="min-w-0 space-y-2 p-3 text-xs">
+    {(pasteFiles || pasteImage) && <p role="status" className="font-medium">
+      {pasteFiles ? t('要发送剪贴板里的文件吗？', 'Send the files on your clipboard?')
+        : t('要发送剪贴板里的图片吗？', 'Send the image on your clipboard?')}
+    </p>}
     {transfers.some(v => !v.incoming && v.kind === 'file' && v.state === 'failed' && v.result !== 'interrupted') && <p className="text-muted-foreground">
       {t('上次发送失败。可在下方重试，发送新内容会取消上次任务。', 'Retry below or send new content to replace the failed transfer.')}
     </p>}
@@ -78,18 +71,29 @@ export function NativeTransfers({ host = false, grant, transfers = [], onRequest
       onDragOver={event => {
         event.preventDefault();
         event.stopPropagation();
-        const canDrop = !busy && !disabled && !sending && !active.current && event.dataTransfer.types.includes('Files');
-        event.dataTransfer.dropEffect = canDrop ? 'copy' : 'none';
-        setDragging(canDrop);
+        const allowed = canDrop && event.dataTransfer.types.includes('Files');
+        event.dataTransfer.dropEffect = allowed ? 'copy' : 'none';
+        setDragging(allowed);
       }}
-      onDragLeave={() => setDragging(false)} onDrop={event => void drop(event)}>
-      {progress === undefined ? t('拖放文件或文件夹到这里，确认后发送', 'Drop files or folders here. Confirm before sending.')
+      onDragLeave={() => setDragging(false)} onDrop={event => {
+        event.preventDefault();
+        event.stopPropagation();
+        setDragging(false);
+        if (event.dataTransfer.types.includes('Files')) void drop(event.dataTransfer);
+      }}>
+      {!task || task.phase === 'request' ? (sending
+        ? t('当前传输结束后可继续发送', 'Wait for this transfer before sending more.')
+        : t('拖入文件或文件夹，确认后发送', 'Drop files or folders here. Confirm before sending.'))
         : <div className="flex items-center justify-between gap-2">
-          <span role="status">{t('准备发送', 'Preparing to send')} · {Math.round(progress * 100)}%</span>
-          <Button type="button" variant="outline" size="sm" onClick={() => active.current?.abort()}>{t('取消', 'Cancel')}</Button>
+          <span role="status">{task.phase === 'collect' ? t('正在整理文件…', 'Collecting items…')
+            : task.phase === 'confirm' ? t('请在弹窗中确认发送', 'Confirm in the dialog')
+            : task.phase === 'commit' ? t('正在提交…', 'Submitting…')
+            : t('准备发送', 'Preparing to send') + ' · ' + task.progress + '%'}</span>
+          {(task.phase === 'collect' || task.phase === 'stage') &&
+            <Button type="button" variant="outline" size="sm" onClick={cancel}>{t('取消', 'Cancel')}</Button>}
         </div>}
     </div>}
-    <fieldset disabled={disabled || busy || progress !== undefined} className="min-w-0 space-y-2">
+    <fieldset disabled={disabled || !!task} className="min-w-0 space-y-2">
     <legend className="sr-only">{t('文件与图片', 'Files and images')}</legend>
     <fieldset disabled={sending} className="flex flex-wrap gap-2">
       {sendFiles && <>
@@ -99,11 +103,11 @@ export function NativeTransfers({ host = false, grant, transfers = [], onRequest
         <Button size="sm" type="button" variant="outline" onClick={() => void request('sendFolder')}>
           {t('发送文件夹', 'Send folder')}
         </Button>
-        <Button size="sm" type="button" variant="outline" onClick={() => void request('sendClipboardFiles')}>
+        <Button size="sm" type="button" variant={pasteFiles ? 'default' : 'outline'} onClick={() => void request('sendClipboardFiles')}>
           {t('发送剪贴板中的文件', 'Send clipboard files')}
         </Button>
       </>}
-      {sendImage && <Button size="sm" type="button" variant="outline" onClick={() => void request('sendImage')}>
+      {sendImage && <Button size="sm" type="button" variant={pasteImage ? 'default' : 'outline'} onClick={() => void request('sendImage')}>
         {t('发送剪贴板图片', 'Send clipboard image')}
       </Button>}
     </fieldset>
@@ -113,15 +117,14 @@ export function NativeTransfers({ host = false, grant, transfers = [], onRequest
     </p>}
     {error && <p role="alert" className="text-destructive">{error === 'tooMany'
       ? transferHint('tooMany', zh)
-      : error === 'drop'
-      ? t('无法完成拖放。最多支持 256 项、共 256 MiB。也可以点击按钮选择文件或文件夹。',
-        'Could not finish the drop. Drops support up to 256 items and 256 MiB in total. You can also use the file or folder picker.')
-      : t('无法完成操作，请检查传输权限和连接。', 'Check access and connection and try again.')}</p>}
+      : issues[error][zh ? 0 : 1]}</p>}
     {transfers.map(item => {
       const { state, kind, incoming, id } = item;
       if (!canTransfer(grant, host, incoming, kind)) return null;
       const failedImage = state === 'failed' && kind === 'image';
-      const hint = item.result && transferHint(item.result, zh);
+      const keepBoth = incoming && kind === 'file' && state === 'failed' && item.result === 'nameConflict' && item.canKeepBoth === true;
+      const hint = keepBoth ? t('已有同名项目。保留两份会为新文件或文件夹自动编号。', 'A name is already in use. Keep both adds a number to the new file or folder.')
+        : item.result && transferHint(item.result, zh);
       const detail = !failedImage ? hint ?? item.error : incoming
         ? t('图片接收失败，请让对方重新发送。', 'Could not receive the image. Ask the sender to send it again.')
         : t('图片发送失败，请重新复制图片并点击「发送剪贴板图片」。', 'Copy the image again, then click “Send clipboard image”.');
@@ -141,16 +144,23 @@ export function NativeTransfers({ host = false, grant, transfers = [], onRequest
           <span role="status">{item.result ? transferLabel(item.result, zh) : states[state][zh ? 0 : 1]}</span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="mr-auto break-all tabular-nums">{item.done.toLocaleString()} / {item.size.toLocaleString()} B</span>
+          <span className="mr-auto tabular-nums" title={item.size.toLocaleString() + ' B'}>
+            {item.size > 0 && ['sending', 'receiving', 'paused', 'resuming'].includes(state) &&
+              Math.floor(item.done / item.size * 100) + '% · ' + formatFileSize(item.done) + ' / '}
+            {formatFileSize(item.size)}
+          </span>
           {incoming && (state === 'offered' || (state === 'failed' && !failedImage)) && <>
             <Button size="sm" type="button" variant="outline" onClick={() => void request('reject', id)}>{t('拒绝', 'Decline')}</Button>
-            <Button size="sm" type="button" onClick={() => void request(kind === 'image' ? 'acceptImage' : 'accept', id)}>
+            <Button size="sm" type="button" variant={keepBoth ? 'outline' : 'default'} onClick={() => void request(kind === 'image' ? 'acceptImage' : 'accept', id)}>
               {kind === 'image' ? t('复制到剪贴板', 'Copy to clipboard') : t('选择保存位置…', 'Save to…')}
             </Button>
             {kind === 'file' && <Button type="button" size="sm" variant="outline" onClick={() => void request('acceptCopy', id)}>
               {t('保存并复制到剪贴板…', 'Save and copy to clipboard…')}
             </Button>}
-            {kind === 'file' && item.done > 0 && <Button size="sm" type="button" onClick={() => void request('retry', id)}>
+            {keepBoth && <Button type="button" size="sm" onClick={() => void request('acceptKeepBoth', id)}>
+              {t('保留两份…', 'Keep both…')}
+            </Button>}
+            {kind === 'file' && !keepBoth && item.done > 0 && <Button size="sm" type="button" onClick={() => void request('retry', id)}>
               {t('继续接收', 'Continue receiving')}
             </Button>}
           </>}

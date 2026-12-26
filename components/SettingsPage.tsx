@@ -785,6 +785,7 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                     {!appLock?.locked && hostPlugins.map(plugin => (
                         <SettingsLazyTab key={plugin.id + plugin.archiveSha256} value={"host:" + plugin.id}>
                             <LazySettingsHostTab onHostStatus={setHostInfo} onIncoming={onIncoming} onReviewTransfers={handleTabChange} plugin={plugin} value={"host:" + plugin.id}
+                                appLockEnabled={settings.appLockSettings.enabled}
                                 setAutoLaunch={settings.autoLaunchSupported ? settings.setAutoLaunchEnabled : undefined}
                                 closeToTray={settings.closeToTray && settings.showTrayIcon}
                                 setCloseToTray={value => {

@@ -414,7 +414,7 @@ pub(super) async fn run(
                                             (clipboard_win::is_format_avail(8) || clipboard_win::is_format_avail(17));
                                         if (files && grant["extra"]["files"]["toHost"]==true)
                                             || (image && grant["extra"]["images"]["toHost"]==true){
-                                            s.emit(json!({"type":"pasteOffer"}));
+                                            s.emit(json!({"type":"pasteOffer","pasteKind": if files {"file"} else {"image"}}));
                                             continue;
                                         }
                                     }

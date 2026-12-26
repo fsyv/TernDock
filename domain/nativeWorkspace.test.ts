@@ -206,4 +206,5 @@ test('automatic wake is bounded and only applies to a manually opened, unreachab
   assert.equal(bootDelay('restart', 0, 120000), 15000);
   assert.equal(bootDelay('login', 0, 120000), 1500);
   assert.equal(bootDelay('wake', 9, 12000), undefined);
+  assert.equal(bootDelay('wake', 12, 120000), undefined);
 });

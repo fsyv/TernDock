@@ -395,6 +395,48 @@ fn desktop_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
+fn create_main_window(app: &tauri::AppHandle, start_hidden: bool) -> tauri::Result<()> {
+    let locked = app.state::<app_lock::AppLock>().require_unlocked().is_err();
+    let window = desktop_window(app, "main", "index.html")
+        .center()
+        .title("TernDock")
+        .inner_size(1400.0, 900.0)
+        .min_inner_size(960.0, 480.0)
+        .prevent_overflow()
+        .visible(!start_hidden)
+        .content_protected(locked)
+        .build()?;
+    let app_handle = app.clone();
+    #[cfg(windows)]
+    auto_update::schedule(app_handle.clone(), std::time::Duration::from_secs(5));
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            if desktop_tray::hide_on_close(&app_handle) {
+                return;
+            }
+            log_shutdown::close_after_log_shutdown(app_handle.clone(), "main".into());
+        }
+        WindowEvent::Destroyed => {
+            #[cfg(target_os = "macos")]
+            mac_native_plugins::stop_all(&app_handle);
+            #[cfg(windows)]
+            {
+                deep_links::renderer_destroyed(&app_handle);
+                plugin_guest::Plugins::close_windows(&app_handle);
+            }
+            global_shortcut::remove_after_main_close(&app_handle);
+            desktop_tray::main_destroyed(&app_handle);
+            release_window_services(&app_handle, "main");
+            if let Some(settings) = app_handle.get_webview_window("settings") {
+                let _ = settings.close();
+            }
+        }
+        _ => {}
+    });
+    Ok(())
+}
+
 fn main() {
     #[cfg(windows)]
     if let Some(code) = clipboard::bootstrap_reader() {
@@ -452,7 +494,11 @@ fn main() {
             if !args
                 .iter()
                 .skip(1)
-                .any(|arg| arg == auto_launch::HIDDEN_ARG)
+                .any(|arg| {
+                    #[cfg(windows)]
+                    if arg == auto_launch::HOST_ARG { return true; }
+                    arg == auto_launch::HIDDEN_ARG
+                })
             {
                 let _ = desktop_tray::reveal_main(app);
             }
@@ -927,8 +973,12 @@ fn main() {
                 app.path().app_data_dir()?.join("recordings"),
             )?);
             app_lock::synchronize(app.handle().clone());
-            let start_hidden =
-                auto_launch::launched_hidden() && desktop_tray::pin_for_hidden_start(app.handle());
+            #[cfg(windows)]
+            let launching_host = auto_launch::launched_for_host();
+            #[cfg(not(windows))]
+            let launching_host = false;
+            let login_start = launching_host || auto_launch::launched_hidden();
+            let start_hidden = login_start && desktop_tray::pin_for_hidden_start(app.handle());
             #[cfg(windows)]
             {
                 app.manage(ai_cli_discovery::codex_login::Logins::default());
@@ -967,48 +1017,40 @@ fn main() {
                 }
                 Err(error) => eprintln!("Desktop extension store could not load: {error}"),
             }
-            let window = desktop_window(app.handle(), "main", "index.html")
-                .center()
-                .title("TernDock")
-                .inner_size(1400.0, 900.0)
-                .min_inner_size(960.0, 480.0)
-                .prevent_overflow()
-                .visible(!start_hidden)
-                .content_protected(locked)
-                .build()?;
-            let app_handle = app.handle().clone();
             #[cfg(windows)]
-            auto_update::schedule(app_handle.clone(), std::time::Duration::from_secs(5));
-            window.on_window_event(move |event| match event {
-                WindowEvent::CloseRequested { api, .. } => {
-                    api.prevent_close();
-                    if desktop_tray::hide_on_close(&app_handle) {
-                        return;
+            if login_start {
+                use auto_launch::StartMode;
+                let id = &app.config().identifier;
+                let active = auto_launch::host_launch(id, None).unwrap_or(false)
+                    && app.try_state::<plugin_guest::Plugins>().is_some_and(|p| p.has_host_binding());
+                let mode = auto_launch::start_mode(launching_host, auto_launch::also_launch_desktop(id), active);
+                match mode {
+                    StartMode::Ignore => {
+                        app.handle().exit(0);
+                        return Ok(());
                     }
-                    log_shutdown::close_after_log_shutdown(app_handle.clone(), "main".into());
+                    StartMode::Host | StartMode::Both => {
+                        let deferred = mode == StartMode::Host && start_hidden;
+                        if deferred { desktop_tray::defer_main(app.handle(), locked); }
+                        plugin_guest::Plugins::start_background_host(app.handle());
+                        if deferred { return Ok(()); }
+                    }
+                    StartMode::Desktop => {}
                 }
-                WindowEvent::Destroyed => {
-                    #[cfg(target_os = "macos")]
-                    mac_native_plugins::stop_all(&app_handle);
-                    #[cfg(windows)]
-                    {
-                        deep_links::renderer_destroyed(&app_handle);
-                        plugin_guest::Plugins::close_windows(&app_handle);
-                    }
-                    global_shortcut::remove_after_main_close(&app_handle);
-                    desktop_tray::main_destroyed(&app_handle);
-                    release_window_services(&app_handle, "main");
-                    if let Some(settings) = app_handle.get_webview_window("settings") {
-                        let _ = settings.close();
-                    }
-                }
-                _ => {}
-            });
+            }
+            create_main_window(app.handle(), start_hidden)?;
             Ok(())
         })
         .build(context)
         .expect("could not start the TernDock desktop host")
         .run(|app, event| {
+            // Closing the last consent dialog must not terminate a tray-only
+            // Host. Explicit Quit and OS shutdown always take precedence.
+            #[cfg(windows)]
+            if let tauri::RunEvent::ExitRequested { code: None, ref api, .. } = event
+                && desktop_tray::main_deferred(app) {
+                api.prevent_exit();
+            }
             #[cfg(target_os = "macos")]
             if matches!(event, tauri::RunEvent::Reopen { .. }) {
                 let _ = desktop_tray::reveal_main(app);
