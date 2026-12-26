@@ -27,6 +27,8 @@ pub(in crate::ssh) struct Stats {
     disks: Vec<Disk>,
     disk_read_speed: Option<f64>,
     disk_write_speed: Option<f64>,
+    fd_used: Option<u64>,
+    fd_max: Option<u64>,
     pub network_ready: bool,
     pub net_rx_speed: u64,
     pub net_tx_speed: u64,
@@ -287,6 +289,17 @@ impl Baseline {
             gpu: parse_gpu(get("GPU")),
             ..Stats::default()
         };
+        // Linux file-nr reports allocated, unused and maximum file handles.
+        // Omit the indicator when procfs is unavailable or the sample is incomplete.
+        let mut counters = get("FD").split_whitespace();
+        let mut fd = || counters.next().and_then(parse_number);
+        if let (Some(allocated), Some(unused), Some(max)) = (fd(), fd(), fd())
+            && max > 0
+            && let Some(used) = allocated.checked_sub(unused)
+        {
+            stats.fd_used = Some(used);
+            stats.fd_max = Some(max);
+        }
         let cpu = {
             let mut cpu = get("CPURAW").split_whitespace().filter_map(parse_number);
             cpu.next().zip(cpu.next())

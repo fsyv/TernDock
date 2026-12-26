@@ -4,17 +4,17 @@ TernDock publishes a Windows x64 installer and separate macOS 13+ disk images fo
 
 ## Sync and validate
 
-Keep the fork as `origin` and add Netcatty as `upstream` with automatic tag fetching disabled.
+Keep the fork as `origin`. Add Netcatty once with `git remote add --no-tags upstream https://github.com/binaricat/Netcatty.git`. Fetch each published release into a separate namespace because the fork can have a different commit under the same tag name. The example below targets [Netcatty v1.2.4](https://github.com/binaricat/Netcatty/releases/tag/v1.2.4).
 
 ```sh
-git remote add --no-tags upstream https://github.com/binaricat/Netcatty.git
-git fetch --no-tags upstream
-git switch -c sync/netcatty origin/main
-git merge upstream/main
-git push -u origin HEAD
+git fetch --no-tags origin main
+git fetch --no-tags upstream refs/tags/v1.2.4:refs/upstream-releases/v1.2.4
+git switch -c sync/netcatty-1.2.4 origin/main
+git log --oneline --no-merges HEAD..refs/upstream-releases/v1.2.4
+git merge --no-ff --no-commit 'refs/upstream-releases/v1.2.4^{commit}'
 ```
 
-Open a pull request against the fork's protected `main` branch. Resolve conflicts and wait for both required checks. Use a merge commit for upstream syncs so the release tag stays in the branch history. Keep the TernDock release workflow and product links during upstream merges. The workflow requires the upstream release commit to be present in the fork history. Fork tags reference TernDock commits. Fetch specific upstream tags into `FETCH_HEAD` to inspect them in the fork checkout.
+Resolve conflicts and review automatically merged files against the [maintenance checklist](maintenance.md). Preserve the Tauri runtime, native extensions, release workflow and product links. Port relevant Electron behavior to the Tauri implementation. After validation, commit the merge, run `git merge-base --is-ancestor 'refs/upstream-releases/v1.2.4^{commit}' HEAD` and push the sync branch. Open a pull request against the fork's protected `main` branch and wait for both required checks. Merge the pull request with a merge commit. The release workflow requires the upstream release commit in the history of `main`.
 
 Run **TernDock Desktop Release** from GitHub Actions on `main` with the four-part TernDock tag. Leave **Publish** off for a build-only run. The Windows job checks the upstream tag, installs the NSIS package, runs the installed MCP probe, verifies repair and uninstall on a fresh hosted VM, then signs the installer for in-app updates. The Mac jobs build each architecture on its matching runner, mount and validate each DMG, and run the packaged MCP executable. The [macOS development guide](macos-development.md) covers local builds and the separate native WebView test.
 

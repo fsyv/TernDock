@@ -111,7 +111,7 @@ import { optionArrowWordJumpSequence } from "./optionArrowWordJump";
 import { commandArrowLineJumpSequence } from "./commandArrowLineJump";
 import { optionYankLastArgSequence } from "./optionYankLastArg";
 import { watchDevicePixelRatio } from "./rendererDprWatch";
-import { dispatchWin32InputModeEvent } from "./win32InputMode";
+import { dispatchWin32InputModeEvent, isWin32SyntheticDummyKeyEvent } from "./win32InputMode";
 import { shouldDeferWebglUntilVisible } from "./webglRendererPolicy";
 import {
   createBoundedLigaturesAddon,
@@ -2127,6 +2127,12 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   };
 
   term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
+    // Ignore menu-masking virtual keys before xterm or the pressed-key maps
+    // consume them. Leave the associated clipboard gesture to the OS.
+    if (term.modes.win32InputMode && isWin32SyntheticDummyKeyEvent(e)) {
+      return false;
+    }
+
     // Preserve mouse selection across keystrokes when enabled. xterm.js
     // unconditionally clears the selection on user input
     // (SelectionService.ts: coreService.onUserInput → clearSelection).

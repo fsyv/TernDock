@@ -21,6 +21,7 @@ const { registerPrivacyHandlers } = require("./aiBridge/privacyHandlers.cjs");
 const { getCliLauncherPath, TOOL_CLI_DISCOVERY_ENV_VAR } = require("../../runtime/cli/discoveryPath.cjs");
 const { injectCliTransportEnv } = require("../../runtime/cli/cliChatSession.cjs");
 const { getExternalMcpDiscoveryFilePath } = require("../../runtime/cli/externalMcpDiscoveryPath.cjs");
+const { createTitleDiagnosticsWriter } = require("./aiBridge/titleDiagnostics.cjs");
 const {
   scanUserSkills,
   buildUserSkillsContext,
@@ -1001,6 +1002,9 @@ function createHandlerContext(ipcMain) {
 
 function registerHandlers(ipcMain) {
   const context = createHandlerContext(ipcMain);
+  const recordTitleDiagnostic = createTitleDiagnosticsWriter(() => electronModule.app.getPath("userData"));
+  ipcMain.handle("netcatty:ai:title-diagnostic", (event, payload) =>
+    validateSender(event) && event.senderFrame?.parent === null ? recordTitleDiagnostic(payload) : false);
   Object.assign(context, createAgentCliHelpers(context));
   registeredContext = context;
 

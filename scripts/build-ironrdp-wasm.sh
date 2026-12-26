@@ -116,9 +116,9 @@ run_host_tests() {
   echo "Running IronRDP host unit tests (ironrdp-pdu, ironrdp-connector, ironrdp-web)..."
   (
     cd "${SRC_DIR}"
-    cargo test -p ironrdp-pdu --lib --locked -- crypto:: gcc:: server_license::
+    cargo test -p ironrdp-pdu --lib --locked -- crypto:: gcc:: server_license:: session_info::
     cargo test -p ironrdp-connector --lib --locked
-    cargo test -p ironrdp-testsuite-core --test integration_tests_core --locked -- pdu::server_license connector::license_exchange clipboard::upload_and_cleanup
+    cargo test -p ironrdp-testsuite-core --test integration_tests_core --locked -- pdu::server_license pdu::server_redirection connector::license_exchange clipboard::upload_and_cleanup
     # Run host-compatible unit tests (RDPDR drive PDU marshalling, multi-monitor
     # layout validation, load_balance_info, audio/printer/drive channel
     # attachment, RDCleanPath, file-transfer marshalling). Clipboard JS bridge
@@ -230,7 +230,9 @@ package_output() {
       "0009-preserve-non-io-channel-pdus-during-activation.patch",
       "0010-accept-unlocked-xrdp-clipboard-requests.patch",
       "0011-clip-resize-damage-to-current-framebuffer.patch",
-      "0012-advertise-dynamic-resize-capable-build.patch"
+      "0012-advertise-dynamic-resize-capable-build.patch",
+      "0013-accept-logon-info-v2-fixed-size.patch",
+      "0014-follow-server-redirection.patch"
     ]
   }
 }
@@ -256,6 +258,8 @@ Self-contained WebAssembly build of [Devolutions/IronRDP](https://github.com/Dev
   10. \`0010-accept-unlocked-xrdp-clipboard-requests.patch\` — Accepts xrdp's zero clipboard data ID as an unlocked request when clipboard locking was not negotiated.
   11. \`0011-clip-resize-damage-to-current-framebuffer.patch\` — Clips pending graphics updates to the active framebuffer during display changes, including the interval before RDP reactivation.
   12. \`0012-advertise-dynamic-resize-capable-build.patch\` — Keeps the Web client above xrdp 0.9’s legacy build cutoff so it renegotiates the framebuffer on every display change.
+  13. \`0013-accept-logon-info-v2-fixed-size.patch\` — Accepts both 576 and 18 as the fixed size of \`LogonInfoVersion2\`.
+  14. \`0014-follow-server-redirection.patch\` — Accepts the FreeRDP and GNOME Remote Desktop server redirect header and adds the session handover extensions to \`SessionBuilder\`.
 
 ## Rebuilding
 

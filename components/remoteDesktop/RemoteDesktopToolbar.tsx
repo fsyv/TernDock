@@ -1043,7 +1043,9 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
       )}
       onClick={onToggleFullscreen}
       aria-label={isFullscreen ? tr(t, 'remoteDesktop.toolbar.exitFullscreen', 'Exit Fullscreen') : tr(t, 'remoteDesktop.toolbar.fullscreen', 'Fullscreen')}
-      title={isFullscreen ? `${tr(t, 'remoteDesktop.toolbar.exitFullscreen', 'Exit Fullscreen')} (F11 / Esc)` : tr(t, 'remoteDesktop.toolbar.fullscreen', 'Fullscreen')}
+      title={isFullscreen
+        ? `${tr(t, 'remoteDesktop.toolbar.exitFullscreen', 'Exit Fullscreen')} (${keyboardGrabActive ? 'F11' : 'F11 / Esc'})`
+        : tr(t, 'remoteDesktop.toolbar.fullscreen', 'Fullscreen')}
     >
       {isFullscreen ? <Minimize size={13} /> : <Maximize size={13} />}
     </Button>

@@ -6,6 +6,7 @@ import React, { memo, useEffect, useState, type RefObject } from 'react';
 import type { Terminal as XTerm } from '@xterm/xterm';
 import { Sparkles } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
+import { useClipboardBackend } from '../../application/state/useClipboardBackend';
 import {
   createCopyOnSelectUserGestureTracker,
   shouldWriteCopyOnSelect,
@@ -54,6 +55,7 @@ function TerminalSelectionAIOverlayInner({
   isVisible = true,
 }: Props) {
   const { t } = useI18n();
+  const { writeClipboardText } = useClipboardBackend();
   const [hasSelection, setHasSelection] = useState(false);
   const [selectionOverlayPosition, setSelectionOverlayPosition] = useState<SelectionOverlayPosition>(null);
 
@@ -165,8 +167,9 @@ function TerminalSelectionAIOverlayInner({
           const selection = getTerminalSelectionForClipboard(term, normalizeTextOnCopy);
           if (!selection) return;
           copyTimer = setTimeout(() => {
-            void navigator.clipboard.writeText(selection).catch(() => {
-              /* ignore clipboard failures */
+            if (disposed) return;
+            void writeClipboardText(selection).catch(() => {
+              // Copy-on-select is optional. A native denial must not fall through to the WebView.
             });
           }, 80);
         }
@@ -216,6 +219,7 @@ function TerminalSelectionAIOverlayInner({
     termRef,
     containerRef,
     copyOnSelect,
+    writeClipboardText,
     normalizeTextOnCopy,
     isRestoringSelectionRef,
     isVisible,
