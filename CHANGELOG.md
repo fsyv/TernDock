@@ -1,5 +1,16 @@
 # Changelog
 
+## TernDock 1.2.4.1（待验证，未发布）
+
+同步 [Netcatty v1.2.4](https://github.com/binaricat/Netcatty/releases/tag/v1.2.4)，TernDock 修订号从 1 重新计数。
+
+- 主机库支持导出 OpenSSH 配置。无法保留跳板路径或代理设置的连接会跳过并提示。
+- 调整高 DPI 显示器上的 RDP 指针大小与点击位置，允许拖动时显示窗口内容。
+- 修正终端自动展开侧栏、脚本提示位置、临时密钥登录后的 SFTP 复用和断线时重复重连。
+- 调整同步、聊天记录恢复和本地备份历史的处理。
+
+构建版本由标签 `v1.2.4.1` 注入。合并范围和发布前待验证项见[维护记录](docs/maintenance.md)。
+
 ## [Unreleased] - 2026-03-11
 
 ### 功能

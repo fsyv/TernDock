@@ -71,7 +71,7 @@ import { resolveCloseIntent } from '../state/resolveCloseIntent';
 import { resolveSnippetsShortcutIntent } from '../state/resolveSnippetsShortcutIntent';
 import { isNativeCloseTabBound, resolveWindowCommandCloseIntent } from '../state/windowCommandClose';
 import type { SyncPayload } from '../../domain/sync';
-import { prepareSyncPayloadApply, buildLocalVaultPayloadAsync, hasMeaningfulSyncData } from '../syncPayload';
+import { prepareSyncPayloadApply, buildLocalVaultPayloadAsync, hasMeaningfulSyncData, type AiSessionSyncBaseline } from '../syncPayload';
 import {
   applyProtectedSyncPayload,
   ensureVersionChangeBackup,
@@ -522,7 +522,7 @@ export function AppSideEffects() {
   // on unrelated App-level state changes (which would churn the debounced
   // auto-sync useEffect dep chain).
   const handleApplySyncPayload = useCallback(
-    (payload: SyncPayload) =>
+    (payload: SyncPayload, aiSessionBaseline?: AiSessionSyncBaseline) =>
       applyProtectedSyncPayload({
         buildPreApplyPayload: () => buildCurrentSyncPayload(),
         prepareApply: () =>
@@ -530,7 +530,7 @@ export function AppSideEffects() {
             importVaultData: importDataFromString,
             importPortForwardingRules,
             onSettingsApplied: settings.rehydrateAllFromStorage,
-          }, { currentHosts: hosts }),
+          }, { currentHosts: hosts, aiSessionBaseline }),
         translateProtectiveBackupFailure: (message) =>
           t('cloudSync.localBackups.protectiveBackupFailed', { message }),
       }),
@@ -545,7 +545,7 @@ export function AppSideEffects() {
   );
 
   const handleApplyConvergentSyncPayload = useCallback(
-    (payload: SyncPayload, commitReplica: () => Promise<void>) =>
+    (payload: SyncPayload, commitReplica: () => Promise<void>, aiSessionBaseline?: AiSessionSyncBaseline) =>
       applyProtectedSyncPayload({
         buildPreApplyPayload: () => buildCurrentSyncPayload(),
         prepareApply: async () => {
@@ -554,7 +554,7 @@ export function AppSideEffects() {
             importVaultData: importDataFromString,
             importPortForwardingRules,
             onSettingsApplied: settings.rehydrateAllFromStorage,
-          }, { currentHosts: hosts });
+          }, { currentHosts: hosts, aiSessionBaseline });
           return async () => {
             await applyPreparedPayload();
             await commitReplica();
@@ -1628,7 +1628,7 @@ export function AppSideEffects() {
     }
     // Surface the main window for external MCP / CLI open requests, unless the
     // user disabled this in Settings → AI → External MCP.
-    if (readExternalMcpFocusOnHostOpen()) {
+    if (!hidden && readExternalMcpFocusOnHostOpen()) {
       void netcattyBridge.get()?.openMainWindow?.();
     }
     return { ok: true as const, sessionId, host, workspaceId: target.workspaceId };

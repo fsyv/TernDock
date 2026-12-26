@@ -559,6 +559,29 @@ fn missing(error: &SftpError) -> bool {
     matches!(error, SftpError::Status(status) if status.status_code == StatusCode::NoSuchFile)
 }
 
+// Keep the native request deadline and map dropped browse requests to the
+// same session-loss errors as the renderer. Do not retry mutations here.
+fn browse_interruption(error: &SftpError) -> Option<&'static str> {
+    match error {
+        SftpError::Timeout => Some("The SFTP operation timed out"),
+        SftpError::Status(status)
+            if matches!(status.status_code, StatusCode::NoConnection | StatusCode::ConnectionLost) =>
+        {
+            Some("SFTP channel closed")
+        }
+        SftpError::UnexpectedBehavior(reason)
+            if reason == "sender dropped" || reason == "session closed" =>
+        {
+            Some("SFTP channel closed")
+        }
+        _ => None,
+    }
+}
+
+fn browse_error(error: SftpError) -> String {
+    browse_interruption(&error).map(str::to_owned).unwrap_or_else(|| message(error))
+}
+
 fn filename_encoding(encoding: Option<&str>) -> Result<FilenameEncoding, String> {
     Ok(match encoding {
         Some("utf-8") => FilenameEncoding::Utf8,
@@ -842,14 +865,14 @@ async fn operate_connection(
             let real = sftp
                 .canonicalize(path_bytes(original_path(&path), gb18030))
                 .await
-                .map_err(message)?;
+                .map_err(browse_error)?;
             Ok(json!(path_text(&real, gb18030)))
         }
         Operation::List { path } => {
             let entries = sftp
                 .read_dir(path_bytes(original_path(&path), gb18030))
                 .await
-                .map_err(message)?
+                .map_err(browse_error)?
                 .map(|entry| (entry.file_name(), entry.metadata()))
                 .collect::<Vec<_>>();
             if matches!(encoding, FilenameEncoding::Auto) {
@@ -872,10 +895,17 @@ async fn operate_connection(
                 let link_target = if attrs.is_symlink() {
                     let directory = original_path(&path).trim_end_matches('/');
                     let target = path_bytes(&format!("{directory}/{name}"), gb18030);
-                    sftp.metadata(target)
-                        .await
-                        .ok()
-                        .map(|target| file_kind(&target))
+                    match sftp.metadata(target).await {
+                        Ok(target) => Some(file_kind(&target)),
+                        Err(error) => {
+                            // A dangling or inaccessible link is local to this row.
+                            // A dead transport would otherwise incur one timeout per link.
+                            if let Some(reason) = browse_interruption(&error) {
+                                return Err(reason.into());
+                            }
+                            None
+                        }
+                    }
                 } else {
                     None
                 };
@@ -899,7 +929,7 @@ async fn operate_connection(
                     false,
                 )),
                 Err(error) if !follow && missing(&error) => Ok(Value::Null),
-                Err(error) => Err(message(error)),
+                Err(error) => Err(browse_error(error)),
             }
         }
         Operation::Read { path, binary } => {

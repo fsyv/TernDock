@@ -286,6 +286,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
     <Input
       autoFocus={isNewHost && !nearbyFirst}
       placeholder={addressLabel}
+      dir="ltr"
       aria-label={addressLabel}
       aria-describedby={invalidAddress ? addressErrorId : undefined}
       aria-invalid={invalidAddress}

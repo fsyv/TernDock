@@ -79,7 +79,7 @@ interface AIChatPanelContentProps {
   onDismissPanelCommandNote?: () => void;
   /** Manual durability escape hatch: export/import the whole session store. */
   onExportSessions?: () => void;
-  onImportSessions?: () => void;
+  onImportSessions?: (mode?: import('../application/state/aiSessionsBackup').AiSessionsImportMode) => void;
   /** Global session manager slot rendered by the drawer's "all chats" tab (#4098). */
   globalManagerNode?: React.ReactNode;
   /** Undo last turn is offered at a safe boundary (never mid-tool / mid-compaction). */
@@ -118,6 +118,7 @@ interface AIChatPanelContentProps {
   effectiveActiveProvider?: ProviderConfig;
   effectiveActiveModelId?: string;
   handleAgentProviderModelSelect: (providerId: string, modelId: string, contextWindow?: number) => void;
+  handleModelContextWindow?: (providerId: string, modelId: string, contextWindow: number) => void;
   selectedCattyThinking?: string;
   handleCattyThinkingSelect?: (level: string) => void;
   files: UploadedFile[];
@@ -219,6 +220,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   effectiveActiveProvider,
   effectiveActiveModelId,
   handleAgentProviderModelSelect,
+  handleModelContextWindow,
   selectedCattyThinking,
   handleCattyThinkingSelect,
   files,
@@ -267,6 +269,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
             selectedProviderId: effectiveActiveProvider?.id,
             selectedModelId: effectiveActiveModelId || undefined,
             onSelect: handleAgentProviderModelSelect,
+            onContextWindow: handleModelContextWindow,
           }
         : undefined
     ),
@@ -276,6 +279,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
       effectiveActiveModelId,
       effectiveActiveProvider?.id,
       handleAgentProviderModelSelect,
+      handleModelContextWindow,
     ],
   );
   const hiddenParts = getAIPanelDiagnosticHiddenParts();
