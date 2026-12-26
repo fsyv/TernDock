@@ -5,6 +5,8 @@ export interface NearbyDesktop {
   address: string;
   port: number;
   latencyMs: number;
+  discoveryId?: string;
+  deviceName?: string;
 }
 
 export function nearbyDesktops(raw: unknown): NearbyDesktop[] {
@@ -15,7 +17,15 @@ export function nearbyDesktops(raw: unknown): NearbyDesktop[] {
     const { address, port, latencyMs } = item;
     if (typeof address !== 'string' || address !== address.trim() || !isPrivateLanAddress(address) || !isValidPort(port)
       || typeof latencyMs !== 'number' || !Number.isFinite(latencyMs) || latencyMs < 0 || latencyMs > 60000) continue;
-    unique.set(address + ':' + port, { address, port, latencyMs: Math.round(latencyMs) });
+    // A per-listener hint only. Never identify a paired peer by its display code.
+    const id = typeof item.discoveryId === 'string' && /^[A-F0-9]{12}$/.test(item.discoveryId) ? item.discoveryId : undefined;
+    const deviceName = id && typeof item.deviceName === 'string' && /^[\p{L}\p{N}_-]{1,60}$/u.test(item.deviceName)
+      ? item.deviceName : undefined;
+    const key = id ?? address + ':' + port;
+    const elapsed = Math.round(latencyMs);
+    if ((unique.get(key)?.latencyMs ?? Infinity) > elapsed) {
+      unique.set(key, { address, port, latencyMs: elapsed, ...(id && { discoveryId: id }), ...(deviceName && { deviceName }) });
+    }
   }
   return [...unique.values()].sort((a, b) => a.latencyMs - b.latencyMs);
 }

@@ -23,8 +23,21 @@ export type Transfer = {
 };
 export type Microphone = { type: 'microphone'; enabled: boolean; error?: string };
 export type MicrophoneOutput = { type: 'micOutput'; endpoint: string; outputs: string[]; error?: string };
-export type HostApplications = { type: 'applications'; items: { id: string; title: string }[]; error?: string };
-export type HostApplicationsRequest = { type: 'applications'; action: 'read' | 'add' | 'remove'; id?: string };
+export type HostApplications = {
+  type: 'applications';
+  // Discovery hint only. It never grants access to a specific application.
+  supportsSteamGames?: boolean;
+  // Only the Host can identify a verified Steam library. Absence means unsupported.
+  items: { id: string; title: string; steamGames?: boolean }[];
+  candidatesExpireAt?: number;
+  candidates?: { id: string; title: string; path: string; running: boolean }[];
+  error?: string;
+};
+export type HostApplicationsRequest =
+  | { type: 'applications'; action: 'read' | 'add' | 'browse' }
+  | { type: 'applications'; action: 'remove'; id: string }
+  | { type: 'applications'; action: 'allow' | 'removeMany'; ids: string[] }
+  | { type: 'applications'; action: 'steamGames'; id: string; enabled: boolean };
 export type WindowAction = 'activate' | 'resize' | 'minimize' | 'maximize' | 'restore' | 'close';
 export type NativeShortcut = 'showDesktop' | 'switchWindow' | 'taskManager' | 'explorer'
   | 'copy' | 'paste' | 'selectAll' | 'escape' | 'release';
@@ -59,8 +72,14 @@ export function validWorkspaceEvent(raw: unknown): raw is WorkspaceEvent {
   if (e.error != null && !text(e.error, 2048)) return false;
   switch (e.type) {
     case 'applications':
-      return Array.isArray(e.items) && e.items.length <= 256 &&
-        e.items.every(item => !!item && text(item.title) && item.title.trim() && text(item.id, 128) && !!item.id);
+      return (e.supportsSteamGames === undefined || typeof e.supportsSteamGames === 'boolean') &&
+        (e.candidatesExpireAt === undefined || integer(e.candidatesExpireAt, 0, Number.MAX_SAFE_INTEGER)) &&
+        (e.candidates === undefined || (Array.isArray(e.candidates) && e.candidates.length <= 192
+        && e.candidates.every(row => row && text(row.title) && text(row.path) && text(row.id, 128) && typeof row.running === 'boolean'))) &&
+        Array.isArray(e.items) && e.items.length <= 2048 &&
+        e.items.every(item => !!item && text(item.title) && item.title.trim() && text(item.id, 128) && item.id.trim()
+          && (item.steamGames === undefined || typeof item.steamGames === 'boolean')) &&
+        new Set(e.items.map(item => item.id)).size === e.items.length;
     case 'displayLayout':
       return typeof e.curtain === 'boolean' && integer(e.available, 0, maxLayoutScreens)
         && integer(e.revision, 1, 0xffff_ffff) && Array.isArray(e.screens)

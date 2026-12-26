@@ -28,7 +28,7 @@ pub(super) fn catalog(mut event: Value) -> Result<Value, String> {
         }
     }
     let items = obj.get_mut("surfaces").and_then(Value::as_array_mut).ok_or(bad)?;
-    if items.len() > 256 {
+    if items.len() > 2048 {
         return Err(bad.into());
     }
     let mut seen = HashSet::new();
@@ -45,17 +45,26 @@ pub(super) fn catalog(mut event: Value) -> Result<Value, String> {
         {
             return Err(bad.into());
         }
+        if let Some(icon) = item.get("icon") {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            if item["kind"]!="app" || !icon.as_str().is_some_and(|raw| raw.len()==1368
+                && STANDARD.decode(raw).is_ok_and(|rgba|rgba.len()==1024)) {
+                return Err(bad.into());
+            }
+        }
         item.as_object_mut().ok_or(bad)?.retain(|k, v| {
-            !v.is_null() && matches!(k.as_str(), "kind" | "id" | "title" | "width" | "height" | "parentId")
+            !v.is_null() && matches!(k.as_str(), "kind" | "id" | "title" | "width" | "height" | "parentId" | "icon")
         });
     }
+    let index: std::collections::HashMap<_,_> = items.iter()
+        .filter_map(|item| item["id"].as_str().map(|key| (key, item))).collect();
     for item in items.iter() {
         let mut next = item["parentId"].as_str();
         let mut remaining = items.len();
         while let Some(id) = next {
             if remaining == 0 { return Err(bad.into()); }
             remaining -= 1;
-            let parent = items.iter().find(|v| v["id"] == id).ok_or(bad)?;
+            let parent = index.get(id).ok_or(bad)?;
             if item["kind"] != "window" || parent["kind"] == "display" { return Err(bad.into()); }
             next = parent["parentId"].as_str();
         }
@@ -81,10 +90,10 @@ fn app_control_granted(view: &View) -> bool {
             .is_some_and(|caps| caps.iter().any(|s| s == "window"))
 }
 
-pub(super) fn openable<'a>(view: &'a View, id: &str) -> Option<&'a Value> {
+pub(in crate::sunshine) fn openable<'a>(view: &'a View, id: &str) -> Option<&'a Value> {
     let target = lookup(view,id)?;
     if (id.starts_with("app:") || target["kind"] == "app")
-        && !(id.starts_with("app:") && target["kind"] == "app" && view.ready && app_control_granted(view)) {
+        && !(id.starts_with("app:") && target["kind"] == "app" && (view.ready || view.input["nativeCatalog"] == true) && app_control_granted(view)) {
         return None;
     }
     Some(target)
@@ -201,15 +210,55 @@ pub(in crate::sunshine) fn parent(
     Ok(Some(view.adapter_link.clone().ok_or(stale)?))
 }
 
+/// Following a launch may open a new window, never an executable or a display.
+pub(super) struct Follow {
+    at: std::time::Instant,
+    existing: HashSet<String>,
+}
+
+impl Follow {
+    pub(super) fn begin(view: &View) -> Option<Self> {
+        if !view.ready || view.input["nativePluginId"] != "terndock.remote" || !app_control_granted(view) {
+            return None;
+        }
+        let source = lookup(view, view.input["nativeSurfaceId"].as_str()?)?;
+        if !matches!(source["kind"].as_str(), Some("app" | "window")) { return None; }
+        let existing = view.adapter_surfaces.as_ref()?["surfaces"].as_array()?.iter()
+            .filter_map(|s| s["id"].as_str().map(str::to_owned)).collect();
+        Some(Self { at:std::time::Instant::now(), existing })
+    }
+
+    fn allows(&self, view: &View, id: &str) -> bool {
+        if self.at.elapsed().as_secs() >= 45 || self.existing.contains(id) || !id.starts_with("window:")
+            || !view.ready || !app_control_granted(view) { return false; }
+        let Some(window) = lookup(view,id) else { return false };
+        let Some(parent) = window["parentId"].as_str() else { return false };
+        window["kind"] == "window" && parent.starts_with("app:") && self.existing.contains(parent)
+            && lookup(view,parent).is_some_and(|app| app["kind"] == "app")
+    }
+
+    pub(super) fn open(self, session: &Session, id: &str) {
+        let owner = {
+            let view = session.view.lock().unwrap();
+            if !self.allows(&view,id) { return; }
+            view.owner.clone()
+        };
+        let _ = dispatch(session, &owner, Some(id), &Value::Null);
+    }
+}
+
 pub(in crate::sunshine) fn dispatch(
     session: &Session, caller: &str, requested: Option<&str>, input: &Value,
 ) -> Result<(), String> {
     let view = session.view.lock().unwrap();
-    // The main host menu may reopen an already-authorized favorite on
-    // a detached view. It cannot operate that window or enumerate new apps.
-    let favorite = caller == "main" && caller == session.root
-        && requested.is_some_and(|id| id.starts_with("app:"));
-    if (caller != view.owner && !favorite) || !usable(&view) {
+    // The main shell receives the same catalog as the detached owner.
+    // Bind choices made in that catalog to the exact granted peer.
+    let peer = view.adapter_grant.as_ref().map(|g| &g["peerId"]);
+    let from_catalog = input["catalogPeer"].is_string() && peer == Some(&input["catalogPeer"]);
+    let shell = caller == "main" && caller == session.root
+        && (from_catalog || requested.is_some_and(|id| id.starts_with("app:")));
+    if (caller != view.owner && !shell) || !usable(&view)
+        || (!input["catalogPeer"].is_null() && !from_catalog) {
         return Err("请在已授权的当前窗口中操作".into());
     }
     let Some(id) = requested else {
@@ -217,7 +266,6 @@ pub(in crate::sunshine) fn dispatch(
     };
     let new_instance = input["newInstance"] == true;
     let target = opening(&view, id, new_instance).ok_or("画面已失效或应用未获授权，请刷新后重试")?;
-    let peer = view.adapter_grant.as_ref().map(|g| &g["peerId"]);
     if !input["expectedPeer"].is_null() && (peer != Some(&input["expectedPeer"])
         || target["kind"] != "app" || target["title"] != input["expectedTitle"]) {
         return Err("远程设备或应用已变化，请重新确认收藏。".into());
@@ -253,6 +301,20 @@ mod tests {
     }
 
     #[test]
+    fn only_exact_16px_app_icons_are_renderable() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let icon = STANDARD.encode([91u8; 1024]);
+        let mut app = json!({"kind":"app","title":"Editor","id":"app:1","icon":icon});
+        let clean = catalog(json!({"surfaces":[app]})).unwrap();
+        assert_eq!(clean["surfaces"][0]["icon"], icon);
+        app["kind"] = json!("window");
+        assert!(catalog(json!({"surfaces":[app]})).is_err());
+        app["kind"] = json!("app");
+        app["icon"] = json!(STANDARD.encode([91u8; 1025]));
+        assert!(catalog(json!({"surfaces":[app]})).is_err());
+    }
+
+    #[test]
     fn apps_can_be_unlaunched_but_window_parents_must_be_acyclic() {
         let source = json!({"id":"app:x","kind":"app","title":"Editor","width":0,"height":0});
         let child = json!({"id":"window:1","kind":"window","title":"Find","parentId":"app:x"});
@@ -277,9 +339,35 @@ mod tests {
         assert!(opening(&view,"app:x",true).is_none());
         view.adapter_surfaces.as_mut().unwrap()["capabilities"]=json!(["window","newInstance"]);
         assert!(opening(&view,"app:x",true).is_some());
+        view.ready = false;
+        assert!(openable(&view, "app:x").is_none());
+        view.input["nativeCatalog"] = json!(true);
+        assert!(openable(&view, "app:x").is_some());
         view.input["config"]["viewOnly"]=json!(true);
         assert!(openable(&view,"app:x").is_none());
         assert!(opening(&view,"app:x",true).is_none());
+    }
+
+    #[test]
+    fn follow_never_launches_an_executable_or_reopens_a_known_window() {
+        let mut view = View {
+            ready:true,
+            input:json!({"nativePluginId":"terndock.remote","nativeSurfaceId":"app:s","config":{"viewOnly":false}}),
+            adapter_grant:Some(json!({"permissions":{"input":true,"extra":{"applications":true}}})),
+            adapter_surfaces:Some(json!({"capabilities":["window"],"surfaces":[
+                {"id":"app:s","kind":"app"},{"id":"app:g","kind":"app"},
+                {"id":"window:a","parentId":"app:g","kind":"window"}]})),
+            ..View::default()
+        };
+        let pending = Follow::begin(&view).unwrap();
+        assert!(!pending.allows(&view,"window:a"));
+        assert!(!pending.allows(&view,"app:g"));
+        assert!(!pending.allows(&view,"window:b"));
+        view.adapter_surfaces.as_mut().unwrap()["surfaces"].as_array_mut().unwrap()
+            .push(json!({"id":"window:b","parentId":"app:g","kind":"window"}));
+        assert!(pending.allows(&view,"window:b"));
+        view.adapter_pause=Some(json!({"paused":true}));
+        assert!(!pending.allows(&view,"window:b"));
     }
 
     #[test]

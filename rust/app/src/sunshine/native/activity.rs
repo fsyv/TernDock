@@ -56,6 +56,7 @@ impl Activity {
 pub(super) struct Attention {
     sent: Activity,
     pub(super) clipboard: ClipboardWatch,
+    pub(super) copied_on_host: bool,
 }
 
 type Reading = Pin<Box<dyn Future<Output = Option<(u64, String)>> + Send>>;
@@ -87,7 +88,7 @@ impl ClipboardWatch {
             self.baseline(revision);
         } else if self.revision != revision && self.reading.is_none() {
             self.reading = Some(Box::pin(async move {
-                let text = crate::clipboard::text(None).await.ok()??;
+                let text = crate::clipboard::text(None).await.ok().flatten().unwrap_or_default();
                 Some((current, text))
             }));
         }
@@ -124,6 +125,7 @@ impl Attention {
     fn update(&mut self, next: Activity) -> bool {
         if !next.focused || !self.sent.focused {
             self.clipboard.baseline(None);
+            self.copied_on_host=false;
         }
         std::mem::replace(&mut self.sent, next) != next
     }

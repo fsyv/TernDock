@@ -114,12 +114,14 @@ struct Record {
 
 impl Record {
     // The index may still contain packages that can no longer pass inspection.
-    // Do not offer an unsupported desktop API as a rollback target. The
-    // archive itself remains untouched until the user removes the plugin.
+    // Only compatible desktop archives can be rollback targets. Other
+    // archives can still be removed separately from the current version.
     fn previous_versions(&self) -> impl Iterator<Item = (&String, &VersionRecord)> {
+        let current = self.versions.get(&self.active_version).map(|v| &v.manifest["main"]["native"]);
         self.versions.iter().filter(move |(version, record)| {
             let native = &record.manifest["main"]["native"];
-            *version != &self.active_version && (!native.is_object() || native["api"] == 2)
+            *version != &self.active_version && native["api"] == 2
+                && current.is_some_and(|active| active["kind"] == native["kind"] && active["platform"] == native["platform"])
         })
     }
 }
@@ -510,14 +512,33 @@ impl PackageStore {
         for (version, entry) in record.previous_versions() {
             versions.insert(version.clone(), entry.manifest["main"]["native"]["capabilities"].clone());
         }
-        let previous = record.pending_native_fallback.as_ref().filter(|v| versions.contains_key(v.as_str()));
+        let previous = record.pending_native_fallback.as_ref().filter(|v| record.versions.contains_key(v.as_str()));
         Ok(json!({"versions":versions, "previous":previous}))
     }
 
     pub(crate) fn older_versions(&self, id: &str) -> Result<Vec<String>, String> {
         let index = self.lock()?;
         let record = index.plugins.get(id).ok_or("Plugin is not installed")?;
-        Ok(record.previous_versions().map(|(version, _)| version.clone()).collect())
+        Ok(record.versions.keys().filter(|v| *v != &record.active_version).cloned().collect())
+    }
+
+    // Preflight before interrupting any sessions. restore_active_version
+    // checks the archive again at commit time, after the async stop.
+    pub(crate) fn check_native_rollback(
+        &self, id: &str, active_hash: &str, previous: &str,
+    ) -> Result<(), String> {
+        let target = {
+            let index = self.lock()?;
+            let record = index.plugins.get(id).ok_or("扩展未安装")?;
+            let active = record.versions.get(&record.active_version).ok_or("当前版本不可用")?;
+            if active.archive_sha256 != active_hash {
+                return Err("当前版本已更改，请重新选择。".into());
+            }
+            let (_, entry) = record.previous_versions().find(|(v, _)| v.as_str() == previous)
+                .ok_or("此版本不适用于当前扩展。")?;
+            entry.clone()
+        };
+        self.open_record(id, previous, &target).map(|_| ())
     }
 
     /// Called only while holding the plugin host's mutation lock. Never
@@ -575,6 +596,37 @@ impl PackageStore {
         Ok(view)
     }
 
+    // Remove only the archives reviewed in Settings, never stop a live extension.
+    pub(crate) fn remove_versions(
+        &self, id: &str, active_hash: &str, versions: &[Value],
+    ) -> Result<InstalledPlugin, String> {
+        let mut index = self.lock()?;
+        let mut next = index.clone();
+        let record = next.plugins.get_mut(id).ok_or("扩展未安装")?;
+        let active = record.versions.get(&record.active_version).ok_or("当前版本不可用")?;
+        if !active.manifest["main"]["native"].is_object() || active.archive_sha256 != active_hash
+            || versions.is_empty() || versions.len() >= record.versions.len()
+        {
+            return Err("版本列表已更新，请刷新后重试。".into());
+        }
+        let mut removed = Vec::new();
+        for value in versions {
+            let name = value.as_str().ok_or("版本号无效")?;
+            if name == record.active_version {
+                return Err("不能删除当前版本。".into());
+            }
+            if record.pending_native_fallback.as_deref() == Some(name) {
+                return Err("此版本用于更新失败时恢复。请先启用新版本。".into());
+            }
+            let old = record.versions.remove(name).ok_or("版本列表已更新，请刷新后重试。")?;
+            removed.push(old);
+        }
+        let view = self.project(id, record, &next.sources[id]);
+        self.commit(&mut index, next)?;
+        self.remove_unused(&index, removed);
+        Ok(view)
+    }
+
     pub(crate) fn uninstall(&self, id: &str) -> Result<bool, String> {
         let mut index = self.lock()?;
         let mut next = index.clone();
@@ -583,8 +635,13 @@ impl PackageStore {
         };
         self.commit(&mut index, next)?;
         // Keep the source binding after uninstall, as it owns retained private data.
-        for version in old.versions.into_values() {
-            if !index.plugins.values().any(|plugin| {
+        self.remove_unused(&index, old.versions.into_values());
+        Ok(true)
+    }
+
+    fn remove_unused(&self, index: &Index, removed: impl IntoIterator<Item = VersionRecord>) {
+        for version in removed {
+            if valid_sha256(&version.archive_sha256) && !index.plugins.values().any(|plugin| {
                 plugin
                     .versions
                     .values()
@@ -593,7 +650,6 @@ impl PackageStore {
                 let _ = fs::remove_file(self.archives.join(archive_name(&version.archive_sha256)));
             }
         }
-        Ok(true)
     }
 
     pub(crate) fn open_active(&self, id: &str) -> Result<VerifiedPackage, String> {
@@ -979,4 +1035,42 @@ fn desktop_rollback_excludes_unsupported_apis_without_removing_archives() {
     let choices: Vec<_> = record.previous_versions().map(|(v, _)| v.as_str()).collect();
     assert_eq!(choices, ["compatible"]);
     assert_eq!(record.versions.len(), 3);
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_remove_versions_is_atomic_and_preserves_the_active_install() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = PackageStore::open(tmp.path().to_owned(), "1.2.3".into(), vec![]).unwrap();
+    let active = "a".repeat(64);
+    let old = "b".repeat(64);
+    let id = "test.desktop";
+    let version = |hash: &String| VersionRecord {
+        archive_sha256: hash.clone(), content_sha256: hash.clone(),
+        manifest: json!({"main":{"native":{"api":2,"kind":"desktop"}}}),
+    };
+    let path = |hash: &String| store.archives.join(archive_name(hash));
+    for hash in [&active, &old] { fs::write(path(hash), b"archive").unwrap(); }
+    {
+        let mut index = store.lock().unwrap();
+        index.sources.insert(id.into(), PluginSource::default());
+        index.plugins.insert(id.into(), Record {
+            active_version: "current".into(), pending_native_fallback: Some("fallback".into()),
+            enabled: true, installed_at: 0, updated_at: 0,
+            versions: BTreeMap::from([
+                ("old".into(), version(&old)), ("shared".into(), version(&active)),
+                ("fallback".into(), version(&active)), ("current".into(), version(&active)),
+            ]),
+        });
+    }
+    let remove = |names: &[Value]| store.remove_versions(id, &active, names);
+    for invalid in ["current", "unknown", "fallback", "old"] {
+        assert!(remove(&[json!("old"), json!(invalid)]).is_err());
+        assert!(path(&old).exists());
+    }
+    assert!(store.remove_versions(id, &old, &[json!("old")]).is_err());
+    let updated = remove(&[json!("old"), json!("shared")]).unwrap();
+    assert!(updated.enabled && updated.active_version == "current");
+    assert!(path(&active).exists() && !path(&old).exists());
+    assert_eq!(store.older_versions(id).unwrap(), ["fallback"]);
 }

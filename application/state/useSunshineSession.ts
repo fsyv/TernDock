@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Host } from '../../domain/models';
-import { clipboardSyncDirections, validGrant } from '../../domain/nativeGrants';
+import { clipboardSyncDirections, extraGrant, validGrant } from '../../domain/nativeGrants';
 import { viewOnly } from '../../domain/nativeHost';
 import { mergeTransfers, validWorkspaceEvent, type DisplayLayout, type Transfer } from '../../domain/nativeWorkspace';
 import { usesSunshineWebInput } from '../../infrastructure/sunshine/availability';
@@ -34,6 +34,7 @@ type NativeState = {
   approval?: NativeApproval;
   permissions: NativePermissions;
   video?: boolean;
+  followWindow?: boolean;
   paused?: boolean;
   recovering?: boolean;
   waitingDesktop?: boolean;
@@ -42,6 +43,7 @@ const initialNative: NativeState = { permissions: viewOnly };
 
 type Options = {
   nativeTarget?: NativeSurfaceTarget;
+  nativeCatalog?: boolean;
   sessionId: string;
   host: Host;
   detached?: boolean;
@@ -201,20 +203,31 @@ export function useSunshineSession(options: Options) {
     setNativeState(initialNative);
     setDetail('');
     setBooting(reason);
+    // A suspended WebView may deliver a timer or wake reply minutes later.
+    // An expired attempt must not start a new connection on resume.
+    const expired = () => {
+      if (boot.current !== job) return true;
+      if (Date.now() < job.until) return false;
+      fail('', undefined, 'boot_timeout');
+      return true;
+    };
     const queue = () => {
-      if (boot.current !== job) return;
+      if (expired()) return;
       window.clearTimeout(job.timer);
       setBetweenAttempts(true);
       job.timer = window.setTimeout(() => {
-        if (boot.current !== job) return;
+        if (expired()) return;
         job.timer = undefined;
         setBetweenAttempts(false);
         setAttempt(count => count + 1);
-      }, delay);
+      }, Math.min(delay, job.until - Date.now()));
     };
     if (first && reason === 'wake') {
+      job.timer = window.setTimeout(() => {
+        if (boot.current === job) fail('', undefined, 'boot_timeout');
+      }, job.until - Date.now());
       void nativeLan.wake(nativePluginId, host.hostname, wakeMac(host), !host.desktopWakeMac).then(queue, error => {
-        if (boot.current === job) fail(wakeAdapterChanged(error)
+        if (!expired()) fail(wakeAdapterChanged(error)
           ? '此地址的网卡已变更。请核对主机地址并重新连接。' : '无法唤醒。请检查专用网络和网卡设置。');
       });
     } else queue();
@@ -300,7 +313,8 @@ export function useSunshineSession(options: Options) {
       }
       case 'video':
         // The native surface must be attached before the player can present a frame.
-        if (nativePluginId && stage.current.phase !== 'failed') setNativeState(state => ({ ...state, video: true }));
+        if (nativePluginId && stage.current.phase !== 'failed') setNativeState(state => ({ ...state, video: true,
+          followWindow: event.followWindow === true && latest.current.nativeTarget?.nativeSurfaceId.startsWith('app:') }));
         break;
       case 'pause':
         if (nativePluginId && stage.current.phase !== 'failed') {
@@ -445,8 +459,13 @@ export function useSunshineSession(options: Options) {
       const sunshineConfig = virtualRetry.current
         ? { ...confirmedConfig.current, displayId: VIRTUAL_SECONDARY_ID }
         : confirmedConfig.current;
-      const stream = { ...latest.current.host, sunshineConfig };
+      // The user has requested the app catalog for this connection. The
+      // Host still decides whether to share apps. Do not modify saved grants.
+      const stream = { ...latest.current.host, sunshineConfig: latest.current.nativeCatalog
+        ? { ...sunshineConfig, extra: { ...extraGrant(sunshineConfig.extra), applications: true } }
+        : sunshineConfig };
       if (nativeTarget) await sunshine.start(sessionId, stream, nativeTarget);
+      else if (latest.current.nativeCatalog) await sunshine.start(sessionId, stream, undefined, true);
       else await sunshine.start(sessionId, stream);
     };
     void connect().catch(reason => {
@@ -478,7 +497,7 @@ export function useSunshineSession(options: Options) {
     if (stage.current.phase === 'failed' || stage.current.phase === 'idle') scheduleBoot('login', true);
   }, [scheduleBoot]);
 
-  const status = native?.recovering ? 'connecting' : playing ? 'connected' : phase === 'failed' || phase === 'idle' ? 'disconnected' : 'connecting';
+  const status = native?.recovering ? 'connecting' : playing || (options.nativeCatalog && native?.surfaces && native.granted && phase !== 'failed') ? 'connected' : phase === 'failed' || phase === 'idle' ? 'disconnected' : 'connecting';
   const lastReported = useRef<SunshineSessionStatus | undefined>(undefined);
   const reportStatus = phase !== 'idle' || restoredDisconnected || attempt > 0;
   useEffect(() => {

@@ -120,7 +120,9 @@ impl Endpoint {
             use crate::plugin_guest::native::open;
             let mut child = open(&s.app, id, address, port).await?;
             if !child.allows_config(&config) { return Err("扩展未声明所请求的权限".into()); }
-            child.send(&json!({"type":"configure","config":config})).await?;
+            // Separate verb so an older viewer cannot silently start a desktop.
+            let init = if input["nativeCatalog"] == true { "configureCatalog" } else { "configure" };
+            child.send(&json!({"type":init,"config":config})).await?;
             let (tx, requests) = mpsc::channel(256);
             let drops = Drops::default();
             let mut hub = Hub {
@@ -336,6 +338,12 @@ impl Hub {
             }
             let reason = event["message"].as_str().unwrap_or("对方已结束共享");
             if let Some(id) = route {
+                if let Some(lane) = self.lanes.get(&id).filter(|lane| lane.granted)
+                    && let Some(session) = lane.session.upgrade()
+                {
+                    let finished = ended_app(id, &event, &session.view.lock().unwrap().input);
+                    if finished { session.close_if_current(); }
+                }
                 return self.remove(id, reason, false).await;
             }
             return Err(reason.chars().take(512).collect());
@@ -426,6 +434,12 @@ impl Hub {
     }
 }
 
+fn ended_app(id: u32, event: &Value, input: &Value) -> bool {
+    id != 0 && event["type"] == "closed" && event["code"] == "window_closed"
+        && input["nativePluginId"] == "terndock.remote"
+        && input["nativeSurfaceId"].as_str().is_some_and(|s| s.starts_with("app:") || s.starts_with("window:"))
+}
+
 fn split_media(mut packet: Packet) -> Result<(u32, Packet), String> {
     if matches!(packet.0, 1 | 2) { return Ok((0, packet)); }
     if !matches!(packet.0, 3 | 4) || packet.1.len() <= 4 {
@@ -501,6 +515,18 @@ impl Lane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_finished_remote_app_children_close_without_retry() {
+        let mut input = json!({"nativePluginId":"terndock.remote","nativeSurfaceId":"window:42"});
+        let closed = json!({"type":"closed","code":"window_closed"});
+        assert!(ended_app(1, &closed, &input));
+        assert!(!ended_app(0, &closed, &input));
+        assert!(!ended_app(1, &json!({"type":"error","code":"window_closed"}), &input));
+        assert!(!ended_app(1, &json!({"type":"closed","message":"应用窗口已关闭。"}), &input));
+        input["nativeSurfaceId"] = json!("display:1");
+        assert!(!ended_app(1, &closed, &input));
+    }
 
     #[test]
     fn child_media_loses_only_its_route_prefix() {

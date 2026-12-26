@@ -738,6 +738,8 @@ export interface TerminalSession {
   /** Transient launch target, never written into a saved host. */
   sunshineApp?: import('../remoteApplications').ApplicationTarget;
   /** Ephemeral native stream bound to a grant in the current process. */
+  /** Transient application directory, never a desktop media stream. */
+  nativeCatalog?: boolean;
   desktopView?: import('../desktopSurfaces').DesktopView;
   sunshineConfig?: SunshineConfig;
   remoteDesktopCompanion?: boolean;

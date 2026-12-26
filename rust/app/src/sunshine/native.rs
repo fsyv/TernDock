@@ -10,6 +10,7 @@ use std::{
 use tokio::sync::mpsc;
 
 mod activity;
+mod catalog;
 mod assistant;
 mod approval;
 pub(super) mod extras;
@@ -169,6 +170,16 @@ fn allowed(config: &Value, grant: &Value, paused: bool) -> Value {
     }
     c
 }
+/// The game is a separate surface from its launcher. Send physical keys to
+/// that surface without switching the user's keyboard layout or locking the
+/// pointer in a windowed game. Never take this hint from saved preferences.
+fn player_config(input: &Value, config: &Value, grant: &Value, paused: bool) -> Value {
+    let mut local = allowed(config, grant, paused);
+    let game = input["nativePluginId"] == "terndock.remote"
+        && input["nativeSurfaceId"].as_str().is_some_and(|id| id.starts_with("window:g-"));
+    local["gameWindow"] = json!(game && local["viewOnly"] == false);
+    local
+}
 fn text_enabled(config: &Value, grant: &Value, direction: &str) -> bool {
     config["clipboard"] == true && text_allowed(config, direction) && text_allowed(grant, direction)
 }
@@ -268,6 +279,13 @@ pub(super) async fn run(
     let mut input = s.view.lock().unwrap().input.clone();
     let mut config = input["config"].clone();
     profile::validate(&config)?;
+    if input["nativeCatalog"] == true {
+        if input["nativePluginId"] != "terndock.remote" || !input["nativeSurfaceId"].is_null()
+            || !input["nativeParentSessionId"].is_null() {
+            return Err("此连接不支持应用目录".into());
+        }
+        return catalog::run(s, &input, commands).await;
+    }
     let mut profile = profile::Profile::new(s, &input);
     let mut resolved = profile.resolve(&config);
     input["config"] = resolved.clone();
@@ -287,9 +305,11 @@ pub(super) async fn run(
     let mut video = false;
     let mut fallback = false;
     let mut attention = activity::Attention::default();
+    let mut follow: Option<surfaces::Follow> = None;
     let mut network = Value::Null;
     let mut timing = HostTiming::default();
     let mut target = Value::Null;
+    let app_window=input["nativeSurfaceId"].as_str().is_some_and(|id|!id.starts_with("display:"));
     let mut next_clip = Instant::now();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     let mut expired = Instant::now() + Duration::from_secs(110);
@@ -374,6 +394,48 @@ pub(super) async fn run(
                         let pad=event["event"]["type"]=="gamepad";
                         if !paused && grant["input"]==true && config["viewOnly"]==false
                             && (!pad || (attention.focused() && config["gamepad"]==true && grant["gamepad"]==true)){
+                            let key=&event["event"];
+                            if app_window && key["pressed"]==true && ((key["type"]=="button" && key["button"]==1)
+                                || (key["type"]=="key" && key["virtualKey"]==13 && key["modifiers"]==0)) {
+                                follow=surfaces::Follow::begin(&s.view.lock().unwrap());
+                            }
+                            if app_window && key["type"]=="key" && key["pressed"]==true && key["modifiers"]==2
+                                && attention.in_foreground(s) {
+                                if matches!(key["virtualKey"].as_u64(),Some(0x43|0x58)) {
+                                    attention.copied_on_host=true;
+                                }
+                                if key["virtualKey"]==0x56 && !attention.copied_on_host {
+                                    // A physical paste gesture is scoped to the focused local player.
+                                    // File and image contents still require an explicit send.
+                                    #[cfg(windows)]
+                                    {
+                                        let files=clipboard_win::is_format_avail(15);
+                                        let image=!files && !clipboard_win::is_format_avail(13) &&
+                                            (clipboard_win::is_format_avail(8) || clipboard_win::is_format_avail(17));
+                                        if (files && grant["extra"]["files"]["toHost"]==true)
+                                            || (image && grant["extra"]["images"]["toHost"]==true){
+                                            s.emit(json!({"type":"pasteOffer"}));
+                                            continue;
+                                        }
+                                    }
+                                    if text_enabled(&config,&grant,"toHost") {
+                                        let rev=crate::clipboard::revision();
+                                        match tokio::time::timeout(Duration::from_millis(450),crate::clipboard::text(None)).await{
+                                            Ok(Ok(Some(text))) if text.is_empty()=>{},
+                                            Ok(Ok(Some(text))) if text.len()<=8192 && !text.contains('\0') && rev.is_some()
+                                                && rev==crate::clipboard::revision() && attention.in_foreground(s)=>{
+                                                attention.clipboard.baseline(rev);
+                                                child.send(&json!({"type":"clipboard","paste":true,"text":text})).await?;
+                                                continue;
+                                            }
+                                            _=>{
+                                                s.emit(json!({"type":"status","message":"剪贴板内容已变化或过长，未粘贴"}));
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             child.send(&event).await?;
                         }
                     }
@@ -409,7 +471,7 @@ pub(super) async fn run(
                         if !grant.is_null(){
                             child.send(&json!({"type":"configure","config":resolved})).await?;
                         }
-                        cmd["config"]=allowed(&config,&grant,paused);
+                        cmd["config"]=player_config(&input,&config,&grant,paused);
                         player.command(&cmd).await?;
                     }
                     Some("selectDisplay") if video && !paused && input["nativeSurfaceId"].is_null()=>{child.send(&cmd).await?;}
@@ -497,7 +559,7 @@ pub(super) async fn run(
                     Some("grant") if grant.is_null()=>{
                         s.view.lock().unwrap().adapter_approval.verify(&event["permissions"])?;
                         grant=event["permissions"].clone();
-                        player.command(&json!({"type":"configure","config":allowed(&config,&grant,false)})).await?;
+                        player.command(&json!({"type":"configure","config":player_config(&input,&config,&grant,false)})).await?;
                         child.send(&json!({"type":"configure","config":resolved})).await?;
                         child.send(&attention.command()).await?;
                         s.view.lock().unwrap().adapter_grant=Some(event.clone());
@@ -522,6 +584,7 @@ pub(super) async fn run(
                         timing=HostTiming::default();
                         s.desktop.cancel();
                         s.view.lock().unwrap().adapter_video=Some(event.clone());
+                        super::windows::refresh_application(s);
                         player.send(&packet).await?;
                         s.emit(event);
                     }
@@ -544,6 +607,12 @@ pub(super) async fn run(
                         if !paused && grant["assistant"]==true && grant["input"]==true && config["viewOnly"]==false
                             && let Some(reply)=confirmed.remote(&event){s.desktop.resolve(reply);}
                     }
+                    Some("launchedWindow")=>{
+                        if let Some(pending)=follow.take() && !paused && video && attention.in_foreground(s)
+                            && let Some(id)=event["window"].as_str() {
+                            pending.open(s,id);
+                        }
+                    }
                     Some("surfaces") if !grant.is_null()=>{
                         let mut event=surfaces::catalog(event)?;
                         host_ack=event["capabilities"].as_array().is_some_and(|c|c.iter().any(|v|v=="assistantResult"));
@@ -552,6 +621,7 @@ pub(super) async fn run(
                         }
                         profile.inventory(&event);
                         s.view.lock().unwrap().adapter_surfaces=Some(event.clone());
+                        super::windows::refresh_application(s);
                         s.emit(event);
                     }
                     Some("windowState") if grant["extra"]["applications"]==true
@@ -603,6 +673,7 @@ pub(super) async fn run(
                         }
                     }
                     Some("pause") if !grant.is_null() && event["paused"].is_boolean()=>{
+                        follow=None;
                         paused=event["paused"]==true;
                         if paused {
                             timing=HostTiming::default();
@@ -615,7 +686,7 @@ pub(super) async fn run(
                             drop(view);
                             attention.clipboard.baseline(None);
                         }
-                        player.command(&json!({"type":"configure","config":allowed(&config,&grant,paused)})).await?;
+                        player.command(&json!({"type":"configure","config":player_config(&input,&config,&grant,paused)})).await?;
                         if !paused { s.view.lock().unwrap().adapter_pause=Some(event.clone()); }
                         s.emit(event)
                     }
@@ -754,6 +825,26 @@ mod tests {
         );
         assert_eq!(empty, json!({}));
     }
+    #[test]
+    fn game_window_keys_are_local_to_the_granted_view() {
+        let mut input = json!({"nativePluginId":"terndock.remote","nativeSurfaceId":"window:g-demo"});
+        let config = json!({"viewOnly":false,"lockMouse":false,"gameMode":false,"gameWindow":true});
+        let grant = json!({"input":true});
+        let local = player_config(&input, &config, &grant, false);
+        assert_eq!(local["gameWindow"], true);
+        assert_eq!(local["lockMouse"], false);
+        assert_eq!(local["gameMode"], false);
+        assert_eq!(player_config(&input, &config, &grant, true)["gameWindow"], false);
+        assert_eq!(player_config(&input, &config, &Value::Null, false)["gameWindow"], false);
+        for id in ["window:library", "app:steam", "display:1"] {
+            input["nativeSurfaceId"] = json!(id);
+            assert_eq!(player_config(&input, &config, &grant, false)["gameWindow"], false);
+        }
+        input["nativeSurfaceId"] = json!("window:g-demo");
+        input["nativePluginId"] = json!("other");
+        assert_eq!(player_config(&input, &config, &grant, false)["gameWindow"], false);
+    }
+
     #[test]
     fn local_controls_never_widen_peer_permissions() {
         let wide =

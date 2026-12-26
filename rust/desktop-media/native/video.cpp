@@ -241,15 +241,20 @@ struct Video {
         description.OutputWindow = window;
         description.Windowed = TRUE;
         description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        const auto create_device = [&](IDXGIAdapter *adapter) {
-            return D3D11CreateDeviceAndSwapChain(adapter,
-                adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
+        const auto create_device = [&](IDXGIAdapter *adapter, D3D_DRIVER_TYPE driver) {
+            UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+            if (driver != D3D_DRIVER_TYPE_WARP) flags |= D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+            return D3D11CreateDeviceAndSwapChain(adapter, driver, nullptr, flags, nullptr, 0,
                 D3D11_SDK_VERSION, &description, &swap_chain, &device, nullptr, &context);
         };
-        if (FAILED(create_device(display.adapter.Get())) &&
-            (!display.adapter || FAILED(create_device(nullptr)))) {
-            return false;
+        if ((!display.adapter || FAILED(create_device(display.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN))) &&
+            FAILED(create_device(nullptr, D3D_DRIVER_TYPE_HARDWARE))) {
+            // A display-only VM can still present CPU-decoded BGRA frames.
+            // WARP supplies the swap chain, never a D3D11VA decoder.
+            if (FAILED(create_device(nullptr, D3D_DRIVER_TYPE_WARP))) {
+                return false;
+            }
+            use_hardware = false;
         }
         ComPtr<IDXGIFactory> factory;
         if (SUCCEEDED(swap_chain->GetParent(IID_PPV_ARGS(&factory)))) {
@@ -262,7 +267,10 @@ struct Video {
             return false;
         }
         const auto *accelerated = decoder_for(codec_id, true);
-        if (use_hardware && accelerated && open_decoder(accelerated, width, height, true)) {
+        // Some virtual display drivers create a device but expose no decode
+        // profiles. FFmpeg may otherwise fail only when the first frame arrives.
+        if (use_hardware && video_device && video_device->GetVideoDecoderProfileCount() > 0 &&
+            accelerated && open_decoder(accelerated, width, height, true)) {
             return true;
         }
         avcodec_free_context(&decoder);

@@ -49,18 +49,19 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
     const target = surface.current;
     // A toolbar panel removes input focus. Consume an explicit action only
     // on the very next layout, never after returning from another tab.
-    const action = afterFocus?.current;
+    let action = afterFocus?.current;
     if (afterFocus) afterFocus.current = null;
     if (!target) return;
     let frame = 0;
     let previous = '';
+    let revision = 0;
     let disposed = false;
     const tracked = new Set<Element>();
     const schedule = () => {
       if (!disposed && !frame) frame = requestAnimationFrame(() => update());
     };
     const observer = new ResizeObserver(schedule);
-    function update(initialAction?: (() => void) | null) {
+    function update() {
       frame = 0;
       if (disposed || !target?.isConnected) return;
       const rect = target.getBoundingClientRect();
@@ -88,13 +89,22 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
       const layout = {
         ...physicalBounds(rect), visible: active, focused: active && focused && !blocked, cutouts,
       };
+      // Resize can replace a pending layout. Losing focus cancels any
+      // deferred shortcut or paste, even if focus returns before the reply.
+      if (!layout.focused) action = null;
       const next = JSON.stringify(layout);
       if (next !== previous) {
         previous = next;
+        const request = ++revision;
         void sunshine.layout(sessionId, layout).then(() => {
-          if (!disposed && layout.focused && !document.hidden) initialAction?.();
+          if (disposed || request !== revision || !action) return;
+          const run = action;
+          action = null;
+          if (target?.isConnected && !document.hidden && !target.closest('[inert]')) run();
         }).catch(reason => {
-          if (!disposed && previous === next && active) onError(String(reason));
+          if (disposed || request !== revision) return;
+          action = null;
+          if (active) onError(String(reason));
         });
       }
       if (!visible) return;
@@ -112,7 +122,7 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
         observer.observe(node);
       }
     }
-    update(action);
+    update();
     if (!visible) return () => { disposed = true; };
     const mutations = new MutationObserver(schedule);
     mutations.observe(document.documentElement, {

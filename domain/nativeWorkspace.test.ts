@@ -37,6 +37,17 @@ test('one way transfers and optional grants never expand after selection', () =>
   assert.ok(caps.clipboard && !caps.paste);
 });
 
+test('nearby computers collapse multiple responses but never merge arbitrary display labels', () => {
+  const first = { address: '192.168.1.2', port: 45970, discoveryId: '0123456789AB', latencyMs: 24 };
+  const second = { ...first, address: '10.0.0.2', latencyMs: 4 };
+  const named = { ...second, deviceName: '工作站-1' };
+  assert.deepEqual(nearbyDesktops([first, named]), [named]);
+  assert.deepEqual(nearbyDesktops([{ ...second, deviceName: 'PC\u202e-1' }]), [second]);
+  assert.deepEqual(nearbyDesktops([first, second]), [second]);
+  assert.deepEqual(nearbyDesktops([second, first]), [second]);
+  assert.equal(nearbyDesktops([first, { ...second, discoveryId: 'hello' }]).length, 2);
+});
+
 test('only manual LAN candidates, device addresses and bounded transfer updates are accepted', () => {
   const endpoint = { address: '192.168.1.8', port: 1234, latencyMs: 5 };
   assert.deepEqual(nearbyDesktops([endpoint, endpoint, { ...endpoint, address: '127.0.0.1' },

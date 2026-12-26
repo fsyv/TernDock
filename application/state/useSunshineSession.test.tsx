@@ -64,6 +64,28 @@ function setup(t: TestContext) {
   };
 }
 
+test('the app browser requests only the additional application capability, without a video or a persistent change', async t => {
+  const s = setup(t);
+  const target = withNativeDesktop({ ...host, hostname: '192.168.1.55' }, 'terndock.remote', 45970);
+  target.sunshineConfig = { audio: false, viewOnly: true, extra: extraGrant() };
+  await s.render({ host: target, nativeCatalog: true });
+  assert.equal(s.start.mock.callCount(), 1);
+  assert.equal(s.probe.mock.callCount(), 0);
+  const [, request, surface, catalog] = s.start.mock.calls[0].arguments;
+  assert.equal(surface, undefined);
+  assert.equal(catalog, true);
+  assert.equal(request.sunshineConfig?.viewOnly, true);
+  assert.deepEqual(request.sunshineConfig?.extra, extraGrant({ applications: true }));
+  assert.equal(target.sunshineConfig.extra?.applications, false);
+  await s.emit('grant', { peerId: 'a'.repeat(64), permissions: {
+    input: false, assistant: false, sound: false, gamepad: false, extra: extraGrant({ applications: true }),
+  } });
+  assert.notEqual(s.status.at(-1), 'connected');
+  await s.emit('surfaces', { capabilities: ['window'], surfaces: [] });
+  assert.equal(s.status.at(-1), 'connected');
+  assert.notEqual(s.current.phase, 'playing');
+});
+
 test('a rejected Sunshine identity waits for explicit pairing and rechecks before starting', async t => {
   const s = setup(t);
   let rejected = true;

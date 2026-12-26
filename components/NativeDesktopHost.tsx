@@ -9,13 +9,35 @@ import { NativeDeviceChecks } from './host/NativeDeviceChecks';
 import { NativeLanTools } from './host/NativeLanTools';
 import { Input } from './ui/input';
 
-export function NativeDesktopHost({ form, setForm, id, provider }: {
+type DesktopForm = {
   form: Host; setForm: Dispatch<SetStateAction<Host>>; id: string; provider?: NativeDesktopChoice;
-}) {
+};
+
+export function DesktopLanOptions({ form, setForm, id, provider, section }: DesktopForm & { section: 'discovery' | 'wake' | 'all' }) {
+  const port = desktopPort(form);
+  if (!provider?.enabled || !provider.capabilities) return null;
+  const capabilities = provider.capabilities.filter(c => section === 'all' || c === section);
+  if (!capabilities.length) return null;
+  // Invalidate pending discovery and wake results on manual endpoint edits.
+  return <NativeLanTools key={JSON.stringify([id, form.hostname, port])} pluginId={id}
+      capabilities={capabilities} mac={form.desktopWakeMac} address={form.hostname}
+      learned={wakeMac({ ...form, desktopWakeMac: undefined })} automatic={form.desktopAutoWake === true}
+      onAutomatic={desktopAutoWake => setForm(old => ({ ...old, desktopAutoWake }))}
+      onMac={desktopWakeMac => setForm(old => ({ ...old, desktopWakeMac: desktopWakeMac || undefined }))}
+      onChoose={item => setForm(old => withNativeDesktop({ ...old, hostname: item.address,
+        label: old.label?.trim() && old.label !== old.hostname ? old.label :
+          item.deviceName || (item.discoveryId ? 'TernDock · ' + item.discoveryId.slice(-6) : old.label),
+        desktopAutoWake: old.hostname === item.address ? old.desktopAutoWake : undefined,
+        desktopWakeMac: old.hostname === item.address ? old.desktopWakeMac : undefined }, id, item.port))} />;
+}
+
+export function NativeDesktopHost({ form, setForm, id, provider, separateDiscovery }: DesktopForm & { separateDiscovery?: boolean }) {
   const { resolvedLocale } = useI18n();
   const zh = resolvedLocale.startsWith('zh');
   const port = desktopPort(form);
   return <div className="space-y-2">
+    <details open={!isValidPort(port) || (provider != null && port !== provider.defaultPort)}>
+      <summary className="w-fit cursor-pointer text-xs text-muted-foreground">{zh ? '手动设置端口' : 'Custom port'}</summary>
     <label className="flex items-center justify-between gap-3 text-sm">
       {zh ? '端口' : 'Port'}
       <Input type="number" className="w-32" min={1} max={65535} value={port || ''}
@@ -25,18 +47,11 @@ export function NativeDesktopHost({ form, setForm, id, provider }: {
     {!isValidPort(port) && <p className="text-xs text-destructive" role="alert">
       {zh ? '请输入 1 到 65535 之间的整数。' : 'Enter an integer between 1 and 65535.'}
     </p>}
+    </details>
     {id === 'terndock.remote' && <p className="text-xs text-muted-foreground">
       {zh ? '连接时按提示输入访问密码，或由被控电脑允许连接。' : 'When connecting, enter the access password or wait for the host to approve.'}
     </p>}
-    {/* A manual endpoint edit also invalidates any in-flight discovery or wake result. */}
-    {provider?.enabled && provider.capabilities && <NativeLanTools key={JSON.stringify([id, form.hostname, port])} pluginId={id}
-      capabilities={provider.capabilities} mac={form.desktopWakeMac} address={form.hostname}
-      learned={wakeMac({ ...form, desktopWakeMac: undefined })} automatic={form.desktopAutoWake === true}
-      onAutomatic={desktopAutoWake => setForm(old => ({ ...old, desktopAutoWake }))}
-      onMac={desktopWakeMac => setForm(old => ({ ...old, desktopWakeMac: desktopWakeMac || undefined }))}
-      onChoose={item => setForm(old => withNativeDesktop({ ...old, hostname: item.address,
-        desktopAutoWake: old.hostname === item.address ? old.desktopAutoWake : undefined,
-        desktopWakeMac: old.hostname === item.address ? old.desktopWakeMac : undefined }, id, item.port))} />}
+    <DesktopLanOptions form={form} setForm={setForm} id={id} provider={provider} section={separateDiscovery ? 'wake' : 'all'} />
     {provider?.enabled && <NativeDesktopPreferences preferences={desktopPreferences(form, id, port)} capabilities={provider.capabilities}
       onChange={patch => setForm(current => ({
         ...current,

@@ -1,4 +1,4 @@
-import type { DesktopSurface } from '../../domain/desktopSurfaces';
+import { windowOwnerId, type DesktopSurface } from '../../domain/desktopSurfaces';
 import type { TerminalSession } from '../../domain/models';
 import { desktopPluginId, desktopPort } from '../../domain/nativeDesktop';
 import { normalizeStreamPreferences, type SunshineConfig } from '../../domain/sunshine';
@@ -20,7 +20,7 @@ export function presentationSettings(value: SunshineConfig | null): SunshineConf
 export function viewPreferenceKey(parent: TerminalSession, surface: DesktopSurface, peerId?: string) {
   const plugin = desktopPluginId(parent);
   if (!plugin || !peerId || !/^[a-f0-9]{64}$/.test(peerId)) return;
-  const id = surface.kind === 'window' ? surface.parentId : surface.id;
+  const id = surface.kind === 'window' ? windowOwnerId(surface) : surface.id;
   if (!id || !/^(?:display|app):[\w.-]{1,96}$/.test(id)) return;
   return 'terndock.view-settings.v1.' + JSON.stringify([plugin, parent.hostId, desktopPort(parent), peerId, id]);
 }

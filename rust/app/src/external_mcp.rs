@@ -111,8 +111,7 @@ impl Scope {
 
     async fn desktop_environment(&self, app: &AppHandle) -> Result<Value, String> {
         let hosts = screen::connected_desktops(app, self).iter()
-            .map(|s| json!({"sessionId":s.id(),"protocol":s.protocol(),"connected":true,
-                           "label":s.label,"hostname":s.hostname}))
+            .filter_map(|s| screen::describe(app, s))
             .collect::<Vec<_>>();
         self.redact(app, json!({"environment":"terndock-desktop","hosts":hosts,
             "hostCount":hosts.len(),"permissionMode":self.permission_mode()})).await

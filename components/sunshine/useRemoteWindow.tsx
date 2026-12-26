@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type RefObject } from 'react';
-import { windowPlacement, type DesktopSurface, type RemoteWindowState } from '../../domain/desktopSurfaces';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { windowPlacement, windowResize, type DesktopSurface, type RemoteWindowState } from '../../domain/desktopSurfaces';
 import type { DisplayLayout } from '../../domain/nativeWorkspace';
 import { sunshine } from '../../infrastructure/sunshine/bridge';
 import { Switch } from '../ui/switch';
@@ -12,6 +12,7 @@ interface Options {
   surfaces?: readonly DesktopSurface[];
   layout?: DisplayLayout;
   enabled: boolean;
+  defaultFollow?: boolean;
   detached?: boolean;
   active: boolean;
   surface: RefObject<HTMLElement | null>;
@@ -25,12 +26,13 @@ function fraction(pos: number, origin: number | undefined, available: number, si
   return (pos - (origin ?? 0)) / (available - size);
 }
 
-// Remote window control is always opt-in for this connection. Geometry changes
+// Only newly launched resizable windows opt in by default. Geometry changes
 // never follow modal popups or a minimized, hidden or unfocused local window.
-export function useRemoteWindow({ sessionId, state, surfaces, layout, enabled, detached,
+export function useRemoteWindow({ sessionId, defaultFollow, state, surfaces, layout, enabled, detached,
   active, surface, notify, afterDismiss }: Options) {
   const text = useSunshineText();
-  const [follow, setFollow] = useState(false);
+  const [choice, setFollow] = useState<boolean>();
+  const follow = choice ?? !!defaultFollow;
   const dpi = state?.dpi;
   const displayId = state?.display;
   const current = surfaces?.find(s => s.kind === 'display' && s.id === displayId);
@@ -47,36 +49,53 @@ export function useRemoteWindow({ sessionId, state, surfaces, layout, enabled, d
       topRatio: fraction(window.screenY, screen.availTop, screen.availHeight, window.outerHeight),
     });
   }, [displayId, dpi, layout, movable, surface]);
-  const apply = useCallback((placement: NonNullable<ReturnType<typeof windowPlacement>>) => {
+  const apply = useCallback((placement: NonNullable<ReturnType<typeof windowPlacement | typeof windowResize>>) => {
     void sunshine.nativeWindow(sessionId, placement).catch(error => {
       setFollow(false);
       notify(String(error));
     });
   }, [sessionId, notify]);
 
-  useEffect(() => { setFollow(false); }, [sessionId, enabled, detached]);
-  const width = current?.width, height = current?.height;
+  // A new view can receive its launch default after the first format arrives.
+  // Once control has been withdrawn, following requires a new explicit choice.
+  const previous = useRef({ sessionId, enabled });
   useEffect(() => {
-    if (!follow || !movable || !active || !detached || !width || !height || !displayId) return;
-    let last = '', pending = '';
-    // Moving a native window between monitors does not reliably fire resize.
-    // Wait for two stable samples before changing the remote application's bounds.
-    const timer = window.setInterval(() => {
-      if (document.hidden || !document.hasFocus() || document.querySelector('[aria-modal="true"],[data-app-lock-overlay]')) {
-        pending = '';
-        return;
-      }
-      const placement = place({ kind: 'display', id: displayId, title: '', width, height });
-      if (!placement) return;
-      const key = JSON.stringify(placement);
-      if (pending === key && last !== key) {
-        apply(placement);
-        last = key;
-      }
-      pending = key;
-    }, 250);
-    return () => window.clearInterval(timer);
-  }, [active, apply, detached, displayId, follow, height, movable, place, width]);
+    if (previous.current.sessionId !== sessionId) setFollow(undefined);
+    else if (previous.current.enabled && !enabled) setFollow(false);
+    previous.current = { sessionId, enabled };
+  }, [enabled, sessionId]);
+  const width = current?.width, height = current?.height;
+  const lastSize = useRef('');
+  useEffect(() => { lastSize.current = ''; }, [sessionId, follow, displayId, dpi]);
+  useEffect(() => {
+    const el = surface.current;
+    if (!el || !follow || !movable || !active || !detached || !width || !height || !displayId || !dpi) return;
+    const display = { kind: 'display' as const, id: displayId, title: '', width, height };
+    // Settle once after a drag. Opening a menu, receiving a frame or moving
+    // the window between monitors must not send another placement request.
+    let debounce = 0;
+    const resized = () => {
+      window.clearTimeout(debounce);
+      debounce = window.setTimeout(() => {
+        if (!el.isConnected || document.hidden || !document.hasFocus()
+          || document.querySelector('[aria-modal="true"],[data-app-lock-overlay]')) return;
+        const command = windowResize(display, dpi, el.getBoundingClientRect());
+        if (!command) return;
+        const key = command.width + 'x' + command.height;
+        if (key === lastSize.current) return;
+        lastSize.current = key;
+        apply(command);
+      }, 160);
+    };
+    const observer = new ResizeObserver(resized);
+    observer.observe(el);
+    window.addEventListener('focus', resized);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('focus', resized);
+      window.clearTimeout(debounce);
+    };
+  }, [active, apply, detached, displayId, dpi, follow, height, movable, surface, width]);
 
   if (!enabled || !state) return null;
   const screens = surfaces?.filter(s => s.kind === 'display' && s.width && s.height) ?? [];
@@ -102,7 +121,7 @@ export function useRemoteWindow({ sessionId, state, surfaces, layout, enabled, d
         }} />
     </div>}
     {detached && current && <label className="flex items-center justify-between gap-2">
-      {text('跟随本机窗口位置和大小', 'Follow local position and size')}
+      {text('让应用适应窗口大小', 'Resize app to fit window')}
       <Switch checked={follow} disabled={!movable && !follow} onCheckedChange={setFollow} />
     </label>}
   </div>;

@@ -182,11 +182,20 @@ impl InputRouter {
     }
 
     /// Windows needs a client-local caret hint. There is no remote caret
-    /// metadata, so follow the last accepted primary click, never hover.
+    /// metadata, so follow the last accepted selection endpoint, never hover.
     pub fn ime_position(&self) -> Option<(f64, f64)> {
         let rect = self.video?;
         let (u, v) = self.ime_anchor.unwrap_or((0.5, 0.5));
         Some((rect.left + u * rect.width, rect.top + v * rect.height))
+    }
+
+    /// A document jump invalidates the old click even if the mouse never
+    /// moved. Use the corresponding edge of the picture as a fallback,
+    /// leaving space for the editor chrome and the candidate list.
+    pub fn ime_document_boundary(&mut self, end: bool) {
+        if self.focused && self.mode == PointerMode::Free && self.video.is_some() {
+            self.ime_anchor = Some((0.15, if end { 0.82 } else { 0.16 }));
+        }
     }
 
     pub fn has_active_drag(&self) -> bool {
@@ -284,13 +293,22 @@ impl InputRouter {
         if self.mode == PointerMode::Free
             && let Some((rect, (x, y))) = self.video.zip(self.pointer)
         {
-            if pressed && button == MouseButton::Left {
+            if button == MouseButton::Left && rect.contains(x, y) {
                 self.ime_anchor = Some(((x - rect.left) / rect.width, (y - rect.top) / rect.height));
             }
             return vec![rect.map(x, y), action];
         }
 
         vec![action]
+    }
+
+    /// Position an absolute gesture even if the mouse has not moved since focus changed.
+    pub fn absolute_target(&self) -> Option<InputEvent> {
+        if self.mode != PointerMode::Free || !self.pointer_over_video() {
+            return None;
+        }
+        let (x, y) = self.pointer?;
+        Some(self.video?.map(x, y))
     }
 
     /// High-resolution scroll units, with 120 units per normal Windows wheel detent.
@@ -398,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn ime_follows_a_click_through_resizing_but_not_hover_drag_or_black_bars() {
+    fn ime_follows_a_click_through_resizing_but_not_hover_or_black_bars() {
         let mut r = window();
         r.set_video_rect(VideoRect::new(0., 100., 800., 600.));
         r.pointer_moved(200., 250.);
@@ -412,6 +430,25 @@ mod tests {
         assert_eq!(r.ime_position(), Some((140., 75.)));
         r.set_video_rect(None);
         assert_eq!(r.ime_position(), None);
+    }
+
+    #[test]
+    fn ime_tracks_drag_end_and_keyboard_document_jumps() {
+        let mut r = window();
+        r.set_video_rect(VideoRect::new(50., 100., 800., 600.));
+        r.pointer_moved(110., 210.);
+        r.button(MouseButton::Left, true);
+        r.pointer_moved(450., 550.);
+        r.button(MouseButton::Left, false);
+        r.pointer_moved(600., 300.);
+        assert_eq!(r.ime_position(), Some((450., 550.)));
+        r.ime_document_boundary(true);
+        assert_eq!(r.ime_position(), Some((170., 592.)));
+        r.ime_document_boundary(false);
+        assert_eq!(r.ime_position(), Some((170., 196.)));
+        r.focus_changed(false);
+        r.ime_document_boundary(true);
+        assert_eq!(r.ime_position(), Some((170., 196.)));
     }
 
     #[test]

@@ -4,6 +4,7 @@ import React, { act } from 'react';
 import { approveHost, hostEvent, validHostEvent, viewOnly, type HostApproval, type HostCommand, type HostEvent, type HostSnapshot } from '../../../domain/nativeHost';
 import { createDomRenderer, installDomEnvironment } from '../../test-support/renderReactDom';
 import { extraGrant } from '../../../domain/nativeGrants';
+import { hostNetworks } from '../../../domain/hostNetwork';
 
 const plugin = {
   id: 'td.test-host', enabled: true,
@@ -20,6 +21,20 @@ const idle: HostSnapshot = {
   networkCategories: { '192.168.1.9': 'private' },
   devices: [], standby: 'notInstalled',
 };
+
+test('loopback QA and normal Host choose different defaults without trusting a virtual adapter', () => {
+  const interfaces = {
+    '10.20.10.1': 'et_1_test', '172.21.10.1': 'vEthernet (Default Switch)',
+    '172.28.20.1': 'vEthernet (WSL)', '192.168.1.20': '以太网',
+  };
+  const network = { addresses: Object.keys(interfaces), interfaceNames: interfaces,
+    networkCategories: { '10.20.10.1': 'private', '192.168.1.20': 'public' } as const };
+  assert.equal(hostNetworks(network, true).initial, '127.0.0.1');
+  assert.equal(hostNetworks({addresses: []}, true).initial, '127.0.0.1');
+  assert.equal(hostNetworks(network, false).initial, '192.168.1.20');
+  assert.equal(hostNetworks({ ...network, addresses: network.addresses.slice(0,3) }, false).initial, '');
+  assert.deepEqual(hostNetworks({ addresses: ['127.0.0.1'] }, false).addresses, []);
+});
 
 test('adapter labels are bounded and can name only an advertised LAN address', () => {
   assert.equal(validHostEvent(idle), true);
@@ -295,6 +310,302 @@ test('a notified offer opens its mounted row on cold replay and from another foc
   assert.deepEqual(commands, [{ type: 'status' }], 'review does not accept or reject a file');
 });
 
+test('Manage apps finds running apps by familiar names and keeps selection separate from access', async t => {
+  const { dom, renderer, I18nProvider, Tabs, SettingsHostTab, emit, click, commands } = await hostSettings(t);
+  const scrolls: HTMLElement[] = [];
+  dom.window.HTMLElement.prototype.scrollTo = function () { scrolls.push(this); };
+  await renderer.render(<I18nProvider locale="en"><Tabs defaultValue="host">
+    <SettingsHostTab plugin={plugin} value="host" />
+  </Tabs></I18nProvider>);
+  await emit(idle);
+  await click('Manage apps');
+  assert.equal(document.activeElement?.textContent, 'Add applications…');
+  assert.equal(scrolls.length, 1);
+  await click('Add applications…');
+  assert.deepEqual(commands.at(-1), { type: 'applications', action: 'browse' });
+  const rows = [
+    { id: 'one', title: 'Code', path: 'D:\\Apps\\Code.exe', running: false },
+    { id: 'two', title: 'Notepad', path: 'C:\\Apps\\Notepad.exe', running: true },
+    { id: 'three', title: 'Other', path: 'C:\\Apps\\Other.exe', running: true },
+  ];
+  await emit({type: 'applications', items: [], candidates: rows});
+  const section = document.getElementById('settings-anchor-host-applications')!;
+  const search = async (term: string) => {
+    const input = section.querySelector<HTMLInputElement>('input[type=search]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, term);
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+  };
+  await search('vs code');
+  assert.match(section.textContent!, /Code.exe/);
+  assert.doesNotMatch(section.textContent!, /Notepad.exe/);
+  await click('Select all');
+  await search('记事本');
+  assert.match(section.textContent!, /Notepad.exe/);
+  await click('Select all');
+  assert.match(section.textContent!, /Pending approval · Code, Notepad/);
+  assert.equal(commands.length, 2);
+  await search('missing');
+  assert.match(section.textContent!, /Open the app on this PC/);
+  await click('Allow selected');
+  assert.deepEqual(commands.at(-1), { type: 'applications', action: 'allow', ids: ['one', 'two'] });
+});
+
+test('Steam game access is optional, strictly boolean and bound to one allowed ID', () => {
+  const app = { id: 'launcher', title: 'Launcher' };
+  const valid = (items: unknown[]) => validHostEvent({ type: 'applications', items });
+  assert.ok(valid([app]));
+  assert.ok(!validHostEvent({ type: 'applications', items: [app], supportsSteamGames: 'true' }));
+  for (const steamGames of [false, true]) assert.ok(valid([{ ...app, steamGames }]));
+  for (const steamGames of [null, 1, 'false', {}]) assert.ok(!valid([{ ...app, steamGames }]));
+  assert.ok(!valid([app, { ...app, steamGames: true }]));
+  assert.ok(!valid([{ ...app, id: ' ', steamGames: true }]));
+});
+
+test('only the Host can offer Steam games, separately from app selection, with confirmed saves', async t => {
+  const { renderer, I18nProvider, Tabs, SettingsHostTab, emit, click, commands } = await hostSettings(t);
+  await renderer.render(<I18nProvider locale="en"><Tabs defaultValue="host">
+    <SettingsHostTab plugin={plugin} value="host" />
+  </Tabs></I18nProvider>);
+  await emit(idle);
+  const section = document.getElementById('settings-anchor-host-applications')!;
+  const selector = 'input[aria-label="Allow games launched through Steam"]';
+  const control = () => section.querySelector<HTMLInputElement>(selector)!;
+  const ordinary = { id: 'ordinary', title: 'Steam' };
+  const app = { id: 'pinned', title: 'Launcher' };
+  await emit({ type: 'applications', items: [ordinary] });
+  assert.doesNotMatch(section.textContent!, /Steam \(game library\)/);
+  assert.equal(control(), null);
+  await emit({ type: 'applications', items: [ordinary], supportsSteamGames: true });
+  assert.match(section.textContent!, /Steam\.exe adds only the Steam client/);
+  assert.equal(control(), null);
+  await click('Add applications…');
+  await emit({ type: 'applications', items: [ordinary], supportsSteamGames: true, candidates: [{ ...app, path: 'C:\\steam.exe', running: true }] });
+  assert.match(section.textContent!, /Add applications → Steam \(game library\)/);
+  assert.equal(control(), null);
+  await click('Select all');
+  await click('Allow selected');
+  assert.deepEqual(commands.at(-1), { type: 'applications', action: 'allow', ids: ['pinned'] });
+  const list = (steamGames: boolean) => ({ type: 'applications' as const, items: [ordinary, { ...app, steamGames }] });
+  await emit(list(false));
+  assert.equal(section.querySelectorAll(selector).length, 1);
+  await click('Select all (2)');
+  assert.equal(control().checked, false);
+  assert.equal(commands.filter(cmd => cmd.type === 'applications' && cmd.action === 'steamGames').length, 0);
+  await act(async () => control().click());
+  const change = { type: 'applications', action: 'steamGames', id: 'pinned', enabled: true };
+  assert.deepEqual(commands.at(-1), change);
+  await emit(idle);
+  assert.equal(control().disabled, true);
+  assert.equal(control().checked, false);
+  assert.match(section.textContent!, /Saving…/);
+  await emit({ ...list(false), error: 'Game library unavailable' });
+  assert.equal(control().disabled, false);
+  assert.equal(control().checked, false);
+  assert.equal(section.querySelector('[role=alert]')?.textContent, 'Game library unavailable');
+  await act(async () => control().click());
+  assert.equal(section.querySelector('[role=alert]'), null);
+  await emit(list(true));
+  assert.equal(control().checked, true);
+  assert.match(section.textContent!, /keep the existing entry/);
+  await emit({ type: 'sharing', address: request.address, permissions: viewOnly, peerId });
+  assert.match(section.textContent!, /turn off Steam game sharing now/);
+  assert.equal(control().disabled, false);
+  const buttons = [...section.querySelectorAll('button')];
+  for (const label of ['Add applications…', 'Choose .exe file…', 'Remove']) {
+    assert.equal(buttons.find(b => b.textContent === label)?.disabled, true);
+  }
+  await act(async () => control().click());
+  assert.deepEqual(commands.at(-1), { ...change, enabled: false });
+  await emit({ ...idle, connected: true, listening: true });
+  await emit({ type: 'pause', paused: true });
+  assert.equal(control().disabled, true);
+  assert.equal(control().checked, true);
+  await emit({ ...list(true), error: 'Could not save' });
+  assert.equal(control().checked, true);
+  assert.equal(control().disabled, false);
+  await act(async () => control().click());
+  assert.deepEqual(commands.at(-1), { ...change, enabled: false });
+  await emit(list(false));
+  assert.equal(control().checked, false);
+  assert.equal(control().disabled, true);
+  await emit({ type: 'pause', paused: false });
+  assert.equal(control().disabled, true);
+  const count = commands.length;
+  await act(async () => control().click());
+  assert.equal(commands.length, count);
+  await emit(list(true));
+  await act(async () => control().click());
+  assert.equal(control().disabled, true);
+  await click('Stop sharing');
+  assert.deepEqual(commands.at(-1), { type: 'stopSharing' });
+});
+
+test('bulk app approval reviews exact paths and cancellation keeps the selection private', async t => {
+  const { renderer, I18nProvider, Tabs, SettingsHostTab, emit, click, commands } = await hostSettings(t);
+  await renderer.render(<I18nProvider locale="en"><Tabs defaultValue="host">
+    <SettingsHostTab plugin={plugin} value="host" />
+  </Tabs></I18nProvider>);
+  await emit(idle);
+  const rows = ['One', 'Two', 'Three'].map(id => ({ id, title: 'Editor', path: id + '/Editor.exe', running: true }));
+  await emit({ type: 'applications', items: [], candidates: rows });
+  await click('Select all (3)');
+  await click('Review 3 apps…');
+  const review = document.querySelector('[role=dialog]')!;
+  for (const row of rows) assert.ok(review.textContent?.includes(row.path));
+  await click('Cancel');
+  assert.ok(!commands.some(command => command.type === 'applications' && command.action === 'allow'));
+  const section = document.getElementById('settings-anchor-host-applications')!;
+  const boxes = section.querySelectorAll<HTMLInputElement>('input[type=checkbox]:checked');
+  assert.equal(boxes.length, 3);
+  await act(async () => { boxes[2].click(); });
+  await click('Review 2 apps…');
+  const dialog = document.querySelector('[role=dialog]')!;
+  assert.ok(!dialog.textContent?.includes(rows[2].path));
+  await click('Allow 2 apps');
+  assert.deepEqual(commands.at(-1), { type: 'applications', action: 'allow', ids: ['One', 'Two'] });
+});
+
+test('review and approve the full selection across 32 apps', async t => {
+  const { renderer, I18nProvider, Tabs, SettingsHostTab, emit, click, commands } = await hostSettings(t);
+  await renderer.render(<I18nProvider locale="en"><Tabs defaultValue="host">
+    <SettingsHostTab plugin={plugin} value="host" />
+  </Tabs></I18nProvider>);
+  await emit(idle);
+  const rows = Array.from({ length: 40 }, (_, i) => ({
+    id: 'app' + i, title: 'Editor ' + i, path: 'C:/Editor' + i + '.exe', running: true,
+  }));
+  await emit({ type: 'applications', items: [], candidates: rows });
+  await click('Select all (40)');
+  assert.doesNotMatch(document.getElementById('settings-anchor-host-applications')!.textContent!, /\/\s*32\b/);
+  await click('Review 40 apps…');
+  assert.ok(document.querySelector('[role=dialog]')?.textContent?.includes(rows[39].path));
+  await click('Allow 40 apps');
+  assert.deepEqual(commands.at(-1), { type: 'applications', action: 'allow', ids: rows.map(r => r.id) });
+});
+
+test('cached expired app choices cannot be approved and a rescan requires fresh selection', async t => {
+  const { renderer, I18nProvider, Tabs, SettingsHostTab, emit, click, commands } = await hostSettings(t);
+  await renderer.render(<I18nProvider locale="en"><Tabs defaultValue="host">
+    <SettingsHostTab plugin={plugin} value="host" />
+  </Tabs></I18nProvider>);
+  await emit(idle);
+  const rows = [{ id: 'old', title: 'Code', path: 'D:/Apps/Code.exe', running: true }];
+  const expired = { type: 'applications' as const, items: [], candidates: rows, candidatesExpireAt: Date.now() - 1 };
+  await emit(expired);
+  const section = document.getElementById('settings-anchor-host-applications')!;
+  const disabled = () => Array.from(section.querySelectorAll('button')).find(b => b.textContent === 'Allow selected')?.disabled;
+  assert.match(section.textContent!, /This list expired/);
+  assert.equal(disabled(), true);
+  await click('Rescan');
+  assert.deepEqual(commands.at(-1), { type: 'applications', action: 'browse' });
+  await emit({ ...expired, candidates: [{ ...rows[0], id: 'fresh' }], candidatesExpireAt: Date.now() + 600000 });
+  assert.doesNotMatch(section.textContent!, /This list expired/);
+  assert.equal(disabled(), true);
+  await click('Select all');
+  assert.equal(disabled(), false);
+  await click('Allow selected');
+  assert.deepEqual(commands.at(-1), { type: 'applications', action: 'allow', ids: ['fresh'] });
+});
+
+test('TD Host starts directly across eligible routes and keeps addresses in details only', async t => {
+  const host = { ...plugin, id: 'terndock.host' };
+  const { renderer, I18nProvider, Tabs, SettingsHostTab, emit, click, commands } = await hostSettings(t, host.id);
+  await renderer.render(<I18nProvider locale="en"><Tabs defaultValue="host">
+    <SettingsHostTab plugin={host} value="host" />
+  </Tabs></I18nProvider>);
+  const addresses = ['10.0.0.2', '192.168.1.9'];
+  const network = { ...idle, addresses, automaticAddresses: addresses,
+    networkCategories: { '10.0.0.2': 'private', '192.168.1.9': 'private' } as const };
+  assert.equal(validHostEvent({ ...network, automaticAddresses: ['10.1.1.1'] }), false);
+  await emit(network);
+  assert.doesNotMatch(document.body.textContent!, /10\.0\.0\.2|45970|Choose a network|Sharing network/);
+  assert.equal(document.querySelector('input[type=radio]'), null);
+  await click('Start sharing');
+  assert.deepEqual(commands.at(-1), { type: 'listen', address: addresses[0], port: 45970,
+    restore: false, automaticAddresses: addresses });
+  await emit({ ...network, listening: true, address: addresses[0], listeningAddresses: addresses });
+  const info = [...document.querySelectorAll('details')].find(d => d.textContent?.includes('Manual connection details'));
+  assert.ok(info && !info.open);
+  assert.match(info.textContent!, /192\.168\.1\.9:45970/);
+  await click('Stop sharing');
+  assert.deepEqual(commands.at(-1), { type: 'stopSharing' });
+  await emit({ ...network, automaticAddresses: [] });
+  assert.match(document.body.textContent!, /trusted home or work/);
+  await emit({ ...idle, addresses: [], automaticAddresses: [], interfaceNames: {}, networkCategories: {} });
+  assert.match(document.body.textContent!, /Connect to Wi-Fi/);
+});
+
+test('TD Host shows discovery only during trusted sharing and keeps it opt-in', async t => {
+  const host = { ...plugin, id: 'terndock.host', manifest: { name: 'TD Host', main: {
+    native: { ...plugin.manifest!.main.native!, capabilities: ['discovery'] },
+  } } } as unknown as NetcattyInstalledPlugin;
+  const { renderer, I18nProvider, Tabs, SettingsHostTab, emit, commands } = await hostSettings(t, host.id);
+  await renderer.render(<I18nProvider locale="en"><Tabs defaultValue="host">
+    <SettingsHostTab plugin={host} value="host" />
+  </Tabs></I18nProvider>);
+  const listening = { ...idle, automaticAddresses: idle.addresses, listening: true, address: idle.addresses[0] };
+  const toggle = () => document.querySelector<HTMLElement>('[aria-label="Visible to nearby computers"]');
+  await emit({ ...listening, networkCategories: { [idle.addresses[0]]: 'public' } });
+  assert.equal(toggle(), null);
+  await emit(listening);
+  assert.ok(toggle());
+  assert.deepEqual(commands, [{ type: 'status' }]);
+  await act(async () => { toggle()!.click(); });
+  assert.deepEqual(commands.at(-1), { type: 'discovery', enabled: true });
+  await emit({ ...listening, discovery: true, discoveryId: '0123456789AB' });
+  assert.match(document.body.textContent!, /TernDock · 6789AB/);
+  await emit(idle);
+  assert.equal(toggle(), null);
+  assert.doesNotMatch(document.body.textContent!, /6789AB/);
+});
+
+test('one network needs only Start sharing, and advanced settings never start a listener automatically', async t => {
+  const { renderer, I18nProvider, Tabs, SettingsHostTab, emit, click, commands } = await hostSettings(t);
+  await renderer.render(<I18nProvider locale="en"><Tabs defaultValue="host">
+    <SettingsHostTab plugin={plugin} value="host" />
+  </Tabs></I18nProvider>);
+  await emit(idle);
+  const fieldset = () => document.querySelector<HTMLInputElement>('input[type=radio]')!.closest('fieldset')!;
+  assert.ok(fieldset().hidden);
+  assert.match(document.body.textContent!, /192\.168\.1\.9:45970/);
+  await click('Advanced settings');
+  assert.equal(fieldset().hidden, false);
+  await click('Advanced settings');
+  assert.ok(fieldset().hidden);
+  assert.deepEqual(commands, [{ type: 'status' }]);
+  await click('Start sharing');
+  assert.deepEqual(commands.at(-1), { type: 'listen', address: idle.addresses[0], port: 45970, restore: false });
+});
+
+test('manual address and port survive collapsing options, and an invalid port cannot be hidden', async t => {
+  const { renderer, I18nProvider, Tabs, SettingsHostTab, emit, click, commands, dom } = await hostSettings(t);
+  await renderer.render(<I18nProvider locale="en"><Tabs defaultValue="host">
+    <SettingsHostTab plugin={plugin} value="host" />
+  </Tabs></I18nProvider>);
+  const other = '10.1.2.3';
+  await emit({ ...idle, addresses: [...idle.addresses, other],
+    interfaceNames: { ...idle.interfaceNames, [other]: 'VirtualBox' },
+    networkCategories: { ...idle.networkCategories, [other]: 'private' }, standby: 'available' });
+  await click('Advanced settings');
+  const port = document.querySelector<HTMLInputElement>('input[aria-label="Port"]')!;
+  const setPort = (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(port, value);
+    port.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  });
+  await act(async () => document.querySelector<HTMLInputElement>(`input[type=radio][value="${other}"]`)!.click());
+  await setPort('65536');
+  assert.equal(port.closest('fieldset')!.hidden, false);
+  assert.equal(port.getAttribute('aria-invalid'), 'true');
+  assert.ok([...document.querySelectorAll('button')].find(b => b.textContent === 'Start sharing')!.disabled);
+  await setPort('45888');
+  await click('Advanced settings');
+  assert.equal(port.closest('fieldset')!.hidden, true);
+  await click('Start sharing');
+  assert.deepEqual(commands.at(-1), { type: 'listen', address: other, port: 45888, restore: false });
+});
+
 test('settings subscribes before requesting status, shares explicitly, and scopes grants to a single request', async t => {
   const { dom, renderer, I18nProvider, Tabs, SettingsHostTab, emit, click, commands, getListener } = await hostSettings(t);
   const notices: boolean[] = [];
@@ -307,14 +618,15 @@ test('settings subscribes before requesting status, shares explicitly, and scope
   const start = () => [...document.querySelectorAll('button')].find(b => b.textContent?.startsWith('Start sharing'))!;
   const choices = () => [...document.querySelectorAll<HTMLInputElement>('input[type=radio]')];
   await emit({ ...idle, addresses: ['192.168.1.9', '10.0.0.2'],
+    networkCategories: { ...idle.networkCategories, '10.0.0.2': 'private' },
     interfaceNames: { ...idle.interfaceNames, '10.0.0.2': 'Wi-Fi' } });
   assert.equal(choices().length, 2);
   assert.ok(document.getElementById('settings-anchor-host-applications')?.textContent?.includes('Allowed applications'));
   assert.ok(start().disabled && choices().every(r => !r.checked));
   assert.match(document.body.textContent!, /Ethernet/);
   assert.match(document.body.textContent!, /Wi-Fi/);
-  assert.match(document.body.textContent!, /trusted private networks/);
-  assert.match(document.body.textContent!, /expose this port/);
+  assert.match(document.body.textContent!, /Choose a network to share on/);
+  assert.equal(choices()[0].closest('fieldset')!.hidden, false);
   await act(async () => choices()[0].click());
   assert.ok(!start().disabled);
   assert.equal(start().textContent, 'Start sharing');
@@ -327,7 +639,7 @@ test('settings subscribes before requesting status, shares explicitly, and scope
   assert.ok(start().disabled, 'network type changed without an IP change');
   await act(async () => choices()[0].click());
   assert.match(document.body.textContent!, /firewall may block/);
-  assert.match(document.body.textContent!, /After changing networks, click Refresh status/);
+  assert.match(document.body.textContent!, /share only on a trusted LAN/);
   assert.match(document.body.textContent!, /This network requires verification for each connection/);
   assert.ok(document.querySelector<HTMLButtonElement>('[role=switch][aria-label="Resume sharing when TernDock starts"]')!.disabled);
   assert.ok(!start().disabled, 'attended sharing remains a local decision');
@@ -382,7 +694,9 @@ test('settings subscribes before requesting status, shares explicitly, and scope
   await emit(request);
   assert.match(document.querySelector('[role=dialog]')!.textContent!, /000123/);
   assert.match(document.querySelector('[role=dialog]')!.textContent!, /Request from 192\.168\.1\.42/);
-  assert.equal(document.querySelector('[role=dialog] bdi[dir=ltr]')?.textContent, request.address);
+  const origin = document.querySelector('[role=dialog] p bdi[title]');
+  assert.equal(origin?.getAttribute('title'), request.address);
+  assert.equal(origin?.textContent, request.address);
   const unavailable = document.querySelectorAll<HTMLInputElement>('[role=dialog] input[type=radio]')[2];
   assert.ok(unavailable.disabled);
   const reason = document.getElementById(unavailable.getAttribute('aria-describedby')!);
@@ -638,7 +952,10 @@ test('select all respects the grant ceiling and dependencies, and does not trust
   assert.equal(boxes().length, 16);
   assert.ok(boxes().every(box => box.checked));
   assert.equal(dialog.querySelector('[role=switch]')?.getAttribute('aria-checked'), 'false');
-  await act(async () => boxes()[0].click());
+  assert.match(boxes()[0].closest('label')!.textContent!, /查看和打开应用窗口/);
+  const keyboard = boxes().find(box => box.closest('label')?.textContent?.includes('控制键盘和鼠标'));
+  assert.ok(keyboard);
+  await act(async () => keyboard.click());
   assert.match(dialog.textContent!, /已选 11[/]16/);
   assert.equal(boxes().filter(box => box.checked).length, 11);
   await click('清空');
@@ -675,6 +992,13 @@ test('the host password form checks both entries and sends only when saved', asy
   await click('Set password');
   const [password, repeat] = document.querySelectorAll<HTMLInputElement>('input[type=password]');
   assert.ok(password.closest('.overflow-y-auto'));
+  const dialog = password.closest('[role=dialog]')!;
+  assert.doesNotMatch(dialog.textContent!, /private network|public network|domain network/i);
+  const access = dialog.querySelector('details')!;
+  assert.equal(access.open, false);
+  assert.match(access.querySelector('summary')!.textContent!, /Default access for new devices/);
+  await act(async () => access.querySelector('summary')!.click());
+  assert.equal(access.open, true);
   const submit = document.querySelector('[role=dialog] button[type=submit]')!;
   assert.ok(submit && !submit.closest('.overflow-y-auto'));
   await click('Clear all');
@@ -712,4 +1036,25 @@ test('a lost initial Host status is retried once without replaying later actions
   await emit(idle);
   await act(async () => retry!());
   assert.equal(commands.length, 2);
+});
+
+test('local approval and sharing identify this PC without claiming the desktop is streaming', async t => {
+  const { renderer, I18nProvider, Tabs, SettingsHostTab, emit } = await hostSettings(t);
+  await renderer.render(<I18nProvider locale="en"><Tabs defaultValue="host">
+    <SettingsHostTab plugin={plugin} value="host" />
+  </Tabs></I18nProvider>);
+  const address = '127.0.0.1';
+  await emit({ ...idle, listening: true, address: idle.addresses[0] });
+  await emit({ ...request, known: true, label: 'Studio' });
+  const known = document.querySelector('[role=dialog] p bdi[title]')!;
+  assert.equal(known.textContent, 'Studio');
+  assert.equal(known.getAttribute('title'), request.address);
+  await emit({ ...idle, listening: true, address });
+  await emit({ ...request, address });
+  const prompt = document.querySelector('[role=dialog]')!;
+  assert.match(prompt.textContent!, /Request from This PC/);
+  assert.doesNotMatch(prompt.textContent!, /127\.0\.0\.1/);
+  await emit({ type: 'sharing', address, peerId, permissions: viewOnly });
+  assert.match(document.body.textContent!, /Sharing in progress/);
+  assert.doesNotMatch(document.body.textContent!, /Sharing desktop/);
 });

@@ -1,6 +1,6 @@
 import { PluginThirdPartyMarket } from './PluginThirdPartyMarket';
 import { PackageReview } from './DesktopCapabilityReview';
-import type { StandbyInfo } from './SettingsHostTab';
+import type { HostSettingsInfo } from './SettingsHostTab';
 import { DesktopExtensions, browserManager, browserPackages } from './DesktopExtensions';
 import { PluginGitHubInstall } from './PluginGitHubInstall';
 import { usePluginUpdateCheck } from '../../../application/state/usePluginUpdateCheck';
@@ -86,13 +86,13 @@ export function pluginError(error: string | null, locale: string) {
     : `This plugin requires TernDock ${required}. You have ${version}. Use a compatible plugin or client version.`;
 }
 
-export default function SettingsPluginsTab({ standbyInfo, onOpenHost }: {
-  standbyInfo?: StandbyInfo; onOpenHost?: (tab: string) => void;
+export default function SettingsPluginsTab({ hostInfo, onOpenHost }: {
+  hostInfo?: HostSettingsInfo; onOpenHost?: (tab: string) => void;
 } = {}) {
   const { locale, resolvedLocale } = useI18n();
   const state = usePluginManager();
   const [open, setOpen] = useState(false);
-  const manager = { ...state, standbyInfo,
+  const manager = { ...state, hostInfo,
     onOpenHost: onOpenHost && ((tab: string) => { setOpen(false); onOpenHost(tab); }),
     error: pluginError(state.error, resolvedLocale) };
   const browserPlugins = useMemo(() => manager.nativeDesktopOnly ? [] : browserPackages(manager.plugins), [manager.nativeDesktopOnly, manager.plugins]);

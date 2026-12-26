@@ -80,7 +80,7 @@ export function NativeDesktopAccess({ host, known, restricting, disabled, unatte
           ? text('键鼠不可用，仍可选择其他权限。', 'Keyboard and mouse control is unavailable. Select other permissions below.')
           : text('本次连接仅可观看，无法控制键盘和鼠标。', 'View only. Keyboard and mouse control is unavailable for this connection.')
         : known && host ? text('本次允许的操作', 'Allowed this time')
-        : text('默认仅观看。勾选要允许的操作。', 'View only by default. Choose what to allow.')}</legend>
+        : text('选择允许的操作。未勾选时只能观看。', 'View only by default. Choose what to allow.')}</legend>
       {total > 0 && <div className="flex flex-wrap items-center gap-1.5">
         <span role="status" className="mr-auto text-xs tabular-nums text-muted-foreground">
           {zh ? '已选 ' + count + '/' + total : count + ' of ' + total + ' selected'}
@@ -98,6 +98,14 @@ export function NativeDesktopAccess({ host, known, restricting, disabled, unatte
       {count === total && all.extra?.power && <p className="text-xs text-muted-foreground">
         {text('已包含睡眠、重启和关机权限。', 'Includes permission to sleep, restart and shut down this computer.')}
       </p>}
+      {allowed.extra?.applications && <label className="flex min-h-7 items-center gap-2 text-sm">
+        {text('查看和打开应用窗口', 'List and open app windows')}
+        <input type="checkbox" className="ml-auto size-4 cursor-pointer accent-primary"
+          checked={!!permissions.extra?.applications}
+          onChange={event => setPermissions(restrictGrant(allowed, {
+            ...permissions, extra: extraGrant({ ...permissions.extra, applications: event.target.checked }),
+          }))} />
+      </label>}
       {permissionKeys.map(key => {
         if (!allowed[key]) return null;
         const Icon = icons[key];
@@ -111,7 +119,7 @@ export function NativeDesktopAccess({ host, known, restricting, disabled, unatte
             }))} />
         </label>;
       })}
-      {allowed.extra && <NativeGrantOptions zh={zh} allowed={{ ...allowed.extra, curtain: !!allowed.extra.curtain && permissions.input,
+      {allowed.extra && <NativeGrantOptions zh={zh} allowed={{ ...allowed.extra, applications: false, curtain: !!allowed.extra.curtain && permissions.input,
         power: !!allowed.extra.power && permissions.input }}
         value={extraGrant(permissions.extra)}
         onChange={extra => setPermissions(restrictGrant(allowed, { ...permissions, extra }))} />}
@@ -152,7 +160,7 @@ export function NativeDesktopAccess({ host, known, restricting, disabled, unatte
           : text('可在「已配对设备」中管理权限。', 'Manage permissions under Paired devices.')}
       </p>}
       {!unattendedAvailable && <p id={unavailableId} className="text-xs text-muted-foreground">{unattendedHint ?? text(
-        '无人值守暂不可用。请在被控电脑上选择可信的专用网络或域网络，在「设置 → 被控端」启用待命服务，并通过本机或 RDP 登录和解锁 Windows。待命服务不会代你登录。',
+        '无人值守暂不可用。请在被控电脑的「设置 → 被控端」检查待命服务，并确认 Windows 已登录、已解锁。',
         'Unattended access is unavailable. The host needs a trusted private or domain network and the standby service in Settings → Host. Sign in and unlock Windows locally or via RDP. The service cannot sign in for you.',
       )}</p>}
     </fieldset>}

@@ -197,7 +197,7 @@ impl Plugins {
     }
     pub(super) fn ensure_native_stopped(&self, id: &str) -> Result<(), String> {
         if self.native.state.lock().unwrap().processes.values().any(|p| p.owner == id) {
-            return Err("扩展进程仍在释放资源，未删除数据。请稍后重试。".into());
+            return Err("扩展仍在退出，请稍后重试。".into());
         }
         Ok(())
     }
@@ -228,15 +228,24 @@ impl Plugins {
             .filter(|p| p.manifest["main"]["native"].is_object())
             .ok_or("此主机需要的桌面扩展尚未安装。请前往「设置 → 插件 → 桌面扩展」导入签名包。")?;
         let op = field(req, "action")?;
+        if op == "removeVersions" {
+            app.state::<AppLock>().require_unlocked()?;
+            let updated = self.store.remove_versions(
+                id, field(req, "archiveSha256")?,
+                req["versions"].as_array().ok_or("请选择旧版本")?,
+            )?;
+            return Ok(self.installed(updated));
+        }
         if op == "rollback" {
             let previous = field(req, "version")?;
-            if !self.store.older_versions(id)?.iter().any(|v| v == previous) {
-                return Err("该版本不可用".into());
-            }
+            app.state::<AppLock>().require_unlocked()?;
+            self.store.check_native_rollback(id, field(req, "archiveSha256")?, previous)?;
+            self.native.stop_and_wait(id).await;
+            self.ensure_native_stopped(id)?;
+            app.state::<AppLock>().require_unlocked()?;
             let restored =
                 self.store
                     .restore_active_version(id, &plugin.active_version, previous)?;
-            self.native.stop_and_wait(id).await;
             if !replacing_host(&plugin, &restored) { self.clear_desktop_standby(id)?; }
             return Ok(self.installed(restored));
         }

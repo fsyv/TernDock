@@ -1,5 +1,47 @@
 use super::*;
 use terndock_desktop_media::{GAMEPAD_SLOTS, GamepadSink, GamepadState};
+use winit::keyboard::{Key, KeyCode, NamedKey};
+
+// Windows navigation keys share scan codes with the number pad. Some
+// keyboards and forwarded events omit the extended bit. Respect the OS
+// navigation intent without remapping printable keys or keyboard layouts.
+fn navigation_key(code: KeyCode, logical: &Key) -> KeyCode {
+    use KeyCode::*;
+    match (code, logical) {
+        (Numpad0, Key::Named(NamedKey::Insert)) => Insert,
+        (Numpad1, Key::Named(NamedKey::End)) => End,
+        (Numpad2, Key::Named(NamedKey::ArrowDown)) => ArrowDown,
+        (Numpad3, Key::Named(NamedKey::PageDown)) => PageDown,
+        (Numpad4, Key::Named(NamedKey::ArrowLeft)) => ArrowLeft,
+        (Numpad6, Key::Named(NamedKey::ArrowRight)) => ArrowRight,
+        (Numpad7, Key::Named(NamedKey::Home)) => Home,
+        (Numpad8, Key::Named(NamedKey::ArrowUp)) => ArrowUp,
+        (Numpad9, Key::Named(NamedKey::PageUp)) => PageUp,
+        (NumpadDecimal, Key::Named(NamedKey::Delete)) => Delete,
+        _ => code,
+    }
+}
+
+pub(super) type HeldKeys = std::collections::HashMap<KeyCode, KeyCode>;
+
+// NumLock or Shift can change the logical key before key-up. Keep the
+// original mapping until the last physical key with that meaning is up.
+fn routed_key(
+    held: &mut HeldKeys,
+    physical: KeyCode,
+    logical: &Key,
+    pressed: bool,
+    repeat: bool,
+) -> Option<KeyCode> {
+    if !pressed {
+        let code = held.remove(&physical)?;
+        return (!held.values().any(|&other| other == code)).then_some(code);
+    }
+    if repeat {
+        return held.get(&physical).copied();
+    }
+    Some(*held.entry(physical).or_insert_with(|| navigation_key(physical, logical)))
+}
 
 fn pad_event(slot: u8, pad: Option<GamepadState>) -> Value {
     let pad = pad.map(|p| {
@@ -12,6 +54,69 @@ fn pad_event(slot: u8, pad: Option<GamepadState>) -> Value {
 }
 
 struct PadSender;
+
+// A locked button may precede the first real mouse delta. Mark that gesture
+// without moving the pointer or borrowing an old absolute position.
+const LOCKED_GESTURE: InputEvent = InputEvent::MoveRelative { dx: 0, dy: 0 };
+
+fn button_events(router: &mut InputRouter, button: MouseButton, pressed: bool, locked: bool) -> Vec<InputEvent> {
+    let mut events = router.button(button, pressed);
+    if locked && pressed && !events.is_empty() {
+        events.insert(0, LOCKED_GESTURE);
+    }
+    events
+}
+
+// Keep at most one button transition pair on this surface while the controller
+// acknowledges activation. Never queue relative motion, drags or key presses.
+pub(super) struct Activation {
+    started: Instant,
+    target: InputEvent,
+    button: MouseButton,
+    released: bool,
+}
+
+/// Only the current activation can request a second focus check. Expire on
+/// stalls so a delayed event cannot reclaim focus from a later interaction.
+pub(super) fn focus_retry(pending: &mut Option<Instant>, now: Instant) -> bool {
+    let Some(start) = *pending else { return false };
+    let age = now.saturating_duration_since(start);
+    if age < Duration::from_millis(60) {
+        return false;
+    }
+    *pending = None;
+    age <= Duration::from_millis(200)
+}
+
+impl Activation {
+    fn begin(router: &InputRouter, button: MouseButton, locked: bool, started: Instant) -> Option<Self> {
+        let target = if locked {
+            LOCKED_GESTURE
+        } else {
+            if button != MouseButton::Left { return None; }
+            router.absolute_target()?
+        };
+        Some(Self { started, target, button, released: false })
+    }
+
+    fn expired(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) > Duration::from_millis(180)
+    }
+
+    fn complete(self, router: &mut InputRouter, locked: bool, now: Instant) -> Vec<InputEvent> {
+        if !router.is_focused() || self.expired(now)
+            || locked != (self.target == LOCKED_GESTURE)
+            || (!locked && router.absolute_target() != Some(self.target))
+        {
+            return Vec::new();
+        }
+        let mut events = button_events(router, self.button, true, locked);
+        if self.released && !events.is_empty() {
+            events.extend(router.button(self.button, false));
+        }
+        events
+    }
+}
 impl GamepadSink for PadSender {
     type Error = std::convert::Infallible;
     fn send(&mut self, slot: u8, state: Option<GamepadState>) -> Result<(), Self::Error> {
@@ -72,17 +177,33 @@ impl Desktop {
     }
 
     pub(super) fn sync_input(&mut self, request: bool) {
+        if self.activation.as_ref().is_some_and(|click| {
+            !self.ready || self.controls.view_only || self.released || !self.visible || click.expired(Instant::now())
+        }) {
+            self.activation = None;
+        }
         let focused = self.ready
             && !self.controls.view_only
             && !self.released
             && self.active
             && self.visible
             && embedded_input::focused(self.hwnd, request);
+        self.apply_focus(focused);
+    }
+
+    fn apply_focus(&mut self, focused: bool) {
         if self.input.is_focused() == focused {
             return;
         }
         send(self.input.focus_changed(focused));
-        if !focused {
+        if focused {
+            // A WebView focus retry may be the first successful activation.
+            if let Some(click) = self.activation.take() {
+                send(click.complete(&mut self.input, self.controls.lock_mouse, Instant::now()));
+            }
+        } else {
+            self.activation = None;
+            self.held_keys.clear();
             self.composing = false;
             self.gamepads.reset();
             self.desktop.release();
@@ -117,6 +238,8 @@ impl Desktop {
     }
 
     pub(super) fn release(&mut self) {
+        self.activation = None;
+        self.focus_check = None;
         self.released = true;
         self.desktop.release();
         self.sync_input(false);
@@ -125,6 +248,10 @@ impl Desktop {
 
     pub(super) fn relative_motion(&mut self, delta: (f64, f64)) {
         if self.controls.lock_mouse {
+            // A drag while activation was pending must not become a delayed shot.
+            if delta != (0.0, 0.0) {
+                self.activation = None;
+            }
             self.sync_input(false);
             if let Some(event) = self.input.relative_moved(delta.0, delta.1) {
                 self.desktop.preempt();
@@ -134,6 +261,18 @@ impl Desktop {
     }
 
     pub(super) fn window_input(&mut self, event: WindowEvent) {
+        if matches!(event, WindowEvent::Focused(false)) {
+            // Focus may already have returned by the time the event is read.
+            // Release the old gesture even in a fast round trip between windows.
+            self.activation = None;
+            self.apply_focus(false);
+            return;
+        }
+        if matches!(event, WindowEvent::CursorLeft { .. }
+            | WindowEvent::MouseInput { state: ElementState::Pressed, .. }
+            | WindowEvent::KeyboardInput { .. } | WindowEvent::MouseWheel { .. }) {
+            self.activation = None;
+        }
         self.sync_input(false);
         match event {
             WindowEvent::CursorMoved { position, .. } => {
@@ -154,11 +293,18 @@ impl Desktop {
                     self.controls.lock_mouse,
                 );
                 if pressed {
+                    self.focus_check = None;
                     if !self.visible {
                         return;
                     }
                     self.desktop.preempt();
                     if !self.active {
+                        if self.ready && !self.released && !self.controls.view_only
+                            && let Some(click) = Activation::begin(&self.input, button, self.controls.lock_mouse, Instant::now())
+                            && embedded_input::focused(self.hwnd, true)
+                        {
+                            self.activation = Some(click);
+                        }
                         write_event(json!({"type":"focus"}));
                         return;
                     }
@@ -167,14 +313,24 @@ impl Desktop {
                     if !self.input.is_focused() {
                         return;
                     }
+                } else if let Some(click) = &mut self.activation && button == click.button {
+                    click.released = true;
+                    return;
                 }
-                send(self.input.button(button, pressed));
-                if pressed && button == MouseButton::Left && !self.controls.lock_mouse {
+                send(button_events(&mut self.input, button, pressed, self.controls.lock_mouse));
+                if button == MouseButton::Left && !self.controls.lock_mouse {
                     surface::position_ime(&self.window, &self.input);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } if self.input.is_focused() => {
+                self.focus_check = None;
                 self.desktop.preempt();
+                if !self.controls.lock_mouse {
+                    let Some((x,y)) = embedded_input::pointer(self.hwnd) else { return };
+                    let _ = self.input.pointer_moved(x, y);
+                    let Some(target) = self.input.absolute_target() else { return };
+                    send([target]);
+                }
                 send(surface::scroll(&self.input, delta));
             }
             WindowEvent::KeyboardInput {
@@ -186,10 +342,16 @@ impl Desktop {
                     return;
                 };
                 let pressed = event.state == ElementState::Pressed;
+                self.focus_check = None;
                 self.desktop.preempt();
                 if self.composing && pressed {
                     return;
                 }
+                let Some(code) = routed_key(
+                    &mut self.held_keys, code, &event.logical_key, pressed, event.repeat,
+                ) else {
+                    return;
+                };
                 let key = if pressed && event.repeat {
                     self.input.key_repeat(code)
                 } else {
@@ -203,15 +365,23 @@ impl Desktop {
                         self.release();
                         return;
                     }
+                    if pressed && matches!(code, KeyCode::Home | KeyCode::End)
+                        && matches!(key, InputEvent::Key { modifiers, .. } if modifiers & 0x0e == 2)
+                    {
+                        self.input.ime_document_boundary(code == KeyCode::End);
+                        surface::position_ime(&self.window, &self.input);
+                    }
                     send([key]);
                 }
             }
-            WindowEvent::Ime(winit::event::Ime::Preedit(text, _)) if self.input.is_focused() => {
+            WindowEvent::Ime(winit::event::Ime::Preedit(text, _))
+                if self.input.is_focused() && self.controls.local_ime() => {
                 surface::position_ime(&self.window, &self.input);
                 self.composing = !text.is_empty();
                 self.desktop.preempt();
             }
-            WindowEvent::Ime(winit::event::Ime::Commit(text)) if self.input.is_focused() => {
+            WindowEvent::Ime(winit::event::Ime::Commit(text))
+                if self.input.is_focused() && self.controls.local_ime() => {
                 self.composing = false;
                 self.desktop.preempt();
                 if !text.is_empty() && text.len() <= 65536 && !text.contains('\0') {
@@ -229,6 +399,127 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_method_is_per_window_and_independent_of_pointer_capture() {
+        let normal: Controls = serde_json::from_value(json!({"viewOnly":false})).unwrap();
+        let game: Controls = serde_json::from_value(json!({"viewOnly":false,"gameWindow":true})).unwrap();
+        assert!(normal.local_ime());
+        assert!(!game.local_ime());
+        assert!(!game.lock_mouse);
+        assert!(!Controls { game_mode: true, ..normal }.local_ime());
+        assert!(!Controls { lock_mouse: true, ..normal }.local_ime());
+        assert!(normal.local_ime());
+    }
+
+    #[test]
+    fn navigation_preserves_numeric_keypad_and_layout() {
+        use KeyCode::*;
+        assert_eq!(navigation_key(Numpad2, &Key::Named(NamedKey::ArrowDown)), ArrowDown);
+        assert_eq!(navigation_key(Numpad8, &Key::Named(NamedKey::ArrowUp)), ArrowUp);
+        assert_eq!(navigation_key(Numpad2, &Key::Character("2".into())), Numpad2);
+        assert_eq!(navigation_key(KeyA, &Key::Character("q".into())), KeyA);
+    }
+
+    #[test]
+    fn focus_retry_is_bounded_and_consumed_once() {
+        let now = Instant::now();
+        let mut pending = Some(now);
+        assert!(!focus_retry(&mut pending, now));
+        assert!(focus_retry(&mut pending, now + Duration::from_millis(75)));
+        assert!(!focus_retry(&mut pending, now + Duration::from_millis(100)));
+        pending = Some(now);
+        assert!(!focus_retry(&mut pending, now + Duration::from_millis(300)));
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn activation_click_requires_prompt_focus_and_the_same_target() {
+        let mut input = InputRouter::default();
+        input.set_video_rect(VideoRect::new(0., 0., 1280., 720.));
+        input.pointer_moved(201., 70.);
+        let started = Instant::now();
+        let target = input.absolute_target().unwrap();
+        let click = || Activation { started, target, button: MouseButton::Left, released: true };
+        assert!(Activation::begin(&input, MouseButton::Right, false, started).is_none());
+        assert!(click().complete(&mut input, false, started).is_empty());
+        input.focus_changed(true);
+        assert!(click().complete(&mut input, false, started + Duration::from_millis(200)).is_empty());
+        input.pointer_moved(300., 70.);
+        assert!(click().complete(&mut input, false, started).is_empty());
+        input.pointer_moved(201., 70.);
+        assert_eq!(click().complete(&mut input, false, started), vec![
+            target, InputEvent::Button { button: MouseButton::Left, pressed: true },
+            target, InputEvent::Button { button: MouseButton::Left, pressed: false },
+        ]);
+        assert!(!input.has_active_drag());
+    }
+
+    #[test]
+    fn locked_first_click_before_any_motion_marks_the_gesture_and_preserves_the_button() {
+        let started = Instant::now();
+        assert_eq!(encode(LOCKED_GESTURE), json!({"type":"moveRelative","dx":0,"dy":0}));
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle, MouseButton::X1, MouseButton::X2] {
+            let mut input = InputRouter::default();
+            input.set_pointer_mode(PointerMode::Locked);
+            assert!(input.absolute_target().is_none());
+            let mut click = Activation::begin(&input, button, true, started).unwrap();
+            click.released = true;
+            input.focus_changed(true);
+            let down = InputEvent::Button { button, pressed: true };
+            let up = InputEvent::Button { button, pressed: false };
+            assert_eq!(click.complete(&mut input, true, started), [LOCKED_GESTURE, down, up]);
+            assert!(!input.has_active_drag());
+            assert_eq!(button_events(&mut input, button, true, true), [LOCKED_GESTURE, down]);
+            assert!(button_events(&mut input, button, true, true).is_empty());
+            assert_eq!(button_events(&mut input, button, false, true), [up]);
+            assert!(button_events(&mut input, button, false, true).is_empty());
+        }
+    }
+
+    #[test]
+    fn locked_hold_releases_once_on_focus_or_mode_change_and_never_reaches_the_next_window() {
+        let button = MouseButton::Right;
+        let started = Instant::now();
+        for lost_focus in [true, false] {
+            let mut input = InputRouter::default();
+            input.set_pointer_mode(PointerMode::Locked);
+            let click = Activation::begin(&input, button, true, started).unwrap();
+            input.focus_changed(true);
+            assert_eq!(click.complete(&mut input, true, started), [
+                LOCKED_GESTURE, InputEvent::Button { button, pressed: true },
+            ]);
+            assert!(input.has_active_drag());
+            let release = if lost_focus { input.focus_changed(false) } else { input.set_pointer_mode(PointerMode::Free) };
+            assert_eq!(release, [InputEvent::Button { button, pressed: false }]);
+            assert!(button_events(&mut input, button, false, lost_focus).is_empty());
+            let mut next = InputRouter::default();
+            next.set_pointer_mode(PointerMode::Locked);
+            next.focus_changed(true);
+            assert!(button_events(&mut next, button, false, true).is_empty());
+            assert!(!next.has_active_drag());
+        }
+    }
+
+    #[test]
+    fn activation_never_replays_after_timeout_or_across_pointer_modes() {
+        let started = Instant::now();
+        let mut input = InputRouter::default();
+        let button = MouseButton::Left;
+        assert!(Activation::begin(&input, button, false, started).is_none());
+        input.set_video_rect(VideoRect::new(0., 0., 1280., 720.));
+        input.pointer_moved(201., 70.);
+        let absolute = Activation::begin(&input, button, false, started).unwrap();
+        input.set_pointer_mode(PointerMode::Locked);
+        let expired = Activation::begin(&input, button, true, started).unwrap();
+        let locked = Activation::begin(&input, button, true, started).unwrap();
+        input.focus_changed(true);
+        assert!(expired.complete(&mut input, true, started + Duration::from_millis(181)).is_empty());
+        assert!(absolute.complete(&mut input, true, started).is_empty());
+        input.set_pointer_mode(PointerMode::Free);
+        assert!(locked.complete(&mut input, false, started).is_empty());
+        assert!(!input.has_active_drag());
+    }
 
     // Offline TD-09 trace. Only synthetic transitions and ordinal numbers
     // reach diagnostics, no coordinates or key/text payloads.

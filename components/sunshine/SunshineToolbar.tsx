@@ -240,6 +240,7 @@ export function SunshineToolbar({
   const showToolbar = playing || reconfiguring;
   const windowed = detached && !fullscreen;
   const floating = fullscreen || detached;
+  const immersive = application && native && floating;
   const pinKey = fullscreen ? 'toolbarPinned' : 'windowToolbarPinned';
   const pinned = config[pinKey];
   const pinLabel = pinned ? text('自动隐藏工具栏', 'Auto-hide toolbar') : text('固定工具栏', 'Pin toolbar');
@@ -331,7 +332,9 @@ export function SunshineToolbar({
             'z-20 flex min-h-9 shrink-0 flex-wrap items-center gap-1 bg-background px-2 text-xs text-foreground select-none',
             windowed ? 'app-drag' : 'app-no-drag',
             keyboardFocus,
-            windowed && !pinned
+            immersive && !pinned
+              ? 'absolute left-1/2 top-1.5 w-max max-w-[calc(100%-1rem)] -translate-x-1/2 rounded-xl border border-border/70 shadow-md'
+              : windowed && !pinned
               ? 'absolute inset-x-2 top-2 min-h-10 rounded-xl border border-border/70'
               : fullscreen
               ? 'absolute left-1/2 top-2 w-max max-w-full -translate-x-1/2 rounded-2xl border border-border/70 px-3'
@@ -342,7 +345,7 @@ export function SunshineToolbar({
         >
           {windowed && <div className="app-drag flex h-8 min-w-7 items-center gap-1.5 px-1" title={hostLabel}>
             <span aria-hidden className="pointer-events-none h-3 w-1.5 border-x-2 border-muted-foreground/40" />
-            <span className="hidden max-w-48 truncate font-medium @min-[78rem]:block">{hostLabel}</span>
+            <bdi className={immersive ? 'max-w-32 truncate font-medium' : 'hidden max-w-48 truncate font-medium @min-[78rem]:block'}>{hostLabel}</bdi>
           </div>}
           {reconfiguring ? (
             <div className="flex h-7 items-center gap-1 px-1 text-xs tabular-nums">
@@ -352,7 +355,7 @@ export function SunshineToolbar({
                 {reconnectSeconds} {text('秒', 's')}
               </span>}
             </div>
-          ) : <Button
+          ) : immersive ? null : <Button
             type="button" size="sm" variant="ghost"
             onClick={() => configure({ statistics: !config.statistics })}
             title={statsLabel} aria-label={statsLabel} aria-pressed={config.statistics}
@@ -362,13 +365,13 @@ export function SunshineToolbar({
               latency == null || latency < 50 ? 'bg-emerald-500' : latency < 100 ? 'bg-amber-500' : 'bg-red-500')} />
             {latency == null ? <Activity size={14} /> : metric(latency, ' ms')}
           </Button>}
-          <div className={windowed ? 'hidden @min-[56rem]:contents' : 'contents'}>
+          {!immersive && <div className={windowed ? 'hidden @min-[56rem]:contents' : 'contents'}>
             <div className="mx-0.5 hidden h-4 border-r border-border/70 @md:block" />
             <SunshineSettings native={native} child={!!currentSurfaceId} application={application} key={playing ? 'ready' : 'waiting'} config={config} onChange={configure}
               receivedSize={playing && stats?.width && stats.height ? `${stats.width}×${stats.height}` : undefined}
               requestedFps={playing ? stats?.requestedFps : undefined}
               disabled={!playing} inSession section="display" onDisplayMenuChange={menuChanged} />
-          </div>
+          </div>}
           {tools.switchDisplay && selectedDisplay && displays.length > 1 && onSelectDisplay && (
             <SunshineSelect label={text('切换显示器', 'Switch display')} value={selectedDisplay}
               disabled={!playing} onOpenChange={menuChanged} onChange={onSelectDisplay}
@@ -387,7 +390,7 @@ export function SunshineToolbar({
             <SunshineDisplayStrip displayState={displayState} configure={configure} playing={playing}
               detached={detached} onMove={onMove} onOpenPanel={() => setPanel('displays')} onOpenChange={menuChanged} />
           </>}
-          {playing && <div className={cn("hidden items-center gap-2", windowed ? "@min-[68rem]:flex" : "@min-[64rem]:flex")}>
+          {!immersive && playing && <div className={cn("hidden items-center gap-2", windowed ? "@min-[68rem]:flex" : "@min-[64rem]:flex")}>
             <div className="mx-1 h-4 border-r border-border/70" />
             <ScalingSelect compact config={config} onChange={configure} onDisplayMenuChange={menuChanged} />
           </div>}
@@ -411,7 +414,7 @@ export function SunshineToolbar({
             ) : desktop.viewing && !desktop.blocked && (
               <span role="status" className="px-1.5 text-xs text-primary">{text('AI 已读屏', 'AI captured screen')}</span>
             )}
-            {tools.nativeCurtain && onNativeLayout && playing ? <Button type="button" variant="ghost" size="icon"
+            {immersive && !desktop.blocked && !nativeLayout?.curtain ? null : tools.nativeCurtain && onNativeLayout && playing ? <Button type="button" variant="ghost" size="icon"
               className={cn(iconButton, (nativeLayout?.curtain || desktop.blocked) && 'text-amber-500')}
               aria-expanded={panel === 'privacy'} data-sunshine-panel-toggle aria-label={titles.privacy}
               title={nativeLayout?.curtain ? text('被控端屏幕已隐藏', 'Host displays covered') : titles.privacy}
@@ -421,7 +424,7 @@ export function SunshineToolbar({
               title={privacyLabel} aria-label={privacyLabel} aria-pressed={desktop.blocked} onClick={desktop.toggle}>
               {desktop.blocked ? <ShieldCheck size={15} /> : <Shield size={15} />}
             </Button>}
-            {playing && <div className="hidden items-center gap-0.5 @min-[46rem]:flex">
+            {!immersive && playing && <div className="hidden items-center gap-0.5 @min-[46rem]:flex">
               {canSendKeys && <Button type="button" variant="ghost" size="icon" className={iconButton}
                 title={titles.shortcuts} aria-label={titles.shortcuts} data-sunshine-panel-toggle
                 aria-expanded={panel === 'shortcuts'} onClick={() => setPanel(panel === 'shortcuts' ? null : 'shortcuts')}>
@@ -452,7 +455,7 @@ export function SunshineToolbar({
               title={text('查看本次连接权限', 'Show session permissions')}
               onClick={() => setPanel(panel === 'settings' ? null : 'settings')}>
               <Eye size={14} />{viewOnlyLabel}
-            </button> : <Button type="button" variant="ghost" size="icon" disabled={!playing}
+            </button> : immersive && !config.viewOnly ? null : <Button type="button" variant="ghost" size="icon" disabled={!playing}
               className={cn(iconButton, config.viewOnly && 'w-auto gap-1 bg-primary/10 px-1.5 text-xs text-primary')}
               title={config.viewOnly ? text('退出仅观看', 'Exit view only') : viewOnlyLabel}
               aria-label={viewOnlyLabel} aria-pressed={config.viewOnly}

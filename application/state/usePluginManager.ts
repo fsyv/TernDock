@@ -78,8 +78,8 @@ export function usePluginManager() {
     plugins, available, statusKnown, busy, error, credentialStorageAvailable, refresh,
     ...(nativeDesktopOnly ? { nativeDesktopOnly: true } : {}),
     ...(desktopImport ? { desktopImport } : {}),
-    desktopAction: (plugin: NetcattyInstalledPlugin, action: 'enable' | 'rollback' | 'probe' | 'clear' | 'remove',
-      options?: { version?: string; removeStandby?: boolean }) => run(async (bridge) => {
+    desktopAction: (plugin: NetcattyInstalledPlugin, action: 'enable' | 'rollback' | 'removeVersions' | 'probe' | 'clear' | 'remove',
+      options?: { versions?: string[]; version?: string; removeStandby?: boolean }) => run(async (bridge) => {
       if (!bridge.nativeDesktop || !bridge.uninstallPlugin) throw new Error('Desktop extensions unavailable');
       const { removeStandby, ...nativeOptions } = options ?? {};
       if (action === 'remove' || action === 'clear') {

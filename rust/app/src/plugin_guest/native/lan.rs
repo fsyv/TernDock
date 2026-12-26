@@ -55,7 +55,7 @@ impl Subnet {
         Ok(socket)
     }
 
-    async fn discover(self) -> std::io::Result<Vec<(Ipv4Addr, u16, u32)>> {
+    async fn discover(self) -> std::io::Result<Vec<(Ipv4Addr, u16, u32, Option<String>, Option<String>)>> {
         let request = format!("TD-LAN/1 {}", uuid::Uuid::new_v4().simple());
         let start = Instant::now();
         let socket = self.send(PORT, request.as_bytes()).await?;
@@ -67,18 +67,32 @@ impl Subnet {
                 break;
             };
             if self.contains_peer(*sender.ip()) && sender.port() == PORT
-                && let Some(port) = port_for(&request, &data[..n]) {
-                received.push((*sender.ip(), port, start.elapsed().as_millis() as u32));
+                && let Some((port, id, name)) = port_for(&request, &data[..n]) {
+                received.push((*sender.ip(), port, start.elapsed().as_millis() as u32, id, name));
             }
         }
         Ok(received)
     }
 }
 
-fn port_for(request: &str, data: &[u8]) -> Option<u16> {
-    let digits = std::str::from_utf8(data).ok()?.strip_prefix(request)?.strip_prefix(' ')?;
+fn port_for(request: &str, data: &[u8]) -> Option<(u16, Option<String>, Option<String>)> {
+    let reply = std::str::from_utf8(data).ok()?.strip_prefix(request)?.strip_prefix(' ')?;
+    let mut fields = reply.split(' ');
+    let digits = fields.next()?;
+    let id = match fields.next() {
+        Some(id) if id.len() == 12 && id.bytes().all(|c| c.is_ascii_hexdigit()) => Some(id.to_ascii_uppercase()),
+        Some(_) => return None,
+        None => None,
+    };
+    let name = match fields.next() {
+        Some(s) if !s.is_empty() && s.len() <= 60 &&
+            s.chars().all(|ch| ch.is_alphanumeric() || matches!(ch,'-'|'_')) => Some(s.to_owned()),
+        Some(_) => return None,
+        None => None,
+    };
+    if fields.next().is_some() { return None; }
     if digits.len() > 5 || !digits.bytes().all(|b| b.is_ascii_digit()) { return None; }
-    digits.parse::<u16>().ok().filter(|p| *p != 0)
+    digits.parse::<u16>().ok().filter(|p| *p != 0).map(|port| (port, id, name))
 }
 
 fn magic_packet(mac: &str) -> Option<[u8; 102]> {
@@ -220,15 +234,15 @@ pub(crate) async fn native_lan(
     while let Some(task) = tasks.join_next().await {
         if let Ok(Ok(results)) = task {
             sent = true;
-            for (addr, port, elapsed) in results {
-                found.entry((addr,port)).or_insert(elapsed);
+            for (addr, port, elapsed, id, name) in results {
+                found.entry((addr,port)).or_insert((elapsed,id,name));
             }
         }
     }
     authorize()?;
     if !sent { return Err("未能发送局域网搜索请求".into()); }
-    Ok(Value::Array(found.into_iter().take(128).map(|((ip,port),ms)| {
-        json!({"address":ip.to_string(),"port":port,"latencyMs":ms})
+    Ok(Value::Array(found.into_iter().take(128).map(|((ip,port),(ms,id,name))| {
+        json!({"address":ip.to_string(),"port":port,"latencyMs":ms,"discoveryId":id,"deviceName":name})
     }).collect()))
 }
 
@@ -245,7 +259,11 @@ mod tests {
         assert!(!net.contains_peer(Ipv4Addr::new(192,168,3,22)));
         assert!(Subnet::parse("172.16.1.1/8").is_none());
         assert!(Subnet::parse("192.168.0.0/24").is_none());
-        assert_eq!(port_for("nonce",b"nonce 9300"), Some(9300));
+        assert_eq!(port_for("nonce",b"nonce 9300"), Some((9300, None, None)));
+        assert_eq!(port_for("nonce", b"nonce 9300 AABBCCDDEEFF"), Some((9300, Some("AABBCCDDEEFF".into()), None)));
+        assert_eq!(port_for("nonce", b"nonce 9300 AABBCCDDEEFF Studio-42").unwrap().2.as_deref(), Some("Studio-42"));
+        assert_eq!(port_for("nonce", b"nonce 9300 AABBCCDDEEFF bad\nname"), None);
+        assert_eq!(port_for("nonce", b"nonce 9300 untrusted name"), None);
         for data in ["other 80","nonce 0","nonce 99999","nonce 2\n","nonce +42"] {
             assert_eq!(port_for("nonce", data.as_bytes()), None);
         }

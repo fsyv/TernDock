@@ -21,6 +21,46 @@ async function renderWorkspace(t: test.TestContext) {
   };
 }
 
+test('the app button opens only the catalog on first use and disappears when Remote is disabled', async t => {
+  const { render, buttons } = await renderWorkspace(t);
+  const { HostAppButton } = await import('./HostAppButton');
+  const { registerAppSessionRuntime } = await import('../../application/state/appRuntimeBridge');
+  const { withNativeDesktop } = await import('../../domain/nativeDesktop');
+  const { netcattyBridge } = await import('../../infrastructure/services/netcattyBridge');
+  const plugin = 'terndock.remote';
+  let enabled = false;
+  t.mock.method(netcattyBridge, 'get', () => ({
+    nativeDesktop: true, listPlugins: async () => [{ id: plugin, enabled,
+      manifest: { main: { native: { kind: 'desktop', api: 2, capabilities: ['applications'] } } } }],
+  }));
+  const host = withNativeDesktop({ id: 'test', label: 'PC', hostname: '192.168.1.10',
+    username: '', os: 'windows', tags: [] }, plugin, 45970);
+  const calls: unknown[] = [];
+  const desktop = () => calls.push('desktop');
+  registerAppSessionRuntime({
+    connectToHost: (target, options) => { calls.push([target.id, options]); return 'catalog'; },
+  } as Parameters<typeof registerAppSessionRuntime>[0]);
+  t.after(() => registerAppSessionRuntime(null));
+  const toggle = () => runWithAct(() => {
+    enabled = !enabled;
+    window.dispatchEvent(new window.Event('netcatty:plugin-packages-changed'));
+  });
+  await render(<div onClick={desktop} onDoubleClick={desktop}><HostAppButton host={host} /></div>);
+  assert.equal(buttons().length, 0);
+  await toggle();
+  const button = buttons()[0];
+  assert.equal(button.getAttribute('aria-label'), 'Remote apps · PC');
+  await runWithAct(async () => {
+    button.click();
+    button.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 2 }));
+    button.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
+    await import('../../application/state/appRuntimeBridge');
+  });
+  assert.deepEqual(calls, [['test', { catalog: true }]]);
+  await toggle();
+  assert.equal(buttons().length, 0);
+});
+
 test('privacy snapshots from another window cannot erase layout drafts or unblock a pending change', async t => {
   const { render, buttons, container } = await renderWorkspace(t);
   // Radix Select mounts its option list into a detached fragment.
@@ -179,6 +219,22 @@ test('failed images require a fresh send instead of replaying the clipboard', as
   assert.deepEqual(calls[1], { type: 'transfer', action: 'retry', id: 7 });
 });
 
+test('catalog offers no empty search or launch advice without app access, and explains read-only windows up front', async t => {
+  const { render, buttons, container } = await renderWorkspace(t);
+  const { DesktopSurfacePicker } = await import('./DesktopSurfacePicker');
+  const show = (allowed: boolean) => render(<DesktopSurfacePicker catalog
+    surfaces={[{ id: 'window:2', title: 'Shared document', kind: 'window' }]}
+    text={(_, en) => en} applicationAccess={allowed ? 'allowed' : 'permission'} canLaunch={false}
+    onRefresh={async () => {}} onOpen={async () => {}} onClose={() => {}} />);
+  await show(false);
+  assert.match(container.textContent!, /App access was not granted/);
+  assert.doesNotMatch(container.textContent!, /without verifying|Shared document|View only/);
+  assert.equal(container.querySelector('input'), null);
+  await show(true);
+  assert.match(container.textContent!, /View only/);
+  assert.equal(buttons().find(b => b.title === 'Shared document')?.disabled, false);
+});
+
 test('picker explains why apps are missing without exposing stale titles or suggesting unavailable actions', async t => {
   const { render, buttons, container } = await renderWorkspace(t);
   const { DesktopSurfacePicker } = await import('./DesktopSurfacePicker');
@@ -230,6 +286,24 @@ test('picker opens the exact visible window and never relaunches it from a stale
   assert.deepEqual(log, ['window:9', 'closed']);
 });
 
+test('a game remains selectable without hiding the launcher or offering to relaunch it as a game', async t => {
+  const { render, buttons, container } = await renderWorkspace(t);
+  const { DesktopSurfacePicker } = await import('./DesktopSurfacePicker');
+  const calls: string[] = [];
+  const gameId = 'window:g-' + 'a'.repeat(32);
+  await render(<DesktopSurfacePicker applicationAccess="allowed" scope="isolated" peerId={'b'.repeat(64)}
+    surfaces={[
+      { id: 'app:launcher', kind: 'app', title: 'Library' },
+      { id: gameId, kind: 'window', parentId: 'app:launcher', title: 'Game' },
+    ]} text={(_, en) => en} canLaunch canCreateInstance onRefresh={async () => {}}
+    onOpen={async id => { calls.push(id); }} onClose={() => {}} />);
+  assert.equal(container.querySelector('input')?.placeholder, 'Search apps or windows');
+  assert.equal(buttons().some(b => b.getAttribute('aria-label') === 'New window · Library'), false);
+  await runWithAct(() => buttons().find(b => b.title === 'Game')!.click());
+  await runWithAct(() => buttons().find(b => b.title === 'Library')!.click());
+  assert.deepEqual(calls, [gameId, 'app:launcher']);
+});
+
 test('creating another app window requires both the advertised feature and permission to launch', async t => {
   const { render, buttons } = await renderWorkspace(t);
   const { DesktopSurfacePicker } = await import('./DesktopSurfacePicker');
@@ -251,17 +325,29 @@ test('creating another app window requires both the advertised feature and permi
   assert.deepEqual(calls, [['app:editor', true]]);
 });
 
-test('following position stops on minimize and cannot resume itself after a permission revocation', async t => {
+test('following size never moves the source and stops on minimize or permission revocation', async t => {
   const { render, container } = await renderWorkspace(t);
   const { useRemoteWindow } = await import('../sunshine/useRemoteWindow');
   const { sunshine } = await import('../../infrastructure/sunshine/bridge');
   const operations: unknown[] = [];
   let sample: (() => void) | undefined;
+  let observed: Element | undefined;
+  const oldResize = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver');
+  Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: class {
+    constructor(private resized: () => void) {}
+    observe(element: Element) { observed = element; sample = this.resized; }
+    disconnect() { observed = undefined; sample = undefined; }
+  } });
+  t.after(() => {
+    if (oldResize) Object.defineProperty(globalThis, 'ResizeObserver', oldResize);
+    else Reflect.deleteProperty(globalThis, 'ResizeObserver');
+  });
+  t.mock.method(document, 'hasFocus', () => true);
   Object.defineProperty(document, 'hidden', { configurable: true, value: false });
-  t.mock.method(window, 'setInterval', (callback: () => void) => { sample = callback; return 123; });
-  t.mock.method(window, 'clearInterval', () => { sample = undefined; });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   t.mock.method(sunshine, 'nativeWindow', async (_id: string, op: unknown) => { operations.push(op); });
-  t.mock.method(container, 'getBoundingClientRect', () => ({ width: 800, height: 600 }));
+  let width = 800;
+  t.mock.method(container, 'getBoundingClientRect', () => ({ width, height: 600 }));
   const surface = { current: container };
   function Example({ enabled, minimized }: { enabled: boolean; minimized: boolean }) {
     return useRemoteWindow({
@@ -275,16 +361,30 @@ test('following position stops on minimize and cannot resume itself after a perm
   await render(<Example enabled minimized={false} />);
   assert.equal(sample, undefined);
   await runWithAct(() => container.querySelector<HTMLElement>('[role="switch"]')!.click());
-  function tick() { assert.ok(sample); sample(); }
-  tick();
+  assert.equal(observed, container);
+  function resize() { assert.ok(sample); sample(); }
+  resize();
+  t.mock.timers.tick(100);
+  width = 840;
+  resize();
+  t.mock.timers.tick(100);
   assert.equal(operations.length, 0);
-  tick();
-  tick();
-  assert.deepEqual(operations, [{ action: 'place', display: 'display:1', width: 1200, height: 900, x: 360, y: 90 }]);
+  t.mock.timers.tick(100);
+  resize();
+  t.mock.timers.tick(200);
+  assert.deepEqual(operations, [{ action: 'resize', width: 1260, height: 900 }]);
+  width = 900;
+  resize();
   await render(<Example enabled minimized />);
+  t.mock.timers.tick(200);
+  assert.equal(observed, undefined);
   assert.equal(sample, undefined);
+  assert.equal(operations.length, 1);
+  await render(<Example enabled minimized={false} />);
+  resize();
   await render(<Example enabled={false} minimized={false} />);
   await render(<Example enabled minimized={false} />);
+  t.mock.timers.tick(200);
   assert.equal(sample, undefined);
   assert.equal(operations.length, 1);
 });

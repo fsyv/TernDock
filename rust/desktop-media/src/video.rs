@@ -315,6 +315,39 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a Windows VM without D3D11 acceleration and a 320x240 H.264 test pattern"]
+    fn presents_h264_without_a_hardware_device() {
+        let stream = fixture("DESKFERRY_H264_FIXTURE");
+        let units = annex_b_units(&stream, &[0, 0, 0, 1, 9]);
+        let hwnd = test_window();
+        let result = (|| -> io::Result<_> {
+            // Request acceleration as a normal client would, including after a resize.
+            let mut video = unsafe { Video::open(hwnd.cast(), 320, 240, 1, true) }?;
+            for (i, unit) in units.iter().enumerate() {
+                let (w, h) = if i < units.len() / 2 {
+                    (320, 240)
+                } else {
+                    (640, 360)
+                };
+                video.submit(unit, w, h, 0)?;
+            }
+            video.finish(640, 360, 0)?;
+            Ok((
+                video.presentation_counts(),
+                video.hardware(),
+                video.is_black(),
+            ))
+        })();
+        unsafe { DestroyWindow(hwnd) };
+        let (counts, hardware, black) = result.expect("software video presentation");
+        assert!(counts.decoded >= 5 && !black);
+        assert!(!hardware);
+        assert_eq!(counts.hardware_decoded, 0);
+        assert_eq!(counts.direct_gpu, 0);
+        assert_eq!(counts.cpu_converted, counts.decoded);
+    }
+
+    #[test]
     #[ignore = "requires generated black and color H.264 fixtures"]
     fn black_probe_tracks_decoded_pixels_on_cpu_and_gpu() {
         for hardware in [false, true] {

@@ -23,6 +23,14 @@ export function desktopPluginId(host: DesktopReference) {
     ? id.slice(0, -suffix.length) : undefined;
 }
 
+/** Keep connection endpoints in the editor, not in everyday TD Remote labels. */
+export function desktopDisplayName(host: DesktopReference & Pick<Host, 'label' | 'hostname'>, plugin = desktopPluginId(host)) {
+  // The chosen protocol can differ from the default on a saved SSH or RDP host.
+  if (plugin !== 'terndock.remote') return host.label || host.hostname;
+  const name = host.label?.trim();
+  return name && !/^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/.test(name) ? name : 'TD Remote';
+}
+
 // Keep this in sync with native_bridge::desktop_address. Local adapters may
 // be tested over loopback, but discovery and wake only work on private LANs.
 export function isLanAddress(address: string) {

@@ -13,6 +13,7 @@ pub(super) struct Settings {
     instance: Uuid,
     connection: Uuid,
     sharing: Option<Value>,
+    connected_snapshot: bool,
     transfers: Transfers,
     drops: transfer::Drops,
     power: Option<Value>,
@@ -126,11 +127,13 @@ impl Settings {
         }
         match event["type"].as_str() {
             Some("state") if event["connected"] != true => {
+                self.connected_snapshot = false;
                 let source = std::mem::take(&mut self.drops);
                 source.interrupted();
                 self.reset();
                 self.drops = source;
             }
+            Some("state") => self.connected_snapshot = true,
             Some("pause") => self.set_paused(event["paused"] != false),
             Some("sharing") => {
                 if !valid_grant(&event["permissions"]) { return Err(INVALID.into()); }
@@ -179,17 +182,23 @@ impl Settings {
                 }
             }
             Some("applications") => {
-                let rows = event["items"].as_array().filter(|rows| rows.len() <= 256).ok_or(INVALID)?;
-                let mut clean = Vec::new();
-                for row in rows {
-                    if !safe_text(&row["id"],128) || !safe_text(&row["title"],512) {
-                        return Err(INVALID.into());
+                let supported = child.supports("applications");
+                let clean = application_items(&event["items"], supported)?;
+                let mut filtered = json!({"type":"applications","items":clean,
+                    "supportsSteamGames":supported && event["supportsSteamGames"] == true});
+                if supported && let Some(rows) = event.get("candidates") {
+                    let rows = rows.as_array().filter(|rows| rows.len()<=192).ok_or(INVALID)?;
+                    let mut candidates=Vec::new();
+                    for row in rows {
+                        if !safe_text(&row["id"],128) || !safe_text(&row["title"],512)
+                            || !safe_text(&row["path"],512) || !row["running"].is_boolean() {return Err(INVALID.into())}
+                        candidates.push(json!({"id":row["id"],"title":row["title"],"path":row["path"],"running":row["running"]}));
                     }
-                    if child.supports("applications") {
-                        clean.push(json!({"id":row["id"],"title":row["title"]}));
+                    filtered["candidates"]=Value::Array(candidates);
+                    if let Some(deadline) = event["candidatesExpireAt"].as_u64().filter(|&v| v <= 9_007_199_254_740_991) {
+                        filtered["candidatesExpireAt"] = json!(deadline);
                     }
                 }
-                let mut filtered = json!({"type":"applications","items":clean});
                 if safe_text(&event["error"],2048) { filtered["error"] = event["error"].clone(); }
                 event = filtered;
                 self.apps = Some(event.clone());
@@ -218,10 +227,33 @@ impl Settings {
                 }
                 json!({"type":"micOutput","endpoint":name})
             }
-            Some("applications") if self.sharing() && raw["action"] != "read" =>
-                return Err("请先断开连接再更改允许的应用".into()),
             Some("applications") => match raw["action"].as_str() {
-                Some(action @ ("read" | "add")) => json!({"type":"applications","action":action}),
+                // A connected snapshot can precede the full sharing event. Only
+                // revoking an existing game grant is allowed while connected.
+                Some("steamGames") => {
+                    let id = raw["id"].as_str().ok_or(INVALID)?;
+                    let enabled = raw["enabled"].as_bool().ok_or(INVALID)?;
+                    let rows = self.apps.as_ref().and_then(|v| v["items"].as_array()).ok_or(INVALID)?;
+                    let current = rows.iter().find(|item| item["id"] == id)
+                        .and_then(|item| item["steamGames"].as_bool()).ok_or(INVALID)?;
+                    if (self.sharing() || self.connected_snapshot) && (enabled || !current) {
+                        return Err("连接期间只能关闭已开启的游戏共享".into());
+                    }
+                    json!({"type":"applications","action":"steamGames","id":id,"enabled":enabled})
+                }
+                action if action != Some("read") && (self.sharing() || self.connected_snapshot) =>
+                    return Err("请先断开连接再更改允许的应用".into()),
+                Some(action @ ("read" | "add" | "browse")) => json!({"type":"applications","action":action}),
+                Some(action @ ("allow" | "removeMany")) => {
+                    let key = if action == "allow" { "candidates" } else { "items" };
+                    let rows=self.apps.as_ref().and_then(|v|v[key].as_array()).ok_or(INVALID)?;
+                    let ids=raw["ids"].as_array().filter(|ids| !ids.is_empty() && ids.len()<=rows.len()).ok_or(INVALID)?;
+                    let mut allowed: std::collections::HashSet<_> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
+                    if !ids.iter().all(|id| id.as_str().is_some_and(|key| allowed.remove(key))) {
+                        return Err(INVALID.into());
+                    }
+                    json!({"type":"applications","action":action,"ids":ids})
+                }
                 Some("remove") if self.apps.as_ref().and_then(|v|v["items"].as_array())
                     .is_some_and(|rows| rows.iter().any(|item| item["id"] == raw["id"])) =>
                     json!({"type":"applications","action":"remove","id":raw["id"]}),
@@ -235,6 +267,26 @@ impl Settings {
     pub(super) fn current(&self, cmd: &Value) -> bool {
         self.command(cmd).is_ok_and(|(id,_)| cmd["context"] == id.to_string())
     }
+}
+
+fn application_items(value: &Value, supported: bool) -> Result<Vec<Value>, String> {
+    let rows = value.as_array().filter(|rows| rows.len() <= 2048).ok_or(INVALID)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut clean = Vec::new();
+    for row in rows {
+        let id = row["id"].as_str().filter(|s| !s.trim().is_empty()).ok_or(INVALID)?;
+        if !seen.insert(id) || !safe_text(&row["id"], 128) || !safe_text(&row["title"], 512)
+            || !row["title"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+            return Err(INVALID.into());
+        }
+        let mut item = json!({"id":id,"title":row["title"]});
+        // Absence is different from false: only the Host identifies an eligible library.
+        if let Some(games) = row.get("steamGames") {
+            item["steamGames"] = json!(games.as_bool().ok_or(INVALID)?);
+        }
+        if supported { clean.push(item); }
+    }
+    Ok(clean)
 }
 
 fn application_picker_result(selected: Option<Value>) -> Value {
@@ -282,6 +334,83 @@ pub(super) async fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steam_games_preserves_only_explicit_boolean_flags_on_unique_applications() {
+        let rows = json!([{"id":"a","title":"Steam"},{"id":"b","title":"Launcher","steamGames":false,"path":"private"}]);
+        let clean = application_items(&rows, true).unwrap();
+        assert_eq!(clean[0], json!({"id":"a","title":"Steam"}));
+        assert_eq!(clean[1], json!({"id":"b","title":"Launcher","steamGames":false}));
+        assert!(application_items(&rows, false).unwrap().is_empty());
+        for bad in [json!(null), json!("true"), json!(1)] {
+            assert!(application_items(&json!([{"id":"b","title":"Launcher","steamGames":bad}]), true).is_err());
+        }
+        assert!(application_items(&json!([rows[0], rows[0]]), true).is_err());
+        assert!(application_items(&json!([{"id":" ","title":"Steam","steamGames":true}]), true).is_err());
+    }
+
+    #[test]
+    fn enabling_steam_games_requires_a_current_host_verified_application_and_no_connection() {
+        let mut host = Settings::new();
+        let mut request = json!({"type":"applications","action":"steamGames","id":"b","enabled":true,"path":"extra"});
+        assert!(host.command(&request).is_err());
+        host.apps = Some(json!({"items":[{"id":"a","title":"Steam"},{"id":"b","title":"Launcher","steamGames":false}],
+            "candidates":[{"id":"c","title":"Steam","steamGames":true}]}));
+        let (context, mut cmd) = host.command(&request).unwrap();
+        assert_eq!(cmd, json!({"type":"applications","action":"steamGames","id":"b","enabled":true}));
+        cmd["context"] = json!(context.to_string());
+        assert!(host.current(&cmd));
+        request["enabled"] = json!(false);
+        assert_eq!(host.command(&request).unwrap().1["enabled"], false);
+        for bad in [json!(null), json!("true"), json!(1)] {
+            request["enabled"] = bad;
+            assert!(host.command(&request).is_err());
+        }
+        request["enabled"] = json!(true);
+        for id in ["a", "c", "unknown", ""] {
+            request["id"] = json!(id);
+            assert!(host.command(&request).is_err());
+        }
+        host.sharing = Some(json!({}));
+        assert!(!host.current(&cmd));
+        host.sharing = None;
+        host.apps = Some(json!({"items":[{"id":"b","title":"Launcher"}]}));
+        assert!(!host.current(&cmd));
+    }
+
+    #[test]
+    fn connected_app_edits_only_allow_revoking_a_current_steam_game_grant() {
+        let mut host = Settings::new();
+        host.apps = Some(json!({
+            "items":[{"id":"on","title":"Launcher","steamGames":true},
+                {"id":"off","title":"Other","steamGames":false},{"id":"ordinary","title":"Steam"}],
+            "candidates":[{"id":"new","title":"Launcher","steamGames":true}]
+        }));
+        let revoke = json!({"type":"applications","action":"steamGames","id":"on","enabled":false});
+        for state in 0..3 {
+            host.connected_snapshot = state == 0;
+            host.sharing = (state != 0).then(|| json!({"paused":state == 2}));
+            host.paused = state == 2;
+            assert_eq!(host.command(&revoke).unwrap().1, revoke);
+            assert!(host.command(&json!({"type":"applications","action":"read"})).is_ok());
+            for id in ["on", "off", "ordinary", "new", "unknown"] {
+                for enabled in [true, false] {
+                    let cmd = json!({"type":"applications","action":"steamGames","id":id,"enabled":enabled});
+                    assert_eq!(host.command(&cmd).is_ok(), id == "on" && !enabled);
+                }
+            }
+            for action in ["browse", "add", "allow", "remove", "removeMany"] {
+                let id = if action == "allow" { "new" } else { "on" };
+                let cmd = json!({"type":"applications","action":action,"id":id,"ids":[id],"enabled":false});
+                assert!(host.command(&cmd).is_err());
+            }
+        }
+        let (context, mut cmd) = host.command(&revoke).unwrap();
+        cmd["context"] = json!(context.to_string());
+        assert!(host.current(&cmd));
+        host.apps.as_mut().unwrap()["items"][0]["steamGames"] = json!(false);
+        assert!(!host.current(&cmd));
+    }
 
     #[test]
     fn cancelling_application_selection_completes_with_a_read_only_refresh() {

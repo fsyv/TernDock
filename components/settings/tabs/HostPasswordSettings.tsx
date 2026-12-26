@@ -1,8 +1,8 @@
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { useI18n } from '../../../application/i18n/I18nProvider';
 import { restrictGrant } from '../../../domain/nativeGrants';
 import { viewOnly, type HostAccessPolicy, type HostCommand, type HostGrant } from '../../../domain/nativeHost';
-import { NativeDesktopAccess } from '../../host/NativeDesktopAccess';
+import { NativeDesktopAccess, describeGrant } from '../../host/NativeDesktopAccess';
 import { Input } from '../../ui/input';
 import { Button } from '../../ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../../ui/dialog';
@@ -19,11 +19,12 @@ export function HostPasswordSettings({ policy, maximum, disabled, send }: {
   const t = (cn: string, en: string) => zh ? cn : en;
   const [editing, setEditing] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const [error, setError] = useState('');
+  const errorId = useId();
+  const [error, setError] = useState<{ field: 'password' | 'repeat'; message: string }>();
   const [remember, setRemember] = useState(false);
   const [permissions, setPermissions] = useState(viewOnly);
   function edit() {
-    setError('');
+    setError(undefined);
     setRemember(policy.remember);
     setPermissions(restrictGrant(maximum, policy.configured ? policy.permissions : { ...viewOnly, input: true, sound: true }));
     setEditing(true);
@@ -31,14 +32,25 @@ export function HostPasswordSettings({ policy, maximum, disabled, send }: {
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (disabled) return;
-    const data = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const invalid = (field: 'password' | 'repeat', message: string) => {
+      setError({ field, message });
+      const input = form.elements.namedItem(field) as HTMLInputElement;
+      input.focus();
+      input.select();
+    };
+    const data = new FormData(form);
     const password = String(data.get('password') ?? '');
-    if ((!policy.configured || password) && ([...password.trim()].length < 10 || new TextEncoder().encode(password).length > 128)) {
-      setError(t('请使用至少 10 个字符，最多 128 字节。', 'Use at least 10 characters and at most 128 bytes.'));
+    if ((!policy.configured || password) && [...password.trim()].length < 10) {
+      invalid('password', t('密码至少需要 10 个字符，首尾空格不计入长度。', 'Use at least 10 characters, excluding spaces at the start and end.'));
+      return;
+    }
+    if (new TextEncoder().encode(password).length > 128) {
+      invalid('password', t('密码过长，请缩短后重试。', 'This password is too long. Try a shorter one.'));
       return;
     }
     if (password !== data.get('repeat')) {
-      setError(t('两次输入的密码不一致。', 'The passwords do not match.'));
+      invalid('repeat', t('两次输入的密码不一致，请重新确认。', 'The passwords do not match. Enter the password again.'));
       return;
     }
     send({ type: 'accessPolicy', enabled: true, password, permissions, remember, revision: policy.revision });
@@ -47,7 +59,7 @@ export function HostPasswordSettings({ policy, maximum, disabled, send }: {
   return <SettingsSection title={t('连接验证', 'Connection access')}>
     <SettingCard>
       <SettingRow className="flex-wrap" label={t('访问密码', 'Access password')} description={policy.configured
-        ? t('新设备输入访问密码即可连接。已配对设备使用各自的权限。', 'New devices can connect with the password. Paired devices keep their own permissions.')
+        ? t('输入正确的密码即可连接，无需在这里再次确认。', 'The correct password grants access without another approval here.')
         : t('未设置密码时，新设备连接需要你在这台电脑上允许。', 'Without a password, you approve new devices on this computer.')}>
         <div className="flex gap-2">
           {policy.configured && <Button variant="outline" size="sm" disabled={disabled} onClick={() => setRemoving(true)}>
@@ -65,20 +77,32 @@ export function HostPasswordSettings({ policy, maximum, disabled, send }: {
             <label className="block space-y-1 text-sm">
               <span>{policy.configured ? t('新密码（留空则不修改）', 'New password (leave blank to keep)') : t('密码', 'Password')}</span>
               <Input type="password" name="password" autoComplete="new-password" required={!policy.configured} autoFocus
+                aria-invalid={error?.field === 'password'} aria-describedby={error?.field === 'password' ? errorId : undefined}
+                onInput={() => setError(undefined)}
                 maxLength={128} placeholder={t('至少 10 个字符', 'At least 10 characters')} />
             </label>
             <label className="block space-y-1 text-sm"><span>{t('再次输入密码', 'Repeat password')}</span>
-              <Input type="password" name="repeat" autoComplete="new-password" maxLength={128} required={!policy.configured} />
+              <Input type="password" name="repeat" autoComplete="new-password" maxLength={128} required={!policy.configured}
+                aria-invalid={error?.field === 'repeat'} aria-describedby={error?.field === 'repeat' ? errorId : undefined}
+                onInput={() => { if (error?.field === 'repeat') setError(undefined); }} />
             </label>
-            <p className="text-xs text-muted-foreground">{t('设置或更换密码会关闭所有设备的免密连接，已有权限保持不变。', 'Setting or changing the password turns off automatic sign-in for all devices. Their permissions stay the same.')}</p>
-            <SettingRow label={t('记住新设备', 'Remember new devices')} description={t('在专用网络或域网络上，可信设备可以免密重连。公用网络每次都需要密码。', 'Trusted devices can reconnect without a password on private or domain networks. Public networks always require a password.')}>
+            <p className="text-xs text-muted-foreground">{t('对方输入正确的密码即可连接，无需你再次确认。', 'The correct password grants access without another approval.')}</p>
+            {(policy.configured || policy.remember) && <p className="text-xs text-muted-foreground">{t('设置或更换密码会关闭所有设备的免密连接，已有权限保持不变。', 'Setting or changing the password turns off automatic sign-in for all devices. Their permissions stay the same.')}</p>}
+            <SettingRow label={t('记住新设备', 'Remember new devices')} description={t('允许新设备下次免密连接。无法确认网络安全时，仍会要求输入密码。', 'Let new devices reconnect without a password when the network is trusted.')}>
               <Toggle checked={remember} onChange={setRemember} ariaLabel={t('记住新设备', 'Remember new devices')} />
             </SettingRow>
-            <p className="text-sm font-medium">{t('新设备的默认权限', 'Default access for new devices')}</p>
+            <details className="rounded-lg border p-3 text-sm">
+              <summary className="cursor-pointer font-medium">
+                {t('新设备的默认权限', 'Default access for new devices')}
+                <span className="mt-1 block break-words text-xs font-normal text-muted-foreground">{describeGrant(permissions, zh)}</span>
+              </summary>
+              <div className="pt-3">
             <NativeDesktopAccess known host restricting disabled={disabled} allowed={maximum}
               permissions={permissions} setPermissions={setPermissions} mode="once" setMode={() => {}} />
+              </div>
+            </details>
           </div>
-          {error && <p className="shrink-0 text-sm text-destructive" role="alert">{error}</p>}
+          {error && <p id={errorId} className="shrink-0 text-sm text-destructive" role="alert">{error.message}</p>}
           <DialogFooter className="shrink-0 flex-row flex-wrap items-center justify-end gap-2 border-t pt-3 sm:space-x-0">
             <Button type="button" variant="outline" onClick={() => setEditing(false)}>{t('取消', 'Cancel')}</Button>
             <Button type="submit" disabled={disabled}>{t('保存', 'Save')}</Button>

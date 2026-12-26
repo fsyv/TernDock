@@ -21,6 +21,7 @@ function StreamPane({ session, host: savedHost, isVisible, isFocused, onFocus, o
   return <Stream
     sessionId={session.id}
     nativeTarget={session.desktopView}
+    nativeCatalog={session.nativeCatalog}
     host={host}
     isVisible={isVisible}
     isFocused={isFocused}

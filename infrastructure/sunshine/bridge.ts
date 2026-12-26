@@ -57,10 +57,12 @@ export interface SunshineEvent {
   hostId: string;
   type: 'ready' | 'error' | 'status' | 'stats' | 'focus'
     | 'config' | 'patch' | 'displays' | 'release' | 'closed' | 'detached' | 'attached'
-    | 'folderProgress' | 'reconnecting' | 'desktopPreempt'
+    | 'folderProgress' | 'reconnecting' | 'desktopPreempt' | 'pasteOffer'
     | 'approval' | 'grant' | 'video' | 'pause' | 'rumble' | 'surfaces' | 'openNativeSurface' | 'windowState'
     | 'microphone' | 'transfer' | 'displayLayout' | 'power';
   surfaces?: DesktopSurface[];
+  boundWindow?: string;
+  followWindow?: boolean;
   capabilities?: string[];
   id?: string | number;
   surface?: DesktopSurface;
@@ -136,6 +138,7 @@ interface Native {
   core: { invoke<T>(cmd: string, args: object): Promise<T> };
   webviewWindow: {
     getCurrentWebviewWindow(): {
+      label?: string;
       listen(name: string, handler: (event: { payload: SunshineEvent }) => void): Promise<() => void>;
     };
   };
@@ -144,6 +147,12 @@ interface Native {
 function native(): Native | undefined {
   if (!isSunshineAvailable()) return;
   return (window as Window & { __TAURI__?: Native }).__TAURI__;
+}
+
+// createAppLink and takeAppLaunch are both registered only on Windows.
+function applicationLinkApi() {
+  if (typeof window === 'undefined' || !window.navigator.userAgent.includes('Windows')) return;
+  return native();
 }
 
 async function request<T = void>(action: string, input: object = {}): Promise<T> {
@@ -212,9 +221,10 @@ export const sunshine = {
   forget: (hostId: string) => request('forget', { hostId }),
   hasPairing: (hostId: string) => request<boolean>('hasPairing', { hostId }),
   openPairPage: (address: string, port: number) => request('openPairPage', { address, port }),
-  async start(sessionId: string, host: Host, target?: NativeSurfaceTarget) {
+  async start(sessionId: string, host: Host, target?: NativeSurfaceTarget, catalog = false) {
     await ensureListening();
     const nativePluginId = desktopPluginId(host);
+    if (catalog && (target || nativePluginId !== 'terndock.remote')) throw new Error('Invalid application catalog');
     if (target && (!nativePluginId || !validSurfaceTarget(target) || target.nativeParentSessionId === sessionId)) {
       throw new Error('Invalid remote view');
     }
@@ -222,6 +232,7 @@ export const sunshine = {
     const settings = options({ ...host.sunshineConfig, port }, !!nativePluginId);
     await request('start', {
       sessionId, hostId: host.id, label: host.label || host.hostname, address: host.hostname, port, ...settings,
+      ...(catalog && { nativeCatalog: true }),
       ...(nativePluginId ? { nativePluginId } : host.sunshineApp && { appId: host.sunshineApp.id, appName: host.sunshineApp.name }),
       ...(target && { nativeParentSessionId: target.nativeParentSessionId, nativeSurfaceId: target.nativeSurfaceId }),
       ...(target?.nativeNewInstance && { nativeNewInstance: true }),
@@ -229,10 +240,25 @@ export const sunshine = {
       ...(target?.nativeExpectedTitle && { nativeExpectedTitle: target.nativeExpectedTitle }),
     });
   },
+  supportsAppLinks: () => !!applicationLinkApi(),
+  createAppLink: (sessionId: string, id: string, title: string, peer: string, key: string) =>
+    request('createAppLink', { sessionId, id, title, peer, key }),
+  async receiveAppLaunch(handler: (key: string) => void, disposed = () => false) {
+    const api = applicationLinkApi();
+    if (!api || api.webviewWindow.getCurrentWebviewWindow().label !== 'main') return;
+    const take = async () => {
+      if (disposed()) return;
+      const key = await request<string | null>('takeAppLaunch');
+      if (key && /^[0-9a-f]{32}$/.test(key)) handler(key);
+    };
+    const stop = await api.webviewWindow.getCurrentWebviewWindow().listen('terndock:app-launch', () => void take().catch(console.error));
+    void take().catch(console.error);
+    return stop;
+  },
   nativeDecision: (sessionId: string, decision: NativeDecision) => request('nativeDecision', { sessionId, decision }),
   nativeDisplay: (sessionId: string, id: string) => request('nativeDisplay', { sessionId, id }),
-  nativeDiscover: (sessionId: string) => request('nativeDiscover', { sessionId }),
-  openNativeSurface: (sessionId: string, id: string, options?: { newInstance?: boolean; expectedPeer?: string; expectedTitle?: string }) =>
+  nativeDiscover: (sessionId: string, catalogPeer?: string) => request('nativeDiscover', { sessionId, catalogPeer }),
+  openNativeSurface: (sessionId: string, id: string, options?: { newInstance?: boolean; catalogPeer?: string; expectedPeer?: string; expectedTitle?: string }) =>
     request('openNativeSurface', { sessionId, id, ...options }),
   nativeTransfer: (sessionId: string, { type: _type, ...command }: TransferRequest) =>
     request('nativeTransfer', { ...command, sessionId }),

@@ -207,8 +207,8 @@ declare global {
     revokePluginPermissions?(pluginId: string): Promise<NetcattyInstalledPlugin>;
     previewLocalPlugin?(archivePath: string): Promise<NetcattyPluginReview>;
     installPluginPackage?(archivePath: string, options?: { enable?: boolean; reviewed?: NetcattyPluginReview }): Promise<NetcattyInstalledPlugin>;
-    nativeDesktop?(pluginId: string, action: 'enable' | 'probe' | 'rollback',
-      options?: { archiveSha256?: string | null; version?: string }): Promise<NetcattyInstalledPlugin>;
+    nativeDesktop?(pluginId: string, action: 'enable' | 'probe' | 'rollback' | 'removeVersions',
+      options?: { versions?: string[]; archiveSha256?: string | null; version?: string }): Promise<NetcattyInstalledPlugin>;
     prepareGitHubPlugin?(repository: string): Promise<NetcattyGitHubPluginPreview>;
     installGitHubPlugin?(token: string): Promise<NetcattyInstalledPlugin>;
     discardGitHubPlugin?(token: string): Promise<void>;

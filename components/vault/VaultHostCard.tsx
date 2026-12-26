@@ -3,7 +3,8 @@ import React from "react";
 
 import { hostCardFocusClassName } from "../../domain/hostClickBehavior";
 import { getVaultHostRowSubtitle } from "../../domain/localShellHost";
-import { desktopPluginId } from "../../domain/nativeDesktop";
+import { HostAppButton } from "../host/HostAppButton";
+import { desktopDisplayName, desktopPluginId } from "../../domain/nativeDesktop";
 import type { Host } from "../../domain/models";
 import { isPluginHostProtocol } from "../../domain/pluginConnection";
 import { isRemoteDesktopProtocol, resolveHostDefaultConnectProtocol, type RemoteDesktopProtocol } from "../../domain/remoteDesktop";
@@ -215,6 +216,7 @@ export const VaultHostCard: React.FC<VaultHostCardProps> = ({
   } = primitives;
 
   const safeHost = sanitizeHost(host);
+  const displayName = desktopDisplayName(safeHost);
   const subtitle = getVaultHostRowSubtitle(safeHost, { localFallback: t("localShell.subtitle") });
   const defaultProtocol = resolveHostDefaultConnectProtocol(safeHost);
   const desktop = !isMultiSelectMode && (Boolean(desktopPluginId(safeHost)) || defaultProtocol === "sunshine");
@@ -300,8 +302,8 @@ export const VaultHostCard: React.FC<VaultHostCardProps> = ({
                   size={14}
                   onConnectRemoteDesktop={onConnectRemoteDesktop}
                 />
-                <span title={safeHost.label} className="text-sm font-semibold truncate leading-5 min-w-0">
-                  {safeHost.label}
+                <span title={displayName} className="text-sm font-semibold truncate leading-5 min-w-0">
+                  {displayName}
                 </span>
                 {viewMode !== "grid" && renderEditButton(host, true)}
                 {showManagedBadge && (
@@ -318,6 +320,7 @@ export const VaultHostCard: React.FC<VaultHostCardProps> = ({
                 </div>
               </div>
             </div>
+            {desktop && desktopPluginId(safeHost) === "terndock.remote" && <HostAppButton host={safeHost} />}
             {viewMode === "grid" && renderEditButton(host)}
           </div>
         </div>

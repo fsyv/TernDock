@@ -147,7 +147,7 @@ test('wake uses the detected adapter without requiring the user to open Advanced
   const wake = t.mock.method(nativeLan, 'wake', async () => {});
   const provider = { id: 'td.client', name: 'Desktop', enabled: true, capabilities: ['wake'], defaultPort: 45970 };
   await app.render(<NativeDesktopHost form={form} id={provider.id} provider={provider} setForm={() => {}} />);
-  assert.match(app.text(), /Network adapter detected/);
+  assert.match(app.text(), /Wake information saved/);
   assert.ok(!app.root.findAllByType('details').some(detail => detail.props.open));
   assert.equal(wake.mock.callCount(), 0);
   await act(async () => app.button('Wake computer').props.onClick());
@@ -188,4 +188,24 @@ test('a stalled live desktop gives a retry path without suggesting wake or firew
   assert.match(app.text(), /deadline has elapsed/);
   await act(async () => app.button('Reconnect').props.onClick());
   assert.equal(retry.mock.callCount(), 1);
+});
+
+test('TD Remote discovery uses names, distinguishes duplicates and preserves user aliases', async t => {
+  const app = setup(t, host);
+  const provider = { id: 'terndock.remote', name: 'TD Remote', enabled: true, capabilities: ['discovery'], defaultPort: 45970 };
+  const first = { address: '192.168.1.8', discoveryId: 'AB1234ABCDEF', deviceName: 'Studio', port: 45971, latencyMs: 3 };
+  t.mock.method(nativeLan, 'discover', async () => [first, { ...first, discoveryId: 'AB1234AAAAAA', address: '192.168.1.9' }]);
+  let value = withNativeDesktop({ ...host, label: '' }, provider.id, 45970);
+  await app.render(<NativeDesktopHost form={value} id={provider.id} provider={provider}
+    setForm={change => { value = typeof change === 'function' ? change(value) : change; }} />);
+  await act(async () => app.button('Find nearby computers').props.onClick());
+  assert.doesNotMatch(app.text(), /192\.168\.1\.[89]/);
+  const entry = app.root.findAllByType('button').find(n => n.findAllByType('bdi').some(b => b.children.join('').includes('ABCDEF')))!;
+  await act(async () => entry.props.onClick());
+  assert.equal(value.hostname, first.address);
+  assert.equal(value.label, first.deviceName);
+  value.label = 'My editor';
+  await act(async () => app.button('Find nearby computers').props.onClick());
+  await act(async () => app.root.findAllByType('button').find(n => n.findAllByType('bdi').length)!.props.onClick());
+  assert.equal(value.label, 'My editor');
 });

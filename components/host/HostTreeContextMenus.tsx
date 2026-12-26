@@ -5,7 +5,7 @@ import { hasSunshine, sunshineConnection } from '../../domain/sunshine';
 import { isSunshineAvailable } from '../../infrastructure/sunshine/availability';
 import { useSunshineText } from '../sunshine/useSunshineText';
 import { useNativeDesktops, nativeLan } from '../../application/state/nativeDesktops';
-import { useQuickLaunch } from '../../application/state/nativeQuickLaunch';
+import { browseApplications, useQuickLaunch } from '../../application/state/nativeQuickLaunch';
 import { desktopPluginId, desktopPort, isLanAddress, withNativeDesktop } from '../../domain/nativeDesktop';
 import { readWake, wakeAdapterChanged, wakeEndpoint } from '../../application/state/nativeWake';
 import { toast } from '../ui/toast';
@@ -64,17 +64,22 @@ export const OpenDualPaneSftpMenuItem: React.FC<{ host: Host }> = ({ host }) => 
 function NativeAppMenu({ host, plugin, name, defaultPort }: { host: Host; plugin: string; name: string; defaultPort?: number }) {
   const text = useSunshineText();
   const quick = useQuickLaunch(host, plugin, defaultPort);
-  if (!quick) return null;
+  const canBrowse = defaultPort && plugin === 'terndock.remote';
+  if (!quick && !canBrowse) return null;
   return <ContextMenuSub>
     <ContextMenuSubTrigger>
       <AppWindow size={15} className="mr-2" />
       <bdi className="max-w-48 truncate">{name}</bdi> · {text('远程应用', 'Remote apps')}
     </ContextMenuSubTrigger>
     <ContextMenuSubContent className="max-h-80 max-w-[min(20rem,85vw)] overflow-y-auto">
-      {quick.offline && <p className="px-2 py-1 text-xs text-muted-foreground">
+      {canBrowse && <ContextMenuItem onClick={() => void browseApplications(host, plugin, defaultPort!)
+        .catch(() => toast.error(text('暂时无法连接，请重试。', 'Could not connect. Try again.')))}>
+        <AppWindow className="mr-2 size-4" />{text('浏览应用和窗口…', 'Browse apps and windows…')}
+      </ContextMenuItem>}
+      {quick?.offline && <p className="px-2 py-1 text-xs text-muted-foreground">
         {text('连接并核对设备和应用后打开', 'Connect, verify the device and app, then open')}
       </p>}
-      {quick.apps.map(app => <ContextMenuItem key={app.id}
+      {quick?.apps.map(app => <ContextMenuItem key={app.id}
         onClick={() => void quick.launch(app).catch(() =>
           toast.error(text('应用或授权已变化，请重新打开菜单。', 'The app or its permissions changed. Reopen the menu.')))}>
         {quick.favorites.includes(app.id) ? <Star className="mr-2 size-4 shrink-0 fill-current text-amber-500" /> :

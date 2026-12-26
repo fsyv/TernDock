@@ -1,7 +1,7 @@
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../../ui/dialog';
 import { Button } from '../../ui/button';
 import type { usePluginManager } from '../../../application/state/usePluginManager';
-import type { StandbyInfo } from './SettingsHostTab';
+import type { HostSettingsInfo } from './SettingsHostTab';
 
 const groups = [
   ['控制', 'Control', ['input', 'assistant', 'gamepad', 'power']],
@@ -28,9 +28,8 @@ export function CapabilityReview({ capabilities, previous, zh }: {
 }) {
   const extra = capabilities.filter(key => !groups.some(([, , keys]) => (keys as readonly string[]).includes(key)));
   return <div className="space-y-2 text-sm">
-    <p>{zh ? '扩展以当前用户身份运行本机程序，拥有该用户的系统权限。请确认你信任发布者。'
+    <p>{zh ? '扩展使用你的系统权限运行。请只启用可信发布者的扩展。'
       : 'This runs a native program with your user privileges. Only continue if you trust the publisher.'}</p>
-    <p className="font-medium">{zh ? '扩展声明的能力' : 'Declared capabilities'}</p>
     <dl className="space-y-2 rounded-lg bg-muted/60 p-3">
       {[...groups, ['其他', 'Other', extra] as const].map(([cn, en, keys]) => {
         const values = keys.filter(key => capabilities.includes(key));
@@ -47,7 +46,7 @@ export function CapabilityReview({ capabilities, previous, zh }: {
       })}
     </dl>
     <p className="text-muted-foreground">{zh
-      ? '手动确认时默认仅观看。使用访问密码连接时，权限由被控端设置。已配对设备保留原有权限。'
+      ? '手动确认时默认仅观看。访问密码和已配对设备的权限由被控端管理。'
       : 'Manual approval defaults to viewing only. Password access uses the host’s settings. Paired devices keep their permissions.'}</p>
   </div>;
 }
@@ -76,7 +75,7 @@ export function PackageReview({ manager, zh }: { manager: ReturnType<typeof useP
   </Dialog>;
 }
 
-export function standbyNotice(info: StandbyInfo | undefined, zh: boolean) {
+export function standbyNotice(info: HostSettingsInfo | undefined, zh: boolean) {
   const status = info?.standby;
   if (status === 'notInstalled') return { removable: false, label: zh ? '此电脑未安装 Windows 待命服务。' : 'No Windows standby service is installed.' };
   if (info?.standbyOwned === false) return { removable: false, label: zh ? '同名服务不属于 TD Host，不会更改。' : 'A different service uses this name. It will not be modified.' };

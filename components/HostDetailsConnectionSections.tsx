@@ -3,7 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Building2, ChevronDown, Eye, EyeOff, FileKey, FolderLock, Key, KeyRound, MapPin, Monitor, Plug, Plus, Shapes, Shield, Sun, Terminal, Trash2, User, UserCheck, X } from "lucide-react";
 import type { Host, Identity } from "../types";
 import { desktopPluginId, desktopProtocol, isLanAddress, type NativeDesktopChoice } from "../domain/nativeDesktop";
-import { NativeDesktopHost } from "./NativeDesktopHost";
+import { DesktopLanOptions, NativeDesktopHost } from "./NativeDesktopHost";
 import { SunshineHostFields } from "./sunshine/SunshineHostFields";
 import { useSunshineText } from "./sunshine/useSunshineText";
 import { isSunshineAvailable } from "../infrastructure/sunshine/availability";
@@ -179,9 +179,11 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
   const isCurrentTabEnabled = !desktopId && resolvedEnabledProtocols[currentTab];
   // WebView2 may retain the first placeholder as the accessibility name
   // when this input is reused across protocols. Set the name explicitly.
-  const addressLabel = desktopId ? text("局域网 IPv4 地址", "LAN IPv4 address") : t("hostDetails.hostname.placeholder");
+  const nearbyFirst = desktopId === 'terndock.remote' && activeDesktop?.enabled && activeDesktop.capabilities?.includes('discovery');
+  const addressLabel = nearbyFirst ? text("电脑地址", "Computer address") : desktopId ? text("局域网 IPv4 地址", "LAN IPv4 address") : t("hostDetails.hostname.placeholder");
   const addressErrorId = React.useId();
   const invalidAddress = !!desktopId && !!form.hostname && !isLanAddress(form.hostname);
+  const [manualAddress, setManualAddress] = useState(false);
   const isRdpPrimary = isRdpProtocol(form.protocol);
   const isVncPrimary = isVncProtocol(form.protocol);
   const isRemoteDesktopPrimary = isDesktopProtocol(form.protocol);
@@ -280,28 +282,39 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
   );
   const effectiveEtEnabled = form.etEnabled ?? groupDefaults?.etEnabled;
   const effectiveProtocol = form.protocol ?? groupDefaults?.protocol;
+  const addressField = <>
+    <Input
+      autoFocus={isNewHost && !nearbyFirst}
+      placeholder={addressLabel}
+      aria-label={addressLabel}
+      aria-describedby={invalidAddress ? addressErrorId : undefined}
+      aria-invalid={invalidAddress}
+      value={form.hostname}
+      onChange={(e) => update("hostname", e.target.value)}
+      className="h-10 w-full"
+    />
+    {invalidAddress && <p id={addressErrorId} role="alert" className="text-xs text-destructive">
+      {nearbyFirst ? text("地址无效。请重新查找电脑，或检查输入的地址。", "Check the address or find the computer again.") : text("请输入被控端显示的局域网 IPv4 地址，例如 192.168.1.10。不支持 169.254 开头的地址。",
+        "Enter the host’s LAN IPv4 address, e.g. 192.168.1.10. Addresses starting with 169.254 are unsupported.")}
+    </p>}
+  </>;
 
   return (
   <>
         <HostDetailsSection
           icon={<MapPin size={14} className="text-muted-foreground" />}
-          title={t("hostDetails.section.address")}
+          title={nearbyFirst ? text("连接到哪台电脑？", "Choose a computer") : t("hostDetails.section.address")}
         >
-          <Input
-            autoFocus={isNewHost}
-            placeholder={addressLabel}
-            aria-label={addressLabel}
-            aria-describedby={invalidAddress ? addressErrorId : undefined}
-            aria-invalid={invalidAddress}
-            value={form.hostname}
-            onChange={(e) => update("hostname", e.target.value)}
-            className="h-10 w-full"
-          />
-          {invalidAddress && <p id={addressErrorId} role="alert" className="text-xs text-destructive">
-            {text("请输入被控端显示的局域网 IPv4 地址，例如 192.168.1.10。不支持 169.254 开头的地址。",
-              "Enter the host’s LAN IPv4 address, e.g. 192.168.1.10. Addresses starting with 169.254 are unsupported.")}
-          </p>}
-          {labelField}
+          {nearbyFirst && <DesktopLanOptions form={form} setForm={setForm} id="terndock.remote" provider={activeDesktop} section="discovery" />}
+          {nearbyFirst && labelField}
+          {nearbyFirst ? <details key={form.id} className="space-y-2" open={manualAddress || invalidAddress}
+            onToggle={event => setManualAddress(event.currentTarget.open)}>
+            <summary className="w-fit cursor-pointer text-xs text-muted-foreground">
+              {form.hostname ? text("查看或更改地址", "View or change address") : text("手动输入地址", "Enter address manually")}
+            </summary>
+            {addressField}
+          </details> : addressField}
+          {!nearbyFirst && labelField}
         </HostDetailsSection>
 
         <HostDetailsSection
@@ -408,7 +421,7 @@ export const HostDetailsConnectionSections: React.FC<HostDetailsConnectionSectio
           </div>}
 
           {desktopId ? (
-            <NativeDesktopHost id={desktopId} provider={activeDesktop} form={form} setForm={setForm} />
+            <NativeDesktopHost separateDiscovery={nearbyFirst} id={desktopId} provider={activeDesktop} form={form} setForm={setForm} />
           ) : !isCurrentTabEnabled ? (
             <div className="rounded-lg border border-dashed border-border/60 bg-transparent px-3 py-5 text-center space-y-3">
               <p className="text-xs text-muted-foreground">

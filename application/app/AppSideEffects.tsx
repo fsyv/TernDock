@@ -125,6 +125,7 @@ const IS_DEV = import.meta.env.DEV;
 const HOTKEY_DEBUG =
   IS_DEV && localStorageAdapter.readString(STORAGE_KEY_DEBUG_HOTKEYS) === '1';
 
+import { ApplicationPickerDialog } from '../../components/host/ApplicationPickerDialog';
 import { RemoteApplications } from '../../components/sunshine/RemoteApplications';
 
 export function AppSideEffects() {
@@ -2352,5 +2353,5 @@ export function AppSideEffects() {
     registerAppHandlers(null);
   }, []);
 
-  return appLockLocked ? null : <RemoteApplications hosts={vaultState.hosts} runtime={sessionState} />;
+  return appLockLocked ? null : <><RemoteApplications hosts={vaultState.hosts} runtime={sessionState} /><ApplicationPickerDialog hosts={vaultState.hosts} /></>;
 }

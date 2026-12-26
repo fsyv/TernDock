@@ -3,10 +3,11 @@ import { editNativeEndpoint } from '../../application/state/nativeEndpoint';
 import type { NativeStage } from '../../application/state/useSunshineSession';
 import { isUnanswered } from '../../domain/nativeBoot';
 import type { Host } from '../../domain/models';
-import { desktopPort, isLanAddress } from '../../domain/nativeDesktop';
+import { desktopPluginId, desktopPort, isLanAddress } from '../../domain/nativeDesktop';
 import { isValidPort } from '../../domain/protocols/builtins';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { isImeKey } from '../ui/imeKey';
 import { useSunshineText } from './useSunshineText';
 
 export function NativeConnectionFailure({ host, sessionId, failedAt, failureCode, detail, onClose, onRetry, onWake, onReattach }: {
@@ -32,18 +33,20 @@ export function NativeConnectionFailure({ host, sessionId, failedAt, failureCode
     endpoint: t('检查地址', 'Checking address'),
     connecting: t('连接主机', 'Connecting to host'),
     approval: t('确认授权', 'Verifying access'),
-    firstFrame: t('已授权，等待首帧', 'Authorized, waiting for video'),
-    playing: t('已进入远程桌面', 'Desktop streaming'),
-    recovering: t('恢复连接', 'Restoring connection'),
+    firstFrame: t('已获允许，未收到画面', 'Access granted, no video received'),
+    playing: t('连接已中断', 'Connection interrupted'),
+    recovering: t('未能恢复连接', 'Could not restore the connection'),
   }[failedAt];
-  const addressHint = t('输入被控端的局域网地址，例如 192.168.1.10。不能使用 169.254 开头的地址。',
-    'Use the LAN IPv4 address shown by the host, e.g. 192.168.1.10. Addresses starting with 169.254 are unsupported.');
+  const addressHint = t('请填写对方电脑的局域网地址，例如 192.168.1.10。',
+    'Enter the other computer’s LAN address, such as 192.168.1.10.');
   const portHint = t('请输入 1 到 65535 之间的端口。', 'Enter a port from 1 to 65535.');
   const power = failureCode === 'sleep_sent' || failureCode === 'shutdown_sent';
   const unanswered = isUnanswered(failureCode);
   const wake = power || (failedAt === 'connecting' && unanswered) ? onWake : undefined;
   const summary = failureCode === 'sleep_sent' ? t('已发送睡眠请求，连接已断开。', 'Sleep requested. Connection closed.')
     : failureCode === 'shutdown_sent' ? t('已发送关机请求，连接已断开。', 'Shutdown requested. Connection closed.')
+    : failureCode === 'boot_timeout' ? t('等待已超时，已停止自动重连。确认对方已开机并开启共享后，请重试。',
+      'Automatic retries timed out. Once the computer is on and sharing, try again.')
     : failureCode === 'host_busy' ? t('这台电脑正在共享中，请稍后重试。', 'This computer is already sharing. Try again later.')
     : failureCode === 'connection_refused'
       ? t('连接被拒绝。请确认被控端已开启共享，并核对地址和端口。', 'Connection refused. Check that sharing is on and the address and port are correct.')
@@ -63,18 +66,24 @@ export function NativeConnectionFailure({ host, sessionId, failedAt, failureCode
         'Connection closed unexpectedly. Check the local extension and sharing on the host, then retry.')
       : detail || t('连接中断。请检查共享状态后重试。', 'Connection interrupted. Check sharing on the host, then retry.');
 
-  if (editor) return <form className="w-full space-y-3 text-left text-sm" onSubmit={e => {
+  const cancelEdit = () => { setEditor(undefined); setStale(false); };
+  if (editor) return <form className="w-full space-y-3 text-left text-sm" onKeyDown={e => {
+    if (e.key !== 'Escape' || isImeKey(e) || e.repeat) return;
     e.preventDefault();
-    if (!addressOk || !portOk || !changed) return;
+    e.stopPropagation();
+    cancelEdit();
+  }} onSubmit={e => {
+    e.preventDefault();
+    if (stale || !addressOk || !portOk || !changed) return;
     if (!editor.apply(address, Number(port))) setStale(true);
     else setEditor(undefined);
   }}>
     <div className="flex flex-wrap gap-2">
       <label className="min-w-44 flex-1">{t('局域网 IPv4 地址', 'LAN IPv4 address')}
-        <Input autoFocus className="mt-1" value={address} aria-invalid={!addressOk} onChange={e => setAddress(e.target.value)} />
+        <Input autoFocus={!addressOk || portOk} className="mt-1" value={address} aria-invalid={!addressOk} onChange={e => setAddress(e.target.value)} />
       </label>
       <label className="w-28">{t('端口', 'Port')}
-        <Input className="mt-1" type="number" min={1} max={65535} value={port} aria-invalid={!portOk}
+        <Input autoFocus={addressOk && !portOk} className="mt-1" type="number" min={1} max={65535} value={port} aria-invalid={!portOk}
           onChange={e => setPort(e.target.value)} />
       </label>
     </div>
@@ -82,9 +91,9 @@ export function NativeConnectionFailure({ host, sessionId, failedAt, failureCode
     {!editor.persist && <p className="text-xs text-muted-foreground">
       {t('仅本次生效。', 'Only this connection changes. The saved host stays unchanged.')}
     </p>}
-    {stale && <p role="alert">{t('连接已变化，请重新打开编辑页。', 'Session changed. Cancel and edit again.')}</p>}
+    {stale && <p role="alert">{t('连接已变化，请取消后重新编辑。', 'Session changed. Cancel and edit again.')}</p>}
     <div className="flex flex-wrap justify-end gap-2">
-      <Button type="button" variant="outline" size="sm" onClick={() => { setEditor(undefined); setStale(false); }}>
+      <Button type="button" variant="outline" size="sm" onClick={cancelEdit}>
         {t('取消', 'Cancel')}
       </Button>
       <Button type="submit" size="sm" disabled={!addressOk || !portOk || !changed || stale}>
@@ -95,7 +104,9 @@ export function NativeConnectionFailure({ host, sessionId, failedAt, failureCode
 
   return <>
     <p className="max-w-full break-words text-xs text-muted-foreground">
-      <bdi>{host.hostname}</bdi> · {t('端口', 'Port')} {desktopPort(host) || '—'}{!power && <> · {stage}</>}
+      {desktopPluginId(host) === 'terndock.remote' ? (!power && stage) : <>
+        <bdi>{host.hostname}</bdi> · {t('端口', 'Port')} {desktopPort(host) || '—'}{!power && <> · {stage}</>}
+      </>}
     </p>
     <p role={power ? 'status' : 'alert'} className="max-w-full break-words text-sm text-muted-foreground">{message}</p>
     {summary && !power && detail && <details className="max-w-full text-left text-xs text-muted-foreground">

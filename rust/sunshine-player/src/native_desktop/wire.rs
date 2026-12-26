@@ -48,6 +48,7 @@ pub(super) struct Controls {
     pub view_only: bool,
     pub lock_mouse: bool,
     pub game_mode: bool,
+    pub game_window: bool,
     pub gamepad: bool,
     pub rumble: bool,
     pub remote_keys: bool,
@@ -64,6 +65,7 @@ impl Default for Controls {
             view_only: true,
             lock_mouse: false,
             game_mode: false,
+            game_window: false,
             gamepad: false,
             rumble: false,
             remote_keys: false,
@@ -72,6 +74,12 @@ impl Default for Controls {
             audio: true,
             hardware: true,
         }
+    }
+}
+
+impl Controls {
+    pub(super) fn local_ime(&self) -> bool {
+        !(self.game_window || self.game_mode || self.lock_mouse)
     }
 }
 

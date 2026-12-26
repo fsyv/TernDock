@@ -5,7 +5,7 @@ import { selectPluginThemeTokens } from "../application/state/pluginContribution
  * This component is rendered in the dedicated settings window.
  */
 import { AppWindow, Cloud, FileType, HardDrive, Keyboard, MonitorUp, Palette, Puzzle, Sparkles, TerminalSquare, X } from "lucide-react";
-import type { StandbyInfo } from "./settings/tabs/SettingsHostTab";
+import type { HostSettingsInfo } from "./settings/tabs/SettingsHostTab";
 import { useNativeExtensions } from "../application/state/nativeDesktops";
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useAISettingsState } from "../application/state/useAISettingsState";
@@ -352,7 +352,7 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
         onNeedsSave: () => toast.warning(t('update.needsSave.message'), t('update.needsSave.title')),
     });
     const [activeTab, setActiveTab] = useState("application");
-    const [standbyInfo, setStandbyInfo] = useState<StandbyInfo>();
+    const [hostInfo, setHostInfo] = useState<HostSettingsInfo>();
     const [pendingHosts, setPendingHosts] = useState(() => new Set<string>());
     const onIncoming = useCallback((value: string, pending: boolean) => {
         setPendingHosts(previous => {
@@ -778,13 +778,13 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                     )}
                     {mountedTabs.has("plugins") && pluginRuntimeAvailable && (
                         <SettingsLazyTab value="plugins">
-                            <LazySettingsPluginsTab standbyInfo={standbyInfo} onOpenHost={handleTabChange} />
+                            <LazySettingsPluginsTab hostInfo={hostInfo} onOpenHost={handleTabChange} />
                         </SettingsLazyTab>
                     )}
                     {/* Keep approval listeners active even when another settings tab is open. */}
                     {!appLock?.locked && hostPlugins.map(plugin => (
                         <SettingsLazyTab key={plugin.id + plugin.archiveSha256} value={"host:" + plugin.id}>
-                            <LazySettingsHostTab onStandbyStatus={setStandbyInfo} onIncoming={onIncoming} onReviewTransfers={handleTabChange} plugin={plugin} value={"host:" + plugin.id}
+                            <LazySettingsHostTab onHostStatus={setHostInfo} onIncoming={onIncoming} onReviewTransfers={handleTabChange} plugin={plugin} value={"host:" + plugin.id}
                                 setAutoLaunch={settings.autoLaunchSupported ? settings.setAutoLaunchEnabled : undefined}
                                 closeToTray={settings.closeToTray && settings.showTrayIcon}
                                 setCloseToTray={value => {

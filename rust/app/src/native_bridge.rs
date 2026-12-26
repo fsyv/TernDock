@@ -52,6 +52,9 @@ pub struct Packet(pub u8, pub Vec<u8>);
 impl Packet {
     pub fn json(v: &Value) -> Result<Self, String> {
         let body = serde_json::to_vec(v).map_err(err)?;
+        if body.len() > 65536 && body.len() <= 1_048_576 && v["type"] == "applications" {
+            return Ok(Self(5, body));
+        }
         if body.len() > 65536 {
             return Err("控制消息超出限制".into());
         }
@@ -76,7 +79,7 @@ impl Packet {
             // Tags 3/4 add a nonzero big-endian local view id before the
             // original video/audio body. Enforce the same payload limits.
             (0, 3..=65537) | (1, 11..=8388618) | (2, 2..=1276)
-            | (3, 15..=8388622) | (4, 6..=1280) => (),
+            | (3, 15..=8388622) | (4, 6..=1280) | (5, 65538..=1_048_577) => (),
             _ => return Err(io::Error::other("扩展返回了不支持的帧")),
         }
         let mut body = vec![0; len as usize - 1];
@@ -96,6 +99,14 @@ impl Packet {
             if payload[0] > 1 || !(annex || obu) {
                 return Err(io::Error::other("帧格式错误"));
             }
+        }
+        // Large local frames are reserved for application catalogs.
+        if tag == 5 {
+            let catalog: Value = serde_json::from_slice(&body)?;
+            if !matches!(catalog["type"].as_str(), Some("applications" | "surfaces")) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            return Ok(Self(0, body));
         }
         Ok(Self(tag, body))
     }
@@ -507,6 +518,22 @@ mod tests {
         assert!(!within_capabilities(&caps, &more));
         more["extra"].as_object_mut().unwrap().remove("power");
         assert!(!valid_grant(&more));
+    }
+
+    #[tokio::test]
+    async fn large_catalogs_do_not_raise_the_limit_for_other_controls() {
+        let payload = "a".repeat(70_000);
+        let mut wire = vec![];
+        let msg = json!({"type":"applications","paths":[payload]});
+        Packet::json(&msg).unwrap().send(&mut wire).await.unwrap();
+        assert_eq!(wire[4], 5);
+        assert_eq!(Packet::read(&mut &wire[..]).await.unwrap().value().unwrap(), msg);
+        let other = json!({"type":"focus","text":payload});
+        assert!(Packet::json(&other).is_err());
+        wire.clear();
+        Packet(5, serde_json::to_vec(&other).unwrap()).send(&mut wire).await.unwrap();
+        assert!(Packet::read(&mut &wire[..]).await.is_err());
+        assert!(Packet::read(&mut &[0,16,0,2,5][..]).await.is_err());
     }
 
     #[tokio::test]

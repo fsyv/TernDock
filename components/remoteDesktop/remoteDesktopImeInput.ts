@@ -130,6 +130,16 @@ export function resetRemoteIme(input: HTMLTextAreaElement | null) {
   input.value = '';
 }
 
+// Virtual keyboards can commit without keydown. Physical keys prevent default,
+// compositionend handles IME text, and paste belongs to the clipboard channel.
+export function takeDirectText(editor: HTMLTextAreaElement, event: InputEvent) {
+  if (event.isComposing || editor.dataset.composing === 'true' || !editor.value) return;
+  const value = editor.value;
+  editor.value = '';
+  if (event.inputType === 'insertText' && event.data) return event.data;
+  if (event.inputType === 'insertLineBreak' && value === '\n') return '\n';
+}
+
 type ImeAnchor = { x: number; y: number } | null;
 
 export function anchorRemoteIme(
@@ -175,15 +185,8 @@ export function remoteImeProps(
       resetRemoteIme(currentTarget);
     },
     onInput({ currentTarget, nativeEvent }) {
-      const input = nativeEvent as InputEvent;
-      if (input.isComposing || currentTarget.dataset.composing === 'true') return;
-      // Virtual keyboards can commit without a keydown. Physical keydowns
-      // prevent default and IME commits are handled by compositionend.
-      if (currentTarget.value && canCommit(currentTarget)) {
-        if (input.inputType === 'insertText' && input.data) commit(input.data);
-        else if (input.inputType === 'insertLineBreak' && currentTarget.value === '\n') commit('\n');
-      }
-      if (currentTarget.value) currentTarget.value = '';
+      const text = takeDirectText(currentTarget, nativeEvent as InputEvent);
+      if (text && canCommit(currentTarget)) commit(text);
     },
   };
 }

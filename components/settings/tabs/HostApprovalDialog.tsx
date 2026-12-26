@@ -24,6 +24,8 @@ export function HostApprovalDialog({ request, name, send, busy, error, unattende
   const zh = useI18n().resolvedLocale.startsWith('zh');
   const [mode, setMode] = useState<AccessMode>('once');
   const [label, setLabel] = useState('');
+  const local = request.address === '127.0.0.1';
+  const alias = request.known && request.label && request.label !== request.address ? request.label : undefined;
   const [grant, setGrant] = useState<HostGrant>(request.hostDecides && request.known ? request.permissions : viewOnly);
   const remaining = useApprovalSeconds(remainingMs);
   const pictureOnly = !permissionKeys.some(key => grant[key]) && !hasExtra(grant.extra);
@@ -44,15 +46,17 @@ export function HostApprovalDialog({ request, name, send, busy, error, unattende
         </p>
       )}
       <p className="break-words text-sm">
-        {zh ? '请求来自 ' : 'Request from '}
-        <bdi dir="ltr" className="font-medium tabular-nums">{request.address}</bdi>
-        {request.known && request.label && request.label !== request.address && <> · <bdi>{request.label}</bdi></>}
+        {zh ? '连接请求来自 ' : 'Request from '}
+        <bdi className="font-medium" title={local ? undefined : request.address}>
+          {local ? (zh ? '本机' : 'This PC') : alias || request.address}
+        </bdi>
+        {local && alias && <> · <bdi>{alias}</bdi></>}
       </p>
       <div className="rounded-lg bg-muted p-3 text-center">
         <div dir="ltr" className="font-mono text-3xl tracking-[0.24em] tabular-nums">{request.code}</div>
-        <p className="mt-1 text-xs text-muted-foreground">{zh
-          ? '请核对两台电脑上的验证码。若不一致或不认识对方，请拒绝。'
-          : 'Compare the codes on both screens. Deny if they differ or you do not recognize the device.'}</p>
+        <p className="mt-1 text-xs text-muted-foreground">{local
+          ? (zh ? '请核对本机两个窗口的验证码。若非本人操作，请拒绝。' : 'Check both windows on this computer. Deny unexpected requests.')
+          : (zh ? '仅在认识对方且验证码一致时允许连接。' : 'Allow only if you recognize the device and both codes match.')}</p>
       </div>
       <NativeDesktopAccess host known={request.known} disabled={busy} allowed={request.permissions}
         unattendedAvailable={request.unattendedAvailable} unattendedHint={unattendedHint}

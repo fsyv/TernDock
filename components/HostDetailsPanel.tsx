@@ -188,7 +188,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
   persistWidthStorageKey,
   resizeAriaLabel,
 }) => {
-  const { t } = useI18n();
+  const { t, resolvedLocale } = useI18n();
   const asideResizeProps = {
     resizable,
     persistWidthStorageKey,
@@ -1115,6 +1115,13 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
     }
     const normalizedProxyConfig = proxySave.normalizedProxyConfig;
     let finalLabel = form.label?.trim() || hostname;
+    if (desktopId === 'terndock.remote' && finalLabel === hostname) {
+      const zh = resolvedLocale.startsWith('zh');
+      const stem = hostname === '127.0.0.1' ? (zh ? '本机' : 'This PC') : (zh ? '远程电脑' : 'Remote PC');
+      const existing = new Set(allHosts.filter(h => h.id !== form.id).map(h => h.label));
+      finalLabel = stem;
+      for (let i = 2; existing.has(finalLabel); i++) finalLabel = stem + ' ' + i;
+    }
     const finalGroup = resolveHostGroupForSave(
       groupInputValue.trim() || form.group || "",
       originalGroupRef.current,
@@ -1766,7 +1773,7 @@ const HostDetailsPanel: React.FC<HostDetailsPanelPropsWithResize> = ({
   };
   const labelField = (
     <Input
-      placeholder={t("hostDetails.label.placeholder")}
+      placeholder={desktopId === 'terndock.remote' ? (resolvedLocale.startsWith('zh') ? '电脑名称（可选）' : 'Computer name (optional)') : t("hostDetails.label.placeholder")}
       value={form.label}
       onChange={(e) => {
         let value = e.target.value;

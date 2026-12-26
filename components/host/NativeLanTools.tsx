@@ -22,12 +22,12 @@ export function NativeLanTools({ pluginId, capabilities, mac, learned, automatic
   const t = (cn: string, en: string) => zh ? cn : en;
   const target = wakeAddress(mac || learned);
   const [advanced, setAdvanced] = useState(() => !!mac && !target);
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<'search' | 'wake'>();
   const [nearby, setNearby] = useState<NearbyDesktop[]>();
   const [message, setMessage] = useState('');
   async function run(discover: boolean) {
     if (pending) return;
-    setPending(true);
+    setPending(discover ? 'search' : 'wake');
     setNearby(undefined);
     setMessage('');
     try {
@@ -39,23 +39,25 @@ export function NativeLanTools({ pluginId, capabilities, mac, learned, automatic
     } catch (error) {
       setMessage(wakeAdapterChanged(error)
         ? t('此地址的网卡已变更。请核对主机地址并重新连接。', 'The adapter at this address changed. Check the address and reconnect.')
-        : t('请检查网络类型和插件状态。', 'Check that the extension is enabled and the network is private.'));
+        : t('请确认两台电脑已连接同一网络，并已开启共享。', 'Check that both computers are on the same network and sharing is on.'));
     } finally {
-      setPending(false);
+      setPending(undefined);
     }
   }
   return <div className="space-y-2 text-xs text-muted-foreground">
     {capabilities.includes('discovery') && <>
-      <Button type="button" className="w-full" size="sm" variant="outline" disabled={pending}
-        onClick={() => void run(true)}>{t('发现局域网主机', 'Find nearby computers')}</Button>
+      <Button type="button" className="w-full" size="sm" variant="outline" disabled={!!pending}
+        onClick={() => void run(true)}>{pending === 'search' ? t('正在查找…', 'Searching…') : t('查找附近的电脑', 'Find nearby computers')}</Button>
       {nearby && <p role="status">{nearby.length
-        ? t('选择要连接的电脑。', 'Select to fill in the address and port. Verify the device when connecting.')
-        : t('未找到电脑。请开启被控端的局域网发现，或输入地址。', 'No computers found. Enable discovery on the host or enter its address manually.')}</p>}
+        ? t('选择要连接的电脑。', 'Choose a computer.')
+        : t('没有找到电脑。请在对方的「被控端」开启共享和「让附近的电脑找到我」，也可手动输入地址。', 'No computers found. Enable discovery on the host or enter its address manually.')}</p>}
       {nearby?.length ? <div className="max-h-36 overflow-y-auto">
-        {nearby.map(item => <button key={item.address + ':' + item.port} type="button"
+        {nearby.map((item, index) => <button key={item.address + ':' + item.port} type="button"
           className="flex w-full justify-between rounded-md px-2 py-1.5 font-mono text-foreground hover:bg-foreground/5"
           onClick={() => { onChoose(item); setNearby(undefined); }}>
-          <span>{item.address}:{item.port}</span><span>{item.latencyMs} ms</span>
+          <bdi className="min-w-0 truncate font-sans">{item.deviceName || (item.discoveryId ? 'TernDock · ' + item.discoveryId.slice(-6) : t(`电脑 ${index + 1}`, `Computer ${index + 1}`))}
+            {item.deviceName && nearby.some(other => other !== item && other.deviceName === item.deviceName) && ' · ' + (item.discoveryId?.slice(-6) || String(index + 1))}
+          </bdi><span>{item.latencyMs} ms</span>
         </button>)}
       </div> : null}
     </>}
@@ -63,12 +65,12 @@ export function NativeLanTools({ pluginId, capabilities, mac, learned, automatic
       <div className="flex items-center justify-between gap-2">
         <span className="font-medium text-foreground">{t('局域网唤醒', 'Wake on LAN')}</span>
         {target && <Button type="button" size="sm" variant="outline"
-          disabled={pending || !isPrivateLanAddress(address)} onClick={() => void run(false)}>
-          {t('唤醒电脑', 'Wake computer')}
+          disabled={!!pending || !isPrivateLanAddress(address)} onClick={() => void run(false)}>
+          {pending === 'wake' ? t('正在唤醒…', 'Waking…') : t('唤醒电脑', 'Wake computer')}
         </Button>}
       </div>
-      {!mac && <p>{learned ? t('已自动识别网卡。', 'Network adapter detected.')
-        : t('在同一专用网络连接一次，TD 会尝试识别网卡。', 'Connect once on the same private network to detect the adapter.')}</p>}
+      {!mac && <p>{learned ? t('已保存唤醒信息。', 'Wake information saved.')
+        : t('首次连接后自动获取唤醒信息，无需手动填写。', 'Wake information is detected automatically after you connect.')}</p>}
       <label className="flex items-center gap-2 text-foreground">
         <input type="checkbox" className="size-4 accent-primary" checked={!!automatic}
           onChange={event => onAutomatic?.(event.target.checked)} />

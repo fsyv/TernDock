@@ -46,6 +46,12 @@ fn dimensions(row: &Value) -> Option<Size> {
     Some((pixels("width")?, pixels("height")?))
 }
 
+// Windows reports taskbar geometry for minimized applications. Never use
+// that placeholder to cap a restored stream or its automatic bitrate.
+fn window_size(row: &Value) -> Option<Size> {
+    dimensions(row).filter(|&(w, h)| w >= 64 || h >= 64)
+}
+
 fn surface_size(catalog: &Value, id: &str) -> Option<Size> {
     let rows = catalog["surfaces"].as_array()?;
     let target = rows.iter().find(|row| row["id"] == id)?;
@@ -57,9 +63,9 @@ fn surface_size(catalog: &Value, id: &str) -> Option<Size> {
         if children.next().is_some() {
             return None;
         }
-        return dimensions(only);
+        return window_size(only);
     }
-    dimensions(target)
+    if id.starts_with("display:") { dimensions(target) } else { window_size(target) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +99,8 @@ fn follows_local(config: &Value) -> bool {
 }
 
 pub(super) struct Profile {
+    viewport: Option<Size>,
+    pending_viewport: Option<(Size, Instant)>,
     local: Option<Local>,
     candidate: Option<Local>,
     next: Instant,
@@ -114,6 +122,7 @@ impl Profile {
             surface_size(view.adapter_surfaces.as_ref()?, id)
         });
         let mut profile = Self {
+            viewport: None, pending_viewport: None,
             local: None,
             candidate: None,
             next: Instant::now(),
@@ -168,7 +177,7 @@ impl Profile {
         if state["minimized"] == true || state["popup"] == true {
             return;
         }
-        let size = dimensions(state);
+        let size = window_size(state);
         if size.is_some() && size != self.remote {
             self.remote = size;
             self.changed = true;
@@ -192,8 +201,34 @@ impl Profile {
         }
     }
 
+    fn observe_viewport(&mut self, size: Option<Size>, now: Instant) {
+        let Some(size) = size.filter(|&(w,h)| w >= 320 && h >= 200) else {
+            self.pending_viewport = None;
+            return;
+        };
+        if self.viewport.is_some_and(|(w,h)| w.abs_diff(size.0) < 2 && h.abs_diff(size.1) < 2) {
+            self.pending_viewport = None;
+        } else if let Some((last, since)) = self.pending_viewport && last == size {
+            if now.duration_since(since) >= Duration::from_millis(220) {
+                self.viewport = Some(size);
+                self.pending_viewport = None;
+                self.changed = true;
+            }
+        } else {
+            self.pending_viewport = Some((size, now));
+        }
+    }
+
     pub(super) fn poll(&mut self, session: &Session, config: &Value) -> bool {
         let now = Instant::now();
+        if self.surface.as_deref().is_some_and(|id| !id.starts_with("display:")) {
+            let size = {
+                let view = session.view.lock().unwrap();
+                view.layout.as_ref().filter(|(_, l)| l.visible && view.detached.as_ref() == Some(&view.owner))
+                    .map(|(_, l)| (l.rect.width.max(0) as u32, l.rect.height.max(0) as u32))
+            };
+            self.observe_viewport(size, now);
+        }
         if now >= self.next && follows_local(config) {
             self.next = now + Duration::from_millis(500);
             let visible = session.view.lock().unwrap().layout.as_ref().is_some_and(|(_, l)| l.visible);
@@ -208,7 +243,14 @@ impl Profile {
         let mut out = config.clone();
         let size = match config["resolution"].as_str() {
             Some("local") => self.local.map(|m| m.size),
-            Some("remote") => self.remote,
+            Some("remote") => self.remote.map(|(w,h)| {
+                // Match a settled physical viewport once, before compression.
+                // Original-size mode and manual presets keep their source pixels.
+                let Some((vw,vh)) = self.viewport.filter(|_| config["scaling"] != "original") else { return (w,h) };
+                let k = (f64::from(vw) / f64::from(w)).min(f64::from(vh) / f64::from(h)).min(1.);
+                let even = |v| ((f64::from(v) * k).ceil() as u32).next_multiple_of(2);
+                (even(w).min(w), even(h).min(h))
+            }),
             _ => None,
         };
         let (w, h) = size.map(fit).or_else(|| dimensions(config)).unwrap_or((1920, 1080));
@@ -259,6 +301,7 @@ mod tests {
 
     fn profile() -> Profile {
         Profile {
+            viewport: None, pending_viewport: None,
             local: None, candidate: None, next: Instant::now(), remote: None,
             surface: None, changed: false, fallback: false, window_reported: false,
         }
@@ -277,6 +320,40 @@ mod tests {
             let (width,height) = fit((w,h));
             assert!(validate(&json!({"width":width,"height":height,"fps":120,"bitrate":20})).is_ok());
         }
+    }
+
+    #[test]
+    fn app_encoder_tracks_a_settled_viewport_without_feedback() {
+        let mut p = profile();
+        p.surface = Some("app:editor".into());
+        p.window_state(&json!({"width":3840,"height":1742}));
+        let c = json!({"resolution":"remote"});
+        let start = Instant::now();
+        p.observe_viewport(Some((1000,700)), start);
+        p.observe_viewport(Some((2880,1307)), start + Duration::from_millis(200));
+        assert_eq!(p.resolve(&c)["width"], 3840);
+        p.observe_viewport(Some((2880,1307)), start + Duration::from_millis(450));
+        assert_eq!(dimensions(&p.resolve(&c)), Some((2880,1308)));
+        p.observe_viewport(None, start + Duration::from_secs(1));
+        assert_eq!(p.resolve(&c)["width"], 2880);
+        assert_eq!(p.resolve(&json!({"resolution":"remote","scaling":"original"}))["width"], 3840);
+        assert_eq!(p.resolve(&json!({"resolution":"custom","width":1280,"height":720}))["width"], 1280);
+    }
+
+    #[test]
+    fn taskbar_thumbnail_does_not_limit_restored_editor() {
+        let mut p = profile();
+        p.surface = Some("app:editor".into());
+        let c = json!({"width":1920,"height":1080,"resolution":"remote","autoBitrate":true});
+        p.inventory(&json!({"surfaces":[{"id":"app:editor","kind":"app"},
+            {"id":"win:editor","parentId":"app:editor","width":61,"height":17}]}));
+        assert_eq!(p.resolve(&c)["width"], 1920);
+        p.window_state(&json!({"width":1918,"height":1523}));
+        p.window_state(&json!({"width":61,"height":17}));
+        let resolved = p.resolve(&c);
+        assert_eq!(resolved["width"], 1918);
+        assert_eq!(resolved["height"], 1522);
+        assert!(resolved["bitrate"].as_u64().unwrap() > 20);
     }
 
     #[test]

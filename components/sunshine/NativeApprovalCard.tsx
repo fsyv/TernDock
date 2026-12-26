@@ -9,11 +9,12 @@ import { Input } from '../ui/input';
 import { Button } from '../ui/button';
 import { useSunshineText } from './useSunshineText';
 
-export function NativeApprovalCard({ sessionId, peer, onClose, limitedLocally }: {
+export function NativeApprovalCard({ sessionId, peer, onClose, limitedLocally, deviceTitle }: {
   sessionId: string;
   peer: NativeApproval;
   onClose: () => void;
   limitedLocally?: boolean;
+  deviceTitle?: string;
 }) {
   const text = useSunshineText();
   const [permissions, setPermissions] = useState(viewOnly);
@@ -59,9 +60,9 @@ export function NativeApprovalCard({ sessionId, peer, onClose, limitedLocally }:
       <header className="flex items-center gap-2">
         <ShieldCheck size={20} className="text-primary" />
         <h2 className="shrink-0 font-medium">{sending ? text('正在连接', 'Connecting')
-          : waiting ? text('等待被控端允许', 'Waiting for approval')
+          : waiting ? text('等待确认', 'Waiting for approval')
           : peer.passwordRequired ? text('输入访问密码', 'Enter access password') : text('确认设备变更', 'Verify changed device')}</h2>
-        <bdi className="ml-auto truncate text-sm text-muted-foreground">{peer.address}</bdi>
+        <bdi className="ml-auto truncate text-sm text-muted-foreground">{deviceTitle || peer.address}</bdi>
       </header>
       {peer.identityChanged && <p role="alert" className="text-sm text-destructive">
         {text('此地址的设备身份已改变。请核对被控电脑后再连接。', 'The device at this address has changed. Check the host before continuing.')}
@@ -69,12 +70,14 @@ export function NativeApprovalCard({ sessionId, peer, onClose, limitedLocally }:
       {peer.passwordRequired ? (sending
         ? <p role="status" className="text-sm">{text('正在验证密码…', 'Verifying password…')}</p>
         : <label className="block space-y-2 text-sm">
-          <span className="text-muted-foreground">{text('请输入被控电脑「设置 → 被控端」中的访问密码。', 'Enter the access password set on the host computer.')}</span>
+          <span className="text-muted-foreground">{text('输入这台电脑的访问密码即可连接。', 'Enter this computer’s access password to connect.')}</span>
           <Input ref={password} type="password" autoFocus required autoComplete="off" maxLength={128}
             aria-label={text('访问密码', 'Access password')} />
         </label>)
         : <div className="space-y-2 rounded-xl bg-muted/60 p-3 text-center">
-          <p className="text-sm" role="status">{text('请在被控电脑上核对验证码并允许连接。', 'Check the code and allow access on the host.')}</p>
+          <p className="text-sm" role="status">{peer.address === '127.0.0.1'
+            ? text('在本机 TD Host 窗口核对验证码。', 'Check the code in TD Host on this computer.')
+            : text('请在对方电脑上核对验证码。', 'Check the code on the other computer.')}</p>
           <bdi className="font-mono text-2xl tracking-widest">{peer.code}</bdi>
         </div>}
       {error && <p className="text-sm text-destructive" role="alert">{error}</p>}

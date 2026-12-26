@@ -436,11 +436,17 @@ impl MacNativePlugins {
                 self.stop(id).await?;
                 return self.detail(disabled);
             }
+            "removeVersions" => {
+                app.state::<AppLock>().require_unlocked()?;
+                let updated = self.store.remove_versions(
+                    id, field(req, "archiveSha256")?,
+                    req["versions"].as_array().ok_or("请选择旧版本")?,
+                )?;
+                return self.detail(updated);
+            }
             "rollback" => {
                 let previous = field(req, "version")?;
-                if !self.store.older_versions(id)?.iter().any(|v| v == previous) {
-                    return Err("该版本不可用".into());
-                }
+                self.store.check_native_rollback(id, field(req, "archiveSha256")?, previous)?;
                 self.stop(id).await?;
                 app.state::<AppLock>().require_unlocked()?;
                 return self.detail(self.store.restore_active_version(

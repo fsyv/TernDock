@@ -52,6 +52,8 @@ import { cn } from '../../lib/utils';
 import { matchesHostSearchQuery, matchesSearchQuery } from '../../domain/searchMatcher';
 import { usePinyinMatcherVersion } from '../../application/state/usePinyinMatcherVersion';
 import type { GroupConfig, GroupNode, Host, TerminalTheme } from '../../types';
+import { HostAppButton } from '../host/HostAppButton';
+import { desktopPluginId } from '../../domain/nativeDesktop';
 import { HostTreeGroupContextMenuContent, HostTreeHostContextMenuContent } from '../host/HostTreeContextMenus';
 import { HostTreeGroupInlineRenameInput } from '../host/HostTreeGroupInlineRenameInput';
 import { LazyMessageResponse } from '../ai-elements/LazyMessageResponse';
@@ -499,6 +501,7 @@ const HostTreeFlatRowItem = memo<HostTreeFlatRowProps>(({
           </span>
         )}
         {(() => {
+          if (desktopPluginId(row.host) === 'terndock.remote') return <HostAppButton host={row.host} />;
           const isStandaloneRdp = isRdpProtocol(row.host.protocol);
           const isStandaloneVnc = isVncProtocol(row.host.protocol);
           const companionRdp = !isStandaloneRdp && hasCompanionRdp(row.host);

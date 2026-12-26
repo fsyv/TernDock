@@ -1,5 +1,6 @@
 #![cfg(windows)]
 
+pub mod application_link;
 pub mod appearance;
 pub mod input_meter;
 pub mod display_driver;

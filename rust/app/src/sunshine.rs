@@ -1,3 +1,5 @@
+#[cfg(windows)]
+pub(crate) mod launch;
 mod configuration;
 pub(crate) mod desktop;
 mod folders;
@@ -116,10 +118,12 @@ struct View {
     adapter_approval: native::Approval,
     adapter_grant: Option<Value>,
     adapter_video: Option<Value>,
+    desktop_stats: Option<(std::time::Instant, Value)>,
     adapter_pause: Option<Value>,
     owner: String,
     detached: Option<String>,
     window_geometry: Option<windows::Geometry>,
+    app_placement: Option<windows::AppPlacement>,
     geometry_scope: Option<String>,
     geometry_slot: usize,
     surface: Option<Surface>,
@@ -146,6 +150,7 @@ impl View {
         match event["type"].as_str() {
             Some("ready") => {
                 self.ready = true;
+                self.desktop_stats = None;
                 self.desktop_generation = event["desktopGeneration"].as_u64().unwrap_or_default();
                 self.connection_id = Uuid::new_v4();
             }
@@ -156,6 +161,9 @@ impl View {
                 self.generation = self.generation.wrapping_add(1);
                 // A retry may reach start() before the old child has exited.
                 self.stopped = kind == "error";
+            }
+            Some("stats") if self.ready => {
+                self.desktop_stats = Some((std::time::Instant::now(), event.clone()));
             }
             Some("patch" | "release" | "stats" | "status" | "focus" | "desktopPreempt") => {}
             _ => return false,
@@ -473,6 +481,7 @@ impl Session {
             let view = session.view.lock().unwrap();
             if session.host_id != host_id
                 || input["nativePluginId"] != view.input["nativePluginId"]
+                || input["nativeCatalog"] != view.input["nativeCatalog"]
                 || input["nativeSurfaceId"] != view.input["nativeSurfaceId"]
                 || input["nativeParentSessionId"] != view.input["nativeParentSessionId"]
                 || (view.owner != window.label() && session.root != window.label())
@@ -681,6 +690,10 @@ pub async fn sunshine(
     window.state::<AppLock>().require_unlocked()?;
     let app = window.app_handle().clone();
     match action.as_str() {
+        #[cfg(windows)]
+        "takeAppLaunch" if label == "main" => return Ok(launch::take()),
+        #[cfg(windows)]
+        "createAppLink" => return launch::create(&window, &input).await,
         "applications" | "appPoster" | "quitApplication" => {
             return tauri::async_runtime::spawn_blocking(move || {
                 hosts::applications(&app, &action, &input)

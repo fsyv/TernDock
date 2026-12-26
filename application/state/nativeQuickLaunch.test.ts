@@ -4,7 +4,10 @@ import { withNativeDesktop } from '../../domain/nativeDesktop';
 import { extraGrant } from '../../domain/nativeGrants';
 import { viewOnly } from '../../domain/nativeHost';
 import { sunshine, type SunshineEvent } from '../../infrastructure/sunshine/bridge';
-import { forgetQuickLaunch, launchWhenReady, quickLaunchTarget, updateQuickLaunch } from './nativeQuickLaunch';
+import { createElement } from 'react';
+import { installDomEnvironment, createDomRenderer } from '../../components/test-support/renderReactDom';
+import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
+import { useFavoriteApps, forgetQuickLaunch, launchWhenReady, openCatalogItem, quickLaunchTarget, updateQuickLaunch } from './nativeQuickLaunch';
 import { presentationSettings, viewPreferenceKey } from './nativeViewSettings';
 import { createHostTerminalSession } from './sessionFactories';
 
@@ -75,6 +78,97 @@ test('host-menu app launches are bound to the exact live session, current catalo
   emit({ type: 'surfaces', surfaces: [app], capabilities: ['window'] });
   emit({ type: 'grant', permissions: viewOnly });
   assert.equal(target(), undefined);
+  emit({ type: 'grant', permissions });
+  assert.equal(target(), undefined);
+  emit({ type: 'surfaces', surfaces: [app], capabilities: ['window'] });
+  assert.equal(target()?.id, session.id);
+  emit({ type: 'grant', permissions, peerId: 'c'.repeat(64) });
+  assert.equal(target(), undefined);
   emit({ type: 'closed' });
   assert.equal(target(), undefined);
+});
+
+test('a direct launch uses a single existing window without waiting for desktop video and never guesses between documents', async t => {
+  const plugin = 'terndock.remote';
+  const host = withNativeDesktop({
+    id: 'machine', label: 'Host', hostname: '192.168.1.10', os: 'windows', username: '', tags: [],
+  }, plugin, 45678);
+  const peerId = '7'.repeat(64);
+  const app = { id: 'app:editor', title: 'Editor', kind: 'app' } as const;
+  const first = { id: 'window:1', parentId: app.id, kind: 'window', title: 'file' } as const;
+  const second = { ...first, id: 'window:2' };
+  const calls: unknown[][] = [];
+  t.mock.method(sunshine, 'openNativeSurface', async (...args: unknown[]) => { calls.push(args); });
+  for (const [id, surfaces] of [['one', [app, first]], ['many', [app, first, second]]] as const) {
+    const session = { ...createHostTerminalSession(id, host), nativeCatalog: true };
+    t.after(() => forgetQuickLaunch(id));
+    const emit = (event: Pick<SunshineEvent, 'type'> & Partial<SunshineEvent>) =>
+      updateQuickLaunch(session, { sessionId: id, hostId: host.id, ...event });
+    const pending = launchWhenReady(id, host, plugin, { ...app, peerId });
+    emit({ type: 'grant', peerId, permissions: { ...viewOnly, input: true, extra: extraGrant({ applications: true }) } });
+    emit({ type: 'surfaces', capabilities: ['window'], surfaces: [...surfaces] });
+    await pending;
+    const view = quickLaunchTarget(host, plugin);
+    assert.ok(view);
+    emit({ type: 'surfaces', capabilities: ['window'], surfaces: [app] });
+    await assert.rejects(openCatalogItem(view, first.id));
+    emit({ type: 'closed' });
+  }
+  assert.deepEqual(calls, [['one', first.id, { newInstance: false, catalogPeer: peerId }]]);
+});
+
+test('a launcher shortcut ignores windows that only inherit its authorization', async t => {
+  const plugin = 'terndock.remote';
+  const host = withNativeDesktop({
+    id: 'launcher', label: 'Host', hostname: '192.168.1.10', os: 'windows', username: '', tags: [],
+  }, plugin, 45678);
+  const peerId = '7'.repeat(64);
+  const app = { id: 'app:launcher', title: 'Library', kind: 'app' } as const;
+  const library = { id: 'window:1', parentId: app.id, kind: 'window', title: 'Library' } as const;
+  const game = { ...library, id: 'window:g-' + '1'.repeat(32), title: 'Game' };
+  const calls: unknown[][] = [];
+  t.mock.method(sunshine, 'openNativeSurface', async (...args: unknown[]) => { calls.push(args); });
+  for (const [id, surfaces] of [['both', [app, game, library]], ['only-game', [app, game]]] as const) {
+    const session = { ...createHostTerminalSession(id, host), nativeCatalog: true };
+    t.after(() => forgetQuickLaunch(id));
+    const pending = launchWhenReady(id, host, plugin, { ...app, peerId });
+    updateQuickLaunch(session, { sessionId: id, hostId: host.id, type: 'grant', peerId,
+      permissions: { ...viewOnly, input: true, extra: extraGrant({ applications: true }) } });
+    updateQuickLaunch(session, { sessionId: id, hostId: host.id, type: 'surfaces', capabilities: ['window'], surfaces: [...surfaces] });
+    await pending;
+    assert.notEqual(viewPreferenceKey(session, game, peerId), viewPreferenceKey(session, library, peerId));
+    forgetQuickLaunch(id);
+  }
+  assert.deepEqual(calls, [
+    ['both', library.id, { newInstance: false, catalogPeer: peerId }],
+    ['only-game', app.id, { expectedPeer: peerId, expectedTitle: app.title }],
+  ]);
+});
+
+test('starred apps survive reopening beyond the first 32 without leaking shortcuts to another peer', async t => {
+  const dom = installDomEnvironment();
+  const renderer = await createDomRenderer(document);
+  t.after(async () => { await renderer.unmount(); dom.cleanup(); });
+  const saved = new Map<string, string>();
+  t.mock.method(localStorageAdapter, 'readString', (key: string) => saved.get(key) ?? null);
+  t.mock.method(localStorageAdapter, 'write', (key: string, value: unknown) => {
+    saved.set(key, JSON.stringify(value));
+    return true;
+  });
+  let apps!: ReturnType<typeof useFavoriteApps>;
+  function Probe({ peer }: { peer: string }) {
+    apps = useFavoriteApps('editor', peer);
+    return null;
+  }
+  const peer = 'a'.repeat(64);
+  await renderer.render(createElement(Probe, { peer }));
+  for (let i = 0; i < 40; i++) {
+    assert.ok(apps.toggle({ id: 'app:' + i, kind: 'app', title: 'Editor ' + i }));
+  }
+  await renderer.render(createElement(Probe, { peer: 'b'.repeat(64) }));
+  assert.equal(apps.shortcuts.length, 0);
+  await renderer.render(createElement(Probe, { peer }));
+  assert.equal(apps.ids.length, 40);
+  assert.equal(apps.shortcuts.length, 40);
+  assert.equal(apps.shortcuts[39].id, 'app:0');
 });

@@ -4,7 +4,7 @@ import type { SunshineConfig } from '../../domain/sunshine';
 import { controllerSlots, signedDelta, sunshineKey, sunshineMouseButton, sunshinePad, sunshinePoint, type SunshineWebInput } from '../../domain/sunshineWebInput';
 import { usesSunshineWebInput } from '../../infrastructure/sunshine/availability';
 import { sunshine } from '../../infrastructure/sunshine/bridge';
-import { anchorRemoteIme, positionRemoteImeInput, remoteImeClassName, resetRemoteIme, shouldSkipImeKeyDown } from '../remoteDesktop/remoteDesktopImeInput';
+import { anchorRemoteIme, positionRemoteImeInput, remoteImeClassName, resetRemoteIme, shouldSkipImeKeyDown, takeDirectText } from '../remoteDesktop/remoteDesktopImeInput';
 import { useSunshineText } from './useSunshineText';
 
 interface Options {
@@ -70,6 +70,8 @@ export function useSunshineWebInput(options: Options) {
         return controllerSlots(slots, [], limit);
       }
     };
+    // DOM buttons puts secondary before middle, unlike button.
+    const buttonBits = [1, 4, 2, 8, 16];
     let pressed = 0;
     let pendingLock: object | undefined;
     let absoluteFallback = false;
@@ -228,7 +230,7 @@ export function useSunshineWebInput(options: Options) {
         flush();
       }
       if (!locked()) node.setPointerCapture?.(event.pointerId);
-      pressed |= 1 << event.button;
+      pressed |= buttonBits[event.button];
       send({ type: 'button', button, down: true });
     }, { signal });
     node.addEventListener('pointermove', event => {
@@ -247,12 +249,22 @@ export function useSunshineWebInput(options: Options) {
         const [dx, dy] = move?.type === 'relative' ? move.delta : [0, 0];
         move = { type: 'relative', delta: [signedDelta(dx + event.movementX), signedDelta(dy + event.movementY)] };
       }
+      // Chorded button changes arrive as pointermove until the last release.
+      // Never replay a click that was only used to acquire pointer lock.
+      if (!pressed || event.pointerType !== 'mouse' || event.button < 0) return;
+      const button = sunshineMouseButton(event.button, native);
+      const bit = buttonBits[event.button];
+      if (!button || !((event.buttons ^ pressed) & bit)) return;
+      const down = !!(event.buttons & bit);
+      pressed = down ? pressed | bit : pressed & ~bit;
+      flush();
+      send({ type: 'button', button, down });
     }, { signal });
     node.addEventListener('pointerup', event => {
       const button = sunshineMouseButton(event.button, native);
-      if (!active || !button || !(pressed & (1 << event.button))) return;
+      if (!active || !button || !(pressed & buttonBits[event.button])) return;
       if (button > 3) event.preventDefault();
-      pressed &= ~(1 << event.button);
+      pressed &= ~buttonBits[event.button];
       if (!locked()) move = point(event, true);
       flush();
       send({ type: 'button', button, down: false });
@@ -306,14 +318,21 @@ export function useSunshineWebInput(options: Options) {
     };
     editor.addEventListener('keydown', key, { signal });
     editor.addEventListener('keyup', key, { signal });
+    const canCommit = () => active && editor.ownerDocument.activeElement === editor;
     editor.addEventListener('compositionstart', () => {
-      if (!active) return;
+      if (!canCommit()) return;
       positionRemoteImeInput(editor, node, anchor.current);
       editor.dataset.composing = 'true';
     }, { signal });
     editor.addEventListener('compositionend', event => {
-      if (active && event.data) send({ type: 'text', text: event.data });
+      if (canCommit() && editor.dataset.composing === 'true' && event.data) {
+        send({ type: 'text', text: event.data });
+      }
       resetRemoteIme(editor);
+    }, { signal });
+    editor.addEventListener('input', event => {
+      const value = takeDirectText(editor, event as InputEvent);
+      if (value && canCommit()) send({ type: 'text', text: value });
     }, { signal });
     editor.addEventListener('blur', release, { signal });
     window.addEventListener('blur', release, { signal });

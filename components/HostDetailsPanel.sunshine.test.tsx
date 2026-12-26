@@ -139,6 +139,25 @@ test("native desktop protocols share the host editor, never export credentials, 
   assert.equal(opened[1], proto);
   assert.equal(desktopPort(saved[2]), shortcut.defaultPort);
   assert.notEqual(saved[2].id, id);
+
+  const td = { ...shortcut, id: "terndock.remote", capabilities: ["discovery"] };
+  const remote = plugin(td.id, 2, "desktop");
+  Object.assign(remote.manifest.main.native, { platform: "windows-x86_64", capabilities: td.capabilities });
+  plugins = [remote];
+  await act(async () => changed?.());
+  await act(async () => renderer!.update(panel(undefined, td)));
+  assert.equal(root.findAllByType(Button).filter(n => n.props.children === "Find nearby computers").length, 1);
+  const manual = root.findAllByType("details").find(n => n.findAllByType(Input).some(field => field.props.placeholder === "Computer address"))!;
+  assert.equal(manual.props.open, false);
+  assert.equal(launch()!.props.disabled, true);
+  await act(async () => manual.props.onToggle({ currentTarget: { open: true } }));
+  await act(async () => input("Computer address").props.onChange({ target: { value: "192.168" } }));
+  assert.equal(input("Computer address").props["aria-invalid"], true);
+  await act(async () => input("Computer address").props.onChange({ target: { value: "192.168.1.9" } }));
+  assert.equal(manual.props.open, true);
+  await act(async () => launch()!.props.onClick());
+  assert.equal(saved[3].label, "Remote PC");
+  assert.equal(saved[3].hostname, "192.168.1.9");
 });
 
 test("a new host only prompts for real edits or a pending pairing when browsing protocols", async t => {

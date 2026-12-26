@@ -447,6 +447,8 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             #[cfg(windows)]
             deep_links::receive_secondary(app, &args, &_cwd);
+            #[cfg(windows)]
+            sunshine::launch::receive(app, &args);
             if !args
                 .iter()
                 .skip(1)
@@ -943,6 +945,7 @@ fn main() {
             #[cfg(windows)]
             {
                 app.manage(deep_links::LaunchIntents::load(app.handle())?);
+                sunshine::launch::receive(app.handle(), &std::env::args_os().filter_map(|s|s.into_string().ok()).collect::<Vec<_>>());
                 match plugin_guest::Plugins::load(app.handle()) {
                     Ok(host) => {
                         app.manage(host);

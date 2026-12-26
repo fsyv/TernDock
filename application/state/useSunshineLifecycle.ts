@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type { Host } from '../../domain/models';
+import type { Host, TerminalSession } from '../../domain/models';
 import { getSunshinePort, hasSunshine, normalizeSunshineConfig } from '../../domain/sunshine';
 import { desktopPluginId, desktopPort, desktopPreferences, withNativeDesktop } from '../../domain/nativeDesktop';
 import { applicationKey } from '../../domain/remoteApplications';
@@ -14,6 +14,23 @@ import { forgetQuickLaunch, updateQuickLaunch } from './nativeQuickLaunch';
 import { forgetWake, learnWake, wakeEndpoint } from './nativeWake';
 import { rememberViewSettings } from './nativeViewSettings';
 import { getConnectionLogsActions, getConnectionLogsSnapshot } from './connectionLogsStore';
+
+function visibleParent(session: TerminalSession, sessions: readonly TerminalSession[]) {
+  if (!session.desktopView) return;
+  // Launching from a detached app can add another level between the new
+  // window and its catalog. Never substitute a sibling or another connection.
+  const group = new Map(sessions.filter(s => s.id !== session.id && sameDesktopGroup(s, session))
+    .map(s => [s.id, s]));
+  let parent = group.get(session.desktopView.nativeParentSessionId);
+  while (parent) {
+    if (!parent.poppedOut && !parent.hiddenFromTabs) return parent;
+    group.delete(parent.id);
+    parent = parent.desktopView && group.get(parent.desktopView.nativeParentSessionId);
+  }
+  // An intermediate window may already have closed before detach completed.
+  const root = group.get(session.desktopView.groupId);
+  if (root && !root.desktopView && !root.poppedOut && !root.hiddenFromTabs) return root;
+}
 
 // The shell owns a stream for the whole tab lifetime. A pane may unmount when
 // moved to another window, so only the shell can determine when to stop it.
@@ -46,10 +63,12 @@ export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime
     }
     if (type === 'closed') runtime.closeSession(id);
     if (type === 'detached') {
+      const wasActive = activeTabStore.getActiveTabId() === id;
+      // The visible catalog owns the authorization between app windows.
+      // Only closing its tab (or disconnecting) ends that lane.
       runtime.setSessionPoppedOut(id, true);
-      if (activeTabStore.getActiveTabId() === id) {
-        const parent = session.desktopView && runtime.sessions.find(s => !s.poppedOut &&
-          s.id === session.desktopView?.nativeParentSessionId && sameDesktopGroup(s, session));
+      if (wasActive) {
+        const parent = visibleParent(session, runtime.sessions);
         activeTabStore.setActiveTabId(parent?.workspaceId || parent?.id || 'vault');
       }
     }
@@ -87,7 +106,7 @@ export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime
       const native = desktopPluginId(session);
       const config = (native ? appHost?.desktopPreferences?.[native] : appHost?.sunshineConfig) ?? session.sunshineConfig;
       if (session.sunshineApp && appHost) patchPrefs(applicationKey(appHost, session.sunshineApp),{recent:Date.now()});
-      if ((session.desktopView || session.sunshineApp || config?.openMode === 'window') && !session.workspaceId && !session.poppedOut) {
+      if (!session.nativeCatalog && (session.desktopView || session.sunshineApp || config?.openMode === 'window') && !session.workspaceId && !session.poppedOut) {
         void sunshine.detach(id).catch(console.error);
       }
     }
@@ -185,7 +204,7 @@ export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime
           closeSession(session.id);
           continue;
         }
-        if (session.desktopView) continue;
+        if (session.desktopView || session.nativeCatalog) continue;
         const before = id ? previous.desktopPreferences?.[id] : previous.sunshineConfig;
         const after = id ? host.desktopPreferences?.[id] : host.sunshineConfig;
         if (before === after || after && accepted.current.has(after)) continue;

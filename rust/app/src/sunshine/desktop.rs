@@ -31,6 +31,7 @@ impl Bridge {
     // authorizes new work. A quick pause + resume can fit between two polls.
     pub(super) fn pause(&self, view: &mut View, event: &Value) {
         view.adapter_pause = Some(event.clone());
+        view.desktop_stats = None;
         view.connection_id = Uuid::new_v4();
         self.cancel();
     }
@@ -92,10 +93,37 @@ impl Bridge {
     }
 }
 
+// Discovery, capture and input must agree, even if permissions changed after a read.
+fn authorized_kind(view: &View) -> Option<&'static str> {
+    if view.input["nativeCatalog"] == true {
+        return None;
+    }
+    let surface = &view.input["nativeSurfaceId"];
+    if surface.is_null() {
+        return Some("desktop");
+    }
+    let (kind, id) = surface.as_str()?.split_once(':')?;
+    if id.is_empty() {
+        return None;
+    }
+    if kind == "display" {
+        return Some("display");
+    }
+    if view.adapter_grant.as_ref()?["permissions"]["extra"]["applications"] != true {
+        return None;
+    }
+    match kind {
+        "window" => Some("window"),
+        "app" => Some("application"),
+        _ => None,
+    }
+}
+
 fn ready(view: &View, owner: &str, connection: Uuid) -> bool {
     view.owner == owner
         && view.ready
         && !view.stopped
+        && authorized_kind(view).is_some()
         && (view.input["nativePluginId"].is_null()
             || (view.adapter_grant.as_ref().is_some_and(|grant| {
                 grant["permissions"]["assistant"] == true && grant["permissions"]["input"] == true
@@ -131,6 +159,58 @@ pub(crate) fn target(
         owner: view.owner.clone(),
         connection_id: view.connection_id,
     })
+}
+
+// Read metadata under the same lock and live grant as the selected view.
+pub(crate) fn describe(app: &AppHandle, id: &str, plugin: Option<&str>) -> Option<Value> {
+    let streams = app.try_state::<Streams>()?;
+    let session = streams.sessions.lock().ok()?.get(id)?.clone();
+    let view = session.view.lock().ok()?;
+    if (session.root != "main" && view.owner != "main") || !matches_provider(&view, plugin) {
+        return None;
+    }
+    description(&view)
+}
+
+fn description(view: &View) -> Option<Value> {
+    if !ready(view, &view.owner, view.connection_id) {
+        return None;
+    }
+    let kind = authorized_kind(view)?;
+    let mut info = json!({"kind":kind,"detached":view.detached.is_some()});
+    if let Some((_, layout)) = &view.layout {
+        // Client focus is independent of the remote foreground window.
+        info["clientVisible"] = json!(layout.visible);
+        info["clientFocused"] = json!(layout.visible && layout.focused);
+    }
+    if matches!(kind, "window" | "application") {
+        if let Some(state) = &view.adapter_window {
+            for name in ["minimized", "maximized", "foreground", "popup"] {
+                if let Some(flag) = state["windowState"][name].as_bool() {
+                    info[name] = json!(flag);
+                }
+            }
+        }
+    }
+    if let Some((when, stats)) = &view.desktop_stats {
+        let elapsed = when.elapsed();
+        if elapsed < Duration::from_secs(5) {
+            let mut sample = json!({"ageMs":elapsed.as_millis()});
+            for (key, name) in [
+                ("width","width"), ("height","height"), ("fps","displayedFps"),
+                ("receivedFps","receivedFps"), ("decodeMs","decodeMs"), ("latency","rttMs"),
+                ("bitrate","receivedMbps"), ("targetBitrate","targetMbps"),
+                ("videoGapPct","videoGapPct"), ("skipped","skipped"),
+                ("droppedBeforeDecode","droppedBeforeDecode"),
+            ] {
+                if stats[key].as_f64().is_some_and(|n| n.is_finite() && n >= 0.0) {
+                    sample[name] = stats[key].clone();
+                }
+            }
+            info["stats"] = sample;
+        }
+    }
+    Some(info)
 }
 
 pub(crate) struct Access {
@@ -247,6 +327,59 @@ pub(super) async fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sunshine::{Layout, Rect};
+    #[test]
+    fn mcp_describes_only_the_authorized_view_with_fresh_numeric_stats() {
+        let mut view = View {
+            owner: "detached".into(),
+            detached: Some("detached".into()),
+            layout: Some((0, Layout {
+                rect: Rect::default(), visible: false, focused: true, cutouts: vec![],
+            })),
+            input: json!({"nativePluginId":"terndock.remote","nativeSurfaceId":"window:private",
+                          "config":{"viewOnly":false}}),
+            adapter_grant: Some(json!({"permissions":{"assistant":true,"input":true,
+                "extra":{"applications":true}}})),
+            adapter_window: Some(json!({"windowState":{"popup":true,"title":"private","x":200}})),
+            ..Default::default()
+        };
+        assert!(description(&view).is_none());
+        view.accept_player_event(&json!({"type":"ready","desktopGeneration":1}));
+        view.accept_player_event(&json!({"type":"stats","fps":42,"latency":6,"bitrate":1.2,
+            "targetBitrate":20,"receivedFps":48,"droppedBeforeDecode":2,"skipped":-1,"height":"private"}));
+        let info = description(&view).unwrap();
+        assert_eq!(info["kind"], "window");
+        assert_eq!(info["popup"], true);
+        assert_eq!(info["detached"], true);
+        assert_eq!(info["clientVisible"], false);
+        assert_eq!(info["clientFocused"], false);
+        assert!(!info.to_string().contains("private"));
+        assert_eq!(info["stats"]["receivedMbps"], 1.2);
+        assert_eq!(info["stats"]["targetMbps"], 20);
+        assert_eq!(info["stats"]["displayedFps"], 42);
+        assert_eq!(info["stats"]["rttMs"], 6);
+        assert!(info["stats"]["skipped"].is_null());
+        view.desktop_stats.as_mut().unwrap().0 -= Duration::from_secs(6);
+        assert!(description(&view).unwrap()["stats"].is_null());
+        view.adapter_grant.as_mut().unwrap()["permissions"]["extra"]["applications"] = json!(false);
+        assert!(description(&view).is_none());
+        assert!(!ready(&view, &view.owner, view.connection_id));
+        view.input["nativeSurfaceId"] = json!("display:1");
+        let display = description(&view).unwrap();
+        assert_eq!(display["kind"], "display");
+        assert!(display["popup"].is_null());
+        let bridge = Bridge::default();
+        bridge.pause(&mut view, &json!({"paused":true}));
+        assert!(description(&view).is_none());
+        bridge.pause(&mut view, &json!({"paused":false}));
+        assert!(description(&view).unwrap()["stats"].is_null());
+        view.input["nativeCatalog"] = json!(true);
+        assert!(!ready(&view, &view.owner, view.connection_id));
+        assert!(description(&view).is_none());
+        view.accept_player_event(&json!({"type":"reconnecting"}));
+        assert!(description(&view).is_none());
+    }
+
     #[test]
     fn native_assistant_requires_live_grant_even_if_the_app_previously_allowed_it() {
         let mut view = View {
@@ -280,7 +413,8 @@ mod tests {
                 owner: "main".into(),
                 input: json!({"nativePluginId":"example.viewer","nativeSurfaceId":surface,
                     "config":{"viewOnly":false}}),
-                adapter_grant: Some(json!({"permissions":{"assistant":true,"input":true}})),
+                adapter_grant: Some(json!({"permissions":{"assistant":true,"input":true,
+                    "extra":{"applications":true}}})),
                 ..Default::default()
             };
             view.accept_player_event(&json!({"type":"ready","desktopGeneration":7}));

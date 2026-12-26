@@ -34,6 +34,9 @@ struct Desktop {
     controls: Controls,
     desktop: desktop::NativeControl,
     input: InputRouter,
+    held_keys: input::HeldKeys,
+    activation: Option<input::Activation>,
+    focus_check: Option<Instant>,
     gamepads: Gamepads,
     confinement: embedded_input::Confinement,
     active: bool,
@@ -73,6 +76,9 @@ impl Desktop {
             controls: Controls::default(),
             desktop: Default::default(),
             input: Default::default(),
+            held_keys: Default::default(),
+            activation: None,
+            focus_check: None,
             gamepads: Gamepads::default(),
             confinement: Default::default(),
             active: false,
@@ -96,6 +102,7 @@ impl Desktop {
     }
 
     fn resize(&mut self) {
+        self.activation = None;
         let area = self.window.inner_size();
         self.input.set_video_rect(
             self.size
@@ -119,6 +126,7 @@ impl Desktop {
     }
 
     fn open(&mut self, codec: Codec, width: u32, height: u32) -> Result<(), String> {
+        self.activation = None;
         self.desktop.release();
         self.ready = false;
         self.sync_input(false);
@@ -202,8 +210,16 @@ impl Desktop {
                 if !self.visible {
                     self.metrics.cadence.interrupt();
                 }
-                let request = active && !self.active;
+                let request = active && self.visible && !self.active;
                 self.active = active && self.visible;
+                // WebView2 can restore focus to the parent after our first SetFocus.
+                // Check once after activation settles, never continually reclaim focus.
+                if request || !self.active {
+                    self.focus_check = request.then(Instant::now);
+                }
+                if !self.active {
+                    self.activation = None;
+                }
                 SOUND.set_muted(!self.visible || !self.controls.audio);
                 self.sync_input(request);
             }
@@ -219,6 +235,7 @@ impl Desktop {
                 }
             }
             Command::Configure { config, request_id } => {
+                self.activation = None;
                 if !config.mcp || config.view_only {
                     self.desktop.release();
                 }
@@ -230,6 +247,16 @@ impl Desktop {
                     if !config.gamepad && self.input.is_focused() {
                         input::detach_pads();
                     }
+                }
+                if self.controls.local_ime() != config.local_ime() {
+                    self.composing = false;
+                    self.window.set_ime_allowed(config.local_ime());
+                }
+                // InputRouter releases its keys when shortcut capture changes.
+                if (self.controls.remote_keys && !self.controls.view_only)
+                    != (config.remote_keys && !config.view_only)
+                {
+                    self.held_keys.clear();
                 }
                 self.controls = config;
                 self.desktop.enabled = config.mcp;
@@ -528,9 +555,10 @@ impl ApplicationHandler<Signal> for Player {
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         if let Some(surface) = &mut self.surface {
-            surface.sync_input(false);
-            let poll_pads = surface.poll_pads();
             let now = Instant::now();
+            let retry = input::focus_retry(&mut surface.focus_check, now);
+            surface.sync_input(retry);
+            let poll_pads = surface.poll_pads();
             if surface.file_drop.as_ref().is_some_and(|(at,..)|at.elapsed()>=Duration::from_millis(60))
                 && let Some((_,generation,paths))=surface.file_drop.take()
                 && surface.ready && surface.visible && generation==surface.desktop.generation {
@@ -543,7 +571,7 @@ impl ApplicationHandler<Signal> for Player {
             surface.desktop.expire(now);
             surface.stats(now);
             events.set_control_flow(ControlFlow::WaitUntil(
-                now + Duration::from_millis(if poll_pads { 4 } else { 100 }),
+                now + Duration::from_millis(if poll_pads { 4 } else if surface.focus_check.is_some() { 20 } else { 100 }),
             ));
         }
     }

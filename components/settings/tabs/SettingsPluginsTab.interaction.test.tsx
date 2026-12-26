@@ -58,7 +58,7 @@ test('native-only settings show signed desktop packages without requesting a bro
   await renderer.render(<I18nProvider locale="zh-CN"><Tabs defaultValue="plugins"><SettingsPluginsTab /></Tabs></I18nProvider>);
   assert.match(alert(), /TernDock >=1\.2\.3.*未设置版本号/);
   const installed = {
-    id: 'td.remote', enabled: false, activeVersion: '1.1.0', archiveSha256: 'a'.repeat(64),
+    id: 'td.remote', enabled: false, activeVersion: '1.1.0', otherVersions: ['0.9.0', '1.0.0'], archiveSha256: 'a'.repeat(64),
     runtime: { status: 'stopped' },
     manifest: { name: 'TD Remote', main: { native: { api: 2, kind: 'desktop', capabilities: ['lan'] } } },
   };
@@ -105,6 +105,32 @@ test('native-only settings show signed desktop packages without requesting a bro
   await act(async () => installButton.click());
   assert.match(alert(), /重新下载.*未受影响/);
   assert.equal(imports, 1);
+  const deleted: string[][] = [];
+  Object.assign(dom.window.netcatty!, {
+    async uninstallPlugin() { assert.fail('Deleting old versions must not uninstall the extension'); },
+    async nativeDesktop(id: string, action: string, request: { versions: string[]; archiveSha256: string }) {
+      assert.equal(action, 'removeVersions');
+      assert.equal(id, installed.id);
+      assert.equal(request.archiveSha256, installed.archiveSha256);
+      deleted.push(request.versions);
+      installed.otherVersions = installed.otherVersions.filter(v => !request.versions.includes(v));
+      return installed;
+    },
+  });
+  const previousButton = async (label: string) => {
+    const button = [...renderer.container.querySelectorAll('button')].find(b => b.textContent === label);
+    assert.ok(button);
+    await act(async () => button.click());
+  };
+  await previousButton('删除');
+  assert.match(dialog().textContent!, /0\.9\.0/);
+  await decide('取消');
+  assert.equal(deleted.length, 0);
+  await previousButton('删除全部旧版本');
+  assert.match(dialog().textContent!, /0\.9\.0、1\.0\.0/);
+  await decide('删除旧版本');
+  assert.deepEqual(deleted, [['0.9.0', '1.0.0']]);
+  assert.doesNotMatch(renderer.container.textContent!, /删除全部旧版本/);
   const { standbyNotice } = await import('./DesktopCapabilityReview');
   const id = 'terndock.host';
   assert.match(standbyNotice({ id, standby: 'notInstalled' }, true).label, /未安装/);

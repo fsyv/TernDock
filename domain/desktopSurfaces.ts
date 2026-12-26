@@ -6,9 +6,16 @@ export interface DesktopSurface {
   readonly id: string;
   readonly kind: 'display' | 'app' | 'window';
   readonly title: string;
+  readonly icon?: string;
   readonly width?: number;
   readonly height?: number;
   readonly parentId?: string;
+}
+
+/** A launched game inherits the launcher's permission, not its app identity.
+ * Keep the wire parent in the catalog for validation and source labels. */
+export function windowOwnerId(surface: DesktopSurface) {
+  return surface.id.startsWith('window:g-') ? undefined : surface.parentId;
 }
 
 export interface NativeSurfaceTarget {
@@ -74,6 +81,14 @@ export function parseWindowState(raw: unknown): RemoteWindowState | undefined {
   return s;
 }
 
+// Only explicit monitor changes carry coordinates. Normal layout follows the
+// logical client size, so dragging a local title bar never moves the source.
+export function windowResize(display: DesktopSurface, dpi: number, viewport: {width: number; height: number}) {
+  const size = windowPlacement(display, dpi / 96, {width: viewport.width, height: viewport.height, leftRatio: 0, topRatio: 0});
+  if (!size) return;
+  return { action: 'resize' as const, width: size.width, height: size.height };
+}
+
 /** Placement uses the destination's scale, not the viewing device's scale.
  * Keep the same relative position in the remaining available space. */
 export function windowPlacement(
@@ -110,11 +125,13 @@ export function parseDesktopSurface(raw: unknown): DesktopSurface | undefined {
   const launch = kind === 'app' && width === 0 && height === 0;
   if (!safeField(id, 128) || !safeField(title, 512) || (!launch && (!validSize(width) || !validSize(height)))) return;
   if (parentId !== undefined && (parentId === id || !safeField(parentId, 128))) return;
-  return { id, kind, title: title.trim(), width: launch ? undefined : width, height: launch ? undefined : height, parentId };
+  const icon = (raw as DesktopSurface).icon;
+  const pixels = kind === 'app' && typeof icon === 'string' && /^[A-Za-z0-9+/]{1366}==$/.test(icon);
+  return { id, kind, title: title.trim(), ...(pixels && { icon }), width: launch ? undefined : width, height: launch ? undefined : height, parentId };
 }
 
 export function parseSurfaceCatalog(raw: unknown): DesktopSurface[] | undefined {
-  if (!Array.isArray(raw) || raw.length > 256) return;
+  if (!Array.isArray(raw) || raw.length > 2048) return;
   const catalog = new Map<string, DesktopSurface>();
   for (const item of raw) {
     const surface = parseDesktopSurface(item);
@@ -172,12 +189,15 @@ export function surfaceSession(parent: TerminalSession, surface: DesktopSurface,
     pluginConnection: structuredClone(parent.pluginConnection),
     sunshineConfig: normalizeSunshineConfig({
       ...parent.sunshineConfig, port, enabled: false, defaultConnect: false, openMode: 'window',
+      // A desktop preset (often 1080p) would downsample a HiDPI editor
+      // before it ever reaches the viewer. Saved per-view settings win later.
+      ...(surface.kind !== 'display' && { resolution: 'remote' as const }),
       displayId: '', rememberWindow: false,
     }),
     customName: surface.title,
     desktopView: {
       nativeParentSessionId: parent.id, nativeSurfaceId: surface.id,
-      groupId: viewGroup(parent), kind: surface.kind, title: surface.title, parentId: surface.parentId,
+      groupId: viewGroup(parent), kind: surface.kind, title: surface.title, parentId: windowOwnerId(surface),
     },
   };
 }

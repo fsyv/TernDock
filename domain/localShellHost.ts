@@ -73,6 +73,7 @@ export const getVaultHostRowSubtitle = (
   if (host.protocol === 'local') {
     return getLocalShellHostSubtitle(host, options?.localFallback);
   }
+  if (desktopPluginId(host) === 'terndock.remote') return 'TD Remote';
   if (desktopPluginId(host)) {
     const port = desktopPort(host);
     return port ? formatHostPort(host.hostname, port) : host.hostname;

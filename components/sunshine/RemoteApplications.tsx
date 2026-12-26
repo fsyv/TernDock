@@ -1,6 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppWindow, ArrowRight, Loader2, Monitor, RefreshCw, Search, Star } from 'lucide-react';
 import type { Host } from '../../domain/models';
+import { browseApplications, useQuickLaunch } from '../../application/state/nativeQuickLaunch';
+import { useNativeDesktopCapabilities } from '../../application/state/nativeDesktops';
+import { desktopDisplayName, desktopPluginId, desktopPort } from '../../domain/nativeDesktop';
+import { toast } from '../ui/toast';
 import { hasSunshine, sunshineConnection } from '../../domain/sunshine';
 import {
   applicationAction,
@@ -37,11 +41,11 @@ function Cover({ host, app }: Entry) {
   useEffect(() => {
     const abort = new AbortController();
     const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return;
+      if (abort.signal.aborted || !entry.isIntersecting) return;
       observer.disconnect();
       void poster(host, app, abort.signal).then((value) => {
         if (!abort.signal.aborted) setSrc(value);
-      });
+      }).catch(() => { /* Keep the placeholder if the local cover cache is unreadable. */ });
     });
     observer.observe(ref.current!);
     return () => {
@@ -71,8 +75,36 @@ function Cover({ host, app }: Entry) {
   );
 }
 
+function NativeLibraryRow({host, close, query, filter, disabled}: {host: Host; close: () => void; query: string; filter: string; disabled: boolean}) {
+  const plugin = 'terndock.remote';
+  const t = useSunshineText();
+  const quick = useQuickLaunch(host, plugin, desktopPort(host));
+  const matches = (value: string) => value.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
+  const byHost = matches(desktopDisplayName(host)) || matches(host.hostname);
+  const ids = filter === 'recent' ? quick?.recent : filter === 'star' ? quick?.favorites : undefined;
+  const apps = quick?.apps.filter(a => (!ids || ids.includes(a.id)) && (byHost || matches(a.title))) ?? [];
+  if (ids) apps.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+  if (!apps.length && (!byHost || filter !== 'all')) return null;
+  function open(task: Promise<void>) {
+    close();
+    void task.catch(() => toast.error(t('应用或授权已变化，请重新选择。','App or access changed. Choose the app again.')));
+  }
+  return <section data-native-apps="" className="peer mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-muted/50 p-2">
+    <Button variant="ghost" disabled={disabled} className="min-w-0 max-w-full gap-2"
+      onClick={() => open(browseApplications(host, plugin, desktopPort(host)))}>
+      <AppWindow size={16} /><bdi className="truncate">{desktopDisplayName(host)}</bdi>
+      <span className="text-xs text-muted-foreground">{t('浏览应用和窗口','Browse apps and windows')}</span>
+      <ArrowRight size={14} />
+    </Button>
+    {quick && apps.map(a => <Button variant="outline" disabled={disabled} key={a.id} title={a.title} className="min-w-0 max-w-52 gap-1" onClick={() => open(quick.launch(a))}>
+      {quick.favorites.includes(a.id) ? <Star size={14} className="fill-amber-500 text-amber-500"/> : <AppWindow size={14}/>}<bdi className="truncate">{a.title}</bdi>
+    </Button>)}
+  </section>;
+}
+
 export function RemoteApplications({ hosts, runtime }: { hosts: Host[]; runtime: AppSessionRuntime }) {
   const [scope, setScope] = useState<string>();
+  const remote = useNativeDesktopCapabilities('terndock.remote')?.includes('applications');
   useEffect(() => {
     const show = (event: Event) => setScope((event as CustomEvent<string>).detail || '');
     window.addEventListener(SHOW_APPS, show);
@@ -82,6 +114,7 @@ export function RemoteApplications({ hosts, runtime }: { hosts: Host[]; runtime:
   return (
     <Library
       hosts={hosts.filter(hasSunshine)}
+      remoteHosts={remote && !scope ? hosts.filter(h => desktopPluginId(h) === 'terndock.remote') : []}
       runtime={runtime}
       initial={scope}
       close={() => setScope(undefined)}
@@ -90,12 +123,13 @@ export function RemoteApplications({ hosts, runtime }: { hosts: Host[]; runtime:
 }
 
 function Library({
-  hosts,
+  hosts, remoteHosts,
   runtime,
   initial,
   close,
 }: {
   hosts: Host[];
+  remoteHosts: Host[];
   runtime: AppSessionRuntime;
   initial: string;
   close: () => void;
@@ -148,10 +182,13 @@ function Library({
   }, [endpoints, revision, scope]);
   const currentSession = (host: Host) =>
     latest.current.runtime.sessions.find((s) => s.protocol === 'sunshine' && s.hostId === host.id);
+  const currentHost = (host: Host) => alive.current
+    ? latest.current.hosts.find(h => applicationKey(h) === applicationKey(host)) : undefined;
   function connect({ host, app }: Entry) {
-    if (!alive.current) return;
+    const target = currentHost(host);
+    if (!target) return;
     const desktop = isDesktop(app);
-    latest.current.runtime.connectToHost(desktop ? sunshineConnection(host) : selectedHost(host, app));
+    latest.current.runtime.connectToHost(desktop ? sunshineConnection(target) : selectedHost(target, app));
     close();
   }
   async function launch(entry: Entry, quitOnly = false, approved?: RemoteApplication) {
@@ -162,8 +199,7 @@ function Library({
     setError('');
     try {
       const data = await inventory(host);
-      if (!alive.current || !latest.current.hosts.some((h) => applicationKey(h) === applicationKey(host)))
-        return;
+      if (!currentHost(host)) return;
       setGroups((prev) => ({ ...prev, [host.id]: { data, status: 'ready' } }));
       const action = applicationAction(data, app);
       if (action === 'stale') throw Error(t('应用已变化，请重新选择。', 'App changed. Select it again.'));
@@ -185,12 +221,19 @@ function Library({
         ) {
           throw Error(t('当前连接已变化，请刷新后重试。', 'Connection changed. Refresh and try again.'));
         }
+        const checkSession = () => {
+          const remaining = currentSession(host);
+          if (remaining && remaining.id !== session?.id)
+            throw Error(t('连接已切换，请重新选择应用。', 'The connection changed. Select the app again.'));
+        };
         if (session) await sunshine.command(session.id, 'stop');
-        if (!alive.current || !latest.current.hosts.some((h) => applicationKey(h) === applicationKey(host)))
-          return;
+        if (!currentHost(host)) return;
+        checkSession();
         await quitApp(host, running);
+        if (!currentHost(host)) return;
         refresh((x) => x + 1);
         if (quitOnly) return;
+        checkSession();
       } else if (approved) throw Error(t('会话已变化，请重新选择。', 'Session changed. Select again.'));
       const session = currentSession(host);
       if (
@@ -200,8 +243,9 @@ function Library({
         if (session.status !== 'disconnected' && !approved)
           throw Error(t('已有连接正在切换，请稍后重试。', 'A connection is changing. Try again shortly.'));
         latest.current.runtime.closeSession(session.id);
-        for (let i = 0; i < 25 && currentSession(host); i++)
+        for (let i = 0; i < 25 && currentHost(host) && currentSession(host)?.id === session.id; i++)
           await new Promise((resolve) => setTimeout(resolve, 80));
+        if (!currentHost(host)) return;
         if (currentSession(host)) throw Error(t('请先关闭原会话。', 'Close the previous session first.'));
       }
       connect(entry);
@@ -213,6 +257,8 @@ function Library({
     }
   }
   const list = hosts.filter((h) => !scope || h.id === scope);
+  const nativeList = remoteHosts.filter(h => !scope || h.id === scope);
+  const choices = [...new Map([...hosts, ...remoteHosts].map(h => [h.id, h])).values()];
   const items = list
     .flatMap((host) =>
       (groups[host.id]?.data.apps ?? []).map((app) => ({
@@ -249,16 +295,16 @@ function Library({
         <DialogTitle className="flex items-center gap-2">
           <AppWindow size={20} />
           {t('远程应用', 'Remote apps')}
-          {!confirm && list.length === 1 && (
+          {!confirm && !nativeList.length && list.length === 1 && (
             <span className="mr-7 min-w-0 truncate text-sm font-normal text-muted-foreground">
-              {list[0].label || list[0].hostname}
+              {desktopDisplayName(list[0])}
             </span>
           )}
         </DialogTitle>
         {confirm ? (
           <div className="space-y-4 break-words">
             <h3 className="text-lg font-semibold">
-              {confirm.host.label || confirm.host.hostname} · {confirm.running.name}
+              {desktopDisplayName(confirm.host)} · {confirm.running.name}
             </h3>
             <p>
               {t(
@@ -323,7 +369,7 @@ function Library({
                   onChange={(e) => setQuery(e.target.value)}
                 />
               </label>
-              {hosts.length > 1 && (
+              {choices.length > 1 && (
                 <SunshineSelect
                   disabled={!!busy}
                   value={scope}
@@ -331,12 +377,12 @@ function Library({
                   className="h-9 max-w-40"
                   options={[
                     ['', t('所有主机', 'All hosts')],
-                    ...hosts.map((h) => [h.id, h.label || h.hostname] as const),
+                    ...choices.map((h) => [h.id, desktopDisplayName(h)] as const),
                   ]}
                   onChange={setScope}
                 />
               )}
-              <Button
+              {list.length > 0 && <Button
                 variant="ghost"
                 size="icon"
                 disabled={!!busy}
@@ -347,7 +393,7 @@ function Library({
                 }}
               >
                 <RefreshCw size={16} />
-              </Button>
+              </Button>}
             </div>
             {busy && (
               <div role="status" className="flex gap-2 text-sm">
@@ -361,12 +407,14 @@ function Library({
               </div>
             )}
             <div className="min-h-0 flex-auto overflow-y-auto p-1">
+              {nativeList.map(host => <NativeLibraryRow key={host.id} host={host}
+                query={query} filter={filter} close={close} disabled={!!busy} />)}
               {list.map((host) => {
                 const status = groups[host.id]?.status ?? 'loading';
                 if (status === 'ready' && groups[host.id].data.apps.length) return null;
                 return (
                   <div key={host.id} className="mb-3 flex items-center gap-2 text-sm text-muted-foreground">
-                    {host.label || host.hostname} ·{' '}
+                    {desktopDisplayName(host)} ·{' '}
                     {status === 'offline'
                       ? t(
                           '暂时无法连接，请检查主机后刷新',
@@ -419,10 +467,10 @@ function Library({
                             <div className="mt-2 truncate font-medium">{app.name}</div>
                             {list.length > 1 && (
                               <div
-                                title={host.label || host.hostname}
+                                title={desktopDisplayName(host)}
                                 className="truncate text-xs text-muted-foreground"
                               >
-                                {host.label || host.hostname}
+                                {desktopDisplayName(host)}
                               </div>
                             )}
                             {running && (
@@ -484,19 +532,25 @@ function Library({
                 })}
               </div>
               {!items.length && list.every((h) => groups[h.id]?.status === 'ready') && (
-                <p className="my-16 text-center text-muted-foreground">
-                  {query
+                <p className="my-16 text-center text-muted-foreground peer-data-[native-apps]:hidden">
+                  {query.trim()
                     ? t('没有匹配的应用', 'No matching apps')
                     : filter === 'star'
                       ? t('点击应用上的星标即可收藏', 'Select a star to add favorites')
-                      : t('暂无使用记录', 'No recent apps')}
+                      : filter === 'recent'
+                        ? t('暂无使用记录', 'No recent apps')
+                        : t('暂无可用的远程应用', 'No remote apps available')}
                 </p>
               )}
             </div>
             <p className="text-xs text-muted-foreground">
-              {t(
-                '应用由主机的 Sunshine 提供。串流可能显示整个远端桌面，关闭窗口会保留会话。',
-                'Apps come from Sunshine. The full desktop may be visible. Closing the window keeps the session.',
+              {nativeList.length > 0 && t(
+                'TD Remote 仅显示已授权的应用。关闭本地窗口后，应用仍在远端运行。',
+                'TD Remote shows authorized apps. Closing a local window leaves the app running remotely.',
+              )}
+              {list.length > 0 && t(
+                'Sunshine 串流可能显示整个远端桌面，关闭窗口会保留会话。',
+                'Sunshine may show the full desktop. Closing the window keeps the session.',
               )}
             </p>
           </>

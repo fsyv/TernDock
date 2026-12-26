@@ -64,6 +64,10 @@ export interface HostSnapshot {
   connected: boolean;
   paused?: boolean;
   addresses: string[];
+  automaticAddresses?: string[];
+  listeningAddresses?: string[];
+  deviceName?: string | null;
+  discoveryId?: string | null;
   interfaceNames?: Record<string, string>;
   networkCategories?: Record<string, NetworkCategory>;
   address?: string | null;
@@ -149,6 +153,10 @@ export function validHostEvent(value: unknown): value is HostEvent {
         && (event.standbyUpdate === undefined || typeof event.standbyUpdate === 'boolean')
         && (event.paused == null || typeof event.paused === 'boolean') && standbyStates.has(event.standby)
         && Array.isArray(event.addresses) && event.addresses.every(validAddress)
+        && [event.automaticAddresses, event.listeningAddresses].every(list => list === undefined ||
+          (Array.isArray(list) && list.every(ip => event.addresses.includes(ip)) && new Set(list).size === list.length))
+        && (event.deviceName == null || (typeof event.deviceName === 'string' && /^[\p{L}\p{N}_-]{1,60}$/u.test(event.deviceName)))
+        && (event.discoveryId == null || (typeof event.discoveryId === 'string' && /^[A-F0-9]{12}$/.test(event.discoveryId)))
         && validInterfaceNames(event.interfaceNames, event.addresses)
         && validCategories(event.networkCategories, event.addresses)
         && (event.address == null || validAddress(event.address)) && isValidPort(event.port)
@@ -179,7 +187,7 @@ export type HostCommand =
   | TransferRequest | HostApplicationsRequest
   | { type: 'micOutput'; endpoint: string }
   | { type: 'status' | 'stopSharing' | 'disconnect' | 'deny' }
-  | { type: 'listen'; address: string; port: number; restore: boolean }
+  | { type: 'listen'; address: string; port: number; restore: boolean; automaticAddresses?: string[] }
   | { type: 'pause'; paused: boolean }
   | { type: 'revoke'; peerId: string }
   | { type: 'standby'; enabled: boolean }

@@ -51,6 +51,22 @@ pub(super) fn connected_desktops(app: &AppHandle, scope: &Scope) -> Vec<Session>
         .collect()
 }
 
+pub(super) fn describe(app: &AppHandle, session: &Session) -> Option<Value> {
+    let mut row = json!({"sessionId":session.id(), "protocol":session.protocol(), "connected":true,
+        "label":session.label, "hostname":session.hostname});
+    if uses_stream(session.protocol()) {
+        let details = stream::describe(app, session.id(), desktop_plugin_id(session.protocol()));
+        // A missing grant must not turn an extension into a generic desktop.
+        if desktop_plugin_id(session.protocol()).is_some() && details.is_none() {
+            return None;
+        }
+        if let Some(info) = details {
+            row["view"] = info;
+        }
+    }
+    Some(row)
+}
+
 fn listed(session: &Session, target: impl FnOnce() -> Option<DesktopTarget>) -> bool {
     session.connected
         && session.graphical()

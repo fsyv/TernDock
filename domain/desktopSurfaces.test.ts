@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { windowResize } from './desktopSurfaces';
 import test from 'node:test';
 import { createHostTerminalSession } from '../application/state/sessionFactories';
 import { createClosedSessionSnapshot } from './closedTabHistory';
@@ -13,6 +14,15 @@ import { resolveTerminalSessionHost } from './terminalHostResolution';
 const display = { id: 'display:1', kind: 'display', title: 'Screen 1', width: 1920, height: 1080 } as const;
 const app = { id: 'app:a', kind: 'app', title: 'Editor' } as const;
 const window1 = { id: 'window:x', kind: 'window', parentId: app.id, title: 'Editor · Files' } as const;
+
+test('following an editor only sends a size in host pixels, independent of position', () => {
+  const viewport = { width: 860, height: 610, x: 75, y: -90 };
+  assert.deepEqual(windowResize(display, 144, viewport), { action: 'resize', width: 1290, height: 915 });
+  viewport.x = -1620;
+  assert.deepEqual(windowResize(display, 144, viewport), { action: 'resize', width: 1290, height: 915 });
+  assert.equal(windowResize(display, 144, {width: 0, height: 1}), undefined);
+  assert.equal(windowResize(app, 144, viewport), undefined);
+});
 
 test('window placement uses remote DPI, handles edge positions and excludes non-displays', () => {
   const state = { display: display.id, dpi: 144, width: 600, height: 400, x: 30, y: -10,
@@ -35,7 +45,7 @@ test('catalog cannot introduce duplicate targets, invalid labels or cyclic paren
   for (const invalid of [
     [window1], [display, display], [{ ...window1, parentId: 'window:y' }, { ...window1, id: 'window:y', parentId: 'window:x' }],
     [{ ...display, title: '\u202e.exe' }], [{ ...display, title: ' ' }], [{ ...display, width: 100000 }],
-    [{ ...app, id: '屏'.repeat(43) }], Array.from({ length: 257 }, (_, i) => ({ ...display, id: String(i) })),
+    [{ ...app, id: '屏'.repeat(43) }], Array.from({ length: 2049 }, (_, i) => ({ ...display, id: String(i) })),
   ]) assert.equal(parseSurfaceCatalog(invalid), undefined);
   assert.equal(parseDesktopSurface({ ...display, id: 'a\nb' }), undefined);
   assert.deepEqual(parseSurfaceFeatures(['surfaces', 'host/script']), []);
@@ -55,6 +65,9 @@ test('sibling surface targets survive root closure without becoming vault hosts 
   assert.equal(sibling.desktopView?.nativeParentSessionId, child.id);
   assert.equal(sibling.desktopView?.nativeSurfaceId, window1.id);
   assert.equal(sibling.sunshineConfig?.rememberWindow, false);
+  assert.equal(child.sunshineConfig?.resolution, 'remote');
+  assert.equal(sibling.sunshineConfig?.resolution, 'remote');
+  assert.equal(surfaceSession(root, display, 'monitor').sunshineConfig?.resolution, root.sunshineConfig?.resolution);
   const resolved = resolveTerminalSessionHost({
     session: { ...child, sunshineConfig: { fps: 30 } }, hosts: [host], groupConfigs: [], proxyProfiles: [], localOs: 'windows',
   });

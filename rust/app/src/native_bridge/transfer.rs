@@ -179,14 +179,15 @@ pub(crate) async fn choose(window: WebviewWindow, mut cmd: Value) -> Result<Opti
                     .map_err(|_| INVALID)?;
             }
             "add" => {
-                let Some(selected) = dialog.set_title("选择允许远程打开的应用")
-                    .add_filter("应用程序", &["exe"]).blocking_pick_file() else { return Ok(None) };
-                let path = selected.into_path().map_err(|_| INVALID)?;
-                if !path.is_absolute() || !path.is_file()
-                    || !path.extension().is_some_and(|s| s.eq_ignore_ascii_case("exe")) {
+                let Some(selected) = dialog.set_title("选择允许远程打开的应用（可多选）")
+                    .add_filter("应用程序", &["exe"]).blocking_pick_files() else { return Ok(None) };
+                if selected.is_empty() { return Ok(None) }
+                let paths = selected.into_iter().map(|p| p.into_path().map_err(|_| INVALID)).collect::<Result<Vec<_>,_>>()?;
+                if paths.iter().any(|path| !path.is_absolute() || !path.is_file()
+                    || !path.extension().is_some_and(|s| s.eq_ignore_ascii_case("exe"))) {
                     return Err("请选择本机应用程序".to_owned());
                 }
-                cmd["path"] = serde_json::to_value(path).map_err(|_| INVALID)?;
+                cmd["paths"] = serde_json::to_value(paths).map_err(|_| INVALID)?;
             }
             _ => return Err(INVALID.into()),
         }

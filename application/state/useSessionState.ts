@@ -1,3 +1,4 @@
+import { boundWindow, openDesktopAlongside, showApplicationPicker } from './nativeQuickLaunch';
 import { isDesktopProtocol } from '../../domain/protocols/builtins';
 import { desktopPluginId, desktopPort } from '../../domain/nativeDesktop';
 import { readViewSettings, viewPreferenceKey } from './nativeViewSettings';
@@ -458,7 +459,7 @@ export const useSessionState = ({
     let lastFullPayload: SessionRestorePayload | null = null;
 
     const persistNow = () => {
-      const sessionsForRestore = sessionsRef.current.filter(session => !session.desktopView).map((session) => {
+      const sessionsForRestore = sessionsRef.current.filter(session => !session.desktopView && !session.nativeCatalog).map((session) => {
         const cwd = sessionRestoreCwdByIdRef.current.get(session.id);
         if (cwd) {
           return session.lastCwd === cwd ? session : { ...session, lastCwd: cwd };
@@ -656,7 +657,7 @@ export const useSessionState = ({
     options?: { newInstance?: boolean; peerId?: string; viewOnly?: boolean }) => {
     const parent = sessionsRef.current.find(s => s.id === parentId);
     if (!parent || !desktopPluginId(parent) || parent.status === 'disconnected') return;
-    const current = sessionsRef.current.find(s => (s.desktopView?.nativeSurfaceId === surface.id ||
+    const current = sessionsRef.current.find(s => (s.desktopView?.nativeSurfaceId === surface.id || boundWindow(s.id) === surface.id ||
       (surface.kind === 'app' && s.desktopView?.parentId === surface.id))
       && sameDesktopGroup(parent, s) && s.status !== 'disconnected');
     const create = options?.newInstance === true && surface.kind === 'app';
@@ -675,7 +676,8 @@ export const useSessionState = ({
     child.desktopView = {
       ...child.desktopView!, preferenceKey,
       ...(create && { nativeNewInstance: true }),
-      ...(preferenceKey && { nativeExpectedPeer: options?.peerId }),
+      // A transient window has no saved preferences but still belongs to the verified peer.
+      ...(options?.peerId && { nativeExpectedPeer: options.peerId }),
       ...(preferenceKey && surface.kind === 'app' && { nativeExpectedTitle: surface.title }),
     };
     child.sunshineConfig = normalizeStreamPreferences({
@@ -708,16 +710,25 @@ export const useSessionState = ({
     }));
   }, []);
 
-  const connectToHost = useCallback((host: Host, options?: { hidden?: boolean }) => {
+  const connectToHost = useCallback((host: Host, options?: { hidden?: boolean; catalog?: boolean }) => {
     const hidden = options?.hidden === true;
     const launchProtocol = resolveHostDefaultConnectProtocol(host);
     const adapter = desktopPluginId(host);
+    if (options?.catalog && adapter !== 'terndock.remote') return '';
     if (adapter || launchProtocol === "sunshine") {
       if (!adapter && !isSunshineAvailable()) return '';
       const root = sessionsRef.current.find(s => s.hostId === host.id && !s.desktopView &&
-        (adapter ? desktopPluginId(s) === adapter : s.protocol === 'sunshine'));
+        (adapter ? desktopPluginId(s) === adapter && s.hostname === host.hostname && desktopPort(s) === desktopPort(host)
+          && (s.status !== 'disconnected' || !!s.nativeCatalog === !!options?.catalog) : s.protocol === 'sunshine'));
       const current = adapter && !hidden && (!root || root.status === 'disconnected')
         ? liveDesktopChild(host, sessionsRef.current) ?? root : root;
+      if (!hidden && !options?.catalog && current?.nativeCatalog && adapter === 'terndock.remote'
+        && openDesktopAlongside(current.id)) return '';
+      if (!hidden && current?.desktopView && (current.desktopView.kind !== 'display' || options?.catalog)) {
+        if (adapter === 'terndock.remote' && !options?.catalog) openDesktopAlongside(current.id);
+        else showApplicationPicker(current.id);
+        return '';
+      }
       if (current?.sunshineApp && !host.sunshineApp && !hidden) {
         showApps(host);
         return '';
@@ -729,13 +740,17 @@ export const useSessionState = ({
           setActiveTabId(current?.workspaceId || id);
           if (current?.status === 'disconnected') terminalReconnectRegistry.request(id);
         }
-        return '';
+        return options?.catalog ? id : '';
       }
       if (!adapter) host = sunshineConnection(host);
     }
     const newSession = isRemoteDesktopProtocol(launchProtocol) && launchProtocol !== host.protocol
       ? createRemoteDesktopSession(crypto.randomUUID(), host, launchProtocol)
       : createHostTerminalSession(crypto.randomUUID(), host);
+    if (options?.catalog) {
+      newSession.nativeCatalog = true;
+      newSession.sunshineConfig = { ...newSession.sunshineConfig, openMode: 'tab' };
+    }
     const sessionToAdd = hidden ? { ...newSession, hiddenFromTabs: true } : newSession;
     if (adapter || newSession.protocol === 'sunshine') openingStreams.current.set(JSON.stringify([host.id, adapter]), newSession.id);
     setSessions(prev => [...prev, sessionToAdd]);

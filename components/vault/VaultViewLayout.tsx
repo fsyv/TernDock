@@ -6,6 +6,7 @@ import { useNativeDesktopChoices } from "../../application/state/nativeDesktops"
 import { useSunshineText } from "../sunshine/useSunshineText";
 import { AppWindow } from 'lucide-react';
 import { showApps } from '../../infrastructure/sunshine/applications';
+import { desktopPluginId } from '../../domain/nativeDesktop';
 import { hasSunshine } from '../../domain/sunshine';
 import { isSunshineAvailable } from "../../infrastructure/sunshine/availability";
 import React, { useCallback, useRef } from "react";
@@ -1099,7 +1100,9 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                 aria-hidden={isHostAsideOpen ? true : undefined}
                 inert={isHostAsideOpen ? true : undefined}
               >
-                {isSunshineAvailable() && hosts.some(hasSunshine) && (
+                {((isSunshineAvailable() && hosts.some(hasSunshine)) ||
+                  (desktops.some(d => d.id === 'terndock.remote' && d.capabilities?.includes('applications')) &&
+                    hosts.some(h => desktopPluginId(h) === 'terndock.remote'))) && (
                   <Button size="sm" variant="ghost" className="mr-1 h-10 shrink-0" onClick={() => showApps()}
                     title={sunshineText("远程应用", "Remote apps")} aria-label={sunshineText("远程应用", "Remote apps")}>
                     <AppWindow size={16} /><span className="ml-2 hidden xl:inline">{sunshineText("远程应用", "Remote apps")}</span>

@@ -6,7 +6,7 @@ export function findReusableHostSession(sessions: TerminalSession[], hostId: str
   // disconnected/restored tab needs user action and cannot satisfy host_open.
   const matches = sessions.filter((session) => (
     session.hostId === hostId
-    && !session.desktopView
+    && !session.nativeCatalog && !session.desktopView
     && session.restoreState !== 'restored-disconnected'
     && (session.status === 'connected' || session.status === 'connecting')
   ));

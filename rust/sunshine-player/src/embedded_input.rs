@@ -82,7 +82,7 @@ pub(super) fn focused(window: NonZeroIsize, request: bool) -> bool {
     }
 }
 
-fn pointer(window: NonZeroIsize) -> Option<(f64, f64)> {
+pub(super) fn pointer(window: NonZeroIsize) -> Option<(f64, f64)> {
     let mut point = POINT::default();
     unsafe {
         (GetCursorPos(&mut point) != 0 && ScreenToClient(window.get() as HWND, &mut point) != 0)
