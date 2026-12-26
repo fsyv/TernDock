@@ -4,6 +4,7 @@ import test from 'node:test';
 import React from 'react';
 import { I18nProvider } from '../../application/i18n/I18nProvider';
 import { normalizeRdpConfig } from '../../domain/remoteDesktop';
+import { ironrdp } from '../../packages/netcatty-ironrdp-wasm/package.json';
 import type { RemoteDesktopAction } from '../../domain/remoteDesktopActionCodec';
 import {
   executeRemoteDesktopActions,
@@ -20,7 +21,12 @@ const iron = 'data:text/javascript,' + encodeURIComponent(`
   export const channel = { fail: false, applied: () => {}, connects: 0, freed: 0 };
   export default async function init() {}
   export function setup() {}
-  export class Extension {}
+  export class Extension {
+    constructor(name, value) {
+      channel.extensions.set(name, value);
+    }
+  }
+  channel.extensions = new Map();
   export class DesktopSize {}
   export class ClipboardData {
     addText(mime, text) { this.text = text; }
@@ -88,6 +94,7 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     channel: {
       fail: boolean; applied: () => void; update: () => Promise<void>; receive: (text: string) => void;
       failBuilder?: boolean; disconnect: () => void; connects: number; freed: number;
+      extensions: Map<string, unknown>;
     };
   };
   const ref = React.createRef<RemoteDesktopCanvasHandle>();
@@ -117,8 +124,14 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
       />
     </I18nProvider>,
   );
-  await render();
+  await render({ onServerRedirection: () => {} });
   await runWithAct(() => connected);
+  await t.test('the packaged IronRDP build determines handover support while keeping TernDock drag settings', () => {
+    assert.equal(channel.extensions.get('client_name'), 'TernDock');
+    assert.equal(channel.extensions.get('performance_flags'), 0x84);
+    assert.equal(channel.extensions.has('server_redirection_callback'),
+      ironrdp.patches.includes('0014-follow-server-redirection.patch'));
+  });
   const canvas = env.document.querySelector('canvas')!;
   canvas.getBoundingClientRect = () => new env.window.DOMRect(50, 10, 640, 400);
   let captured: number | null = null;

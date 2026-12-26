@@ -13,6 +13,8 @@ import { AlertCircle, UploadCloud } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { useClipboardBackend } from '../../application/state/useClipboardBackend';
 import { buildRdpClipboardItemData, nextRdpClipboardGuardState, selectRdpClipboardData, shouldPushLocalClipboardToRdp } from '../../domain/rdpClipboard';
+import type { RdpServerRedirectionEvent } from '../../domain/rdpRedirection';
+import { ironrdp } from '../../packages/netcatty-ironrdp-wasm/package.json';
 import {
   DEFAULT_RDP_HIGH_DPI,
   mapViewportToVirtualDesktopCoords,
@@ -44,6 +46,7 @@ import { cn } from '../../lib/utils';
 import { toast } from '../ui/toast';
 import { RdpAudioPlayer, type RdpAudioMessage } from './rdpAudioPlayer';
 import { observeRdpDisplay, rdpDisplayScale, rdpInitialSize, rdpNativeCanvasSize } from './rdpDisplay';
+import { createRdpCursorStyleHandler } from './rdpCursor';
 import {
   createRdpLockKeySynchronizer,
   dispatchRdpKeyboardInput,
@@ -88,6 +91,9 @@ import type {
 } from '@netcatty/ironrdp-wasm';
 
 type IronRdpModule = typeof import('@netcatty/ironrdp-wasm');
+// The package manifest describes the WASM actually shipped. The source patch
+// can land before a new bundle, and older builders reject unknown extensions.
+const supportsServerRedirection = ironrdp.patches.includes('0014-follow-server-redirection.patch');
 type BuildDeviceEvents = (mod: IronRdpModule) => IronDeviceEvent[];
 
 function submitDeviceEvents(session: IronSession, mod: IronRdpModule, build: BuildDeviceEvents) {
@@ -248,6 +254,9 @@ export interface RdpCanvasViewProps {
   onClipboardFileTransferStatus?: (status: string | null) => void;
   onClipboardTransferChange?: (transfer: RemoteDesktopClipboardTransferState | null) => void;
   onNegotiationFallbackNeeded?: (nextStage: Exclude<RdpAutoFallbackStage, 'none'>) => void;
+  redirectedSessionId?: number;
+  redirectionPasswordCookie?: Uint8Array;
+  onServerRedirection?: (event: RdpServerRedirectionEvent) => void;
   onError: (error: { message: string; isAuthError?: boolean; kind?: number }) => void;
   onDisconnected: (reason?: string) => void;
 }
@@ -296,6 +305,9 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       onClipboardFileTransferStatus,
       onClipboardTransferChange,
       onNegotiationFallbackNeeded,
+      redirectedSessionId,
+      redirectionPasswordCookie,
+      onServerRedirection,
       onError,
       onDisconnected,
     },
@@ -386,6 +398,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       onClipboardFileTransferStatus,
       onClipboardTransferChange,
       onNegotiationFallbackNeeded,
+      onServerRedirection,
       onDisplayControlCaps,
       onFpsChange,
       onError,
@@ -399,6 +412,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       onClipboardFileTransferStatus,
       onClipboardTransferChange,
       onNegotiationFallbackNeeded,
+      onServerRedirection,
       onDisplayControlCaps,
       onFpsChange,
       onError,
@@ -1209,6 +1223,8 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     // Connect IronRDP WASM session
     useEffect(() => {
       let disposed = false;
+      const cursorRatio = (dpr: number) => rdpDisplayScale(propsRef.current.highDpi, dpr).ratio;
+      const cursor = createRdpCursorStyleHandler(setCursorCss, cursorRatio(window.devicePixelRatio));
       const rdpdrSessionId = sessionId;
       let registeredDrives = false;
       let ownedSession: IronSession | undefined;
@@ -1239,6 +1255,8 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         });
         canvas.width = alignedW;
         canvas.height = alignedH;
+        setCursorCss('default');
+        cursor.setDevicePixelRatio(cursorRatio(window.devicePixelRatio));
         setRemoteSize({ width: alignedW, height: alignedH });
 
         const { username: cleanUser, domain: cleanDomain } = splitWindowsUserDomain(username, domain);
@@ -1283,24 +1301,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           .renderCanvas(canvas)
           .desktopSize(new mod.DesktopSize(alignedW, alignedH))
           .setCursorStyleCallbackContext({})
-          .setCursorStyleCallback((
-            cursorKind: string,
-            cursorData?: string,
-            hotspotX?: number,
-            hotspotY?: number,
-          ) => {
-            if (disposed) return;
-            if (cursorKind === 'hidden') {
-              setCursorCss('none');
-            } else if (cursorKind === 'url' && cursorData) {
-              const hx = Number.isFinite(hotspotX) ? Math.round(hotspotX!) : 0;
-              const hy = Number.isFinite(hotspotY) ? Math.round(hotspotY!) : 0;
-              const wrapped = cursorData.startsWith('url(') ? cursorData : `url("${cursorData}")`;
-              setCursorCss(`${wrapped} ${hx} ${hy}, auto`);
-            } else {
-              setCursorCss('default');
-            }
-          });
+          .setCursorStyleCallback(cursor.handleCursorStyle);
 
         if (cleanDomain) {
           builder.serverDomain(cleanDomain);
@@ -1324,7 +1325,10 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
               negotiatedSecurityInfo = info;
             }),
           )
-          .extension(new mod.Extension('client_name', 'TernDock'));
+          .extension(new mod.Extension('client_name', 'TernDock'))
+          // Netcatty #4854: keep font smoothing and skip menu animations,
+          // but allow the server to move window contents during a drag.
+          .extension(new mod.Extension('performance_flags', 0x84));
 
         // RDPDR sandboxed local drive redirection (always attach callback so live hotplug works)
         if (bridgeForRdpdr?.rdpdrOp && rdpdrSessionId) {
@@ -1364,6 +1368,23 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
                   });
               }),
             );
+        }
+
+        let redirected = false;
+        if (supportsServerRedirection && callbacksRef.current.onServerRedirection) {
+          builder.extension(
+            new mod.Extension('server_redirection_callback', (info: RdpServerRedirectionEvent) => {
+              if (disposed || redirected) return;
+              redirected = true;
+              callbacksRef.current.onServerRedirection?.(info);
+            }),
+          );
+          if (typeof redirectedSessionId === 'number' && Number.isFinite(redirectedSessionId) && redirectedSessionId > 0) {
+            builder.extension(new mod.Extension('redirected_session_id', redirectedSessionId));
+          }
+          if (redirectionPasswordCookie && redirectionPasswordCookie.byteLength > 0) {
+            builder.extension(new mod.Extension('redirection_password_cookie', redirectionPasswordCookie));
+          }
         }
 
         if (rdpConfig.loadBalanceInfo) {
@@ -1805,7 +1826,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         try {
           session = await builder.connect();
         } catch (err) {
-          if (disposed) return;
+          if (disposed || redirected) return;
           const outcome = classifyRdpConnectFailure(
             err,
             mod.IronErrorKind,
@@ -1827,7 +1848,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           try { builder.free(); } catch { /* ignore */ }
         }
 
-        if (disposed) {
+        if (disposed || redirected) {
           try { session.shutdown(); } catch { /* ignore */ }
           try { session.free(); } catch { /* ignore */ }
           return;
@@ -1854,6 +1875,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             return { highDpi: current.highDpi };
           },
           onViewportChange: (next) => {
+            cursor.setDevicePixelRatio(cursorRatio(next.dpr));
             setContainerSize(prev => prev.width === next.width && prev.height === next.height && prev.dpr === next.dpr
               ? prev : next);
           },
@@ -1873,12 +1895,12 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
 
         try {
           const termInfo = await session.run();
-          if (!disposed) {
+          if (!disposed && !redirected) {
             callbacksRef.current.onDisconnected(termInfo?.reason?.() || undefined);
           }
           try { termInfo?.free?.(); } catch { /* ignore */ }
         } catch (runErr) {
-          if (disposed) return;
+          if (disposed || redirected) return;
           const ironErr = runErr as { kind?: () => number; backtrace?: () => string };
           const kind = typeof ironErr?.kind === 'function' ? ironErr.kind() : undefined;
           const msg = typeof ironErr?.backtrace === 'function'
@@ -1906,6 +1928,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       const dispose = () => {
         if (disposed) return;
         disposed = true;
+        cursor.dispose();
         window.clearTimeout(startTimer);
         displayRef.current?.dispose();
         displayRef.current = null;

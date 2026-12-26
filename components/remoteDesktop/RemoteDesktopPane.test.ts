@@ -49,3 +49,21 @@ test('RemoteDesktopPane uses the same root for fullscreen ownership and the port
   assert.match(source, /document.removeEventListener\('fullscreenchange', handleFsChange\)/);
   assert.match(source, /const root = paneRootRef.current;[\s\S]*setPaneFullscreen\(root, true\)/);
 });
+
+test('RemoteDesktopPane forwards Escape only to the keyboard owner and uses a browser lock only in HTML fullscreen', () => {
+  assert.match(source, /forwardFullscreenEscape = isFullscreen && isVisible && isFocused && keyboardGrabActive\s+&& !viewOnly && status === 'connected'/);
+  assert.match(source, /forwardEscapeRef\.current = forwardFullscreenEscape/);
+  assert.match(source, /bindFullscreenExit\([\s\S]*?\(\) => forwardEscapeRef\.current \|\| isSnipping/);
+  assert.match(source, /if \(!forwardFullscreenEscape \|\| document\.fullscreenElement !== paneRootRef\.current\) return;[\s\S]*?return acquireFullscreenEscapeLock\(nav\?\.keyboard\)/);
+});
+
+test('RemoteDesktopPane wires ephemeral RDP server redirection into RdpCanvasView and clears it on manual reconnect/disconnect (#4514)', () => {
+  assert.match(source, /onServerRedirection=\{handleServerRedirection\}/);
+  assert.match(source, /redirectedSessionId=\{activeRedirection\?\.sessionId\}/);
+  assert.match(source, /redirectionPasswordCookie=\{activeRedirection\?\.passwordCookie\}/);
+  assert.match(source, /extraKnownCertFingerprints: currentRedirection\?\.targetCertFingerprint/);
+  assert.match(source, /originalHostname: resolveAllowedRdpRedirectHosts\(spec\)/);
+  assert.match(source, /const currentCreds = activeRedirectionRef\.current/);
+  assert.match(source, /const handleReconnect = useCallback\(\(\) => \{\s*clearActiveRedirection\(\);/);
+  assert.match(source, /const handleDisconnect = useCallback\(\(\) => \{\s*clearActiveRedirection\(\);/);
+});

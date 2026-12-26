@@ -377,10 +377,10 @@ export function createSSHStarter(services: TerminalServices) {
         );
         const connectionTimeouts = resolveHostSshConnectionTimeouts(ctx.host);
         const requiresFreshSshConnection = ctx.shouldUseFreshSshConnection?.() === true;
-        // Keep the original profile identity for SFTP borrowing when the user
-        // supplies a password for this terminal only. Never persist that password.
+        // Borrow the authenticated transport against the original profile.
+        // Session-only passwords, keys and certificates stay out of that profile.
         let sftpReuseOptions: NetcattySSHOptions | undefined;
-        if (pendingAuth?.authMethod === "password" && !pendingAuth.savedToHost) {
+        if (pendingAuth && !pendingAuth.savedToHost) {
           try {
             sftpReuseOptions = buildSftpHostCredentials({
               host: ctx.host,

@@ -443,7 +443,10 @@ impl Stage {
                 existing,
             } => {
                 let sftp = connection.sftp().map_err(failed)?;
-                let attrs = sftp.metadata(at.clone()).await.map_err(failed)?;
+                let attrs = sftp.symlink_metadata(at.clone()).await.map_err(failed)?;
+                if attrs.is_symlink() {
+                    return Err(failed("The remote staging path changed during the transfer"));
+                }
                 if attrs.size != Some(written) {
                     return Err(failed("Written remote file has an unexpected size"));
                 }
@@ -458,11 +461,25 @@ impl Stage {
                     );
                     let _ = tokio::time::timeout(MTIME_TIMEOUT, update).await;
                 }
-                if let Some(permissions) = existing
-                    .as_ref()
-                    .filter(|info| info.is_regular())
-                    .and_then(|info| info.permissions)
+                if let Some(previous) = existing.as_ref().filter(|info| info.is_regular())
+                    && let Some(mut permissions) = previous.permissions
                 {
+                    // SFTP v3 sends uid and gid together. Restore them on the
+                    // staged file before chmod, since chown may clear mode bits.
+                    if let Some((uid, gid)) = previous.uid.zip(previous.gid)
+                        && (attrs.uid != Some(uid) || attrs.gid != Some(gid))
+                    {
+                        let owner = FileAttributes {
+                            uid: Some(uid),
+                            gid: Some(gid),
+                            ..Default::default()
+                        };
+                        if sftp.set_metadata(at.clone(), owner).await.is_err() {
+                            // Unprivileged uploads may not chown. Never copy
+                            // setuid/setgid to a different owner or group.
+                            permissions &= !0o6000;
+                        }
+                    }
                     let _ = sftp
                         .set_metadata(
                             at.clone(),
