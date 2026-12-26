@@ -29,3 +29,11 @@ windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 cc = { version = "1", optional = true }
+
+[[example]]
+name = "playback"
+required-features = ["video"]
+
+[[example]]
+name = "audio_probe"
+required-features = ["audio"]

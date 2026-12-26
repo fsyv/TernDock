@@ -10,14 +10,16 @@ import { useSettingsFocus } from "./SettingsFocusContext";
 
 type SettingsSearchControlProps = {
   includePlugins?: boolean;
+  hosts?: readonly NetcattyInstalledPlugin[];
   className?: string;
 };
 
 export function SettingsSearchControl({
   includePlugins = true,
+  hosts,
   className,
 }: SettingsSearchControlProps) {
-  const { t } = useI18n();
+  const { t, resolvedLocale } = useI18n();
   const { requestFocus, registerOpenSearch } = useSettingsFocus();
   const listId = useId();
   const optionIdPrefix = useId();
@@ -32,8 +34,8 @@ export function SettingsSearchControl({
 
   const hits = useMemo(() => {
     void pinyinMatcherVersion;
-    return filterSettingsSearchCatalog(query, t, { includePlugins, limit: 12 });
-  }, [query, t, includePlugins, pinyinMatcherVersion]);
+    return filterSettingsSearchCatalog(query, t, { includePlugins, hosts, zh: resolvedLocale?.startsWith('zh'), limit: 12 });
+  }, [query, t, includePlugins, hosts, resolvedLocale, pinyinMatcherVersion]);
 
   const collapseSearch = useCallback((restoreFocus = false) => {
     setExpanded(false);

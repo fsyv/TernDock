@@ -297,14 +297,14 @@ const QuickSwitcherInner: React.FC<QuickSwitcherProps> = ({
   const builtInTabs = useMemo(() => {
     if (!trimmedQuery) return showSftpTab ? ["vault", "sftp"] : ["vault"];
     const matched: string[] = [];
-    if (matchesSearchQuery(trimmedQuery, "Vaults", "vault", "hosts", "connections")) {
+    if (matchesSearchQuery(trimmedQuery, t("topTabs.vault"), t("vault.nav.hosts"), "Vaults", "vault", "hosts", "connections")) {
       matched.push("vault");
     }
     if (showSftpTab && matchesSearchQuery(trimmedQuery, "SFTP", "files", "transfer", "sftp")) {
       matched.push("sftp");
     }
     return matched;
-  }, [showSftpTab, trimmedQuery]);
+  }, [showSftpTab, trimmedQuery, t]);
   const filteredOrphanSessions = useMemo(() => {
     void pinyinMatcherVersion;
     if (!trimmedQuery) return orphanSessions;
@@ -729,7 +729,7 @@ const QuickSwitcherInner: React.FC<QuickSwitcherProps> = ({
                 const isBuiltIn = item.id === "vault" || item.id === "sftp";
                 if (isBuiltIn) {
                   const icon = item.id === "vault" ? <FolderLock size={16} /> : <Folder size={16} />;
-                  const label = item.id === "vault" ? "Vaults" : "SFTP";
+                  const label = item.id === "vault" ? t("topTabs.vault") : "SFTP";
                   return (
                     <div
                       className={rowClass}

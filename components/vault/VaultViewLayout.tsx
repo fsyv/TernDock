@@ -1,10 +1,12 @@
 import { isImeKey } from "../ui/imeKey";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Combobox } from "../ui/combobox";
-import { Sun } from "lucide-react";
+import { Monitor, Sun } from "lucide-react";
+import { useNativeDesktopChoices } from "../../application/state/nativeDesktops";
 import { useSunshineText } from "../sunshine/useSunshineText";
 import { AppWindow } from 'lucide-react';
 import { showApps } from '../../infrastructure/sunshine/applications';
+import { desktopPluginId } from '../../domain/nativeDesktop';
 import { hasSunshine } from '../../domain/sunshine';
 import { isSunshineAvailable } from "../../infrastructure/sunshine/availability";
 import React, { useCallback, useRef } from "react";
@@ -253,6 +255,7 @@ export function useVaultSidebarResize({
 
 export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
   const sunshineText = useSunshineText();
+  const desktops = useNativeDesktopChoices().filter(p => p.enabled);
   const {
     Activity,
     allGroupPaths,
@@ -332,6 +335,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
     handleImportFileSelected,
     handleNewHost,
     handleNewSunshineHost,
+    handleNewDesktopHost,
     handleNewRdpHost,
     handleNewVncHost,
     handleNewLocalShellHost,
@@ -961,6 +965,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
               <VaultHeaderSearch
                 ref={hostSearchInputRef}
                 placeholder={t("vault.hosts.search.placeholder")}
+                aria-label={t("vault.hosts.search.placeholder")}
                 className="flex-1"
                 inputClassName={cn(
                   search && "pr-12",
@@ -1007,6 +1012,9 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                       variant="ghost"
                       size="icon"
                       className={vaultHeaderIconButtonClass}
+                      aria-haspopup="menu"
+                      aria-label={t("vault.view.mode", { mode: t(`vault.view.${viewMode}`) })}
+                      title={t("vault.view.mode", { mode: t(`vault.view.${viewMode}`) })}
                     >
                       {viewMode === "grid" ? (
                         <LayoutGrid size={16} />
@@ -1061,6 +1069,8 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                       variant={isMultiSelectMode ? "secondary" : "ghost"}
                       size="icon"
                       className={vaultHeaderIconButtonClass}
+                      aria-label={t("vault.hosts.multiSelect")}
+                      aria-pressed={isMultiSelectMode}
                       onClick={() => {
                         if (isMultiSelectMode) {
                           clearHostSelection();
@@ -1091,7 +1101,9 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                 aria-hidden={isHostAsideOpen ? true : undefined}
                 inert={isHostAsideOpen ? true : undefined}
               >
-                {isSunshineAvailable() && hosts.some(hasSunshine) && (
+                {((isSunshineAvailable() && hosts.some(hasSunshine)) ||
+                  (desktops.some(d => d.id === 'terndock.remote' && d.capabilities?.includes('applications')) &&
+                    hosts.some(h => desktopPluginId(h) === 'terndock.remote'))) && (
                   <Button size="sm" variant="ghost" className="mr-1 h-10 shrink-0" onClick={() => showApps()}
                     title={sunshineText("远程应用", "Remote apps")} aria-label={sunshineText("远程应用", "Remote apps")}>
                     <AppWindow size={16} /><span className="ml-2 hidden xl:inline">{sunshineText("远程应用", "Remote apps")}</span>
@@ -1121,6 +1133,14 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                   </div>
                   {/* Fixed w-44 flex-shrinks the shell icon when the label is longer than the siblings. */}
                   <DropdownContent className="flex w-max min-w-44 flex-col" align="end" alignToParent closeOnSelect>
+                    {desktops.map(choice => <Button key={choice.id} variant="ghost"
+                      className="group max-w-72 justify-start gap-2.5" title={choice.name}
+                      data-new-desktop={choice.id} onClick={() => handleNewDesktopHost(choice)}>
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-primary/15 text-primary group-hover:bg-current/15 group-hover:text-current">
+                        <Monitor size={14} />
+                      </span>
+                      <span className="truncate">{choice.name}</span>
+                    </Button>)}
                     {isSunshineAvailable() && <Button
                       variant="ghost"
                       className="group justify-start gap-2.5"
@@ -1674,7 +1694,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
             editingHost?.protocol !== "serial" && (
               <Suspense fallback={null}>
                 <HostDetailsPanel
-                  key={editingHost?.id ?? `new-${newHostProtocol || "ssh"}`}
+                  key={editingHost?.id ?? `new-${newHostProtocol?.id ?? newHostProtocol ?? "ssh"}`}
                   initialData={editingHost}
                   initialProtocol={editingHost ? undefined : newHostProtocol}
                   onSaveAndConnect={handleHostConnect}

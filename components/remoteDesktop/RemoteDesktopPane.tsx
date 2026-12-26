@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, KeyRound, Loader2, Plug, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { bindFullscreenExit } from './fullscreenExit';
+import { observeLocalDisplays } from './rdpDisplay';
 import { ownsPaneFullscreen, setPaneFullscreen } from '../../application/state/useWindowControls';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { useClipboardBackend } from '../../application/state/useClipboardBackend';
@@ -351,7 +352,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     isRdp ? loadRemoteDesktopSharedFolders(host.id) : []
   ));
   const lastStatsUpdateRef = useRef<number>(0);
-  const appliedAllLocalRef = useRef<boolean>(false);
+  const appliedLayoutRef = useRef('');
   const lastBellToastAtRef = useRef<number>(0);
   const [aiAuditOpen, setAiAuditOpen] = useState(false);
   const [aiAuditCount, setAiAuditCount] = useState<number>(() => listRemoteDesktopAuditEntries(sessionId).length);
@@ -644,23 +645,13 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   }, [host.id, isRdp]);
 
   // Discover local displays for RDP multi-monitor ("Match Local Displays")
+  const matchLocal = multiMonitorMode === 'all-local' && status === 'connected';
   useEffect(() => {
-    if (!isRdp) return undefined;
-    let cancelled = false;
+    if (!isRdp || !isVisible) return;
     const rdBridge = getRemoteDesktopBridge();
-    if (!rdBridge?.getLocalDisplays) return undefined;
-    void rdBridge
-      .getLocalDisplays()
-      .then((displays) => {
-        if (!cancelled && Array.isArray(displays)) {
-          setLocalDisplays(displays);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [isRdp]);
+    if (!rdBridge?.getLocalDisplays) return;
+    return observeLocalDisplays(window, matchLocal, () => rdBridge.getLocalDisplays(), setLocalDisplays);
+  }, [isRdp, isVisible, matchLocal]);
 
   // Subscribe to AI Computer Use audit log count for this session
   useEffect(() => {
@@ -1151,7 +1142,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       setSupportsDynamicResize(false);
     }
     setSupportsXvp(false);
-    appliedAllLocalRef.current = false;
+    appliedLayoutRef.current = '';
     updateStatus('connecting');
     setStageMessage(
       currentRedirection
@@ -1271,25 +1262,28 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   );
 
   const handleAuthCancel = useCallback(() => {
+    // Cancelling a retry must not leave a rejected password armed for Reconnect.
+    if (isRdp) setCredentials(previous => ({ ...previous, password: '' }));
     clearActiveRedirection();
     setNeedsAuthPrompt(false);
     setConnectionIntent('idle');
     setDisconnectError(tr(t, 'remoteDesktop.auth.cancelled', 'Authentication cancelled.'));
     updateStatus('disconnected');
-  }, [clearActiveRedirection, t, updateStatus]);
+  }, [clearActiveRedirection, isRdp, t, updateStatus]);
 
   const handleReconnect = useCallback(() => {
     clearActiveRedirection();
     setDisconnectError(null);
     setAutoFallbackStage('none');
-    if (initialAction === 'wait' && (!credentials.username || !credentials.password)) {
+    if (isRdp && (!credentials.username || !credentials.password)) {
+      setAuthErrorMessage(null);
       setNeedsAuthPrompt(true);
       setConnectionIntent('idle');
       return;
     }
     setConnectionIntent('active');
     setConnectAttempt((n) => n + 1);
-  }, [clearActiveRedirection, initialAction, credentials]);
+  }, [clearActiveRedirection, isRdp, credentials]);
 
   const handleDisconnect = useCallback(() => {
     clearActiveRedirection();
@@ -1650,28 +1644,27 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   }, []);
 
   const applyMultiMonitorLayout = useCallback(
-    (mode: RdpMultiMonitorMode, capsOverride?: RdpDisplayControlCaps | null) => {
+    (mode: RdpMultiMonitorMode, automatic = false) => {
       const rect = canvasAreaRef.current?.getBoundingClientRect();
       const paneWidth = Math.max(640, Math.floor(rect?.width || 1280));
       const paneHeight = Math.max(480, Math.floor(rect?.height || 800));
       const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-      const caps = capsOverride ?? displayControlCaps;
       const entries = computeMonitorLayoutEntries(mode, {
         paneWidth,
         paneHeight,
         dpr,
         highDpi,
         localDisplays,
-        maxMonitors: caps?.maxNumMonitors,
+        maxMonitors: displayControlCaps?.maxNumMonitors,
       });
+      const signature = JSON.stringify(entries);
+      if (automatic && appliedLayoutRef.current === signature) return;
+      appliedLayoutRef.current = signature;
       setMultiMonitorMode(mode);
       setFixedResolution(null);
       setMonitorLayout(entries);
       setActiveMonitorIndex('all');
-      if (mode === 'all-local' && localDisplays.length > 0) {
-        appliedAllLocalRef.current = true;
-      }
-      if (entries.length > 1) {
+      if (mode !== 'single') {
         setDisplayMode((prev) => (prev === 'dynamic' ? 'fit' : prev));
       }
       canvasHandleRef.current?.setMonitorLayout?.(entries);
@@ -1686,30 +1679,23 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     [applyMultiMonitorLayout],
   );
 
-  const handleDisplayControlCaps = useCallback(
-    (caps: RdpDisplayControlCaps) => {
-      setDisplayControlCaps(caps);
-      if (multiMonitorMode !== 'single') {
-        applyMultiMonitorLayout(multiMonitorMode, caps);
-      }
-    },
-    [applyMultiMonitorLayout, multiMonitorMode],
-  );
-
-  // If 'all-local' was requested before localDisplays finished loading, apply once both are ready.
+  // Caps can arrive before IronRDP has created the session. Wait for both.
+  // If the user selected a slice, do not expose another screen on a hotplug.
+  // Defer that layout change until the user explicitly returns to overview.
   useEffect(() => {
-    if (
-      !isRdp
-      || status !== 'connected'
-      || multiMonitorMode !== 'all-local'
-      || appliedAllLocalRef.current
-      || localDisplays.length === 0
-      || !displayControlCaps
-    ) {
+    if (!isRdp || !isVisible || status !== 'connected' || !displayControlCaps || multiMonitorMode === 'single') return;
+    if (activeMonitorIndex !== 'all') {
+      if (!appliedLayoutRef.current && monitorLayout.length > 1) {
+        // Restore this slice's original layout on reconnection.
+        appliedLayoutRef.current = JSON.stringify(monitorLayout);
+        canvasHandleRef.current?.setMonitorLayout?.(monitorLayout);
+      }
       return;
     }
-    applyMultiMonitorLayout('all-local', displayControlCaps);
-  }, [applyMultiMonitorLayout, displayControlCaps, isRdp, localDisplays.length, multiMonitorMode, status]);
+    if (multiMonitorMode === 'all-local' && !localDisplays.length) return;
+    applyMultiMonitorLayout(multiMonitorMode, true);
+  }, [activeMonitorIndex, applyMultiMonitorLayout, displayControlCaps, isRdp, isVisible, localDisplays.length,
+    monitorLayout, multiMonitorMode, status]);
 
   const syncDrivesToBackend = useCallback(
     async (folders: readonly RemoteDesktopSharedFolder[]) => {
@@ -2206,7 +2192,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
             fixedResolution={fixedResolution}
             monitorLayout={monitorLayout}
             activeMonitorIndex={activeMonitorIndex}
-            onDisplayControlCaps={handleDisplayControlCaps}
+            onDisplayControlCaps={setDisplayControlCaps}
             onFpsChange={handleFpsChange}
             onRequestReleaseGrab={releaseKeyboardGrab}
             onConnected={handleRdpConnected}
@@ -2496,8 +2482,9 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
                     <div className="flex items-start gap-2 text-destructive">
                       <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-destructive" />
                       <div className="min-w-0 break-words">
-                        <span title={hint === 'otherUser' ? displayError : undefined}>
-                          {hint === 'otherUser' ? t('remoteDesktop.disconnected.otherUser') : displayError}
+                        <span title={hint === 'otherUser' || hint === 'transportClosed' ? displayError : undefined}>
+                          {hint === 'otherUser' ? t('remoteDesktop.disconnected.otherUser')
+                            : hint === 'transportClosed' ? t('remoteDesktop.disconnected.transportClosed') : displayError}
                         </span>
                         {hint === 'macLocalNetwork' && (
                           <p className="mt-1.5 text-muted-foreground">

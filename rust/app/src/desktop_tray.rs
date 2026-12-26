@@ -24,6 +24,10 @@ struct State {
     close_to_tray: bool,
     show_icon: bool,
     hidden_start_pinned: bool,
+    #[cfg(windows)]
+    main_deferred: bool,
+    #[cfg(windows)]
+    opening_main: bool,
     locked: bool,
     #[cfg(target_os = "macos")]
     fullscreen_hide: Option<uuid::Uuid>,
@@ -37,6 +41,10 @@ impl Default for State {
             close_to_tray: false,
             show_icon: true,
             hidden_start_pinned: false,
+            #[cfg(windows)]
+            main_deferred: false,
+            #[cfg(windows)]
+            opening_main: false,
             locked: false,
             #[cfg(target_os = "macos")]
             fullscreen_hide: None,
@@ -151,8 +159,48 @@ fn hide_icon(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+pub fn defer_main(app: &AppHandle, locked: bool) {
+    app.state::<DesktopTray>().0.lock().unwrap().main_deferred = true;
+    if let Some(tray) = app.tray_by_id(TRAY) {
+        let _ = tray.set_tooltip(Some(if locked { "TD Host · 请先解锁 TernDock" } else { "TernDock · TD Host" }));
+    }
+}
+
+#[cfg(windows)]
+pub fn main_deferred(app: &AppHandle) -> bool {
+    app.state::<DesktopTray>().0.lock().unwrap().main_deferred
+}
+
 pub fn reveal_main(app: &AppHandle) -> tauri::Result<bool> {
     let Some(main) = app.get_webview_window("main") else {
+        #[cfg(windows)]
+        {
+            let tray = app.state::<DesktopTray>();
+            let mut state = tray.0.lock().unwrap();
+            if !state.main_deferred { return Ok(false); }
+            if state.opening_main { return Ok(true); }
+            state.opening_main = true;
+            drop(state);
+            let handle = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let result = crate::create_main_window(&handle, false);
+                let tray = handle.state::<DesktopTray>();
+                let mut state = tray.0.lock().unwrap();
+                state.opening_main = false;
+                if let Err(error) = result {
+                    eprintln!("Could not open TernDock: {error}");
+                    return;
+                }
+                state.main_deferred = false;
+                drop(state);
+                if let Some(icon) = handle.tray_by_id(TRAY) {
+                    let _ = icon.set_tooltip(Some("TernDock"));
+                }
+                let _ = reveal_main(&handle);
+            });
+            return Ok(true);
+        }
         // A moved terminal can outlive its original window. A Dock click
         // should still recover the remaining session from a minimized state.
         #[cfg(target_os = "macos")]
@@ -170,6 +218,7 @@ pub fn reveal_main(app: &AppHandle) -> tauri::Result<bool> {
             let _ = peer.emit_to(&label, REOPEN, ());
             return Ok(true);
         }
+        #[cfg(not(windows))]
         return Ok(false);
     };
     #[cfg(target_os = "macos")]
@@ -197,7 +246,7 @@ pub fn reveal_main(app: &AppHandle) -> tauri::Result<bool> {
 
 pub fn toggle_main(app: &AppHandle) -> tauri::Result<()> {
     let Some(main) = app.get_webview_window("main") else {
-        return Ok(());
+        return reveal_main(app).map(|_| ());
     };
     #[cfg(target_os = "macos")]
     if cancel_fullscreen_hide(app) {
@@ -243,6 +292,12 @@ pub fn hide_on_close(app: &AppHandle) -> bool {
     let state = tray.0.lock().unwrap();
     let hide = state.close_to_tray && (!state.show_icon || app.tray_by_id(TRAY).is_some());
     drop(state);
+    #[cfg(windows)]
+    let hide = if app.try_state::<crate::plugin_guest::Plugins>().is_some_and(|p| p.has_host_binding())
+        && crate::auto_launch::host_launch(&app.config().identifier, None).unwrap_or(false)
+    {
+        pin_for_hidden_start(app)
+    } else { hide };
     let Some(main) = app.get_webview_window("main").filter(|_| hide) else {
         return false;
     };
@@ -344,6 +399,12 @@ pub(crate) fn is_session_window(label: &str) -> bool {
 
 fn quit(app: &AppHandle) {
     hide_panel(app);
+    #[cfg(windows)]
+    if main_deferred(app) {
+        crate::plugin_guest::Plugins::close_windows(app);
+        app.exit(0);
+        return;
+    }
     #[cfg(target_os = "macos")]
     if app.get_webview_window("main").is_none()
         && let Some(settings) = app.get_webview_window("settings")

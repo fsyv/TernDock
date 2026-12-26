@@ -19,7 +19,7 @@
     "security": {
       "capabilities": [{
         "identifier": "desktop-events",
-        "windows": ["main", "settings", "tray-panel", "terminal-popup-*", "session-window-*", "editor-window-*", "sunshine-*"],
+        "windows": ["main", "settings", "host-consent-*", "tray-panel", "terminal-popup-*", "session-window-*", "editor-window-*", "sunshine-*"],
         "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
       }],
       "headers": {
@@ -33,6 +33,8 @@
     "publisher": "TernDock",
     "windows": {
       "nsis": {
+        "languages": ["English", "SimpChinese", "TradChinese", "Spanish", "Russian"],
+        "displayLanguageSelector": false,
         "installerIcon": "../../build/icon.ico",
         "uninstallerIcon": "../../build/icon.ico",
         "installerHooks": "installer-hooks.nsh"

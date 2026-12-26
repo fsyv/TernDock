@@ -20,6 +20,8 @@ function StreamPane({ session, host: savedHost, isVisible, isFocused, onFocus, o
     ? selectedHost(savedHost, session.sunshineApp) : savedHost, [savedHost, session.sunshineApp]);
   return <Stream
     sessionId={session.id}
+    nativeTarget={session.desktopView}
+    nativeCatalog={session.nativeCatalog}
     host={host}
     isVisible={isVisible}
     isFocused={isFocused}
@@ -48,8 +50,8 @@ const providers = providerCatalog({
   sunshine: StreamPane,
 } satisfies Record<DesktopProtocol, React.ComponentType<Props>>);
 
-export function DesktopSessionPane({ protocol, ...props }: Props & { protocol: DesktopProtocol }) {
-  const Pane = providers[protocol];
+export function DesktopSessionPane({ protocol, ...props }: Props & { protocol: DesktopProtocol | 'native' }) {
+  const Pane = protocol === 'native' ? StreamPane : providers[protocol];
   return (
     <LazyLoadBoundary name="Remote desktop" resetKey={props.session.id}>
       <Suspense fallback={<div className="h-full w-full bg-black" aria-hidden="true" />}>

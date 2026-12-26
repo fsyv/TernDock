@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import React from 'react';
 import type { VncScreen, VncViewport } from '../../domain/vncDisplays';
+import { HostRemoteDesktopIndicators } from '../host/HostRemoteDesktopIndicators';
 import { createDomRenderer, dispatchDomEvent, installDomEnvironment, runWithAct } from '../test-support/renderReactDom';
+import { TooltipProvider } from '../ui/tooltip';
 import type { RemoteDesktopCanvasHandle } from './remoteDesktopHelpers';
 import { VncCanvasView, type VncCanvasViewProps } from './VncCanvasView';
 import { decodeVncScreens, VncFramebuffer, VncRefreshCoverage } from './VncCanvasViewFramebuffer';
@@ -65,7 +67,7 @@ test('VNC keeps offscreen pixels for cross-monitor copies and reuses the full fr
   }
 });
 
-async function mountVnc(t: TestContext) {
+async function mountVnc(t: TestContext, launcher?: React.ReactNode) {
   const env = installDomEnvironment();
   const renderer = await createDomRenderer(env.document);
   const handle = React.createRef<RemoteDesktopCanvasHandle>();
@@ -107,13 +109,13 @@ async function mountVnc(t: TestContext) {
   });
   const render = (viewport: VncViewport | null, visible = true,
     overrides?: Partial<Pick<VncCanvasViewProps, 'clipboardSyncEnabled' | 'viewOnly' | 'isFocused' | 'officeKeys' | 'wsUrl'>>) => renderer.render(
-    <VncCanvasView
+    <>{launcher}<VncCanvasView
       ref={handle} wsUrl="ws://127.0.0.1:9999/test" isVisible={visible} displayMode="fit" viewport={viewport}
       viewOnly={false} clipboardSyncEnabled={false} showRemoteCursor keyboardGrabActive={false}
       onRequestReleaseGrab={() => {}} onConnected={() => {}} onDesktopResize={() => {}}
       onScreensChange={(screens) => layouts.push(screens)} onError={() => {}} onDisconnected={() => {}}
       {...overrides}
-    />,
+    /></>,
   );
   const pointers = () => sent.filter((f) => f[0] === 0x10).map((f) => [
     f[1] * 256 + f[2], f[3] * 256 + f[4], f[5],
@@ -129,6 +131,75 @@ async function mountVnc(t: TestContext) {
   canvas.getBoundingClientRect = () => new env.window.DOMRect(100, 50, 960, 540);
   return { env, canvas, sent, pointers, handle, sockets, render };
 }
+
+test('VNC never forwards the tail of a companion badge click, including a WebView2 click count reset', async t => {
+  const connections: string[] = [];
+  const { env, canvas, pointers } = await mountVnc(t, (
+    <TooltipProvider>
+      <div onClick={() => connections.push('ssh')}>
+        <HostRemoteDesktopIndicators
+          host={{ id: 'dual', label: 'Dual', hostname: 'dual.example.com', username: 'user', port: 22,
+            os: 'linux', protocol: 'ssh', tags: [], vncConfig: { enabled: true } }}
+          onConnectRemoteDesktop={(_, protocol) => connections.push(protocol)}
+        />
+      </div>
+    </TooltipProvider>
+  ));
+  Object.defineProperty(env.window, 'netcatty', { value: { doubleClickMetrics: [840, 4, 4] } });
+  const origin = env.document.querySelector('button')!;
+  const mouse = (target: Element, type: string, detail: number, time: number, x: number) => {
+    const ev = new env.window.MouseEvent(type, { detail, bubbles: true, cancelable: true, clientX: x, clientY: 221 });
+    Object.defineProperty(ev, 'timeStamp', { value: time });
+    return dispatchDomEvent(target, ev);
+  };
+  const open = (detail = 1) => mouse(origin, 'click', detail, 100, 410);
+  const press = async (detail: number, time: number, x: number) => {
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+      await mouse(canvas, type, type.startsWith('pointer') ? 0 : detail, time, x);
+    }
+  };
+  const masks = () => pointers().map(p => p[2]);
+  await open();
+  assert.deepEqual(connections, ['vnc']);
+  await press(2, 141, 410);
+  await open();
+  await press(1, 830, 411);
+  assert.deepEqual(masks(), []);
+  await open();
+  await press(1, 153, 580); // Different target immediately after connecting.
+  await press(2, 169, 580); // Ordinary double-click within the same desktop.
+  assert.deepEqual(masks(), [1, 0, 1, 0]);
+  await open();
+  await press(1, 941, 410); // Same point, outside the user's double-click interval.
+  await open(0); // Keyboard activation.
+  await press(1, 199, 410);
+  assert.deepEqual(masks(), [1, 0, 1, 0, 1, 0, 1, 0]);
+});
+
+test('VNC toolbar dismissal reaches the document, with no pointer packet until the next press', async t => {
+  const { env, canvas, pointers } = await mountVnc(t);
+  const bar = env.document.createElement('div');
+  bar.setAttribute('data-desktop-toolbar', '');
+  const trigger = bar.appendChild(env.document.createElement('button'));
+  env.document.body.append(bar);
+  const press = async (button: number) => {
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+      await dispatchDomEvent(canvas, new env.window.MouseEvent(type, {
+        button, bubbles: true, cancelable: true, clientX: 552, clientY: 310,
+      }));
+    }
+  };
+  for (const button of [0, 2]) {
+    trigger.setAttribute('aria-expanded', 'true');
+    // Emulate Radix closing its portal before a compatibility mousedown.
+    env.document.addEventListener('pointerdown', () => trigger.setAttribute('aria-expanded', 'false'), { once: true });
+    await press(button);
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+    assert.deepEqual(pointers(), []);
+  }
+  await press(0);
+  assert.deepEqual(pointers().map(p => p[2]), [1, 0]);
+});
 
 test('VNC uses absolute viewport refreshes when the bridge advertises region support', async t => {
   const { sent, sockets, render } = await mountVnc(t);

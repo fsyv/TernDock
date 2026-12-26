@@ -9,6 +9,7 @@ const { mintHostCertificates, legacyCertificate, sshString, sshKeygenSkip } = re
 
 import type { KnownHost } from "./models";
 import {
+  createKnownHostFromHostKeyInfo,
   fingerprintFromPublicKey,
   normalizeKnownHost,
   normalizeKnownHosts,
@@ -311,4 +312,13 @@ test("normalizeKnownHosts migrates each entry that needs backfilling", () => {
   assert.equal(migrated[0].fingerprint, fpA);
   assert.equal(migrated[1].fingerprint, fpB);
   assert.equal(migrated[1].keyType, "ssh-rsa");
+});
+
+test("Tauri host fingerprints have one SHA256 prefix in fallback storage and none in the comparison field", () => {
+  for (const value of ["SHA256:abc123", "abc123", "SHA256:abc123="]) {
+    const host = createKnownHostFromHostKeyInfo({ hostname: "example.org", keyType: "ssh-ed25519", fingerprint: value });
+    assert.equal(host.fingerprint, "abc123");
+    assert.equal(host.publicKey, "SHA256:abc123");
+    assert.equal(fingerprintFromPublicKey(host.publicKey), host.fingerprint);
+  }
 });

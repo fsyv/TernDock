@@ -3,12 +3,21 @@ import { localStorageAdapter } from '../infrastructure/persistence/localStorageA
 // A new settings webview may not have subscribed yet. Consume once on mount
 // or via the storage event if the settings window is already open.
 const key = 'terndock.openSyncSettings';
+const pluginsKey = 'terndock.openPluginSettings';
+
+export function requestPluginSettings() {
+  localStorageAdapter.write(pluginsKey, Date.now());
+}
+
+export const listenForPluginSettings = (open: () => void) => listenForSettings(pluginsKey, open);
 
 export function requestSyncSettings() {
   localStorageAdapter.write(key, Date.now());
 }
 
-export function listenForSyncSettings(open: () => void) {
+export const listenForSyncSettings = (open: () => void) => listenForSettings(key, open);
+
+function listenForSettings(key: string, open: () => void) {
   const consume = () => {
     const requestedAt = localStorageAdapter.read<number>(key);
     if (requestedAt == null) return;

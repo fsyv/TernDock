@@ -1,6 +1,7 @@
 
 declare global {
   interface NetcattyBridge {
+    readonly doubleClickMetrics?: readonly [intervalMs: number, widthPx: number, heightPx: number];
     probeSystemCapabilities?(sessionId: string): Promise<{
       success: boolean;
       pending?: boolean;

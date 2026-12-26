@@ -16,6 +16,8 @@ mod chat_files;
 mod clipboard;
 mod crash_logs;
 mod desktop_settings;
+#[cfg(windows)]
+mod device_checks;
 mod app_lock;
 #[cfg(windows)]
 mod appearance;
@@ -51,6 +53,9 @@ mod local_files;
 mod log_shutdown;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
+#[cfg(any(target_os = "macos", all(test, windows)))]
+#[cfg_attr(all(test, windows), allow(dead_code))]
+mod mac_native_plugins;
 #[cfg(any(windows, target_os = "macos"))]
 mod notifications;
 mod oauth_callback;
@@ -67,7 +72,8 @@ mod plugin_providers;
 mod plugin_themes;
 #[cfg(windows)]
 mod plugin_view_badges;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", allow(dead_code, unused_imports))]
 mod plugins;
 mod remote_desktop;
 mod scripts;
@@ -75,6 +81,8 @@ mod session_logs;
 mod session_window;
 #[cfg(any(windows, target_os = "macos"))]
 mod sunshine;
+#[cfg(any(windows, target_os = "macos"))]
+mod native_bridge;
 mod shell;
 mod ssh;
 mod stream_terminal;
@@ -242,6 +250,10 @@ fn desktop_window<'a>(
     let windows_build = serde_json::json!(netcatty_windows_webview::desktop::build_number());
     #[cfg(not(windows))]
     let windows_build = serde_json::Value::Null;
+    #[cfg(windows)]
+    let double_click = serde_json::json!(netcatty_windows_webview::desktop::double_click_metrics());
+    #[cfg(not(windows))]
+    let double_click = serde_json::Value::Null;
     #[cfg(any(windows, target_os = "macos"))]
     let catty_native_reviews = serde_json::json!(external_mcp::catty_vault_review_tools()
         .into_iter().chain(ai_capabilities::sftp_actions::review_tools())
@@ -307,7 +319,7 @@ fn desktop_window<'a>(
             }
         })
         .initialization_script(format!(
-            "const netcattyPluginHostAvailable = {plugin_host_available};\nconst netcattyWindowsBuild = {windows_build};\nconst netcattyCattyNativeReviews = {catty_native_reviews};\n{}",
+            "const netcattyPluginHostAvailable = {plugin_host_available};\nconst netcattyWindowsBuild = {windows_build};\nconst netcattyDoubleClick = {double_click};\nconst netcattyCattyNativeReviews = {catty_native_reviews};\n{}",
             include_str!("bridge.js")
         ))
 }
@@ -331,7 +343,8 @@ async fn settings_window(app: tauri::AppHandle, open: bool) -> Result<(), String
             .center()
             .title("TernDock Settings")
             .inner_size(980.0, 720.0)
-            .min_inner_size(820.0, 600.0)
+            .min_inner_size(820.0, 360.0)
+            .prevent_overflow_with_margin(tauri::LogicalSize::new(16.0, 24.0))
             .build()
             .map_err(|error| error.to_string())?;
     }
@@ -380,6 +393,48 @@ fn release_window_services(app: &tauri::AppHandle, label: &str) {
 
 fn desktop_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
+}
+
+fn create_main_window(app: &tauri::AppHandle, start_hidden: bool) -> tauri::Result<()> {
+    let locked = app.state::<app_lock::AppLock>().require_unlocked().is_err();
+    let window = desktop_window(app, "main", "index.html")
+        .center()
+        .title("TernDock")
+        .inner_size(1400.0, 900.0)
+        .min_inner_size(960.0, 480.0)
+        .prevent_overflow()
+        .visible(!start_hidden)
+        .content_protected(locked)
+        .build()?;
+    let app_handle = app.clone();
+    #[cfg(windows)]
+    auto_update::schedule(app_handle.clone(), std::time::Duration::from_secs(5));
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            if desktop_tray::hide_on_close(&app_handle) {
+                return;
+            }
+            log_shutdown::close_after_log_shutdown(app_handle.clone(), "main".into());
+        }
+        WindowEvent::Destroyed => {
+            #[cfg(target_os = "macos")]
+            mac_native_plugins::stop_all(&app_handle);
+            #[cfg(windows)]
+            {
+                deep_links::renderer_destroyed(&app_handle);
+                plugin_guest::Plugins::close_windows(&app_handle);
+            }
+            global_shortcut::remove_after_main_close(&app_handle);
+            desktop_tray::main_destroyed(&app_handle);
+            release_window_services(&app_handle, "main");
+            if let Some(settings) = app_handle.get_webview_window("settings") {
+                let _ = settings.close();
+            }
+        }
+        _ => {}
+    });
+    Ok(())
 }
 
 fn main() {
@@ -434,10 +489,16 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             #[cfg(windows)]
             deep_links::receive_secondary(app, &args, &_cwd);
+            #[cfg(windows)]
+            sunshine::launch::receive(app, &args);
             if !args
                 .iter()
                 .skip(1)
-                .any(|arg| arg == auto_launch::HIDDEN_ARG)
+                .any(|arg| {
+                    #[cfg(windows)]
+                    if arg == auto_launch::HOST_ARG { return true; }
+                    arg == auto_launch::HIDDEN_ARG
+                })
             {
                 let _ = desktop_tray::reveal_main(app);
             }
@@ -456,7 +517,7 @@ fn main() {
                     if let Some(window) = _webview.app_handle().get_webview_window(_webview.label()) {
                         remote_desktop::keyboard::release(&window);
                     }
-                    plugin_guest::Plugins::close_owner(_webview.app_handle(), _webview.label());
+                    plugin_guest::Plugins::close_owner(_webview.app_handle(), _webview.label(), plugin_guest::OwnerExit::PageLoad);
                     if _webview.label() == "main" {
                         sunshine::close_owner(_webview.app_handle(), "main");
                         deep_links::renderer_destroyed(_webview.app_handle());
@@ -484,7 +545,7 @@ fn main() {
             }
             if matches!(event, WindowEvent::Destroyed) {
                 #[cfg(windows)]
-                plugin_guest::Plugins::close_owner(window.app_handle(), window.label());
+                plugin_guest::Plugins::close_owner(window.app_handle(), window.label(), plugin_guest::OwnerExit::Destroyed);
                 #[cfg(windows)]
                 window
                     .state::<local_file_drag::LocalFileDrags>()
@@ -736,6 +797,20 @@ fn main() {
                 terminal::read_local_session_directory,
                 #[cfg(windows)]
                 plugin_guest::plugins_request,
+                #[cfg(target_os = "macos")]
+                mac_native_plugins::plugins_request,
+                #[cfg(windows)]
+                plugin_guest::native::integrated::native_host,
+                #[cfg(windows)]
+                plugin_guest::native::integrated::consent::native_host_consent,
+                #[cfg(windows)]
+                plugin_guest::native::lan::native_lan,
+                #[cfg(windows)]
+                plugin_guest::native::driver::stage_display_driver,
+                #[cfg(windows)]
+                device_checks::check_local_device,
+                #[cfg(windows)]
+                device_checks::control_local_check,
                 #[cfg(windows)]
                 plugin_guest::commit_plugin_host_stream,
                 #[cfg(windows)]
@@ -898,8 +973,12 @@ fn main() {
                 app.path().app_data_dir()?.join("recordings"),
             )?);
             app_lock::synchronize(app.handle().clone());
-            let start_hidden =
-                auto_launch::launched_hidden() && desktop_tray::pin_for_hidden_start(app.handle());
+            #[cfg(windows)]
+            let launching_host = auto_launch::launched_for_host();
+            #[cfg(not(windows))]
+            let launching_host = false;
+            let login_start = launching_host || auto_launch::launched_hidden();
+            let start_hidden = login_start && desktop_tray::pin_for_hidden_start(app.handle());
             #[cfg(windows)]
             {
                 app.manage(ai_cli_discovery::codex_login::Logins::default());
@@ -916,6 +995,7 @@ fn main() {
             #[cfg(windows)]
             {
                 app.manage(deep_links::LaunchIntents::load(app.handle())?);
+                sunshine::launch::receive(app.handle(), &std::env::args_os().filter_map(|s|s.into_string().ok()).collect::<Vec<_>>());
                 match plugin_guest::Plugins::load(app.handle()) {
                     Ok(host) => {
                         app.manage(host);
@@ -930,45 +1010,47 @@ fn main() {
                     Err(error) => eprintln!("Plugin catalog could not load: {error}"),
                 }
             }
-            let window = desktop_window(app.handle(), "main", "index.html")
-                .center()
-                .title("TernDock")
-                .inner_size(1400.0, 900.0)
-                .min_inner_size(960.0, 540.0)
-                .visible(!start_hidden)
-                .content_protected(locked)
-                .build()?;
-            let app_handle = app.handle().clone();
+            #[cfg(target_os = "macos")]
+            match mac_native_plugins::MacNativePlugins::load(app.handle()) {
+                Ok(host) => {
+                    app.manage(host);
+                }
+                Err(error) => eprintln!("Desktop extension store could not load: {error}"),
+            }
             #[cfg(windows)]
-            auto_update::schedule(app_handle.clone(), std::time::Duration::from_secs(5));
-            window.on_window_event(move |event| match event {
-                WindowEvent::CloseRequested { api, .. } => {
-                    api.prevent_close();
-                    if desktop_tray::hide_on_close(&app_handle) {
-                        return;
+            if login_start {
+                use auto_launch::StartMode;
+                let id = &app.config().identifier;
+                let active = auto_launch::host_launch(id, None).unwrap_or(false)
+                    && app.try_state::<plugin_guest::Plugins>().is_some_and(|p| p.has_host_binding());
+                let mode = auto_launch::start_mode(launching_host, auto_launch::also_launch_desktop(id), active);
+                match mode {
+                    StartMode::Ignore => {
+                        app.handle().exit(0);
+                        return Ok(());
                     }
-                    log_shutdown::close_after_log_shutdown(app_handle.clone(), "main".into());
+                    StartMode::Host | StartMode::Both => {
+                        let deferred = mode == StartMode::Host && start_hidden;
+                        if deferred { desktop_tray::defer_main(app.handle(), locked); }
+                        plugin_guest::Plugins::start_background_host(app.handle());
+                        if deferred { return Ok(()); }
+                    }
+                    StartMode::Desktop => {}
                 }
-                WindowEvent::Destroyed => {
-                    #[cfg(windows)]
-                    {
-                        deep_links::renderer_destroyed(&app_handle);
-                        plugin_guest::Plugins::close_windows(&app_handle);
-                    }
-                    global_shortcut::remove_after_main_close(&app_handle);
-                    desktop_tray::main_destroyed(&app_handle);
-                    release_window_services(&app_handle, "main");
-                    if let Some(settings) = app_handle.get_webview_window("settings") {
-                        let _ = settings.close();
-                    }
-                }
-                _ => {}
-            });
+            }
+            create_main_window(app.handle(), start_hidden)?;
             Ok(())
         })
         .build(context)
         .expect("could not start the TernDock desktop host")
         .run(|app, event| {
+            // Closing the last consent dialog must not terminate a tray-only
+            // Host. Explicit Quit and OS shutdown always take precedence.
+            #[cfg(windows)]
+            if let tauri::RunEvent::ExitRequested { code: None, ref api, .. } = event
+                && desktop_tray::main_deferred(app) {
+                api.prevent_exit();
+            }
             #[cfg(target_os = "macos")]
             if matches!(event, tauri::RunEvent::Reopen { .. }) {
                 let _ = desktop_tray::reveal_main(app);

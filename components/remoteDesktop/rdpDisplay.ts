@@ -1,9 +1,59 @@
-import { watchDevicePixelRatio } from '../terminal/runtime/rendererDprWatch';
-import type { RemoteDesktopDisplayMode } from './remoteDesktopHelpers';
+import { watchWindowDpr } from '../terminal/runtime/rendererDprWatch';
+import type { RemoteDesktopDisplayMode, RemoteDesktopLocalDisplay } from './remoteDesktopHelpers';
 
 type DesktopSize = { width: number; height: number };
 type DisplayRequest = DesktopSize & { scaleFactor: number };
 type Viewport = DesktopSize & { dpr: number };
+
+// A secondary screen may be unplugged without any resize/DPR event on the
+// primary. Only monitor continuously while "Match local displays" is active.
+export function observeLocalDisplays(win: Window, matchLocal: boolean,
+  read: () => Promise<RemoteDesktopLocalDisplay[]>, changed: (displays: RemoteDesktopLocalDisplay[]) => void,
+) {
+  let disposed = false;
+  let timer: number | undefined;
+  let revision = 0;
+  let previous = '';
+  const refresh = async () => {
+    if (disposed || win.document.hidden) return;
+    const request = ++revision;
+    try {
+      const displays = await read();
+      if (disposed || request !== revision || !Array.isArray(displays) || !displays.length) return;
+      // Virtual side-by-side mode follows the pane's current screen even
+      // when all local displays remained plugged in and unchanged.
+      const signature = JSON.stringify([win.devicePixelRatio, displays]);
+      if (signature !== previous) {
+        previous = signature;
+        changed(displays);
+      }
+    } catch {
+      // Keep the last usable topology during docking and transient IPC errors.
+    } finally {
+      if (matchLocal && !disposed && request === revision) timer = win.setTimeout(refresh, 3000);
+    }
+  };
+  const schedule = () => {
+    ++revision;
+    if (timer !== undefined) win.clearTimeout(timer);
+    timer = win.document.hidden ? undefined : win.setTimeout(refresh, 300);
+  };
+  win.addEventListener('focus', schedule);
+  win.document.addEventListener('visibilitychange', schedule);
+  // Screen change events are optional in embedded webviews.
+  const screen: Screen & Partial<EventTarget> = win.screen;
+  screen?.addEventListener?.('change', schedule);
+  const stop = watchWindowDpr(win, schedule);
+  void refresh();
+  return () => {
+    disposed = true;
+    if (timer !== undefined) win.clearTimeout(timer);
+    stop?.();
+    screen?.removeEventListener?.('change', schedule);
+    win.document.removeEventListener('visibilitychange', schedule);
+    win.removeEventListener('focus', schedule);
+  };
+}
 
 // The framebuffer is measured in physical pixels. Only use smooth fitting
 // when the server actually sent a different size. Even a one-pixel stretch
@@ -45,10 +95,13 @@ export function rdpDynamicSize(rect: DesktopSize, highDpi: boolean, devicePixelR
   // Keep the existing 4K bounds, but constrain both axes by the same
   // ratio. A 225% or 250% laptop can still fit inside those bounds.
   const { ratio } = rdpDisplayScale(highDpi, devicePixelRatio);
-  const effective = Math.min(ratio, 3840 / rect.width, 2160 / rect.height);
+  const portrait = rect.height > rect.width;
+  const maxWidth = portrait ? 2160 : 3840;
+  const maxHeight = portrait ? 3840 : 2160;
+  const effective = Math.min(ratio, maxWidth / rect.width, maxHeight / rect.height);
   return {
-    width: evenPixels(rect.width * effective, 3840),
-    height: evenPixels(rect.height * effective, 2160),
+    width: evenPixels(rect.width * effective, maxWidth),
+    height: evenPixels(rect.height * effective, maxHeight),
     scaleFactor: Math.max(100, Math.round(effective * 100)),
   };
 }
@@ -91,7 +144,10 @@ export function observeRdpDisplay(options: {
   const doc = canvas.ownerDocument;
   const win = doc.defaultView!;
   let confirmed = options.initialSize;
-  let lastScale = options.initialScaleFactor;
+  let lastScale: number | undefined = options.initialScaleFactor;
+  // A scale-only request has no framebuffer size change to acknowledge it.
+  // Keep its pre-channel status even after the timeout or a focus refresh.
+  let scaleBeforeReady: 'initial' | 'sent' | 'ready' = 'initial';
   let requested: DisplayRequest | undefined;
   let timer: number | undefined;
   // While the server deactivates/reactivates the desktop, a second display
@@ -124,11 +180,15 @@ export function observeRdpDisplay(options: {
     try {
       options.resize(target);
       requested = target;
+      if (scaleBeforeReady === 'initial' && target.scaleFactor !== lastScale) scaleBeforeReady = 'sent';
       lastScale = target.scaleFactor;
       // Servers may ignore a request or change only the scale. Don't block
       // future layouts indefinitely or resend the same unsupported size.
       acknowledgement = win.setTimeout(() => {
-        if (retryOnTimeout) requested = undefined;
+        if (retryOnTimeout) {
+          requested = undefined;
+          lastScale = undefined;
+        }
         retryOnTimeout = false;
         acknowledgement = undefined;
         schedule();
@@ -160,6 +220,7 @@ export function observeRdpDisplay(options: {
     const { width, height } = canvas;
     if (!width || !height || (confirmed.width === width && confirmed.height === height)) return;
     clearAcknowledgement();
+    if (scaleBeforeReady === 'sent') scaleBeforeReady = 'initial';
     confirmed = { width, height };
     options.onDesktopResize(confirmed);
     // A late acknowledgement may land after the window has already been restored.
@@ -170,13 +231,7 @@ export function observeRdpDisplay(options: {
   viewport?.observe(container);
   // Moving between Retina and standard displays can change only the backing
   // scale. A CSS resize or focus event is not guaranteed on that transition.
-  const stopWatchingScale = typeof win.matchMedia === 'function'
-    ? watchDevicePixelRatio({
-        getDevicePixelRatio: () => win.devicePixelRatio,
-        matchMedia: (query) => win.matchMedia(query),
-        onChange: refresh,
-      })
-    : undefined;
+  const stopWatchingScale = watchWindowDpr(win, refresh);
   win.addEventListener('resize', refresh);
   win.addEventListener('focus', refresh);
   doc.addEventListener('visibilitychange', refresh);
@@ -186,7 +241,13 @@ export function observeRdpDisplay(options: {
     controlReady() {
       // A request queued before Display Control was available may never
       // reach the server. Acknowledge a late frame first if one arrives.
+      if (scaleBeforeReady === 'ready') {
+        schedule();
+        return;
+      }
       if (acknowledgement !== undefined) retryOnTimeout = true;
+      else if (scaleBeforeReady === 'sent') lastScale = undefined;
+      scaleBeforeReady = 'ready';
       refresh();
     },
     dispose() {

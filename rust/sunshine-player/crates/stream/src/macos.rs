@@ -8,6 +8,7 @@ unsafe extern "C" {
     fn td_media_new() -> *mut c_void;
     fn td_media_submitted(media: *mut c_void) -> u64;
     fn td_media_free(media: *mut c_void);
+    fn td_media_drag_hit(media: *mut c_void, parent: isize, hit: *mut i32) -> bool;
     fn td_media_place(
         media: *mut c_void,
         parent: isize,
@@ -20,6 +21,8 @@ unsafe extern "C" {
     fn td_media_snapshot(media: *mut c_void, size: *mut usize) -> *mut u8;
     fn td_media_decode(
         media: *mut c_void,
+        vps: *const u8,
+        nv: usize,
         sps: *const u8,
         ns: usize,
         pps: *const u8,
@@ -81,6 +84,13 @@ impl Media {
         self.place(0, [0; 4], &[], "fit");
     }
 
+    /// Resolve only this live viewport on the AppKit thread. Do not hold
+    /// session, decoder or audio locks while calling into AppKit.
+    pub fn drag_hit(&self, parent: isize) -> Option<[i32; 4]> {
+        let mut hit = [0; 4];
+        unsafe { td_media_drag_hit(self.raw.as_ptr(), parent, hit.as_mut_ptr()) }.then_some(hit)
+    }
+
     /// Unique frames enqueued to the display layer, not monitor refreshes.
     pub fn submitted_frames(&self) -> u64 {
         unsafe { td_media_submitted(self.raw.as_ptr()) }
@@ -100,12 +110,18 @@ impl Media {
 
     /// Returns decoded dimensions and the actual VideoToolbox acceleration state.
     pub fn decode(&self, frame: &[u8], hardware: bool) -> Option<(u32, u32, bool)> {
+        self.decode_annex_b(frame, hardware, false)
+    }
+
+    pub fn decode_annex_b(&self, frame: &[u8], hardware: bool, hevc: bool) -> Option<(u32, u32, bool)> {
         let mut packet = self.video.lock().ok()?;
-        let (sps, pps) = avcc(frame, &mut packet)?;
+        let [vps, sps, pps] = parameter_sets(frame, &mut packet, hevc)?;
         let mut info = [0_u32; 3];
         let status = unsafe {
             td_media_decode(
                 self.raw.as_ptr(),
+                vps.as_ptr(),
+                vps.len(),
                 sps.as_ptr(),
                 sps.len(),
                 pps.as_ptr(),
@@ -156,12 +172,18 @@ impl Drop for Media {
 
 // Moonlight supplies an Annex B access unit. VideoToolbox uses 4-byte lengths
 // with SPS/PPS carried separately in the format description.
+#[cfg(test)]
 fn avcc<'a>(bytes: &'a [u8], packet: &mut Vec<u8>) -> Option<(&'a [u8], &'a [u8])> {
+    let [_, sps, pps] = parameter_sets(bytes, packet, false)?;
+    Some((sps,pps))
+}
+
+fn parameter_sets<'a>(bytes: &'a [u8], packet: &mut Vec<u8>, hevc: bool) -> Option<[&'a [u8];3]> {
     if bytes.len() > 32 * 1024 * 1024 {
         return None;
     }
     packet.clear();
-    let (mut sps, mut pps) = (&bytes[..0], &bytes[..0]);
+    let mut sets = [&bytes[..0];3];
     let mut begin = None;
     let mut slice = false;
     let mut zeros = 0;
@@ -173,11 +195,16 @@ fn avcc<'a>(bytes: &'a [u8], packet: &mut Vec<u8>) -> Option<(&'a [u8], &'a [u8]
         if byte == 1 && zeros >= 2 {
             if let Some(start) = begin {
                 let nal: &[u8] = bytes.get(start..i - zeros)?;
-                match nal.first()? & 0x1f {
-                    7 => sps = nal,
-                    8 => pps = nal,
-                    kind => {
-                        slice |= matches!(kind, 1 | 5);
+                let kind = if hevc {
+                    if nal.len()<2 || nal[1]&7==0{return None}
+                    (nal[0]>>1)&63
+                }else{nal.first()? & 0x1f};
+                match (hevc,kind) {
+                    (true,32) => sets[0] = nal,
+                    (true,33)|(false,7) => sets[1] = nal,
+                    (true,34)|(false,8) => sets[2] = nal,
+                    _ => {
+                        slice |= if hevc {kind<=31}else{matches!(kind, 1 | 5)};
                         packet.extend_from_slice(&(nal.len() as u32).to_be_bytes());
                         packet.extend_from_slice(nal);
                     }
@@ -189,12 +216,25 @@ fn avcc<'a>(bytes: &'a [u8], packet: &mut Vec<u8>) -> Option<(&'a [u8], &'a [u8]
         }
         zeros = 0;
     }
-    (slice && sps.is_empty() == pps.is_empty()).then_some((sps, pps))
+    let expected = &sets[usize::from(!hevc)..];
+    (slice && (expected.iter().all(|s|s.is_empty()) || expected.iter().all(|s|!s.is_empty()))).then_some(sets)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hevc_requires_complete_parameter_sets_and_valid_slice_headers() {
+        let unit=[0,0,1,64,1,4,0,0,1,66,1,5,0,0,1,68,1,6,0,0,1,38,1,7];
+        let mut data=vec![];
+        let sets=parameter_sets(&unit,&mut data,true).unwrap();
+        assert_eq!(sets,[&unit[3..6],&unit[9..12],&unit[15..18]]);
+        assert_eq!(data,[0,0,0,3,38,1,7]);
+        assert!(parameter_sets(&unit[6..],&mut data,true).is_none());
+        assert!(parameter_sets(&unit[18..],&mut data,true).is_some());
+        assert!(parameter_sets(&[0,0,1,38,0,1],&mut data,true).is_none());
+    }
 
     #[test]
     fn macos_annex_b_both_prefix_sizes_and_truncated_data() {

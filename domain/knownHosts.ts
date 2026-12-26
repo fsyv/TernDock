@@ -223,14 +223,15 @@ export const createKnownHostFromHostKeyInfo = (
   },
 ): KnownHost => {
   const now = options?.now ?? Date.now();
+  const fingerprint = stripPadding(hostKeyInfo.fingerprint.replace(/^SHA256:/i, ""));
   const idSuffix = options?.idSuffix ?? Math.random().toString(36).slice(2, 11);
   return {
     id: hostKeyInfo.knownHostId || `kh-${now}-${idSuffix}`,
     hostname: hostKeyInfo.hostname,
     port: hostKeyInfo.port || options?.defaultPort || 22,
     keyType: hostKeyInfo.keyType,
-    publicKey: hostKeyInfo.publicKey || `SHA256:${hostKeyInfo.fingerprint}`,
-    fingerprint: hostKeyInfo.fingerprint,
+    publicKey: hostKeyInfo.publicKey || `SHA256:${fingerprint}`,
+    fingerprint,
     discoveredAt: now,
   };
 };

@@ -3589,11 +3589,24 @@
         "lan",
         "input",
         "audio",
-        "clipboard"
+        "clipboard",
+        "gamepad",
+        "assistant",
+        "standby",
+        "images",
+        "files",
+        "microphone",
+        "applications",
+        "virtualDisplays",
+        "privacy",
+        "curtain",
+        "power",
+        "discovery",
+        "wake"
       ]
     },
     "NativeDesktopEntrypoint": {
-      "description": "Signed local package. client.exe receives one Content-Length framed native.open request on stdin. EOF revokes the session. Optional host-setup.exe is interactive only.",
+      "description": "Signed desktop extension. API 2 uses the TD player or the host settings panel. native.open and its reply use Content-Length. Afterwards each packet has a big-endian u32 length including the tag byte. Tag 0: UTF-8 JSON (64 KiB), 1: Annex B or AV1 OBU (flag byte keyframe=1, big-endian u32 sequence and ptsMs, then at most 8 MiB), 2: Opus 2/6/8 channels 48 kHz 10ms. Tags 3/4 prepend a nonzero big-endian u32 view ID to tags 1/2 respectively for secondary views. EOF revokes access. Only the trusted player owns surfaces and local input.",
       "type": "object",
       "required": [
         "api",
@@ -3604,21 +3617,25 @@
       ],
       "properties": {
         "api": {
-          "const": 1
+          "const": 2
         },
         "platform": {
-          "const": "windows-x86_64"
+          "enum": [
+            "windows-x86_64",
+            "macos-x86_64",
+            "macos-aarch64"
+          ]
         },
         "kind": {
-          "const": "desktop"
+          "enum": [
+            "desktop",
+            "host"
+          ]
         },
         "defaultPort": {
           "type": "integer",
           "minimum": 1,
           "maximum": 65535
-        },
-        "hostInstaller": {
-          "type": "boolean"
         },
         "capabilities": {
           "type": "array",
@@ -3643,12 +3660,13 @@
       ],
       "properties": {
         "api": {
-          "const": 1
+          "const": 2
         },
         "operation": {
           "enum": [
             "probe",
-            "connect"
+            "connect",
+            "manage"
           ]
         },
         "address": {
@@ -3682,10 +3700,149 @@
       ],
       "properties": {
         "api": {
-          "const": 1
+          "const": 2
         },
         "ready": {
           "const": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "NativeDesktopVideo": {
+      "type": "object",
+      "required": [
+        "type",
+        "codec",
+        "width",
+        "height",
+        "fps"
+      ],
+      "properties": {
+        "type": {
+          "const": "video"
+        },
+        "codec": {
+          "enum": [
+            "h264",
+            "hevc",
+            "av1"
+          ]
+        },
+        "hdr": {
+          "type": "boolean"
+        },
+        "chroma444": {
+          "type": "boolean"
+        },
+        "targetKbps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 8192,
+          "multipleOf": 2
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 8192,
+          "multipleOf": 2
+        },
+        "fps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 240
+        }
+      },
+      "additionalProperties": false
+    },
+    "NativeDesktopDirection": {
+      "type": "object",
+      "required": [
+        "toHost",
+        "toViewer"
+      ],
+      "properties": {
+        "toHost": {
+          "type": "boolean"
+        },
+        "toViewer": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "NativeDesktopExtra": {
+      "type": "object",
+      "required": [
+        "clipboard",
+        "images",
+        "files",
+        "microphone",
+        "applications",
+        "virtualDisplays",
+        "privacy",
+        "curtain",
+        "power"
+      ],
+      "properties": {
+        "clipboard": {
+          "$ref": "#/$defs/NativeDesktopDirection"
+        },
+        "images": {
+          "$ref": "#/$defs/NativeDesktopDirection"
+        },
+        "files": {
+          "$ref": "#/$defs/NativeDesktopDirection"
+        },
+        "microphone": {
+          "type": "boolean"
+        },
+        "applications": {
+          "type": "boolean"
+        },
+        "virtualDisplays": {
+          "type": "boolean"
+        },
+        "privacy": {
+          "type": "boolean"
+        },
+        "curtain": {
+          "type": "boolean"
+        },
+        "power": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "NativeDesktopGrant": {
+      "description": "Granted capabilities are capped by the intersection of package capabilities, the user's local selection and the other peer's decision. Missing grants are denied.",
+      "type": "object",
+      "required": [
+        "input",
+        "sound",
+        "assistant",
+        "gamepad"
+      ],
+      "properties": {
+        "input": {
+          "type": "boolean"
+        },
+        "sound": {
+          "type": "boolean"
+        },
+        "assistant": {
+          "type": "boolean"
+        },
+        "gamepad": {
+          "type": "boolean"
+        },
+        "extra": {
+          "$ref": "#/$defs/NativeDesktopExtra"
         }
       },
       "additionalProperties": false

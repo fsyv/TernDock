@@ -17,10 +17,12 @@ import {
 } from '../domain/hostClickBehavior';
 import { sortByVaultOrder } from '../domain/vaultOrder';
 import { getVaultHostRowSubtitle } from '../domain/localShellHost';
-import { desktopPluginId } from '../domain/nativeDesktop';
+import { HostAppButton } from './host/HostAppButton';
+import { desktopDisplayName, desktopPluginId } from '../domain/nativeDesktop';
 import { NativeDesktopBadge } from './host/HostRemoteDesktopIndicators';
 import { getSunshinePort, hasSunshine } from '../domain/sunshine';
 import { SunshineBadge } from './host/SunshineBadge';
+import { guardHostActivation } from './remoteDesktop/canvasGesture';
 import {
   DEFAULT_RDP_PORT,
   DEFAULT_VNC_PORT,
@@ -441,6 +443,7 @@ const TreeNode: React.FC<TreeNodeProps> = ({
   treePosInSet,
   treeSetSize,
 }) => {
+  const { t } = useI18n();
   const inlineEdit = useHostTreeInlineGroupEdit();
   const vaultTreeActions = useVaultHostTreeActions();
   const commitRename = commitInlineGroupRename ?? vaultTreeActions?.commitInlineGroupRename;
@@ -575,7 +578,7 @@ const TreeNode: React.FC<TreeNodeProps> = ({
                 meta={isManaged && (
                   <span className="mr-1.5 inline-flex shrink-0 items-center gap-1 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                     <FileSymlink size={10} />
-                    Managed
+                    {t("vault.groups.managed")}
                   </span>
                 )}
                 icon={isMultiSelectMode
@@ -585,13 +588,14 @@ const TreeNode: React.FC<TreeNodeProps> = ({
                   : undefined}
                 labelActions={(
                   <span className="inline-flex items-center gap-1">
-                    <HostNotesIndicator notes={groupConfigs.find((config) => config.path === node.path)?.notes} label="Group notes" />
+                    <HostNotesIndicator notes={groupConfigs.find((config) => config.path === node.path)?.notes} label={t("vault.groups.notesAria")} />
                     {!isMultiSelectMode && (
                       <button
-                        aria-label={`Edit ${node.name}`}
-                        tabIndex={-1}
+                        type="button"
+                        aria-label={`${t("common.edit")} ${node.name || t("vault.groups.unnamed")}`}
+                        tabIndex={activeTreeItemKey === `group:${node.path}` ? 0 : -1}
                         data-host-tree-group-edit-button={node.path}
-                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded opacity-0 transition-colors hover:bg-secondary/80 group-hover:opacity-100"
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded opacity-0 transition-colors hover:bg-secondary/80 group-hover:opacity-100 focus-visible:opacity-100"
                         onClick={(e) => {
                           e.stopPropagation();
                           onEditGroup(node.path);
@@ -803,7 +807,9 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
   const companionVnc = !isStandaloneVnc && hasCompanionVnc(safeHost);
   const isMultiSelected = Boolean(isMultiSelectMode && selectedHostIds?.has(host.id));
   const nativeId = desktopPluginId(safeHost);
-  const desktop = !isMultiSelectMode && (Boolean(nativeId) || resolveHostDefaultConnectProtocol(safeHost) === 'sunshine');
+  const displayName = desktopDisplayName(safeHost);
+  const defaultProtocol = resolveHostDefaultConnectProtocol(safeHost);
+  const desktop = !isMultiSelectMode && (Boolean(nativeId) || defaultProtocol === 'sunshine');
   const isFocusSelected = !isMultiSelectMode && (desktop || hostClickBehavior === 'select') && focusedHostId === host.id;
   const isSelected = isMultiSelected || isFocusSelected;
   const normalizedHostClickBehavior: HostClickBehavior = hostClickBehavior === 'select'
@@ -821,7 +827,7 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <VaultTreeItemRow
-          label={host.label}
+          label={displayName}
           depth={depth}
           selected={Boolean(isSelected)}
           className="h-10 rounded-md py-1 pr-2 text-[13px]"
@@ -851,7 +857,7 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
             });
             if (!ids) e.preventDefault();
           }}
-          onClick={() => {
+          onClick={(event) => {
             if (activation === 'toggle-multi') {
               toggleHostSelection?.(host.id);
               return;
@@ -860,6 +866,7 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
               onFocusHost?.(host.id);
               return;
             }
+            if (isRemoteDesktopProtocol(defaultProtocol)) guardHostActivation(event);
             onConnect(safeHost);
           }}
           onDoubleClick={desktop ? (event) => {
@@ -899,12 +906,13 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
           content={(
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-center gap-1.5 font-medium leading-5">
-                <span title={host.label} className="min-w-0 truncate">{host.label}</span>
+                <span title={displayName} className="min-w-0 truncate">{displayName}</span>
                 <button
-                  aria-label={`Edit ${host.label}`}
-                  tabIndex={-1}
+                  type="button"
+                  aria-label={`${t("common.edit")} ${displayName || t("vault.nav.hosts")}`}
+                  tabIndex={activeTreeItemKey === `host:${host.id}` ? 0 : -1}
                   data-host-tree-host-edit-button={host.id}
-                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors opacity-0 hover:bg-secondary/80 group-hover:opacity-100"
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors opacity-0 hover:bg-secondary/80 group-hover:opacity-100 focus-visible:opacity-100"
                   onClick={(e) => {
                     e.stopPropagation();
                     onEditHost(host);
@@ -913,6 +921,7 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
                   <Edit2 size={12} />
                 </button>
                 <HostNotesIndicator notes={host.notes} />
+                {nativeId === 'terndock.remote' && !isMultiSelectMode && <HostAppButton host={safeHost} />}
                 {nativeId && <NativeDesktopBadge id={nativeId} size={14} />}
                 {(isStandaloneRdp || isStandaloneVnc || companionRdp || companionVnc || hasSunshine(safeHost)) && (
                   <span className="ml-auto flex shrink-0 items-center gap-1">
@@ -940,6 +949,7 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
                         className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0 text-[10px] font-semibold leading-4 shrink-0 transition-all hover:brightness-110 ${getProtocolBadgeClass('rdp')}`}
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (onConnectRemoteDesktop) guardHostActivation(e);
                           onConnectRemoteDesktop?.(safeHost, 'rdp');
                         }}
                       >
@@ -954,6 +964,7 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
                         className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0 text-[10px] font-semibold leading-4 shrink-0 transition-all hover:brightness-110 ${getProtocolBadgeClass('vnc')}`}
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (onConnectRemoteDesktop) guardHostActivation(e);
                           onConnectRemoteDesktop?.(safeHost, 'vnc');
                         }}
                       >

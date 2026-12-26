@@ -219,7 +219,8 @@ impl Session {
                 modifiers,
                 flags,
             } => {
-                let _ = connection.key_with_flags(u16::from(virtual_key), pressed, modifiers, flags);
+                let _ =
+                    connection.key_with_flags(u16::from(virtual_key), pressed, modifiers, flags);
             }
         }
     }
@@ -233,20 +234,11 @@ impl Session {
     pub(super) fn resize(&mut self) {
         let Some(window) = &self.window else { return };
         let area = window.inner_size();
-        let (x, y) = (f64::from(area.width), f64::from(area.height));
         self.input.set_video_rect(
             self.video_size
-                .and_then(|(w, h)| match self.settings.scaling {
-                    Scaling::Stretch => VideoRect::new(0.0, 0.0, x, y),
-                    Scaling::Original if area.width >= w && area.height >= h => VideoRect::new(
-                        f64::from((area.width - w) / 2),
-                        f64::from((area.height - h) / 2),
-                        f64::from(w),
-                        f64::from(h),
-                    ),
-                    _ => VideoRect::fit(x, y, w, h),
-                }),
+                .and_then(|size| surface::video_rect(area, size, self.settings.scaling)),
         );
+        surface::position_ime(window, &self.input);
         self.refresh_grab();
     }
 
@@ -543,6 +535,14 @@ impl Session {
         self.sync_native_focus(false);
         // Only intervention in this remote surface preempts automation.
         // Movement elsewhere on the local desktop never reaches this path.
+        if self.metrics.black.confirmed()
+            && self.accepts_session_input()
+            && matches!(&event, WindowEvent::CursorMoved { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::KeyboardInput { is_synthetic: false, .. })
+        {
+            self.metrics.black.note_input();
+        }
         if self.visible
             && (matches!(&event, WindowEvent::MouseInput { .. })
                 || (self.accepts_session_input()
@@ -576,6 +576,9 @@ impl Session {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
+                let Some(button) = MouseButton::from_winit(button) else { return };
+                let window = self.clipboard_hwnd();
+                embedded_input::prepare_button(&mut self.input, window, button, pressed, self.locked);
                 if pressed {
                     if !self.visible {
                         return;
@@ -592,31 +595,17 @@ impl Session {
                     if !self.focused {
                         return;
                     }
-                    if !self.locked
-                        && !self.input.pointer_over_video()
-                        && let Some((x, y)) =
-                            self.clipboard_hwnd().and_then(embedded_input::pointer)
-                    {
-                        // The first click after a show need not be preceded by
-                        // WM_MOUSEMOVE. button() sends these coordinates first.
-                        let _ = self.input.pointer_moved(x, y);
-                    }
                 }
-                if let Some(button) = MouseButton::from_winit(button) {
-                    let changes = self.input.button(button, pressed);
-                    self.forward_all(changes);
+                let changes = self.input.button(button, pressed);
+                self.forward_all(changes);
+                if pressed && button == MouseButton::Left && !self.locked
+                    && let Some(window) = &self.window
+                {
+                    surface::position_ime(window, &self.input);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let (x, y) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => {
-                        (f64::from(x) * 120.0, f64::from(y) * 120.0)
-                    }
-                    MouseScrollDelta::PixelDelta(pos) => (pos.x * 3.0, pos.y * 3.0),
-                };
-                let vertical = self.input.wheel(y.round() as i16, false);
-                let horizontal = self.input.wheel(x.round() as i16, true);
-                self.forward_all(vertical.into_iter().chain(horizontal));
+                self.forward_all(surface::scroll(&self.input, delta));
             }
             WindowEvent::KeyboardInput {
                 event,
@@ -682,6 +671,9 @@ impl Session {
                 self.forward_all(key);
             }
             WindowEvent::Ime(winit::event::Ime::Preedit(text, _)) => {
+                if let Some(window) = &self.window {
+                    surface::position_ime(window, &self.input);
+                }
                 self.ime_composing =
                     self.accepts_session_input() && self.input_target_ready() && !text.is_empty();
             }

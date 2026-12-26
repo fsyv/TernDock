@@ -1,4 +1,6 @@
 import { PluginThirdPartyMarket } from './PluginThirdPartyMarket';
+import { PackageReview } from './DesktopCapabilityReview';
+import type { HostSettingsInfo } from './SettingsHostTab';
 import { DesktopExtensions, browserManager, browserPackages } from './DesktopExtensions';
 import { PluginGitHubInstall } from './PluginGitHubInstall';
 import { usePluginUpdateCheck } from '../../../application/state/usePluginUpdateCheck';
@@ -23,7 +25,9 @@ function PluginManagementContent({ manager, updates, initialPluginId }: {
   updates: ReturnType<typeof usePluginUpdateCheck>;
   initialPluginId?: string | null;
 }) {
-  const { t } = useI18n();
+  const { t, resolvedLocale } = useI18n();
+  const desktopCount = manager.plugins.filter(p => !!p.manifest?.main?.native).length;
+  const zh = resolvedLocale.startsWith('zh');
   const [catalogToolbar, setCatalogToolbar] = useState<HTMLDivElement | null>(null);
   const [selectedInstalled, setSelectedInstalled] = useState<string | null>(initialPluginId ?? null);
   const [pluginView, setPluginView] = useState<'installed' | 'marketplace' | 'thirdparty'>('installed');
@@ -47,6 +51,9 @@ function PluginManagementContent({ manager, updates, initialPluginId }: {
         <TabsContent forceMount hidden={pluginView !== 'marketplace'} value="marketplace" className="m-0 space-y-6"><PluginMarketplace installed={manager.plugins} toolbarContainer={pluginView === 'marketplace' ? catalogToolbar : undefined} noVault={manager.credentialStorageAvailable === false} onToggleEnabled={(pluginId, enabled) => manager.setEnabled(pluginId, enabled)} managerBusy={manager.busy} /></TabsContent>
         <TabsContent forceMount hidden={pluginView !== 'thirdparty'} value="thirdparty" className="m-0 space-y-6"><PluginThirdPartyMarket installed={manager.plugins} toolbarContainer={pluginView === 'thirdparty' ? catalogToolbar : undefined} noVault={manager.credentialStorageAvailable === false} onToggleEnabled={(pluginId, enabled) => manager.setEnabled(pluginId, enabled)} managerBusy={manager.busy} /></TabsContent>
         <TabsContent value="installed" className="m-0 space-y-6">
+        {!selectedInstalled && desktopCount > 0 && <p className="text-sm text-muted-foreground">
+          {zh ? '已安装总数包含桌面扩展和普通插件。普通插件' : 'Installed includes desktop extensions and other plugins. Other plugins'} · {manager.plugins.length - desktopCount}
+        </p>}
         {!selectedInstalled && <DesktopExtensions manager={manager} />}
         {(!manager.plugins.length || manager.plugins.some(p => !p.manifest?.main?.native) || manager.error) &&
           <PluginPackageManager manager={browserManager(manager)} updates={updates} initialSelectedId={selectedInstalled} onSelectionChange={(id) => { setSelectedInstalled(id); }} detailActions={selectedInstalled && <PluginSettingsEntry key={`settings:${selectedInstalled}`} pluginId={selectedInstalled} />} />}
@@ -57,12 +64,39 @@ function PluginManagementContent({ manager, updates, initialPluginId }: {
 }
 
 
-export default function SettingsPluginsTab() {
-  const { locale } = useI18n();
-  const manager = usePluginManager();
-  const browserPlugins = useMemo(() => browserPackages(manager.plugins), [manager.plugins]);
-  const updates = usePluginUpdateCheck(browserPlugins, () => manager.refresh());
+// The manifest still calls the application engine "netcatty". Keep that
+// compatibility key out of the instructions shown to users.
+export function pluginError(error: string | null, locale: string) {
+  if (error && /Incomplete or invalid plugin archive|invalid Zip archive|Could not find EOCD/i.test(error)) {
+    return locale.startsWith('zh') ? '扩展安装包不完整或已损坏，请重新下载。已安装的版本未受影响。'
+      : 'The package is incomplete or damaged. Download it again. Installed versions are unchanged.';
+  }
+  if (error?.includes('Plugin package changed after preview')) return locale.startsWith('zh')
+    ? '安装包在核对后发生了变化，请重新选择并核对。' : 'The package changed. Select and review it again.';
+  const mismatch = error?.match(/^Plugin is incompatible: Host (?:Netcatty|TernDock) version (\S+) does not satisfy ([^;\n]+)$/);
+  if (!mismatch) return error;
+  const [, version, required] = mismatch;
+  if (locale.startsWith('zh')) {
+    return version === '0.0.0'
+      ? `此插件需要 TernDock ${required}。当前构建未设置版本号，请使用带版本号的安装包。`
+      : `此插件需要 TernDock ${required}，当前版本为 ${version}。请使用兼容的插件或客户端版本。`;
+  }
+  return version === '0.0.0'
+    ? `This plugin requires TernDock ${required}. This build has no version number. Use a versioned build.`
+    : `This plugin requires TernDock ${required}. You have ${version}. Use a compatible plugin or client version.`;
+}
+
+export default function SettingsPluginsTab({ hostInfo, onOpenHost }: {
+  hostInfo?: HostSettingsInfo; onOpenHost?: (tab: string) => void;
+} = {}) {
+  const { locale, resolvedLocale } = useI18n();
+  const state = usePluginManager();
   const [open, setOpen] = useState(false);
+  const manager = { ...state, hostInfo,
+    onOpenHost: onOpenHost && ((tab: string) => { setOpen(false); onOpenHost(tab); }),
+    error: pluginError(state.error, resolvedLocale) };
+  const browserPlugins = useMemo(() => manager.nativeDesktopOnly ? [] : browserPackages(manager.plugins), [manager.nativeDesktopOnly, manager.plugins]);
+  const updates = usePluginUpdateCheck(browserPlugins, () => manager.refresh());
   const [initialDetailId, setInitialDetailId] = useState<string | null>(null);
   const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -71,6 +105,15 @@ export default function SettingsPluginsTab() {
   const settingsAvailable = useMemo(() => new Set(contributions.snapshot.plugins
     .filter((plugin) => plugin.settings.some((setting) => setting.visible))
     .map((plugin) => plugin.id)), [contributions.snapshot]);
+  if (!manager.statusKnown || manager.nativeDesktopOnly) {
+    return <SettingsTabContent value="plugins">
+      <SettingsAnchor anchorId="plugins-root" className="space-y-6">
+        <DesktopExtensions manager={manager} landing />
+        <PackageReview manager={manager} zh={resolvedLocale.startsWith('zh')} />
+        {manager.error && <p role="alert" className="text-sm text-destructive">{manager.error}</p>}
+      </SettingsAnchor>
+    </SettingsTabContent>;
+  }
   return (
     <SettingsTabContent value="plugins">
       <SettingsAnchor anchorId="plugins-root" className="space-y-6">
@@ -87,6 +130,7 @@ export default function SettingsPluginsTab() {
         <PluginManagementDialog open={open} onOpenChange={(next) => { setOpen(next); if (!next) setInitialDetailId(null); }} trigger={null} restoreFocusTo={opener} fallbackFocusTo={managerButton}>
           <PluginManagementContent key={initialDetailId ?? 'all'} manager={manager} updates={updates} initialPluginId={initialDetailId} />
         </PluginManagementDialog>
+        <PackageReview manager={manager} zh={resolvedLocale.startsWith('zh')} />
         {settingsPluginId && <PluginSettingsDialog key={settingsPluginId} pluginId={settingsPluginId} onClose={() => setSettingsPluginId(null)} restoreFocusTo={opener} />}
       </SettingsAnchor>
     </SettingsTabContent>

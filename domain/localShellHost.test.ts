@@ -1,3 +1,4 @@
+import { withNativeDesktop, desktopDisplayName } from './nativeDesktop';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -162,4 +163,12 @@ test('clearing the configured executable does not pass its old custom args to th
   });
   assert.equal(effective.localShell, '');
   assert.equal(effective.localShellArgs, undefined);
+});
+
+test('TD Remote cards use a name and protocol without exposing the endpoint', () => {
+  const host = withNativeDesktop({ id: 'pc', label: 'Studio', hostname: '192.168.1.100', username: '' } as Parameters<typeof withNativeDesktop>[0], 'terndock.remote', 45970);
+  assert.equal(getVaultHostRowSubtitle(host), 'TD Remote');
+  assert.equal(desktopDisplayName(host), 'Studio');
+  assert.equal(desktopDisplayName({ ...host, label: host.hostname }), 'TD Remote');
+  assert.equal(getVaultHostRowSubtitle(withNativeDesktop(host, 'another.desktop', 45970)), '192.168.1.100:45970');
 });

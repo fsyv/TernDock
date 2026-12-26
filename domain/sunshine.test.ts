@@ -4,7 +4,7 @@ import type { Host } from './models';
 import { applyGroupDefaults } from './groupConfig';
 import { preserveConcurrentHostLineTimestampUpdate, sanitizeHost } from './host';
 import { applyHostDefaultConnectProtocol, buildHostForProtocolOverride, getHostEnabledProtocols, resolveHostDefaultConnectProtocol, shouldPromptHostProtocolOnConnect } from './remoteDesktop';
-import { normalizeSunshineConfig, getSunshinePort, sunshineConnection } from './sunshine';
+import { NATIVE_MAX_PIXELS, normalizeStreamPreferences, normalizeSunshineConfig, getSunshinePort, sunshineConnection } from './sunshine';
 import { canServeAsSshJumpHost, resolveEffectiveTerminalProtocol } from './terminalProtocol';
 import { importVaultHostsFromText } from './vaultImport';
 import { exportHostsToCsvWithStats } from './vaultImport/csvExport';
@@ -17,6 +17,20 @@ const work: Host = {
   id: 'work', label: 'Work', hostname: 'work.local', username: 'dev', protocol: 'ssh',
   port: 2222, tags: [], os: 'linux', sunshineConfig: { enabled: true, port: 45989, fps: 144 },
 };
+
+test('adapter limits apply to saved settings without lowering the Sunshine ceiling', () => {
+  const legacy = { width: 8192, height: 8192, fps: 480, followRefresh: true };
+  const remote = normalizeStreamPreferences(legacy, true);
+  assert.equal(remote.width, remote.height);
+  assert.equal(remote.width % 2, 0);
+  assert.ok(remote.width * remote.height <= NATIVE_MAX_PIXELS);
+  assert.ok((remote.width + 2) ** 2 > NATIVE_MAX_PIXELS);
+  assert.equal(remote.fps, 240);
+  assert.equal(remote.followRefresh, true);
+  assert.equal(normalizeStreamPreferences(legacy).fps, 480);
+  assert.equal(normalizeStreamPreferences(legacy).width, 8192);
+  assert.equal(normalizeStreamPreferences({ width: 7680, height: 4320 }, true).width, 7680);
+});
 
 test('Sunshine sanitizes only documented preferences, preserving independent desktop and SSH ports', () => {
   const clean = sanitizeHost(desktop);

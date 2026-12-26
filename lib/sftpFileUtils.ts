@@ -522,7 +522,10 @@ export function formatDropScanLabel(roots: readonly CapturedDropRoot[]): string 
  * Synchronously capture drop roots. Must run during the drop/paste event —
  * before any await — or DataTransfer becomes empty.
  */
-export function captureDropPayload(dataTransfer: DataTransfer): CapturedDropPayload {
+export function captureDropPayload(
+  dataTransfer: DataTransfer,
+  resolveLocalPath: (file: File) => string | undefined = getPathForFile,
+): CapturedDropPayload {
   const filesFallback: File[] = [];
   const files = dataTransfer.files;
   for (let i = 0; i < files.length; i++) {
@@ -544,7 +547,7 @@ export function captureDropPayload(dataTransfer: DataTransfer): CapturedDropPayl
 
       const entry = item.webkitGetAsEntry();
       const file = typeof item.getAsFile === "function" ? item.getAsFile() : (filesFallback[i] ?? null);
-      const localPath = file ? getPathForFile(file) : undefined;
+      const localPath = file ? resolveLocalPath(file) : undefined;
       const relativePath = file ? relativePathForFile(file) : undefined;
 
       if (entry) {
@@ -564,7 +567,7 @@ export function captureDropPayload(dataTransfer: DataTransfer): CapturedDropPayl
         roots.push({
           name: file.name,
           isDirectory: false,
-          localPath: getPathForFile(file),
+          localPath: resolveLocalPath(file),
           file,
           size: file.size,
           relativePath,
@@ -576,7 +579,7 @@ export function captureDropPayload(dataTransfer: DataTransfer): CapturedDropPayl
       roots.push({
         name: file.name,
         isDirectory: false,
-        localPath: getPathForFile(file),
+        localPath: resolveLocalPath(file),
         file,
         size: file.size,
         relativePath: relativePathForFile(file),

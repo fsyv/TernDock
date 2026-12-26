@@ -16,6 +16,7 @@ import {
   POSIX_PLATFORM_OPTIONS,
 } from "../domain/host";
 import { parseVncPortOrDisplay } from "../domain/remoteDesktop";
+import { withNativeDesktop, type NativeDesktopChoice } from "../domain/nativeDesktop";
 
 export const parseOptionalPortInput = (value: string): number | undefined =>
   value ? Number(value) : undefined;
@@ -69,21 +70,42 @@ export const resolvePrimaryProtocolSwitchPort = (
   return currentPort;
 };
 
+export type NewHostProtocol = "ssh" | "rdp" | "vnc" | "sunshine" | NativeDesktopChoice;
+
+// Only shared identity and organization fields travel between desktop editors.
+export function desktopHostFields(
+  host: Partial<Host> & Pick<Host, "id">,
+) {
+  return {
+    id: host.id,
+    label: host.label ?? "",
+    hostname: host.hostname ?? "",
+    tags: host.tags ?? [],
+    group: host.group,
+    notes: host.notes,
+    createdAt: host.createdAt ?? Date.now(),
+  };
+}
+
+export function standaloneNativeDesktopHost(
+  host: Partial<Host> & Pick<Host, "id">,
+  choice: NativeDesktopChoice,
+  port = choice.defaultPort,
+): Host {
+  return withNativeDesktop({
+    ...desktopHostFields(host), os: "windows", distroMode: "auto", username: "",
+  }, choice.id, port);
+}
+
 export function standaloneSunshineHost(
   host: Partial<Host> & Pick<Host, "id">,
 ): Host {
   const port = getSunshinePort(host);
   return {
-    id: host.id,
-    label: host.label ?? "",
-    hostname: host.hostname ?? "",
+    ...desktopHostFields(host),
     username: "",
-    tags: host.tags ?? [],
-    group: host.group,
-    notes: host.notes,
     os: "windows",
     distroMode: "auto",
-    createdAt: host.createdAt ?? Date.now(),
     protocol: "sunshine",
     port,
     sunshineConfig: normalizeSunshineConfig({ ...host.sunshineConfig, enabled: true, defaultConnect: false, port }),

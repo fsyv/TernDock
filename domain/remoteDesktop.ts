@@ -957,6 +957,7 @@ export interface MonitorLayoutSpec {
 }
 
 export interface LocalDisplayGeometry {
+  pixelBounds?: MonitorVirtualRect;
   left: number;
   top: number;
   width: number;
@@ -995,8 +996,48 @@ function alignEvenDimension(raw: number, min = RDP_MIN_MONITOR_DIM, max = RDP_MA
 function normalizeScaleFactorPercent(dpr: number | undefined, highDpi: boolean): number {
   if (!highDpi) return 100;
   const raw = typeof dpr === 'number' && Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
-  const effectiveDpr = Math.min(2, Math.max(1, raw));
-  return Math.min(500, Math.max(100, Math.round(effectiveDpr * 100)));
+  return Math.min(500, Math.max(100, Math.round(raw * 100)));
+}
+
+// Anchor each neighbouring panel to a shared edge, including panels above
+// and to the left. Logical panel sizes can differ after downscaling, so two
+// monitors which touched in Windows must still touch in the RDP desktop.
+function placeMonitorNeighbours(source: MonitorVirtualRect[], layout: MonitorLayoutSpec[]): boolean {
+  const placed = new Set([layout.findIndex(item => item.isPrimary)]);
+  const overlap = (a: number, w: number, b: number, v: number) => a < b + v && b < a + w;
+  while (placed.size < source.length) {
+    const start = placed.size;
+    source.forEach((s, i) => {
+      if (placed.has(i)) return;
+      const next = layout[i];
+      for (const index of placed) {
+        const p = source[index];
+        const anchor = layout[index];
+        if (overlap(s.top, s.height, p.top, p.height)
+          && (s.left === p.left + p.width || p.left === s.left + s.width)) {
+          next.left = anchor.left + (s.left > p.left ? anchor.width : -next.width);
+          const offset = (s.top - p.top) * (s.top >= p.top ? anchor.height / p.height : next.height / s.height);
+          next.top = anchor.top + Math.trunc(offset);
+        } else if (overlap(s.left, s.width, p.left, p.width)
+          && (s.top === p.top + p.height || p.top === s.top + s.height)) {
+          next.top = anchor.top + (s.top > p.top ? anchor.height : -next.height);
+          const offset = (s.left - p.left) * (s.left >= p.left ? anchor.width / p.width : next.width / s.width);
+          next.left = anchor.left + Math.trunc(offset);
+        } else continue;
+        const conflicts = Array.from(placed).some(j => {
+          const other = layout[j];
+          return overlap(next.left, next.width, other.left, other.width)
+            && overlap(next.top, next.height, other.top, other.height);
+        });
+        if (!conflicts) {
+          placed.add(i);
+          break;
+        }
+      }
+    });
+    if (placed.size === start) return false;
+  }
+  return true;
 }
 
 /**
@@ -1008,8 +1049,8 @@ export function computeMonitorLayoutEntries(
   options: ComputeMonitorLayoutOptions,
 ): MonitorLayoutSpec[] {
   const highDpi = options.highDpi ?? DEFAULT_RDP_HIGH_DPI;
-  const effectiveDpr = highDpi ? Math.min(2, Math.max(1, options.dpr || 1)) : 1;
   const scaleFactor = normalizeScaleFactorPercent(options.dpr, highDpi);
+  const effectiveDpr = scaleFactor / 100;
   const maxMonitors = Math.max(
     1,
     Math.min(16, Number.isFinite(options.maxMonitors) ? Math.floor(options.maxMonitors!) : 16),
@@ -1018,23 +1059,23 @@ export function computeMonitorLayoutEntries(
   const paneW = Number.isFinite(options.paneWidth) && options.paneWidth > 0 ? options.paneWidth : 1280;
   const paneH = Number.isFinite(options.paneHeight) && options.paneHeight > 0 ? options.paneHeight : 800;
 
-  const buildSingle = (): MonitorLayoutSpec[] => {
-    const width = alignEvenDimension(Math.min(3840, Math.max(640, paneW * effectiveDpr)), 200, 8192);
-    const height = alignEvenDimension(Math.min(2160, Math.max(480, paneH * effectiveDpr)), 200, 8192);
-    return [{ left: 0, top: 0, width, height, isPrimary: true, scaleFactor }];
+  const panel = (maxSide: number): MonitorLayoutSpec => {
+    const ratio = Math.min(effectiveDpr, maxSide / Math.max(paneW, paneH), 2160 / Math.min(paneW, paneH));
+    return {
+      left: 0, top: 0,
+      width: alignEvenDimension(Math.round(paneW * ratio), 640),
+      height: alignEvenDimension(Math.round(paneH * ratio), 480),
+      isPrimary: true, scaleFactor: Math.max(100, Math.round(ratio * 100)),
+    };
   };
 
   if (mode === 'single' || maxMonitors <= 1) {
-    return buildSingle();
+    return [panel(3840)];
   }
 
   if (mode === 'dual') {
-    const eachWidth = alignEvenDimension(Math.min(2560, Math.max(640, paneW * effectiveDpr)), 200, 4096);
-    const eachHeight = alignEvenDimension(Math.min(2160, Math.max(480, paneH * effectiveDpr)), 200, 2160);
-    return [
-      { left: 0, top: 0, width: eachWidth, height: eachHeight, isPrimary: true, scaleFactor },
-      { left: eachWidth, top: 0, width: eachWidth, height: eachHeight, isPrimary: false, scaleFactor },
-    ];
+    const first = panel(2560);
+    return [first, { ...first, left: first.width, isPrimary: false }];
   }
 
   // 'all-local': mirror local display count & proportions with guaranteed
@@ -1043,7 +1084,7 @@ export function computeMonitorLayoutEntries(
     (d) => Number.isFinite(d.width) && d.width > 0 && Number.isFinite(d.height) && d.height > 0,
   );
   if (validDisplays.length === 0) {
-    return buildSingle();
+    return [panel(3840)];
   }
 
   let primaryIdx = validDisplays.findIndex((d) => d.isPrimary === true);
@@ -1051,6 +1092,7 @@ export function computeMonitorLayoutEntries(
 
   const indexed = validDisplays.map((d, idx) => ({
     ...d,
+    bounds: d.pixelBounds ?? d,
     _isPrimary: idx === primaryIdx,
   }));
 
@@ -1062,49 +1104,57 @@ export function computeMonitorLayoutEntries(
       ]
     : indexed;
 
-  limited.sort((a, b) => (a.left - b.left) || (a.top - b.top));
-
-  // Compute target pixel sizes per display; if total width exceeds 8192, scale down proportionally.
-  const rawEntries = limited.map((d) => {
-    const dpr = highDpi ? Math.min(2, Math.max(1, d.scaleFactor || 1)) : 1;
+  limited.sort((a, b) => (a.bounds.left - b.bounds.left) || (a.bounds.top - b.bounds.top));
+  const source = limited.map(d => d.bounds);
+  const entries = limited.map((d) => {
     const sf = normalizeScaleFactorPercent(d.scaleFactor, highDpi);
+    const w = highDpi && d.pixelBounds ? d.pixelBounds.width : Math.round(d.width * sf / 100);
+    const h = highDpi && d.pixelBounds ? d.pixelBounds.height : Math.round(d.height * sf / 100);
+    // Apply the same 4K budget to landscape and portrait displays.
+    const ratio = Math.min(1, 3840 / Math.max(w, h), 2160 / Math.min(w, h));
     return {
-      width: Math.min(3840, Math.max(RDP_MIN_MONITOR_DIM, Math.floor(d.width * dpr))),
-      height: Math.min(2160, Math.max(RDP_MIN_MONITOR_DIM, Math.floor(d.height * dpr))),
-      isPrimary: d._isPrimary,
-      scaleFactor: sf,
-    };
-  });
-
-  const totalRawWidth = rawEntries.reduce((sum, item) => sum + item.width, 0);
-  const shrinkRatio = totalRawWidth > RDP_MAX_MONITOR_DIM ? RDP_MAX_MONITOR_DIM / totalRawWidth : 1;
-
-  let cursorX = 0;
-  const placed: MonitorLayoutSpec[] = rawEntries.map((item) => {
-    const width = alignEvenDimension(item.width * shrinkRatio, RDP_MIN_MONITOR_DIM, RDP_MAX_MONITOR_DIM);
-    const height = alignEvenDimension(item.height * shrinkRatio, RDP_MIN_MONITOR_DIM, RDP_MAX_MONITOR_DIM);
-    const entry: MonitorLayoutSpec = {
-      left: cursorX,
+      left: 0,
       top: 0,
-      width,
-      height,
-      isPrimary: item.isPrimary,
-      scaleFactor: item.scaleFactor,
+      width: alignEvenDimension(w * ratio),
+      height: alignEvenDimension(h * ratio),
+      isPrimary: d._isPrimary,
+      scaleFactor: Math.max(100, Math.round(sf * ratio)),
     };
-    cursorX += width;
-    return entry;
   });
 
-  const placedPrimary = placed.find((m) => m.isPrimary) ?? placed[0];
-  const originX = placedPrimary.left;
-  const originY = placedPrimary.top;
+  if (placeMonitorNeighbours(source, entries)) {
+    const bounds = computeMonitorVirtualBounds(entries)!;
+    const ratio = RDP_MAX_MONITOR_DIM / Math.max(bounds.width, bounds.height);
+    if (ratio >= 1) return entries;
+    const scaled = entries.map(item => ({
+      ...item, left: 0, top: 0,
+      width: alignEvenDimension(item.width * ratio),
+      height: alignEvenDimension(item.height * ratio),
+      scaleFactor: Math.max(100, Math.round(item.scaleFactor * ratio)),
+    }));
+    if (placeMonitorNeighbours(source, scaled)) {
+      const extent = computeMonitorVirtualBounds(scaled)!;
+      if (Math.max(extent.width, extent.height) <= RDP_MAX_MONITOR_DIM) return scaled;
+    }
+  }
 
-  return placed.map((m, idx) => ({
-    ...m,
-    left: m.left - originX,
-    top: m.top - originY,
-    isPrimary: m === placedPrimary || (idx === 0 && !placedPrimary),
-  }));
+  // A truncated topology may be missing its middle display. Fall back to a
+  // bounded row instead of submitting overlaps, gaps or oversized coordinates.
+  const budget = RDP_MAX_MONITOR_DIM - entries.length * RDP_MIN_MONITOR_DIM;
+  const extra = entries.reduce((n, item) => n + item.width - RDP_MIN_MONITOR_DIM, 0);
+  const ratio = extra > budget ? budget / extra : 1;
+  let cursor = 0;
+  for (const item of entries) {
+    const width = alignEvenDimension(RDP_MIN_MONITOR_DIM + (item.width - RDP_MIN_MONITOR_DIM) * ratio);
+    item.height = alignEvenDimension(item.height * width / item.width);
+    item.scaleFactor = Math.max(100, Math.round(item.scaleFactor * width / item.width));
+    item.width = width;
+    item.left = cursor;
+    item.top = 0;
+    cursor += width;
+  }
+  const origin = entries.find(m => m.isPrimary)!.left;
+  return entries.map(m => ({ ...m, left: m.left - origin }));
 }
 
 export interface MonitorVirtualRect {
@@ -1257,13 +1307,18 @@ export function resolveRemoteDesktopDisconnectHint(
   protocol: RemoteDesktopProtocol,
   message: string | null,
   isMac: boolean,
-): 'macLocalNetwork' | 'otherUser' | null {
+): 'macLocalNetwork' | 'otherUser' | 'transportClosed' | null {
   if (protocol !== 'rdp' || !message) return null;
   if (isMac && /\bRDCleanPath error:\s*target unreachable \(code 103\)/i.test(message)) {
     return 'macLocalNetwork';
   }
   if (/\bAnother user connected to the server, forcing the disconnection of the current connection\b/i.test(message)) {
     return 'otherUser';
+  }
+  // An empty close reason does not distinguish a network change from a
+  // server-side disconnect. Keep explicit reasons and auth errors intact.
+  if (/^(?:read frame:\s*)?WebSocket Closed:\s*code:\s*100[56],\s*reason:\s*$/i.test(message.trim())) {
+    return 'transportClosed';
   }
   return null;
 }

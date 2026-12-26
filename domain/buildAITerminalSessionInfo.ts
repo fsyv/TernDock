@@ -1,5 +1,6 @@
 import { classifyDistroId, resolveHostOs } from './host';
 import { isSavedVaultHost } from './ephemeralHosts';
+import { surfaceLabel } from './desktopSurfaces';
 import type { PortForwardingRule } from './models';
 import type { Host, TerminalSession } from '../types';
 
@@ -93,7 +94,9 @@ export const buildAITerminalSessionInfo = (
     // A session rename is scoped to the individual terminal tab. Prefer it
     // over the saved Host label so duplicate connections to the same host can
     // still be distinguished by AI/MCP callers.
-    label: session?.customName || host?.label || session?.hostLabel || '',
+    label: session?.desktopView
+      ? surfaceLabel(host?.label || session.hostLabel || session.hostname, session.customName || session.desktopView.title)
+      : session?.customName || host?.label || session?.hostLabel || '',
     os: isLocalSession ? localOs : resolveHostOs(host),
     username: host?.username || session?.username,
     protocol,

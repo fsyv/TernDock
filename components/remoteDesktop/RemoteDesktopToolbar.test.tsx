@@ -4,7 +4,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider } from '../../application/i18n/I18nProvider';
 import { TooltipProvider } from '../ui/tooltip';
-import { RemoteDesktopToolbar, type RemoteDesktopToolbarProps } from './RemoteDesktopToolbar';
+import { ClipboardTransferDetails, RemoteDesktopToolbar, type RemoteDesktopToolbarProps } from './RemoteDesktopToolbar';
 
 function renderToolbar(overrides: Partial<RemoteDesktopToolbarProps> = {}): string {
   const baseProps: RemoteDesktopToolbarProps = {
@@ -71,6 +71,21 @@ test('RemoteDesktopToolbar fullscreen wrapper leaves top edge completely unblock
   assert.doesNotMatch(pillClass, /\bpointer-events-auto\b/);
   // No pointer-events-auto overlay anywhere in the hidden fullscreen toolbar DOM.
   assert.doesNotMatch(html, /\bpointer-events-auto\b/);
+});
+
+test('RDP staging shows the file and keeps instructions and errors readable in the clipboard panel', () => {
+  const fileName = 'a'.repeat(120) + '.ncpkg';
+  for (const phase of ['staged', 'error'] as const) {
+    const message = phase === 'staged' ? 'Open the remote folder and press Ctrl+V.' : 'File transfer failed. Try again.';
+    const html = renderToStaticMarkup(<ClipboardTransferDetails transfer={{
+      id: 'stage', phase, direction: 'upload', fileName, fileCount: 1,
+      totalBytes: 2048, transferredBytes: 0, percent: 0, message,
+    }} />);
+    if (phase === 'staged') assert.ok(html.includes(fileName));
+    const label = html.match(/<span class="([^"]+)">([^<]+)<\/span>/);
+    assert.equal(label?.[2], message);
+    assert.doesNotMatch(label[1], /truncate|whitespace-nowrap/);
+  }
 });
 
 test('RemoteDesktopToolbar renders live clipboard transfer progress pills for all phases', () => {

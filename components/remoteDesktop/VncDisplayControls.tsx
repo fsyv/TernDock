@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '../ui/popover';
-import { Check, ChevronDown, Columns2, LayoutGrid, Monitor, Rows2, Scan, Star, Undo2 } from 'lucide-react';
+import { Check, ChevronDown, Columns2, Gauge, LayoutGrid, Monitor, Rows2, Scan, Star, Undo2 } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import type { VncDisplayControls } from '../../application/state/useVncDisplays';
 import { OFFICE_KEYS, type VncQuality, type VncDisplaySelection } from '../../domain/vncDisplays';
@@ -15,7 +15,13 @@ function useLabels() {
   };
 }
 
-export function VncScreenSwitcher({ view, compact }: { view: VncDisplayControls; compact: boolean }) {
+interface VncPanelProps {
+  view: VncDisplayControls;
+  compact: boolean;
+  onCloseAutoFocus?: (event: Event) => void;
+}
+
+export function VncScreenSwitcher({ view, compact, onCloseAutoFocus }: VncPanelProps) {
   const { t } = useI18n();
   const label = useLabels();
   if (!view.screens.length) return null;
@@ -33,7 +39,7 @@ export function VncScreenSwitcher({ view, compact }: { view: VncDisplayControls;
           <Monitor size={14} />{label(view.selected)}<ChevronDown size={12} />
         </button>
       </PopoverTrigger>
-      <PopoverContent className="w-64 p-2 text-xs">
+      <PopoverContent onCloseAutoFocus={onCloseAutoFocus} className="w-64 p-2 text-xs">
         <ScreenMap view={view} />
         <div className="mt-2 max-h-56 overflow-auto">
           {options.map(i => <PopoverClose key={i} asChild>
@@ -74,9 +80,41 @@ export function VncScreenSwitcher({ view, compact }: { view: VncDisplayControls;
   );
 }
 
-export function VncOfficeOptions({ view, quality, changeQuality, compact }: {
-  view: VncDisplayControls; quality: VncQuality; changeQuality: (value: VncQuality) => void; compact: boolean;
-}) {
+interface QualityProps {
+  quality: VncQuality;
+  changeQuality: (value: VncQuality) => void;
+}
+
+const qualityChoices: readonly VncQuality[] = ['auto', 'high', 'medium', 'low', 'lossless'];
+
+export function VncQualityChoices({ quality, changeQuality, compact }: QualityProps & { compact?: boolean }) {
+  const { t } = useI18n();
+  return <div className={cn("grid gap-1", compact ? "grid-cols-5" : "grid-cols-1")}>
+    {qualityChoices.map(id => {
+      const key = `remoteDesktop.quality.${id}`;
+      const label = t(key);
+      const selected = id === quality;
+      return <button key={id} type="button" aria-pressed={selected} aria-label={label}
+        title={compact ? label : undefined}
+        className={cn('transition-colors', compact
+          ? ['rounded border px-1 py-0.5 text-center text-[10px]', selected
+            ? 'border-primary/60 bg-primary/15 font-medium text-primary'
+            : 'border-border/60 bg-secondary/40 text-muted-foreground hover:bg-accent hover:text-foreground']
+          : ['flex items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] hover:bg-muted/70',
+            selected && 'bg-primary/15 font-medium text-foreground'])}
+        onClick={() => changeQuality(id)}>
+        {compact ? (id === 'auto' ? label : t(key + '.compact')) : <>
+          <Gauge size={11} className="text-muted-foreground" />
+          <span className="flex-1">{label}</span>
+          {id !== 'medium' && <span className="text-[10px] text-muted-foreground">{t(key + '.badge')}</span>}
+          {selected && <Check size={12} className="text-primary" />}
+        </>}
+      </button>;
+    })}
+  </div>;
+}
+
+export function VncOfficeOptions({ view, quality, changeQuality, compact, onCloseAutoFocus }: VncPanelProps & QualityProps) {
   const { t } = useI18n();
   const presets = [
     ['high', tr(t, 'remoteDesktop.vnc.office', 'Office HD')],
@@ -90,7 +128,7 @@ export function VncOfficeOptions({ view, quality, changeQuality, compact }: {
         <Scan size={14} />{!compact && title}<ChevronDown size={12} />
       </button>
     </PopoverTrigger>
-    <PopoverContent className="w-64 space-y-2 p-3 text-xs">
+    <PopoverContent onCloseAutoFocus={onCloseAutoFocus} className="w-64 space-y-2 p-3 text-xs">
       {presets.map(([id, name]) => <PopoverClose key={id} asChild>
         <button type="button" aria-pressed={quality === id} className="flex w-full items-center justify-between rounded px-2 py-1 hover:bg-muted aria-pressed:bg-primary/10"
           onClick={() => changeQuality(id)}>{name}{quality === id && <Check size={12} />}</button>

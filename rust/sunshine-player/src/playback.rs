@@ -94,6 +94,12 @@ impl Retries {
             self.stable_since = None;
         }
     }
+
+    // Only an explicit refusal proves the previous Resume didn't start.
+    // Never clear this guard on a timeout or a dropped reply.
+    fn rejected_resume(&mut self) -> bool {
+        std::mem::take(&mut self.final_resume_pending)
+    }
 }
 
 pub(super) use deskferry_stream::BlackWatch;
@@ -414,16 +420,20 @@ impl Session {
     fn recover_virtual(&mut self, retry: stream::StartRetry) -> bool {
         if !self.settings.auto_reconnect
             || self.settings.profile.display_id != deskferry_sunshine::VIRTUAL_SECONDARY_ID
-            || !self.recovery.matches_desktop(&self.settings.profile.display_id)
+            || !self
+                .recovery
+                .matches_desktop(&self.settings.profile.display_id)
             || self.switch_at.is_some()
             || (retry == stream::StartRetry::ReuseVirtual && self.rollback.is_some())
-            || (retry == stream::StartRetry::VirtualActive && self.recovery.restoring_single_virtual())
+            || (retry == stream::StartRetry::VirtualActive
+                && self.recovery.restoring_single_virtual())
             || !self.start_budget.take_virtual(retry)
         {
             return false;
         }
         self.disconnect();
-        self.recovery.resume_after_interruption(&self.settings.profile);
+        self.recovery
+            .resume_after_interruption(&self.settings.profile);
         self.start_retry = Some(retry);
         // Capture verification already waited a full inventory cache cycle.
         // Give Sunshine time to release the old stream before reading live paths.
@@ -465,18 +475,37 @@ impl Session {
                     crate::recovery_log::record("virtual-topology-rejected");
                     return;
                 }
+                let retry = stream::StartRetry::for_error(&error);
+                // Once the targeted display adjustment has been attempted,
+                // let Windows finish switching desktops. Subsequent attempts
+                // recheck the identity, running app and current display; they
+                // cannot create another automatic VDD or cancel a session.
+                if self.settings.auto_reconnect
+                    && self.rollback.is_none()
+                    && self.switch_at.is_none()
+                    && self.settings.profile.display_id.is_empty()
+                    && self.recovery.matches_desktop("")
+                    && self.recovery.options.display == DisplayTarget::Default
+                    && (retry.is_none() || self.start_budget != stream::StartBudget::Available)
+                    && stream::StartRetry::can_wait_for_capture(&error, self.retries.had_frame)
+                {
+                    crate::recovery_log::record("waiting-for-capture");
+                    self.recovery.resume_after_interruption(&self.settings.profile);
+                    let sole_virtual = self.retries.rejected_resume();
+                    self.connection_failed(events, error.to_string());
+                    if sole_virtual && self.retry_at.is_some() {
+                        self.start_retry = Some(stream::StartRetry::ContinueDefault);
+                        self.retries.final_resume_pending = true;
+                    }
+                    return;
+                }
                 let code = match &error {
                     deskferry_sunshine::Error::DisplayDeferred { .. } => "DISPLAY_CONFIG_DEFERRED",
                     deskferry_sunshine::Error::NoActiveDisplay { .. } => "NO_ACTIVE_DISPLAY",
                     deskferry_sunshine::Error::NoAppToResume => "NO_APP_TO_RESUME",
                     _ => "START_FAILED",
                 };
-                self.start_failed(
-                    events,
-                    error.to_string(),
-                    code,
-                    stream::StartRetry::for_error(&error),
-                );
+                self.start_failed(events, error.to_string(), code, retry);
             }
             Err(stream::OpenError::Unavailable(error)) => {
                 self.start_failed(events, error, "DISPLAY_UNAVAILABLE", None);
@@ -507,11 +536,10 @@ impl Session {
                     self.retries.final_resume_pending = true;
                     self.start_retry = Some(stream::StartRetry::ContinueDefault);
                     status("正在等待主机确认桌面画面…");
-                    self.retry_at = Some(
-                        Instant::now()
-                            + deskferry_sunshine::DISPLAY_INVENTORY_CACHE
-                            + Duration::from_millis(100),
-                    );
+                    // CapturePlan::verify has already waited out the full
+                    // inventory cache. Only allow the previous RTSP session
+                    // to drain before checking the sole active output again.
+                    self.retry_at = Some(Instant::now() + Duration::from_millis(1100));
                 } else {
                     self.start_failed(events, error, "DISPLAY_UNAVAILABLE", None);
                 }
@@ -562,6 +590,7 @@ impl Session {
         self.metrics = Metrics {
             active: true,
             received_at_sample_start: self.sink.received_frames.load(Ordering::Relaxed),
+            dropped_at_sample_start: self.sink.dropped_frames.load(Ordering::Relaxed),
             previous_bytes: self
                 .connection
                 .as_ref()
@@ -673,6 +702,9 @@ impl Session {
         let Some(window) = &self.window else {
             return Ok(());
         };
+        let visible = self.metrics.active
+            && self.visible
+            && self.clipboard_hwnd().is_some_and(embedded_input::visible);
         let Some(video) = &mut self.video else {
             return Ok(());
         };
@@ -682,7 +714,12 @@ impl Session {
             buffer.wake_pending = false;
             std::mem::take(&mut buffer.frames)
         };
-        for frame in batch {
+        let mut before = visible.then(|| video.presentation_counts());
+        if !visible {
+            self.metrics.cadence.interrupt();
+        }
+        let mut batch = batch.into_iter();
+        while let Some(frame) = batch.next() {
             if frame.reset {
                 video.reset();
             }
@@ -698,6 +735,16 @@ impl Session {
                 },
             ) {
                 Ok(count) => {
+                    // In both player modes measure completed submissions, even
+                    // if one UI wake-up drains multiple queued pictures. Keep
+                    // the normal path at one pair of counter reads per batch.
+                    if self.benchmark.is_some()
+                        && let Some(prev) = &mut before
+                    {
+                        let after = video.presentation_counts();
+                        self.metrics.record_present(*prev, after, true);
+                        *prev = after;
+                    }
                     if count > 0 {
                         self.consecutive_errors = 0;
                         self.last_frame = render_started;
@@ -708,8 +755,11 @@ impl Session {
                         self.abr.frames = self.abr.frames.saturating_add(count);
                     }
                     if self.metrics.active && count > 0 {
-                        self.metrics.frames = self.metrics.frames.saturating_add(count);
-                        self.metrics.render_time += render_started.elapsed();
+                        self.metrics.record_decode(
+                            count,
+                            render_started.elapsed(),
+                            self.benchmark.is_some(),
+                        );
                     }
                     if count > 0 && !self.first_frame {
                         self.first_frame = true;
@@ -725,6 +775,10 @@ impl Session {
                     }
                     let mut buffer = self.sink.buffer.lock().map_err(|err| err.to_string())?;
                     buffer.await_keyframe = true;
+                    self.sink.dropped_frames.fetch_add(
+                        (1 + batch.len() + buffer.frames.len()) as u64,
+                        Ordering::Relaxed,
+                    );
                     buffer.frames.clear();
                     if let Some(connection) = &self.connection {
                         let _ = connection.request_keyframe();
@@ -732,6 +786,12 @@ impl Session {
                     break;
                 }
             }
+        }
+        if self.benchmark.is_none()
+            && let Some(before) = before
+        {
+            self.metrics
+                .record_present(before, video.presentation_counts(), false);
         }
         if let Some(size) = video.presented_size() {
             if self.video_size != Some(size) {
@@ -767,15 +827,16 @@ impl Session {
         let received_per_second = received.saturating_sub(self.metrics.received_at_sample_start)
             as f64
             / elapsed.as_secs_f64();
-        let frames_per_second = f64::from(frames) / elapsed.as_secs_f64();
+        let frames_per_second = self.metrics.displayed as f64 / elapsed.as_secs_f64();
         let render_ms = self.metrics.render_time.as_secs_f64() * 1000.0 / f64::from(frames.max(1));
         let network = connection.network_stats().ok();
         let previous_bytes = self.metrics.previous_bytes;
-        self.metrics.previous_bytes = network.as_ref().map(|stats| stats.video_bytes);
         let bitrate = network
             .as_ref()
             .and_then(|n| n.video_mbps(previous_bytes, elapsed));
-        let watch_desktop = self.recovery.matches_desktop(&self.settings.profile.display_id)
+        let watch_desktop = self
+            .recovery
+            .matches_desktop(&self.settings.profile.display_id)
             && !self.settings.view_only;
         if watch_desktop && frames > 0 {
             let watch = &mut self.metrics.black;
@@ -783,7 +844,7 @@ impl Session {
             if watch.sample(bitrate.is_some_and(|rate| rate > 3.0), || {
                 self.video.as_mut().is_some_and(Video::is_black)
             }) {
-                crate::recovery_log::record("black-keyframe");
+                crate::recovery_log::record(if prompted { "wake-keyframe" } else { "black-keyframe" });
                 let _ = connection.request_keyframe();
             }
             if prompted != watch.confirmed() {
@@ -814,6 +875,21 @@ impl Session {
             })
             .unwrap_or_default();
         let (width, height) = self.video_size.unwrap_or_default();
+        let hardware = self.video.as_ref().is_some_and(Video::hardware);
+        let dropped = self.sink.dropped_frames.load(Ordering::Relaxed);
+        if let Some(collector) = &mut self.benchmark {
+            let sample = self.metrics.sample(
+                elapsed,
+                received,
+                dropped,
+                network,
+                (width, height),
+                hardware,
+            );
+            if !collector.append(sample) {
+                self.benchmark = None;
+            }
+        }
         emit(
             json!({"type":"stats","fps":frames_per_second,"receivedFps":received_per_second,
             "latency":latency,"bitrate":bitrate,"decodeMs":render_ms,
@@ -822,7 +898,7 @@ impl Session {
             "requestedBitrate":f64::from(self.recovery.bitrate_kbps) / 1000.0,
             "hostMaxBitrate":self.abr.host_max_kbps.map(|v| f64::from(v) / 1000.0),
             "loss":loss,"codec":self.codec,"width":width,"height":height,
-            "hardware":self.video.as_ref().is_some_and(Video::hardware),
+            "hardware":hardware,
             "audioOutput": SOUND.status(self.sink.id)}),
         );
         if !self.abr.attempted
@@ -835,7 +911,11 @@ impl Session {
         }
         self.metrics.period_start = now;
         self.metrics.frames = 0;
+        self.metrics.displayed = 0;
+        self.metrics.submit_times.clear();
+        self.metrics.previous_bytes = network.as_ref().map(|stats| stats.video_bytes);
         self.metrics.received_at_sample_start = received;
+        self.metrics.dropped_at_sample_start = dropped;
         self.metrics.render_time = Duration::ZERO;
         Some(now + Duration::from_secs(1))
     }
@@ -924,7 +1004,7 @@ impl Session {
         };
         match video.snapshot() {
             Ok((w, h, pixels)) => {
-                std::thread::spawn(move || match save_screenshot(w, h, &pixels) {
+                std::thread::spawn(move || match save_screenshot("Sunshine", w, h, &pixels) {
                     Ok(path) => status(&format!("截图已保存到 {}", path.display())),
                     Err(error) => status(&format!("无法保存截图。{error}")),
                 });
@@ -934,7 +1014,12 @@ impl Session {
     }
 }
 
-fn save_screenshot(width: u32, height: u32, pixels: &[u8]) -> Result<std::path::PathBuf, String> {
+pub(super) fn save_screenshot(
+    source: &'static str,
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+) -> Result<std::path::PathBuf, String> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::{
         System::Com::CoTaskMemFree,
@@ -960,7 +1045,7 @@ fn save_screenshot(width: u32, height: u32, pixels: &[u8]) -> Result<std::path::
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let path = folder.join(format!("Sunshine-{stamp}-{}.png", std::process::id()));
+    let path = folder.join(format!("{source}-{stamp}-{}.png", std::process::id()));
     image::save_buffer(&path, pixels, width, height, image::ColorType::Rgba8)
         .map_err(|e| e.to_string())?;
     Ok(path)
@@ -971,28 +1056,9 @@ impl ApplicationHandler<Event> for Session {
         if self.window.is_some() {
             return;
         }
-        let mut attr = Window::default_attributes()
-            .with_title("TernDock")
-            .with_class_name("TernDockStream")
-            .with_skip_taskbar(true)
-            .with_decorations(false)
-            .with_visible(false)
-            .with_inner_size(winit::dpi::PhysicalSize::new(960, 540));
-        if let Some([x, y]) = self.monitor_center {
-            attr = attr.with_position(winit::dpi::PhysicalPosition::new(
-                x.saturating_sub(480),
-                y.saturating_sub(270),
-            ));
-        }
-        match events.create_window(attr) {
-            Ok(window) => {
-                window.set_ime_allowed(true);
+        match surface::create(events, self.monitor_center) {
+            Ok((window, hwnd)) => {
                 self.window = Some(window);
-                let Some(hwnd) = self.clipboard_hwnd() else {
-                    emit(json!({"type":"error","message":"无法创建远程桌面窗口。"}));
-                    self.close(events);
-                    return;
-                };
                 emit(json!({"type":"window","hwnd":hwnd.get()}));
                 self.apply_controls();
                 // Focus signals placement even for a hidden surface. A bounded

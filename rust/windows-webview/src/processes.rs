@@ -11,27 +11,6 @@ use windows::Win32::{
 
 pub struct ProcessJob(isize);
 
-/// Restore just the visible top-level window of an existing child process.
-/// No title matching (remote addresses and titles need not be unique).
-pub fn focus_child_window(pid: u32) {
-    use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
-    unsafe extern "system" fn visit(window: HWND, pid: isize) -> i32 {
-        unsafe {
-            let mut owner = 0;
-            GetWindowThreadProcessId(window, &mut owner);
-            if owner != pid as u32 || IsWindowVisible(window) == 0 {
-                return 1;
-            }
-            if IsIconic(window) != 0 {
-                ShowWindowAsync(window, SW_RESTORE);
-            }
-            SetForegroundWindow(window);
-            0
-        }
-    }
-    unsafe { EnumWindows(Some(visit), pid as isize); }
-}
-
 impl ProcessJob {
     pub fn attach(process: isize) -> windows::core::Result<Self> {
         use windows::Win32::System::JobObjects::{

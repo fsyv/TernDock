@@ -1,6 +1,11 @@
 #![cfg(windows)]
 
+pub mod application_link;
 pub mod appearance;
+pub mod input_meter;
+pub mod display_driver;
+#[path = "../../windows-monitor.rs"]
+pub mod monitor;
 #[path = "../../windows-system-keys.rs"]
 pub mod system_keys;
 pub mod file_drag;

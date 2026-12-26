@@ -158,6 +158,14 @@ export const zhTWCoreMessages: Messages = {
   'appLock.reset.resetting': '正在重設...',
   'appLock.reset.error': '無法重設應用程式鎖定，請重試。',
   'topTabs.lockApp': '鎖定 TernDock',
+  'topTabs.vault': '主機庫',
+  'window.minimize': '最小化視窗',
+  'window.maximize': '最大化視窗',
+  'window.restore': '還原視窗',
+  'window.close': '關閉視窗',
+  'vault.hosts.notesAria': '主機備註',
+  'vault.groups.notesAria': '群組備註',
+  'vault.groups.managed': '已託管',
 
   // Settings shell
   'settings.title': '設定',
@@ -521,7 +529,7 @@ export const zhTWCoreMessages: Messages = {
 - \`--top-tab-active-fg\` — 選取分頁的文字顏色（預設為目前的文字顏色）
 - \`--top-tab-active-border\` — 1px 內描邊（預設透明，也就是沒有邊框）
 
-Vaults 分頁維持扁平，不使用這塊背景。
+主機庫分頁維持扁平，不使用這塊背景。
 
 \`\`\`css
 .top-tab[data-active="true"] {

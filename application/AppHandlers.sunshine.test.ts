@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { handleConnectToHostImpl, handleTrayPanelConnectImpl, moveSessionToNewWindowImpl } from './app/AppHandlers';
 import { createHostTerminalSession } from './state/sessionFactories';
+import { watchNativeDesktops } from './state/nativeDesktops';
+import { withNativeDesktop } from '../domain/nativeDesktop';
 import type { Host, TerminalSession } from '../domain/models';
 import { sunshine } from '../infrastructure/sunshine/bridge';
 import { netcattyBridge } from '../infrastructure/services/netcattyBridge';
@@ -11,6 +13,42 @@ const computer: Host = {
   protocol: 'ssh', username: 'ssh-only', port: 22,
   sunshineConfig: { enabled: true, defaultConnect: true, port: 48489, fps: 90 },
 };
+
+test('saved desktop routes only launch through a live API 2 viewer, never the package manager', async t => {
+  const host = withNativeDesktop({ ...computer, hostname: '192.168.1.7' }, 'example.viewer', 45970);
+  let api = 1;
+  let enabled = true;
+  let changed = () => {};
+  t.mock.method(netcattyBridge, 'get', () => ({
+    nativeDesktop: () => assert.fail('package actions must never launch a session'),
+    listPlugins: async () => [{ id: 'example.viewer', enabled, manifest: { main: { native: { api, kind: 'desktop' } } } }],
+    onPluginContributionsChanged: (listener: () => void) => { changed = listener; return () => {}; },
+  }));
+  const unsubscribe = watchNativeDesktops();
+  t.after(unsubscribe);
+  const logs: { protocol: string; username: string }[] = [];
+  const errors: string[] = [];
+  const context = () => ({
+    systemInfoRef: { current: { username: 'user', hostname: 'laptop' } },
+    resolveHostAuth: () => assert.fail('desktop route must not resolve SSH credentials'),
+    connectToHost: (target: Host) => { assert.equal(target, host); return 'session'; },
+    addConnectionLog: (log: typeof logs[number]) => logs.push(log),
+    toast: { error: (error: string) => errors.push(error) },
+  });
+  await Promise.resolve();
+  assert.equal(handleConnectToHostImpl(context, host), null);
+  api = 2;
+  changed();
+  await Promise.resolve();
+  assert.equal(handleConnectToHostImpl(context, host, true), null);
+  assert.equal(handleConnectToHostImpl(context, host), 'session');
+  enabled = false;
+  changed();
+  await Promise.resolve();
+  assert.equal(handleConnectToHostImpl(context, host), null);
+  assert.equal(errors.length, 2);
+  assert.deepEqual(logs.map(log => [log.protocol, log.username]), [[host.protocol, '']]);
+});
 
 test('unsupported clients prompt before changing a Sunshine default and never open a hidden fallback', t => {
   t.mock.method(netcattyBridge, 'get', () => ({ sunshineAvailable: false }));

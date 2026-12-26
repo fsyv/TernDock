@@ -29,22 +29,7 @@ pub use terndock_desktop_media::{VIDEO_AV1, VIDEO_H264, VIDEO_HEVC};
 pub const HOST_CURSOR_SHAPE: u32 = 0x40;
 pub const KEY_FLAG_NON_NORMALIZED: u8 = 0x01;
 
-/// Calculate after resolving "follow screen" and refresh rate, never from
-/// an old fixed preset. Keep the host editor preview in domain/sunshine.ts in sync.
-pub fn automatic_bitrate_mbps(
-    width: u32,
-    height: u32,
-    fps: u32,
-    quality_factor: f64,
-    chroma_444: bool,
-) -> u32 {
-    let pixels = f64::from(width) * f64::from(height);
-    let refresh = f64::from(fps) / 60.0;
-    let frame_factor = if fps <= 60 { refresh } else { refresh.sqrt() };
-    let chroma = if chroma_444 { 2.0 } else { 1.0 };
-    let mbps = 20.0 * pixels / (1920.0 * 1080.0) * frame_factor * quality_factor * chroma;
-    mbps.round().clamp(2.0, 500.0) as u32
-}
+pub use terndock_desktop_media::automatic_bitrate_mbps;
 
 pub struct Config {
     pub host: String,

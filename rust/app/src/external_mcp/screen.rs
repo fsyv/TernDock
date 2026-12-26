@@ -6,6 +6,7 @@ use tokio::time::sleep;
 use uuid::Uuid;
 
 use super::{PermissionMode, Scope, Session, timestamp};
+use crate::plugins::desktop_plugin_id;
 use crate::sunshine::desktop as stream;
 use crate::{
     app_lock::AppLock,
@@ -23,12 +24,55 @@ fn flag(params: &Value, name: &str, default: bool) -> Result<bool, String> {
     }
 }
 
+fn uses_stream(protocol: &str) -> bool {
+    protocol == "sunshine" || desktop_plugin_id(protocol).is_some()
+}
+
+pub(super) fn is_desktop_protocol(protocol: &str) -> bool {
+    matches!(protocol, "rdp" | "vnc") || uses_stream(protocol)
+}
+
 fn target_for(app: &AppHandle, origin: &str, id: &str, protocol: &str) -> Option<DesktopTarget> {
     match protocol {
-        "sunshine" => stream::target(app, origin, id),
+        "sunshine" => stream::target(app, origin, id, None),
         "rdp" | "vnc" => app.state::<RemoteDesktops>().capability_target(origin, id),
-        _ => None,
+        _ => stream::target(app, origin, id, Some(desktop_plugin_id(protocol)?)),
     }
+}
+
+// The renderer knows the tab's protocol, but only the native session knows
+// whether the peer currently permits desktop observation and input. Never
+// hold the scope lock while consulting another session's live state.
+pub(super) fn connected_desktops(app: &AppHandle, scope: &Scope) -> Vec<Session> {
+    let sessions = scope.sessions.lock().unwrap().clone();
+    sessions
+        .into_iter()
+        .filter(|s| listed(s, || target_for(app, "main", s.id(), s.protocol())))
+        .collect()
+}
+
+pub(super) fn describe(app: &AppHandle, session: &Session) -> Option<Value> {
+    let mut row = json!({"sessionId":session.id(), "protocol":session.protocol(), "connected":true,
+        "label":session.label, "hostname":session.hostname});
+    if uses_stream(session.protocol()) {
+        let details = stream::describe(app, session.id(), desktop_plugin_id(session.protocol()));
+        // A missing grant must not turn an extension into a generic desktop.
+        if desktop_plugin_id(session.protocol()).is_some() && details.is_none() {
+            return None;
+        }
+        if let Some(info) = details {
+            row["view"] = info;
+        }
+    }
+    Some(row)
+}
+
+fn listed(session: &Session, target: impl FnOnce() -> Option<DesktopTarget>) -> bool {
+    session.connected
+        && session.graphical()
+        && (desktop_plugin_id(session.protocol()).is_none()
+            || target()
+                .is_some_and(|t| session.publisher == "main" || session.publisher == t.owner))
 }
 
 pub(crate) async fn capture(
@@ -40,7 +84,7 @@ pub(crate) async fn capture(
     let id = session.id();
     let target = target_for(app, origin, id, session.protocol())
         .ok_or("The scoped remote desktop is disconnected")?;
-    let _access = (session.protocol() == "sunshine")
+    let _access = uses_stream(session.protocol())
         .then(|| stream::authorize(app, id, &target, false))
         .transpose()?;
     let result = renderer_request(
@@ -73,9 +117,7 @@ fn select(sessions: &[Session], params: &Value) -> Result<Session, String> {
         ),
     };
     let mut matches = sessions.iter().filter(|session| {
-        session.connected
-            && matches!(session.protocol(), "rdp" | "vnc" | "sunshine")
-            && explicit.is_none_or(|id| session.id() == id)
+        session.connected && session.graphical() && explicit.is_none_or(|id| session.id() == id)
     });
     matches
         .next()
@@ -215,7 +257,7 @@ impl Request<'_> {
         if let Some(capture_id) = args.get("observedCaptureId") {
             input["observedCaptureId"] = capture_id.clone();
         }
-        let access = (self.session.protocol() == "sunshine")
+        let access = uses_stream(self.session.protocol())
             .then(|| stream::authorize(self.app, self.session.id(), &self.target, true))
             .transpose()?;
         let dispatch = renderer_request(self.app, &self.target.owner, "remoteDesktop.act", input);
@@ -315,7 +357,7 @@ pub(super) async fn external(
     params: &Value,
 ) -> Result<Value, String> {
     let revision = scope.privacy_revision();
-    let session = select(&scope.sessions.lock().unwrap(), params)?;
+    let session = select(&connected_desktops(app, scope), params)?;
     let target = target_for(app, "main", session.id(), session.protocol())
         .filter(|target| session.publisher == "main" || target.owner == session.publisher)
         .ok_or("The scoped remote desktop is disconnected")?;
@@ -420,13 +462,69 @@ mod tests {
         publish_sessions(&mut live, "main", vec![main.clone()], false).unwrap();
         assert_eq!(live.len(), 2);
         assert!(select(&live, &json!({})).is_err());
-        assert_eq!(select(&live, &json!({"sessionId":"copy"})).unwrap().publisher, "session-window-a");
+        assert_eq!(
+            select(&live, &json!({"sessionId":"copy"}))
+                .unwrap()
+                .publisher,
+            "session-window-a"
+        );
         assert!(publish_sessions(&mut live, "session-window-a", vec![main], false).is_err());
         assert!(publish_sessions(&mut live, "main", vec![copy], true).is_err());
         assert_eq!(live.len(), 2);
-        assert!(serde_json::to_value(&live[0]).unwrap().get("publisher").is_none());
+        assert!(
+            serde_json::to_value(&live[0])
+                .unwrap()
+                .get("publisher")
+                .is_none()
+        );
         publish_sessions(&mut live, "session-window-a", vec![], false).unwrap();
         assert_eq!(select(&live, &json!({})).unwrap().id(), "original");
+    }
+
+    #[test]
+    fn desktop_extensions_preserve_the_provider_and_never_become_terminal_targets() {
+        let protocol = "plugin:example.vendor.viewer.nativeDesktop";
+        let mut desktop = session("extended", protocol, true);
+        assert!(protocol.len() > 32 && desktop.valid());
+        assert_eq!(desktop_plugin_id(protocol), Some("example.vendor.viewer"));
+        assert!(desktop.graphical() && uses_stream(protocol));
+        assert!(!desktop.can_read_sftp() && !desktop.supports_reviewed_command());
+        let live = || {
+            Some(DesktopTarget {
+                owner: "popup".into(),
+                connection_id: Uuid::new_v4(),
+            })
+        };
+        desktop.publisher = "main".into();
+        assert!(!listed(&desktop, || None));
+        assert!(listed(&desktop, live));
+        desktop.publisher = "other".into();
+        assert!(!listed(&desktop, live));
+        desktop.publisher = "popup".into();
+        assert!(listed(&desktop, live));
+        assert!(!listed(&desktop, || None));
+        let sessions = vec![desktop, session("shell", "plugin:example.shell", true)];
+        assert_eq!(select(&sessions, &json!({})).unwrap().protocol(), protocol);
+        assert!(select(&sessions, &json!({"sessionId":"shell"})).is_err());
+        for bad in [
+            "plugin:.nativeDesktop",
+            "plugin:example/view.nativeDesktop",
+            "plugin:example.viewer.nativedesktop",
+            "example.viewer.nativeDesktop",
+            "plugin:example.viewer.nativeDesktop.extra",
+            "plugin:example..viewer.nativeDesktop",
+        ] {
+            assert!(!is_desktop_protocol(bad), "{bad}");
+        }
+        assert!(!session("a", &"x".repeat(33), true).valid());
+        assert!(
+            !session(
+                "b",
+                &format!("plugin:example.{}.nativeDesktop", "x".repeat(128)),
+                true
+            )
+            .valid()
+        );
     }
 
     #[test]

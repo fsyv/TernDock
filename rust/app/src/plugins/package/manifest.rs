@@ -508,13 +508,21 @@ pub(crate) fn runtime_kind(manifest: &Value) -> Result<&'static str, String> {
     let contributions = &manifest["contributes"];
     let no_companions = items(&manifest["companionExecutables"]).next().is_none();
     if let Some(native) = main.get("native") {
-        if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-            return Err("This extension requires Windows x64".into());
+        let target = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("windows", "x86_64") => "windows-x86_64",
+            ("macos", "x86_64") => "macos-x86_64",
+            ("macos", "aarch64") => "macos-aarch64",
+            _ => return Err("当前系统不支持此桌面扩展".into()),
+        };
+        let host = native["kind"] == "host";
+        if native["platform"] != target || (host && !cfg!(windows)) {
+            return Err(format!("当前系统需要 {target} 版本的扩展"));
         }
         if main.as_object().is_none_or(|v| v.len() != 1)
-            || native["kind"] != "desktop"
-            || native["api"] != 1
-            || native["platform"] != "windows-x86_64"
+            || (!host && native["kind"] != "desktop")
+            || native["api"] != 2
+            || strings(&native["capabilities"]).any(|f| f == "standby") != host
+            || (host && strings(&native["capabilities"]).any(|f| f == "wake"))
             || !no_companions
             || !permissions.is_null()
             || !contributions.is_null()

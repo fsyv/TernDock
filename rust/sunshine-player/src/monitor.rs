@@ -2,53 +2,16 @@
 //! moves. Sample its actual monitor after placement and while playing, never
 //! deriving a resolution from the window's (possibly scaled) desktop bounds.
 use super::*;
-use windows_sys::Win32::Graphics::Gdi::{
-    DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW,
-    MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
-};
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct Monitor {
-    pub handle: usize,
-    pub size: (u32, u32),
-    pub refresh: Option<u32>,
-}
+#[path = "../../windows-monitor.rs"]
+mod system;
+pub(super) use system::Monitor;
 
 impl Monitor {
     pub fn read(window: &Window, follow_refresh: bool) -> Option<Self> {
         let RawWindowHandle::Win32(raw) = window.window_handle().ok()?.as_raw() else {
             return None;
         };
-        // Read a single monitor snapshot. Removal during a display settings
-        // change can invalidate the handle between queries; retry on next tick.
-        unsafe {
-            let handle = MonitorFromWindow(raw.hwnd.get() as *mut _, MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFOEXW::default();
-            info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-            if GetMonitorInfoW(handle, &mut info.monitorInfo) == 0 {
-                return None;
-            }
-            let rect = info.monitorInfo.rcMonitor;
-            let width = u32::try_from(rect.right - rect.left).ok()?;
-            let height = u32::try_from(rect.bottom - rect.top).ok()?;
-            if width == 0 || height == 0 {
-                return None;
-            }
-            let mut mode = DEVMODEW {
-                dmSize: size_of::<DEVMODEW>() as u16,
-                ..Default::default()
-            };
-            let refresh = (follow_refresh
-                && EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode)
-                    != 0
-                && mode.dmDisplayFrequency > 1)
-                .then_some(mode.dmDisplayFrequency.min(480));
-            Some(Self {
-                handle: handle as usize,
-                size: (width, height),
-                refresh,
-            })
-        }
+        Self::from_window(raw.hwnd.get(), follow_refresh)
     }
 }
 

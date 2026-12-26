@@ -65,7 +65,12 @@ const QUICK_CONNECT_PROTOCOLS: ReadonlyArray<{
 
 
 // Wizard steps
-type WizardStep = "protocol" | "username" | "knownhost" | "auth";
+type WizardStep = "protocol" | "username" | "auth";
+
+function firstStep(target: QuickConnectTarget, warnings?: string[]): WizardStep {
+  if (target.protocol !== "ssh" || warnings?.length) return "protocol";
+  return target.username?.trim() ? "auth" : "username";
+}
 
 interface QuickConnectWizardProps {
   open: boolean;
@@ -93,7 +98,7 @@ const QuickConnectWizard: React.FC<QuickConnectWizardProps> = ({
   const { t } = useI18n();
   // Wizard state
   const initialProtocol: QuickConnectProtocol = target.protocol ?? "ssh";
-  const [step, setStep] = useState<WizardStep>("protocol");
+  const [step, setStep] = useState<WizardStep>(() => firstStep(target, warnings));
   const [protocol, setProtocol] = useState<QuickConnectProtocol>(initialProtocol);
   const [username, setUsername] = useState(target.username || "");
   const [domain, setDomain] = useState(target.domain || "");
@@ -103,12 +108,6 @@ const QuickConnectWizard: React.FC<QuickConnectWizardProps> = ({
   const [vncUsernameOpen, setVncUsernameOpen] = useState<boolean>(
     Boolean(target.username),
   );
-
-  // Known host verification state
-  const [knownHostInfo, setKnownHostInfo] = useState<{
-    keyType: string;
-    fingerprint: string;
-  } | null>(null);
 
   // Auth state
   const [authMethod, setAuthMethod] = useState<QuickConnectAuthMethod>("password");
@@ -126,7 +125,7 @@ const QuickConnectWizard: React.FC<QuickConnectWizardProps> = ({
   React.useEffect(() => {
     if (open) {
       const nextProto: QuickConnectProtocol = target.protocol ?? "ssh";
-      setStep("protocol");
+      setStep(firstStep(target, warnings));
       setProtocol(nextProto);
       setUsername(target.username || "");
       setDomain(target.domain || "");
@@ -138,9 +137,8 @@ const QuickConnectWizard: React.FC<QuickConnectWizardProps> = ({
       setSelectedIdentityId(null);
       setSaveOptionsOpen(false);
       setShowPassword(false);
-      setKnownHostInfo(null);
     }
-  }, [open, target]);
+  }, [open, target, warnings]);
 
   const canUseSelectedIdentity = useMemo(
     () => isQuickConnectIdentityUsable(selectedIdentity, keys, protocol),
@@ -227,13 +225,9 @@ const QuickConnectWizard: React.FC<QuickConnectWizardProps> = ({
           setStep("auth");
           break;
         }
-        // Always go to username step to let user confirm/edit username
         setStep("username");
         break;
       case "username":
-        setStep("auth");
-        break;
-      case "knownhost":
         setStep("auth");
         break;
       case "auth":
@@ -247,9 +241,6 @@ const QuickConnectWizard: React.FC<QuickConnectWizardProps> = ({
     switch (step) {
       case "username":
         setStep("protocol");
-        break;
-      case "knownhost":
-        setStep("username");
         break;
       case "auth":
         setStep(protocol === "vnc" ? "protocol" : "username");
@@ -295,8 +286,6 @@ const QuickConnectWizard: React.FC<QuickConnectWizardProps> = ({
         return true;
       case "username":
         return username.trim().length > 0;
-      case "knownhost":
-        return true;
       case "auth":
         if (selectedIdentity && protocol !== "telnet") return canUseSelectedIdentity;
         if (protocol === "vnc") {
@@ -482,29 +471,6 @@ const QuickConnectWizard: React.FC<QuickConnectWizardProps> = ({
     </div>
   );
 
-  // Render known host verification step
-  const renderKnownHostStep = () => (
-    <div className="space-y-4">
-      <h3 className="text-base font-semibold text-amber-600 dark:text-amber-500">
-        {t("quickConnect.knownHost.title")}
-      </h3>
-      <div className="space-y-2 text-sm text-muted-foreground">
-        <p>{t("quickConnect.knownHost.authenticity", { hostname: target.hostname })}</p>
-        {knownHostInfo && (
-          <>
-            <p className="font-medium text-foreground">
-              {t("quickConnect.knownHost.fingerprintLabel", { keyType: knownHostInfo.keyType })}
-            </p>
-            <p className="font-mono text-xs bg-muted p-2 rounded break-all">
-              {knownHostInfo.fingerprint}
-            </p>
-          </>
-        )}
-        <p>{t("quickConnect.knownHost.addQuestion")}</p>
-      </div>
-    </div>
-  );
-
   // Render auth step
   const renderAuthStep = () => (
     <div className="space-y-4">
@@ -597,6 +563,7 @@ const QuickConnectWizard: React.FC<QuickConnectWizardProps> = ({
               <button
                 type="button"
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                aria-label={t(showPassword ? "hostDetails.password.hide" : "hostDetails.password.show")}
                 onClick={() => setShowPassword(!showPassword)}
               >
                 {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -778,7 +745,6 @@ const QuickConnectWizard: React.FC<QuickConnectWizardProps> = ({
         <div className="px-6 py-4">
           {step === "protocol" && renderProtocolStep()}
           {step === "username" && renderUsernameStep()}
-          {step === "knownhost" && renderKnownHostStep()}
           {step === "auth" && renderAuthStep()}
         </div>
 
@@ -798,21 +764,7 @@ const QuickConnectWizard: React.FC<QuickConnectWizardProps> = ({
             )}
           </Button>
 
-          {step === "knownhost" ? (
-            <div className="flex items-center gap-2">
-              <Button variant="secondary" onClick={handleContinue}>
-                {t("common.continue")}
-              </Button>
-              <Button
-                onClick={() => {
-                  // Add to known hosts then continue
-                  handleContinue();
-                }}
-              >
-                {t("quickConnect.knownHost.addAndContinue")}
-              </Button>
-            </div>
-          ) : step === "auth" ? (
+          {step === "auth" ? (
             <div className="flex items-center gap-2">
               {onAddKey &&
                 authMethod === "key" &&

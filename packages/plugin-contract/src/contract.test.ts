@@ -59,6 +59,42 @@ test("plugin manifest schema accepts the internal contract", () => {
   assert.equal(validate({ ...validManifest, version: "1.0.0-01" }), false);
 });
 
+test("desktop permissions use a single complete directional transfer policy", () => {
+  const valid = validator("NativeDesktopGrant");
+  const base = { input: true, sound: false, gamepad: false, assistant: false };
+  const off = { toHost: false, toViewer: false };
+  const extra = {
+    clipboard: { ...off, toHost: true }, images: off, files: off, applications: false,
+    virtualDisplays: false, privacy: false, curtain: false, power: false, microphone: false,
+  };
+  assert.equal(valid(base), true);
+  assert.equal(valid({ ...base, extra }), true);
+  assert.equal(valid({ ...base, clipboard: true }), false);
+  assert.equal(valid({ ...base, extra: { ...extra, clipboard: { toHost: true } } }), false);
+  assert.equal(valid({ ...base, extra: { ...extra, power: null } }), false);
+});
+
+test("native desktop declarations and both sides of the handshake are API 2 only", () => {
+  const entry = validator("NativeDesktopEntrypoint");
+  const open = validator("NativeDesktopOpen");
+  const ready = validator("NativeDesktopReady");
+  const capabilities = ["lan", "input"];
+  const viewer = { api: 2, kind: "desktop", platform: "windows-x86_64", defaultPort: 45970, capabilities };
+  const probe = { api: 2, operation: "probe", address: "", port: 45970, dataDir: "profile", capabilities };
+  assert.equal(entry(viewer), true);
+  assert.equal(open(probe), true);
+  assert.equal(ready({ api: 2, ready: true }), true);
+  for (const api of [1, 3, "2"]) {
+    assert.equal(entry({ ...viewer, api }), false);
+    assert.equal(open({ ...probe, api }), false);
+    assert.equal(ready({ api, ready: true }), false);
+  }
+  for (const hostInstaller of [true, false]) {
+    assert.equal(entry({ ...viewer, hostInstaller }), false);
+  }
+  assert.equal(open({ ...probe, operation: "installer" }), false);
+});
+
 test("sync provider encrypted-object payloads and results are canonical and bounded", () => {
   const connect = validator("SyncConnectPayload");
   const capabilities = validator("SyncCapabilitiesResult");

@@ -1,15 +1,25 @@
 /**
  * Pure domain codec, validator, key mapper, high-risk chord detector, and
- * human-readable summarizer for AI control over VNC, RDP and Sunshine.
+ * human-readable summarizer for AI control over supported remote desktops.
  *
  * Zero I/O, zero React/DOM imports.
  */
 
-// Sunshine has its own player and connection flow but shares desktop actions.
-export type DesktopControlProtocol = 'vnc' | 'rdp' | 'sunshine';
+import { isNativeDesktopProtocol, type NativeDesktopProtocol } from './pluginConnection';
+
+export type StreamControlProtocol = 'sunshine' | NativeDesktopProtocol;
+export type DesktopControlProtocol = 'vnc' | 'rdp' | StreamControlProtocol;
 
 export function isDesktopControlProtocol(value: unknown): value is DesktopControlProtocol {
-  return value === 'vnc' || value === 'rdp' || value === 'sunshine';
+  return value === 'vnc' || value === 'rdp' || value === 'sunshine' || isNativeDesktopProtocol(value);
+}
+
+export function normalizeDesktopControlProtocol(value: unknown): DesktopControlProtocol | undefined {
+  if (typeof value !== 'string') return undefined;
+  const protocol = value.trim();
+  if (isNativeDesktopProtocol(protocol)) return protocol;
+  const builtin = protocol.toLowerCase();
+  return isDesktopControlProtocol(builtin) ? builtin : undefined;
 }
 
 export const MAX_REMOTE_DESKTOP_ACTIONS_PER_CALL = 12;

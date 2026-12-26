@@ -248,7 +248,7 @@ export function sanitizeSessionRestorePayload(payload: unknown): SessionRestoreP
     if (!isRecord(raw) || typeof raw.id !== "string" || !raw.id || seen.has(raw.id)) continue;
     // One-time credentials and hidden MCP terminals never survive a restart.
     // Popped-out user tabs are hidden in the main window but remain restorable.
-    if (raw.ephemeralHost || (raw.hiddenFromTabs && !raw.poppedOut)) continue;
+    if (raw.nativeCatalog || raw.desktopView || raw.ephemeralHost || (raw.hiddenFromTabs && !raw.poppedOut)) continue;
     const session = restoreSession(raw, raw.id);
     if (!session) continue;
     seen.add(session.id);

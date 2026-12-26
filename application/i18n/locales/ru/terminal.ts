@@ -306,7 +306,7 @@ export const ruTerminalMessages: Messages = {
   'terminal.hostKey.changedTitle': 'Ключ хоста изменился',
   'terminal.hostKey.unknownDescription': 'Подлинность {host} пока не может быть установлена.',
   'terminal.hostKey.changedDescription': 'Сохранённый ключ для {host} больше не совпадает с этим сервером.',
-  'terminal.hostKey.fingerprintLabel': 'Отпечаток {keyType} — SHA256:',
+  'terminal.hostKey.fingerprintLabel': 'Отпечаток ключа хоста {keyType}',
   'terminal.hostKey.savedFingerprintLabel': 'Сохранённый отпечаток',
   'terminal.hostKey.unknownHint': 'Запомните его, если этот отпечаток принадлежит серверу, к которому вы ожидали подключиться.',
   'terminal.hostKey.changedHint': 'Продолжайте только если вы ожидали, что этот хост изменится.',

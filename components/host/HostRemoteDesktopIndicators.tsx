@@ -1,6 +1,8 @@
 import React from "react";
+import { useWindowControls } from "../../application/state/useWindowControls";
+import { requestPluginSettings } from "../../application/syncSettingsNavigation";
 import { Monitor } from "lucide-react";
-import { useNativeDesktops } from "../../application/state/nativeDesktops";
+import { useNativeDesktopChoices } from "../../application/state/nativeDesktops";
 import { desktopPluginId } from "../../domain/nativeDesktop";
 import { hasSunshine } from "../../domain/sunshine";
 import { SunshineBadge } from "./SunshineBadge";
@@ -15,33 +17,56 @@ import {
   type RemoteDesktopProtocol,
 } from "../../domain/remoteDesktop";
 import { RdpProtocolIcon, VncProtocolIcon } from "../icons/RemoteDesktopIcons";
+import { guardHostActivation } from "../remoteDesktop/canvasGesture";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 
 export interface HostRemoteDesktopIndicatorsProps {
   host: Host;
   size?: number;
+  manageDisabled?: boolean;
   onConnect?: (host: Host) => void;
   onConnectRemoteDesktop?: (host: Host, protocol: RemoteDesktopProtocol) => void;
 }
 
-export function NativeDesktopBadge({ id, size }: { id: string; size: number }) {
-  const desktop = useNativeDesktops().find(p => p.id === id);
+export function NativeDesktopBadge({ id, size, manage }: { id: string; size: number; manage?: boolean }) {
+  const desktop = useNativeDesktopChoices().find(p => p.id === id);
   const { resolvedLocale } = useI18n();
-  const label = desktop?.manifest?.name || (resolvedLocale?.startsWith("zh") ? "桌面扩展未启用" : "Desktop extension disabled");
-  return <span role="img" aria-label={label} title={label} className={desktop ? "text-primary" : "text-muted-foreground"}>
+  const zh = resolvedLocale?.startsWith("zh");
+  const label = desktop?.enabled ? desktop.name : desktop
+    ? desktop.name + (zh ? " · 已停用" : " · Disabled")
+    : id + (zh ? " · 不可用" : " · Unavailable");
+  if (manage && !desktop?.enabled) {
+    return <DisabledExtension label={label} status={desktop ? (zh ? "已停用" : "Disabled") : (zh ? "不可用" : "Unavailable")}
+      action={zh ? "插件设置" : "Plugins"} />;
+  }
+  return <span role="img" aria-label={label} title={label} className={desktop?.enabled ? "text-primary" : "text-muted-foreground"}>
     <Monitor size={size} />
   </span>;
+}
+
+function DisabledExtension({ label, status, action }: { label: string; status: string; action: string }) {
+  const { openSettingsWindow } = useWindowControls();
+  return <button type="button" title={label} aria-label={label + " · " + action}
+    className="shrink-0 rounded bg-muted px-1 text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+    onDoubleClick={event => event.stopPropagation()}
+    onClick={event => {
+      event.stopPropagation();
+      if (event.detail > 1) return;
+      requestPluginSettings();
+      void openSettingsWindow();
+    }}>{status} · <span className="underline">{action}</span></button>;
 }
 
 export const HostRemoteDesktopIndicators: React.FC<HostRemoteDesktopIndicatorsProps> = ({
   host,
   size = 14,
+  manageDisabled,
   onConnect,
   onConnectRemoteDesktop,
 }) => {
   const { t } = useI18n();
   const id = desktopPluginId(host);
-  if (id) return <NativeDesktopBadge id={id} size={size} />;
+  if (id) return <NativeDesktopBadge id={id} size={size} manage={manageDisabled} />;
   const isStandaloneRdp = isRdpProtocol(host.protocol);
   const isStandaloneVnc = isVncProtocol(host.protocol);
   const companionRdp = !isStandaloneRdp && hasCompanionRdp(host);
@@ -77,6 +102,7 @@ export const HostRemoteDesktopIndicators: React.FC<HostRemoteDesktopIndicatorsPr
               onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
+                guardHostActivation(e);
                 onConnectRemoteDesktop(host, protocol);
               }}
             >

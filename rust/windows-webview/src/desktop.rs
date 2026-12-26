@@ -64,6 +64,23 @@ pub fn reveal_file(path: &Path) -> std::io::Result<()> {
     selected.map_err(std::io::Error::other)
 }
 
+/// WebView2 can reset its click count when the UI below the pointer changes.
+/// Return the user's native double-click interval and rectangle in pixels.
+pub fn double_click_metrics() -> [u32; 3] {
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::GetDoubleClickTime,
+        WindowsAndMessaging::{GetSystemMetrics, SM_CXDOUBLECLK, SM_CYDOUBLECLK},
+    };
+    // SAFETY: These read-only user32 calls take no pointers.
+    unsafe {
+        [
+            GetDoubleClickTime(),
+            GetSystemMetrics(SM_CXDOUBLECLK).max(1) as u32,
+            GetSystemMetrics(SM_CYDOUBLECLK).max(1) as u32,
+        ]
+    }
+}
+
 pub fn build_number() -> Option<u32> {
     let mut version = OSVERSIONINFOW {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,

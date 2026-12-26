@@ -9,10 +9,13 @@ use image::{
 
 #[path = "desktop_input.rs"]
 mod input;
-pub(super) use input::State;
+mod native;
+mod native_input;
 use input::{Action, INVALID, MANUAL, QUIET_TIME, STALE};
 #[cfg(test)]
 use input::{HOLD_TIMEOUT, axis};
+pub(super) use input::{State, text_parts};
+pub(super) use native::NativeControl;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

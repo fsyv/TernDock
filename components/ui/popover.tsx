@@ -19,7 +19,8 @@ const PopoverContent = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof PopoverPrimitive.Content>
 >(({ className, align = "center", sideOffset = 4, onEscapeKeyDown, ...props }, ref) => {
   const portalContainer = usePortalContainer()
-  // Fix for Electron: ensure position is calculated after content is fully rendered
+  // Wait for layout before painting, but let Radix focus the first control
+  // during mount. visibility:hidden would leave Tab on the trigger instead.
   const [isPositioned, setIsPositioned] = useState(false)
   const [node, setNode] = useState<HTMLDivElement | null>(null)
 
@@ -65,9 +66,7 @@ const PopoverContent = React.forwardRef<
         updatePositionStrategy="always"
         avoidCollisions={true}
         collisionPadding={8}
-        style={{
-          visibility: isPositioned ? 'visible' : 'hidden',
-        }}
+        style={isPositioned ? undefined : { opacity: 0, pointerEvents: "none", animation: "none" }}
         className={cn(
           "z-[999999] rounded-md border border-border/60 bg-popover p-4 text-popover-foreground shadow-md outline-none pointer-events-auto",
           "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",

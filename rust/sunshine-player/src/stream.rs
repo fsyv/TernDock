@@ -80,6 +80,17 @@ impl StartBudget {
 }
 
 impl StartRetry {
+    // A service restart during Windows sign-in may expose HTTPS seconds
+    // before capture becomes available. Never retry a generic 503.
+    pub(super) fn can_wait_for_capture(error: &HostError, had_frame: bool) -> bool {
+        match error {
+            HostError::DisplayDeferred { recoverable: true, .. }
+            | HostError::NoActiveDisplay { .. } => true,
+            HostError::CaptureNotReady { .. } | HostError::VirtualTopology { .. } => had_frame,
+            _ => false,
+        }
+    }
+
     pub(super) fn for_error(error: &HostError) -> Option<Self> {
         match error {
             HostError::DisplayDeferred {
@@ -105,7 +116,9 @@ impl StartRetry {
             Self::ContinueDefault => {
                 current_app == Some(desktop) && state.ends_with("_SERVER_BUSY")
             }
-            Self::VirtualActive | Self::ReuseVirtual => free || (current_app == Some(desktop) && state.ends_with("_SERVER_BUSY")),
+            Self::VirtualActive | Self::ReuseVirtual => {
+                free || (current_app == Some(desktop) && state.ends_with("_SERVER_BUSY"))
+            }
             Self::NoFrame => free || current_app == Some(desktop),
         }
     }
@@ -262,7 +275,9 @@ impl Recovery {
 
     pub(super) fn matches_desktop(&self, selected: &str) -> bool {
         self.can_rebuild_desktop()
-            && if self.options.display == DisplayTarget::VirtualSecondary && !self.display_state.temporary_virtual {
+            && if self.options.display == DisplayTarget::VirtualSecondary
+                && !self.display_state.temporary_virtual
+            {
                 selected == deskferry_sunshine::VIRTUAL_SECONDARY_ID
             } else {
                 selected.is_empty()
@@ -272,7 +287,10 @@ impl Recovery {
     fn can_rebuild_desktop(&self) -> bool {
         !self.application
             && self.fixed_display.is_none()
-            && matches!(self.options.display, DisplayTarget::Default | DisplayTarget::VirtualSecondary)
+            && matches!(
+                self.options.display,
+                DisplayTarget::Default | DisplayTarget::VirtualSecondary
+            )
     }
 
     fn rebuild_desktop(&self, cancel: &AtomicBool) -> Result<(), OpenError> {
@@ -304,19 +322,6 @@ impl Recovery {
     ) -> Result<(Config, CapturePlan), OpenError> {
         // The failed managed connection is already gone. Probe live paths
         // after cache expiry, then re-check the app and pin before Resume.
-        if retry == Some(StartRetry::ContinueDefault)
-            && (self.options.display != DisplayTarget::Default
-                || self.fixed_display.is_some()
-                || self.display_state.temporary_virtual
-                || !self
-                    .client
-                    .observe_display_layout()
-                    .is_ok_and(|layout| layout.has_only_stable_virtual_display()))
-        {
-            return Err(OpenError::Display(
-                "无法确认虚拟屏是唯一活动屏幕，已停止自动恢复。请检查主机显示器后重新连接。".into(),
-            ));
-        }
         if retry == Some(StartRetry::RebuildDesktop) {
             self.rebuild_desktop(cancel)?;
         }
@@ -384,12 +389,31 @@ impl Recovery {
         if cancel.load(Ordering::Acquire) {
             return Err(OpenError::Retry("已取消".into()));
         }
+        // Read the live layout *after* serverinfo. The HTTPS service may
+        // disappear for several seconds while the console is handed over.
+        if retry == Some(StartRetry::ContinueDefault)
+            && (self.options.display != DisplayTarget::Default
+                || self.fixed_display.is_some()
+                || self.display_state.temporary_virtual
+                || !self
+                    .client
+                    .observe_display_layout()
+                    .is_ok_and(|layout| layout.has_only_stable_virtual_display()))
+        {
+            return Err(OpenError::Display(
+                "无法确认虚拟屏是唯一活动屏幕，已停止自动恢复。请检查主机显示器后重新连接。".into(),
+            ));
+        }
         if self.is_resuming() {
             crate::recovery_log::record("desktop-available");
         }
         let mut options = self.options.clone();
-        if matches!(retry, Some(StartRetry::VirtualActive | StartRetry::ReuseVirtual))
-            && (self.application || self.fixed_display.is_some() || options.display != DisplayTarget::VirtualSecondary)
+        if matches!(
+            retry,
+            Some(StartRetry::VirtualActive | StartRetry::ReuseVirtual)
+        ) && (self.application
+            || self.fixed_display.is_some()
+            || options.display != DisplayTarget::VirtualSecondary)
         {
             return Err(OpenError::Display("已取消过期的虚拟屏恢复请求。".into()));
         }
@@ -438,7 +462,9 @@ impl Recovery {
             && self.options.display == DisplayTarget::VirtualSecondary
             && !matches!(plan, CapturePlan::ExistingVirtual(_))
         {
-            return Err(OpenError::Display("未找到先前启用的虚拟屏，已停止重复创建。".into()));
+            return Err(OpenError::Display(
+                "未找到先前启用的虚拟屏，已停止重复创建。".into(),
+            ));
         }
         if (retry == Some(StartRetry::VirtualActive) || self.restoring_single_virtual())
             && options.display == DisplayTarget::VirtualSecondary
@@ -453,7 +479,10 @@ impl Recovery {
             return Err(OpenError::Retry("已取消".into()));
         }
         let launch = if info.current_app == Some(options.app_id)
-            && !matches!(options.display, DisplayTarget::VirtualSecondary | DisplayTarget::VirtualActive)
+            && !matches!(
+                options.display,
+                DisplayTarget::VirtualSecondary | DisplayTarget::VirtualActive
+            )
             && (self.follow_remote
                 || self.is_resuming()
                 || matches!(
@@ -471,6 +500,7 @@ impl Recovery {
         }
         .map_err(|err| match err {
             HostError::DisplayDeferred { .. }
+            | HostError::CaptureNotReady { .. }
             | HostError::VirtualTopology { .. }
             | HostError::NoActiveDisplay { .. }
             | HostError::Host { .. }
@@ -553,8 +583,10 @@ impl Session {
                             let verified = plan
                                 .verify(&recovery.client, &cancel, &sink.terminated)
                                 .map_err(|error| match error {
-                                    OpenError::Display(reason) if recovery.is_resuming()
-                                        && !matches!(plan, CapturePlan::Managed { .. }) => {
+                                    OpenError::Display(reason)
+                                        if recovery.is_resuming()
+                                            && !matches!(plan, CapturePlan::Managed { .. }) =>
+                                    {
                                         OpenError::Retry(reason)
                                     }
                                     other => other,
@@ -622,6 +654,7 @@ pub(super) struct StreamSink {
     pub(super) proxy: EventLoopProxy<Event>,
     pub(super) buffer: Mutex<VideoQueue>,
     pub(super) received_frames: AtomicU64,
+    pub(super) dropped_frames: AtomicU64,
     pub(super) id: u64,
     pub(super) generation: u64,
     pub(super) terminated: AtomicBool,
@@ -634,6 +667,7 @@ impl StreamSink {
             proxy,
             buffer: Mutex::new(VideoQueue::default()),
             received_frames: AtomicU64::new(0),
+            dropped_frames: AtomicU64::new(0),
             id: NEXT_STREAM.fetch_add(1, Ordering::Relaxed),
             generation,
             terminated: AtomicBool::new(false),
@@ -696,10 +730,13 @@ impl Sink for StreamSink {
             return false;
         };
         if buffer.frames.len() >= 8 {
+            self.dropped_frames
+                .fetch_add(buffer.frames.len() as u64, Ordering::Relaxed);
             buffer.frames.clear();
             buffer.await_keyframe = true;
         }
         if buffer.await_keyframe && !frame.keyframe {
+            self.dropped_frames.fetch_add(1, Ordering::Relaxed);
             return false;
         }
         let reset = std::mem::take(&mut buffer.await_keyframe);
@@ -902,6 +939,24 @@ mod retry_tests {
             || panic!("cancelled attempt"),
             |_| panic!("late reply"),
         );
+    }
+
+    #[test]
+    fn encoder_and_topology_recovery_need_a_previously_working_stream() {
+        for error in [
+            HostError::CaptureNotReady { stage: "resume" },
+            HostError::VirtualTopology { stage: "launch" },
+        ] {
+            assert!(!StartRetry::can_wait_for_capture(&error, false));
+            assert!(StartRetry::can_wait_for_capture(&error, true));
+        }
+        for error in [
+            HostError::Host { stage: "resume", status: 503, message: "other".into() },
+            HostError::DisplayDeferred { stage: "resume", recoverable: false },
+            HostError::Timeout("resume"),
+        ] {
+            assert!(!StartRetry::can_wait_for_capture(&error, true));
+        }
     }
 
     #[test]

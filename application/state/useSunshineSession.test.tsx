@@ -3,7 +3,11 @@ import test, { type TestContext } from 'node:test';
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { Host } from '../../domain/models';
+import { nativeLan } from '../../infrastructure/services/nativeLan';
+import { extraGrant } from '../../domain/nativeGrants';
+import type { PowerEvent } from '../../domain/nativePower';
 import { VIRTUAL_SECONDARY_ID } from '../../domain/sunshine';
+import { withNativeDesktop } from '../../domain/nativeDesktop';
 import { sunshine, type SunshineEvent } from '../../infrastructure/sunshine/bridge';
 import { useSunshineSession } from './useSunshineSession';
 import { useSunshineLifecycle } from './useSunshineLifecycle';
@@ -59,6 +63,132 @@ function setup(t: TestContext) {
     }),
   };
 }
+
+test('the app browser requests only the additional application capability, without a video or a persistent change', async t => {
+  const s = setup(t);
+  const target = withNativeDesktop({ ...host, hostname: '192.168.1.55' }, 'terndock.remote', 45970);
+  target.sunshineConfig = { audio: false, viewOnly: true, extra: extraGrant() };
+  await s.render({ host: target, nativeCatalog: true });
+  assert.equal(s.start.mock.callCount(), 1);
+  assert.equal(s.probe.mock.callCount(), 0);
+  const [, request, surface, catalog] = s.start.mock.calls[0].arguments;
+  assert.equal(surface, undefined);
+  assert.equal(catalog, true);
+  assert.equal(request.sunshineConfig?.viewOnly, true);
+  assert.deepEqual(request.sunshineConfig?.extra, extraGrant({ applications: true }));
+  assert.equal(target.sunshineConfig.extra?.applications, false);
+  await s.emit('grant', { peerId: 'a'.repeat(64), permissions: {
+    input: false, assistant: false, sound: false, gamepad: false, extra: extraGrant({ applications: true }),
+  } });
+  assert.notEqual(s.status.at(-1), 'connected');
+  await s.emit('surfaces', { capabilities: ['window'], surfaces: [] });
+  assert.equal(s.status.at(-1), 'connected');
+  assert.notEqual(s.current.phase, 'playing');
+});
+
+test('a rejected Sunshine identity waits for explicit pairing and rechecks before starting', async t => {
+  const s = setup(t);
+  let rejected = true;
+  s.probe.mock.mockImplementation(async () => ({
+    name: host.label, paired: !rejected, pairingRejected: rejected, displays: [],
+  }));
+  await s.render({});
+  assert.equal(s.current.phase, 'failed');
+  assert.equal(s.current.failureCode, 'pairing_rejected');
+  assert.equal(s.start.mock.callCount(), 0);
+  await act(async () => s.current.pair());
+  assert.equal(s.current.phase, 'pairing');
+  rejected = false;
+  await act(async () => s.current.reconnect());
+  assert.equal(s.current.failureCode, undefined);
+  assert.equal(s.start.mock.callCount(), 1);
+});
+
+test('a saved link-local desktop fails before opening the adapter, then retries once after editing', async t => {
+  const s = setup(t);
+  const desktop = (hostname: string, port: number) => ({
+    ...withNativeDesktop({ ...host, hostname }, 'example.viewer', port),
+    sunshineConfig: { fps: 90, audio: false, viewOnly: true },
+  });
+  await s.render({ host: desktop('169.254.12.34', 45970) });
+  assert.equal(s.current.phase, 'failed');
+  assert.equal(s.current.failedAt, 'endpoint');
+  assert.equal(s.start.mock.callCount(), 0);
+  await s.render({ host: desktop('192.168.1.9', 45971) });
+  assert.equal(s.start.mock.callCount(), 1);
+  const attempt = s.start.mock.calls[0].arguments[1];
+  assert.equal(attempt.hostname, '192.168.1.9');
+  assert.equal(attempt.sunshineConfig?.port, 45971);
+  assert.equal(attempt.sunshineConfig?.fps, 90);
+  assert.equal(attempt.sunshineConfig?.viewOnly, true);
+  assert.equal(attempt.sunshineConfig?.audio, false);
+  await s.emit('grant', { permissions: { input: false, sound: false, assistant: false, gamepad: false } });
+  await s.emit('error', { message: 'Capture unavailable' });
+  assert.equal(s.current.failedAt, 'firstFrame');
+  assert.ok(!s.current.native?.granted);
+  assert.equal(s.current.detail, 'Capture unavailable');
+});
+
+test('a missing native grant cannot open a desktop or re-enable input on a late frame', async t => {
+  const s = setup(t);
+  await s.render({ host: withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970) });
+  await s.emit('grant');
+  await s.emit('ready');
+  assert.ok(!s.current.native?.granted);
+  assert.equal(s.current.config.viewOnly, true);
+  assert.equal(s.current.config.clipboard, false);
+  assert.notEqual(s.status.at(-1), 'connected');
+});
+
+test('changing the saved clipboard direction can narrow a live grant but cannot reverse it', async t => {
+  const s = setup(t);
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  const toHost = extraGrant({ clipboard: { toHost: true } });
+  const toViewer = extraGrant({ clipboard: { toViewer: true } });
+  desktop.sunshineConfig = { clipboard: true, extra: toHost };
+  await s.render({ host: desktop });
+  await s.emit('grant', { permissions: { input: true, sound: false, assistant: false, gamepad: false, extra: toHost } });
+  await s.emit('ready');
+  assert.equal(s.current.config.clipboard, true);
+  await act(async () => { s.current.configure({ extra: toViewer }); });
+  assert.equal(s.current.config.clipboard, false);
+  assert.equal(s.current.nativePreferences?.clipboard, true);
+  assert.deepEqual(s.current.nativePreferences?.extra?.clipboard, toViewer.clipboard);
+  assert.deepEqual(s.current.native?.permissions.extra?.clipboard, toHost.clipboard);
+  await act(async () => { s.current.configure({ extra: toHost }); });
+  assert.equal(s.current.config.clipboard, true);
+});
+
+test('an interrupted TD desktop keeps its player, with no stale screen catalog or input until the new first frame', async t => {
+  const s = setup(t);
+  const native = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  native.sunshineConfig = { extra: extraGrant({ clipboard: { toViewer: true } }) };
+  await s.render({ host: native });
+  await s.emit('grant', { permissions: { input: true, sound: true, assistant: true, gamepad: true,
+    extra: extraGrant({ clipboard: { toViewer: true } }) } });
+  await s.emit('ready');
+  assert.equal(s.current.config.clipboard, true);
+  await s.emit('displays', { displays: [{ id: '1', name: 'Monitor' }], selected: '1' });
+  assert.equal(s.current.displays.length, 1);
+  await s.emit('pause', { paused: true, recovering: true, waitingDesktop: true });
+  assert.equal(s.current.native?.waitingDesktop, true);
+  assert.equal(s.current.config.viewOnly, true);
+  assert.equal(s.current.config.audio, false);
+  assert.equal(s.current.config.clipboard, false);
+  assert.equal(s.current.displays.length, 0);
+  assert.equal(s.status.at(-1), 'connecting');
+  await act(async () => { s.current.reconnect(); });
+  assert.equal(s.start.mock.callCount(), 1);
+  await s.emit('pause', { paused: false });
+  assert.equal(s.current.native?.waitingDesktop, false);
+  assert.equal(s.current.config.viewOnly, false);
+  assert.equal(s.current.config.clipboard, true);
+  assert.deepEqual(s.current.native?.permissions.extra?.clipboard, { toHost: false, toViewer: true });
+  assert.equal(s.status.at(-1), 'connected');
+  await s.emit('pause', { paused: true });
+  assert.equal(s.current.native?.recovering, false);
+  assert.equal(s.current.config.viewOnly, true);
+});
 
 test('Sunshine starts only when visible, pairs on its own port and waits for video before reporting connected', async t => {
   const s = setup(t);
@@ -401,4 +531,219 @@ test('rapid edits compose before rendering, and the next native request respects
   assert.equal(requests[2].preferences?.fps, 90);
   assert.equal(requests[2].preferences?.volume, 35);
   assert.equal(requests[2].preferences?.port, 51989);
+});
+
+test('a refused connection stops without sending a wake packet or entering startup retries', async t => {
+  const s = setup(t);
+  const wake = t.mock.method(nativeLan, 'wake', async () => {});
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: { ...desktop, desktopAutoWake: true, desktopWakeMac: '02:01:02:03:04:05' } });
+  await s.emit('error', { code: 'connection_refused' });
+  assert.equal(wake.mock.callCount(), 0);
+  assert.equal(s.current.booting, undefined);
+  assert.equal(s.current.phase, 'failed');
+  assert.equal(s.current.failedAt, 'connecting');
+  assert.equal(s.current.failureCode, 'connection_refused');
+});
+
+test('a wake is sent once, the same-host login handoff cancels pending attempts, and denial ends retries', async t => {
+  const s = setup(t);
+  const wake = t.mock.method(nativeLan, 'wake', async () => {});
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: { ...desktop, desktopAutoWake: true, desktopWakeMac: '02:01:02:03:04:05' } });
+  await s.emit('error', { code: 'network_timeout' });
+  assert.equal(wake.mock.callCount(), 1);
+  assert.equal(s.current.booting, 'wake');
+  const waiting = s.current.bootProgress;
+  assert.equal(waiting?.state, 'waiting');
+  await act(async () => { s.current.waitForLogin?.(() => false); });
+  assert.equal(s.current.bootProgress, waiting);
+  const open = t.mock.fn();
+  await act(async () => { s.current.waitForLogin?.(open); });
+  assert.equal(open.mock.callCount(), 1);
+  assert.equal(s.current.booting, undefined);
+  assert.equal(s.current.phase, 'idle');
+  await act(async () => { s.current.afterLogin(); });
+  assert.equal(s.current.booting, 'login');
+  await s.emit('error', { code: 'denied' });
+  assert.equal(s.current.booting, undefined);
+  assert.equal(s.current.phase, 'failed');
+  assert.equal(wake.mock.callCount(), 1);
+});
+
+test('cancel stops a pending wake and a late wake reply cannot start a connection', async t => {
+  const s = setup(t);
+  let finish!: () => void;
+  const wake = t.mock.method(nativeLan, 'wake', () => new Promise<void>(resolve => { finish = resolve; }));
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: { ...desktop, desktopWakeMac: '02:01:02:03:04:05' } });
+  await s.emit('error', { code: 'network_timeout' });
+  const click = s.current.wakeAndConnect;
+  await act(async () => { click(); click(); });
+  assert.equal(wake.mock.callCount(), 1);
+  assert.equal(s.current.bootProgress?.state, 'waking');
+  await s.emit('error', { code: 'network_timeout' });
+  assert.equal(s.current.bootProgress?.state, 'waking');
+  await act(async () => { s.current.cancelBoot(); finish(); });
+  assert.equal(s.current.bootProgress, undefined);
+  assert.equal(s.start.mock.callCount(), 1);
+});
+
+test('connect now consumes a single retry and never sends another wake or reopens a refused request', async t => {
+  const s = setup(t);
+  const wake = t.mock.method(nativeLan, 'wake', async () => {});
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: { ...desktop, desktopAutoWake: true, desktopWakeMac: '02:01:02:03:04:05' } });
+  await s.emit('error', { code: 'network_timeout' });
+  const first = s.current.bootProgress;
+  assert.equal(first?.state, 'waiting');
+  await act(async () => { first.connectNow(); first.connectNow(); });
+  const connecting = s.current.bootProgress;
+  assert.equal(connecting?.state, 'connecting');
+  assert.equal(s.start.mock.callCount(), 2);
+  await s.emit('error', { code: 'network_unreachable' });
+  const second = s.current.bootProgress;
+  assert.equal(second?.state, 'waiting');
+  assert.equal(second.attempt, 2);
+  assert.equal(second.until, first.until);
+  await act(async () => { first.connectNow(); });
+  assert.equal(s.start.mock.callCount(), 2);
+  await s.emit('error', { code: 'connection_refused' });
+  await act(async () => { second.connectNow(); });
+  assert.equal(s.current.failureCode, 'connection_refused');
+  assert.equal(s.current.bootProgress, undefined);
+  assert.equal(s.start.mock.callCount(), 2);
+  assert.equal(wake.mock.callCount(), 1);
+});
+
+test('waiting for a host started outside TD never wakes it and stops on a real reply', async t => {
+  const s = setup(t);
+  const wake = t.mock.method(nativeLan, 'wake', async () => {});
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'terndock.remote', 45970);
+  await s.render({ host: desktop });
+  await s.emit('error', { code: 'network_timeout' });
+  const wait = s.current.waitForHost;
+  assert.ok(wait);
+  await act(async () => { wait(); wait(); });
+  const first = s.current.bootProgress;
+  assert.equal(first?.state, 'waiting');
+  assert.equal(first.reason, 'ready');
+  await act(async () => { first.connectNow(); });
+  await s.emit('error', { code: 'network_unreachable' });
+  const next = s.current.bootProgress;
+  assert.equal(next?.state, 'waiting');
+  assert.equal(next.until, first.until);
+  await act(async () => { next.connectNow(); });
+  await s.emit('error', { code: 'denied' });
+  assert.equal(s.current.waitForHost, undefined);
+  await act(async () => { wait(); next.connectNow(); });
+  assert.equal(s.current.phase, 'failed');
+  assert.equal(s.current.bootProgress, undefined);
+  assert.equal(s.start.mock.callCount(), 3);
+  assert.equal(wake.mock.callCount(), 0);
+});
+
+test('a timed out wait can be renewed and then cancelled without a late connection', async t => {
+  const s = setup(t);
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'terndock.remote', 45970);
+  await s.render({ host: desktop });
+  await s.emit('error', { code: 'network_timeout' });
+  await act(async () => { s.current.waitForHost?.(); });
+  const first = s.current.bootProgress;
+  assert.equal(first?.state, 'waiting');
+  t.mock.method(Date, 'now', () => first.until + 1);
+  await act(async () => { first.connectNow(); });
+  assert.equal(s.current.failureCode, 'boot_timeout');
+  await act(async () => { s.current.waitForHost?.(); });
+  const renewed = s.current.bootProgress;
+  assert.equal(renewed?.state, 'waiting');
+  assert.ok(renewed.until > first.until);
+  await act(async () => { s.current.cancelBoot(); renewed.connectNow(); });
+  assert.equal(s.current.phase, 'idle');
+  assert.equal(s.start.mock.callCount(), 1);
+});
+
+test('a late wake timer cannot connect after the retry deadline', async t => {
+  const s = setup(t);
+  t.mock.method(nativeLan, 'wake', async () => {});
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: { ...desktop, desktopAutoWake: true, desktopWakeMac: '02:01:02:03:04:05' } });
+  await s.emit('error', { code: 'network_timeout' });
+  const waiting = s.current.bootProgress;
+  assert.equal(waiting?.state, 'waiting');
+  t.mock.method(Date, 'now', () => waiting.until + 1);
+  await act(async () => { waiting.connectNow(); });
+  assert.equal(s.current.failureCode, 'boot_timeout');
+  assert.equal(s.start.mock.callCount(), 1);
+});
+
+test('a restart waits for confirmation and can reconnect without a second wake', async t => {
+  const s = setup(t);
+  const wake = t.mock.method(nativeLan, 'wake', async () => {});
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: desktop });
+  const send = (state: PowerEvent['state']) => s.emit('power', {
+    type: 'power', state, action: 'restart', requestId: 9, seconds: state === 'pending' ? 15 : 0,
+    deadline: state === 'pending' ? Date.now() + 15000 : undefined,
+  } as SunshineEvent & PowerEvent);
+  const grant = { input: true, assistant: false, sound: false, gamepad: false,
+    extra: extraGrant({ power: true }) };
+  await s.emit('grant', { permissions: grant });
+  await s.emit('ready');
+  await send('pending');
+  assert.equal(s.current.native?.power?.state, 'pending');
+  await send('cancelled');
+  await s.emit('error', { code: 'network_timeout' });
+  assert.equal(s.current.phase, 'failed');
+  assert.equal(s.current.booting, undefined);
+  await act(async () => { s.current.reconnect(); });
+  await s.emit('grant', { permissions: grant });
+  await s.emit('ready');
+  await send('pending');
+  await send('confirming');
+  await s.emit('error', { code: 'power_disconnected' });
+  assert.equal(s.current.booting, 'restart');
+  assert.equal(s.current.native?.permissions.input, false);
+  const waiting = s.current.bootProgress;
+  assert.equal(waiting?.state, 'waiting');
+  await s.emit('error', { code: 'network_timeout' });
+  assert.equal(s.current.bootProgress, waiting);
+  await act(async () => { s.current.cancelBoot(); waiting.connectNow(); });
+  assert.equal(s.current.booting, undefined);
+  assert.equal(s.start.mock.callCount(), 2);
+  assert.equal(wake.mock.callCount(), 0);
+});
+
+test('restart handoff cannot turn a denial, revocation, identity error or unknown close into a fresh connection', async t => {
+  const s = setup(t);
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: desktop });
+  for (const code of ['denied', 'peerCancelled', 'unpaired', 'identity_changed', undefined]) {
+    await act(async () => { s.current.reconnect(); });
+    await s.emit('grant', { permissions: { input: true, assistant: false, sound: false, gamepad: false,
+      extra: extraGrant({ power: true }) } });
+    await s.emit('ready');
+    await s.emit('power', { type: 'power', state: 'requested', action: 'restart', requestId: 1,
+      seconds: 0 } as SunshineEvent & PowerEvent);
+    await s.emit('error', { code, message: 'Connection closed' });
+    assert.equal(s.current.phase, 'failed');
+    assert.equal(s.current.failureCode, code);
+    assert.equal(s.current.bootProgress, undefined);
+  }
+});
+
+test('the viewer never wakes a computer back up after a user-requested shutdown', async t => {
+  const s = setup(t);
+  const wake = t.mock.method(nativeLan, 'wake', async () => {});
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'example.viewer', 45970);
+  await s.render({ host: { ...desktop, desktopAutoWake: true, desktopWakeMac: '02:01:02:03:04:05' } });
+  await s.emit('grant', { permissions: { input: true, assistant: false, sound: false, gamepad: false,
+    extra: extraGrant({ power: true }) } });
+  await s.emit('ready');
+  await s.emit('power', { type: 'power', action: 'shutdown', requestId: 7,
+    state: 'requested', seconds: 0 } as SunshineEvent & PowerEvent);
+  await s.emit('error', { code: 'power_disconnected' });
+  assert.equal(s.current.failureCode, 'shutdown_sent');
+  assert.equal(s.current.booting, undefined);
+  assert.equal(wake.mock.callCount(), 0);
 });

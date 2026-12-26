@@ -181,11 +181,20 @@ impl AppLock {
     }
 
     pub fn require_unlocked(&self) -> Result<(), String> {
+        self.with_unlocked(|| Ok(()))
+    }
+
+    // Pair checking the lock with registering the process to be stopped.
+    // Always take this mutex before a plugin process registry, as lock() does.
+    pub(crate) fn with_unlocked<T>(
+        &self,
+        action: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
         let state = self.state.lock().map_err(|error| error.to_string())?;
         if state.runtime.locked {
             return Err("TernDock is locked".into());
         }
-        Ok(())
+        action()
     }
 
     fn persist(&self, settings: &Settings) -> Result<(), Box<dyn std::error::Error>> {
@@ -207,6 +216,8 @@ fn publish(app: &AppHandle, runtime: &Runtime) {
     if runtime.locked {
         #[cfg(windows)]
         crate::plugin_guest::Plugins::lock(app);
+        #[cfg(target_os = "macos")]
+        crate::mac_native_plugins::stop_all(app);
         #[cfg(windows)]
         if let Some(logins) = app.try_state::<crate::ai_cli_discovery::codex_login::Logins>() {
             logins.cancel_all();
@@ -243,6 +254,7 @@ fn publish(app: &AppHandle, runtime: &Runtime) {
     #[cfg(windows)]
     if !runtime.locked {
         crate::deep_links::resume_after_unlock(app);
+        crate::plugin_guest::Plugins::resume_after_unlock(app);
     }
 }
 
@@ -363,6 +375,9 @@ pub async fn app_lock(
                 return Ok(json!(state.runtime));
             }
             "unlock" => {
+                if !state.runtime.locked && !state.settings.enabled {
+                    return Ok(json!({ "ok": true }));
+                }
                 if state.settings.enabled
                     && (!state.runtime.locked
                         || now() < state.next_attempt
@@ -442,6 +457,26 @@ pub async fn app_lock(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_registration_obeys_the_same_lock_as_session_shutdown() {
+        let temp = tempfile::tempdir().unwrap();
+        let lock = AppLock::load(temp.path().join("lock.json")).unwrap();
+        set_locked(&mut lock.state.lock().unwrap().runtime, Some("background"));
+        assert!(
+            lock.with_unlocked::<()>(|| panic!("locked launch"))
+                .is_err()
+        );
+        set_locked(&mut lock.state.lock().unwrap().runtime, None);
+        lock.with_unlocked(|| {
+            assert!(
+                lock.state.try_lock().is_err(),
+                "state must not change mid-registration"
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn persisted_password_opens_locked_and_keeps_verifier_private() {

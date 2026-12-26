@@ -110,10 +110,8 @@ impl Scope {
     }
 
     async fn desktop_environment(&self, app: &AppHandle) -> Result<Value, String> {
-        let hosts = self.sessions.lock().unwrap().iter()
-            .filter(|s| s.connected && matches!(s.protocol(), "rdp" | "vnc" | "sunshine"))
-            .map(|s| json!({"sessionId":s.id(),"protocol":s.protocol(),"connected":true,
-                           "label":s.label,"hostname":s.hostname}))
+        let hosts = screen::connected_desktops(app, self).iter()
+            .filter_map(|s| screen::describe(app, s))
             .collect::<Vec<_>>();
         self.redact(app, json!({"environment":"terndock-desktop","hosts":hosts,
             "hostCount":hosts.len(),"permissionMode":self.permission_mode()})).await
@@ -123,7 +121,7 @@ impl Scope {
         let value = {
             let hosts = self.sessions.lock().unwrap();
             json!({"environment":"netcatty-terminal",
-                "description":"Scoped sessions. For connected RDP, VNC or Sunshine use remote_desktop_read_screen and remote_desktop_act with the matching sessionId.",
+                "description":"Scoped sessions. For connected RDP, VNC, Sunshine or authorized desktop extensions use remote_desktop_read_screen and remote_desktop_act with the matching sessionId.",
                 "hosts":*hosts,"hostCount":hosts.len(),
                 "activePortForwardTunnels":app.state::<crate::ssh::port_forward::PortForwards>().external_tunnels()})
         };
@@ -226,6 +224,10 @@ impl Session {
         &self.protocol
     }
 
+    pub(crate) fn graphical(&self) -> bool {
+        screen::is_desktop_protocol(self.protocol())
+    }
+
     pub(crate) fn can_read_sftp(&self) -> bool {
         self.connected && matches!(self.protocol.as_str(), "ssh" | "sftp" | "mosh" | "et")
     }
@@ -269,7 +271,9 @@ impl Session {
         !self.session_id.is_empty()
             && self.session_id.len() <= 256
             && !self.session_id.chars().any(char::is_control)
-            && self.protocol.len() <= 32
+            // Keep the old bound for ordinary protocols. A namespaced
+            // desktop provider carries its full, validated plugin identity.
+            && (self.protocol.len() <= 32 || crate::plugins::desktop_plugin_id(self.protocol()).is_some())
             && self.os.len() <= 32
     }
 }

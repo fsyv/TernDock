@@ -6,6 +6,133 @@ import { sunshine } from '../../infrastructure/sunshine/bridge';
 import { createDomRenderer, dispatchDomEvent, installDomEnvironment } from '../test-support/renderReactDom';
 import { useSunshineWebInput } from './useSunshineWebInput';
 
+test('a WebKit controller forwards standard input and releases vibration on blur', async t => {
+  const env = installDomEnvironment();
+  const renderer = await createDomRenderer(env.document);
+  t.after(async () => { await renderer.unmount(); env.cleanup(); });
+  let frame: FrameRequestCallback = () => {};
+  env.window.requestAnimationFrame = fn => { frame = fn; return 1; };
+  env.window.cancelAnimationFrame = () => {};
+  Object.defineProperty(env.window, 'netcatty', { value: { sunshineWebInput: true }, configurable: true });
+  const subscribe = t.mock.method(sunshine, 'subscribe', () => () => {});
+  const sent = t.mock.method(sunshine, 'manualInput', async () => {});
+  const motor = { playEffect: t.mock.fn(async () => 'complete'), reset: t.mock.fn(async () => 'complete') };
+  const device = {
+    connected: true, mapping: 'standard', axes: [-1, 0, 0, 0],
+    buttons: [{ pressed: true, value: 1 }], vibrationActuator: motor,
+  };
+  Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [device] });
+  function Probe() {
+    const surface = useRef<HTMLDivElement>(null);
+    const config = normalizeSunshineConfig({ gamepad: true, rumble: true });
+    useSunshineWebInput({ surface, enabled: true, sessionId: 'fixture', fullscreen: false, size: config, config,
+      notify: message => assert.fail(message), reveal: () => {} });
+    return <div ref={surface} />;
+  }
+  await renderer.render(<Probe />);
+  const node = renderer.container.firstElementChild!;
+  node.getBoundingClientRect = () => new env.window.DOMRect(0, 0, 960, 540);
+  const rumble = () => subscribe.mock.calls[0].arguments[1]({
+    type: 'rumble', sessionId: 'fixture', hostId: 'pc', slot: 0, low: 65535, high: 0,
+  });
+  rumble();
+  assert.equal(motor.playEffect.mock.callCount(), 0);
+  await dispatchDomEvent(node, new env.window.MouseEvent('pointerdown', { clientX: 480, clientY: 270 }));
+  frame(0);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.ok(sent.mock.calls.some(({ arguments: [, e] }) =>
+    e.type === 'gamepad' && e.pad?.buttons === 4096 && e.pad.leftX === -32767));
+  rumble();
+  assert.equal(motor.playEffect.mock.callCount(), 1);
+  await dispatchDomEvent(env.window, new env.window.Event('blur'));
+  assert.equal(motor.reset.mock.callCount(), 1);
+  rumble();
+  assert.equal(motor.playEffect.mock.callCount(), 1);
+  assert.equal(sent.mock.calls.at(-1)?.arguments[1].type, 'blur');
+});
+
+test('WebKit pointerdown supersedes a pending hover while held across a frame', async t => {
+  const env = installDomEnvironment();
+  const renderer = await createDomRenderer(env.document);
+  t.after(async () => { await renderer.unmount(); env.cleanup(); });
+  let frame!: FrameRequestCallback;
+  env.window.requestAnimationFrame = fn => { frame = fn; return 1; };
+  env.window.cancelAnimationFrame = () => {};
+  Object.defineProperty(env.window, 'netcatty', { value: { sunshineWebInput: true }, configurable: true });
+  t.mock.method(sunshine, 'subscribe', () => () => {});
+  const sent = t.mock.method(sunshine, 'manualInput', async () => {});
+  function Probe() {
+    const surface = useRef<HTMLDivElement>(null);
+    const config = normalizeSunshineConfig({ gamepad: false });
+    useSunshineWebInput({ surface, native: true, enabled: true, sessionId: 'input', fullscreen: false,
+      size: config, config, notify: message => assert.fail(message), reveal: () => {} });
+    return <div ref={surface} />;
+  }
+  await renderer.render(<Probe />);
+  const node = renderer.container.firstElementChild!;
+  node.getBoundingClientRect = () => new env.window.DOMRect(0, 0, 960, 540);
+  const pointer = (type: string, clientX: number) => dispatchDomEvent(node,
+    new env.window.MouseEvent(type, { clientX, clientY: 270, buttons: type === 'pointerdown' ? 1 : 0 }));
+  await pointer('pointerdown', 480);
+  await pointer('pointerup', 480);
+  const start = sent.mock.callCount();
+  await pointer('pointermove', 240);
+  await pointer('pointerdown', 720);
+  frame(0);
+  await pointer('pointerup', 720);
+  assert.deepEqual(sent.mock.calls.slice(start).map(call => call.arguments[1]), [
+    { type: 'move', x: 750, y: 500 }, { type: 'button', button: 1, down: true },
+    { type: 'move', x: 750, y: 500 }, { type: 'button', button: 1, down: false },
+  ]);
+});
+
+test('only native WebKit input forwards side buttons and repeats of owned regular keys', async t => {
+  const env = installDomEnvironment();
+  const renderer = await createDomRenderer(env.document);
+  t.after(async () => { await renderer.unmount(); env.cleanup(); });
+  env.window.requestAnimationFrame = () => 1;
+  env.window.cancelAnimationFrame = () => {};
+  Object.defineProperty(env.window, 'netcatty', { value: { sunshineWebInput: true }, configurable: true });
+  t.mock.method(sunshine, 'subscribe', () => () => {});
+  const sent = t.mock.method(sunshine, 'manualInput', async () => {});
+  function Probe({ native }: { native: boolean }) {
+    const surface = useRef<HTMLDivElement>(null);
+    const config = normalizeSunshineConfig({ gamepad: false });
+    useSunshineWebInput({ surface, native, enabled: true, sessionId: 'input', fullscreen: false,
+      size: config, config, notify: message => assert.fail(message), reveal: () => {} });
+    return <div ref={surface} />;
+  }
+  for (const native of [false, true]) {
+    await renderer.render(<Probe native={native} />);
+    const node = renderer.container.firstElementChild!;
+    node.getBoundingClientRect = () => new env.window.DOMRect(0, 0, 960, 540);
+    const editor = node.querySelector('textarea')!;
+    const start = sent.mock.callCount();
+    for (const button of [0, 3, 4, 5]) {
+      for (const phase of ['pointerdown', 'pointerup']) {
+        await dispatchDomEvent(node, new env.window.MouseEvent(phase, { clientX: 400, clientY: 200, button }));
+      }
+    }
+    const key = (code: string, down: boolean, repeat = false) => dispatchDomEvent(editor,
+      new env.window.KeyboardEvent(down ? 'keydown' : 'keyup', { code, key: code, repeat }));
+    await key('ArrowLeft', true, true);
+    for (const code of ['ShiftLeft', 'Backspace']) {
+      await key(code, true);
+      await key(code, true);
+      await key(code, true, true);
+      await key(code, false);
+      await key(code, true, true);
+    }
+    await dispatchDomEvent(env.window, new env.window.Event('blur'));
+    const events = sent.mock.calls.slice(start).map(call => call.arguments[1]);
+    assert.deepEqual(events.filter(e => e.type === 'button'),
+      (native ? [1, 4, 5] : [1]).flatMap(button => [true, false].map(down => ({ type: 'button', button, down }))));
+    assert.deepEqual(events.filter(e => e.type === 'keyRepeat'),
+      native ? [{ type: 'keyRepeat', vk: 8, modifiers: 0 }] : []);
+    assert.equal(events.filter(e => e.type === 'key').length, 4);
+  }
+});
+
 test('game mode consumes activation clicks, handles WebKit lock races and releases held buttons', async t => {
   const env = installDomEnvironment();
   const renderer = await createDomRenderer(env.document);
@@ -62,7 +189,13 @@ test('game mode consumes activation clicks, handles WebKit lock races and releas
   assert.equal(locked, node);
   const events = () => sent.mock.calls.map(call => call.arguments[1]);
   assert.equal(events().some(e => e.type === 'button' || e.type === 'move'), false);
+  const aim = new env.window.MouseEvent('pointermove');
+  Object.defineProperties(aim, { movementX: { value: 17 }, movementY: { value: -3 } });
+  node.dispatchEvent(aim);
   await down();
+  assert.deepEqual(events().slice(-2), [
+    { type: 'relative', delta: [17, -3] }, { type: 'button', button: 1, down: true },
+  ]);
   await dispatchDomEvent(env.window, new env.window.Event('blur'));
   assert.equal(locked, null);
   assert.deepEqual(events().slice(-2), [{ type: 'button', button: 1, down: true }, { type: 'blur' }]);

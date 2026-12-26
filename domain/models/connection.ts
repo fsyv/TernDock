@@ -352,6 +352,12 @@ export interface Host {
   /** Transient launch target, never written into a saved host. */
   sunshineApp?: import('../remoteApplications').ApplicationTarget;
   sunshineConfig?: SunshineConfig;
+  /** Viewer preferences keyed by native adapter. Never carries pairing or authorization. */
+  desktopPreferences?: Record<string, SunshineConfig>;
+  /** Manual LAN wake only. Never part of the desktop stream configuration. */
+  desktopWakeMac?: string;
+  /** Wake once when a user-initiated connection times out. */
+  desktopAutoWake?: boolean;
   // SFTP specific configuration
   sftpSudo?: boolean; // Use sudo for SFTP operations (requires password)
   // Remote file browser protocol: Auto tries SFTP then falls back to SCP-mode

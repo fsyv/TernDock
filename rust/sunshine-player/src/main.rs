@@ -1,14 +1,17 @@
-//! One Foundation Sunshine connection per process. The parent owns all chrome,
+//! One desktop session per process. The parent owns all chrome,
 //! persistence and lifetime. Never write diagnostics or credentials to stdout.
+mod benchmark;
 mod clipboard;
 mod desktop;
 mod embedded_input;
 mod monitor;
+mod native_desktop;
 mod playback;
 mod recovery_log;
 mod session_input;
 mod settings;
 mod stream;
+mod surface;
 #[path = "../../windows-system-keys.rs"]
 mod system_keys;
 mod video_mode;
@@ -60,6 +63,10 @@ const VIDEO_KEYFRAME_GRACE: Duration = Duration::from_secs(4);
 
 fn emit(message: Value) {
     recovery_log::event(&message);
+    write_event(message);
+}
+
+fn write_event(message: Value) {
     let mut out = io::stdout().lock();
     if writeln!(out, "{message}")
         .and_then(|_| out.flush())
@@ -167,6 +174,7 @@ struct Session {
     connect_cancel: Arc<AtomicBool>,
     capture_generation: u64,
     metrics: Metrics,
+    benchmark: Option<benchmark::Collector>,
     abr: AdaptiveBitrate,
     input: InputRouter,
     desktop: desktop::State,
@@ -199,7 +207,11 @@ struct Metrics {
     active: bool,
     period_start: Instant,
     frames: u32,
+    displayed: u64,
+    cadence: terndock_desktop_media::video::PresentationCadence,
+    submit_times: Vec<Duration>,
     received_at_sample_start: u64,
+    dropped_at_sample_start: u64,
     render_time: Duration,
     previous_bytes: Option<u64>,
     black: playback::BlackWatch,
@@ -211,7 +223,11 @@ impl Default for Metrics {
             active: false,
             period_start: Instant::now(),
             frames: 0,
+            displayed: 0,
+            cadence: Default::default(),
+            submit_times: Vec::new(),
             received_at_sample_start: 0,
+            dropped_at_sample_start: 0,
             render_time: Duration::ZERO,
             previous_bytes: None,
             black: Default::default(),
@@ -287,6 +303,7 @@ impl Session {
             connect_cancel: Arc::new(AtomicBool::new(false)),
             capture_generation: 0,
             metrics: Metrics::default(),
+            benchmark: benchmark::Collector::from_env(),
             abr: AdaptiveBitrate::new(),
             input: InputRouter::default(),
             desktop: desktop::State::default(),
@@ -390,6 +407,9 @@ impl Session {
                 }
                 // A settings panel takes input focus while the stream is still audible.
                 self.visible = visible.unwrap_or(active);
+                if !self.visible {
+                    self.metrics.cadence.interrupt();
+                }
                 SOUND.set_muted(!self.visible || !self.settings.audio);
                 let was_active = self.active;
                 self.active = active && self.visible;
@@ -427,9 +447,7 @@ fn run() -> Result<(), String> {
         return Err("缺少桌面启动信息。".into());
     };
     config.validate()?;
-    let events = EventLoop::<Event>::with_user_event()
-        .build()
-        .map_err(|e| e.to_string())?;
+    let events = embedded_input::event_loop::<Event>()?;
     let proxy = events.create_proxy();
     std::thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
@@ -456,6 +474,16 @@ fn main() {
         .is_some_and(|arg| arg == "--check-runtime")
     {
         emit(json!({"type":"runtimeReady"}));
+        return;
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--native-desktop")
+    {
+        if let Err(err) = native_desktop::run() {
+            write_event(json!({"type":"error","message":err}));
+            std::process::exit(1);
+        }
         return;
     }
     if let Err(err) = run() {

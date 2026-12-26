@@ -37,7 +37,7 @@ function protectFixture(client, host) {
 async function scenario({ profile, identity, host, clientCert }, {
   name, current = app, code = deferred, next = current, driver = true, auto = true, expected, stall = false,
   explicitVirtual = false, headless = false, lostReply = false, malformed = false, recoverable = true,
-  handoff = false, vddAfter = 1,
+  handoff = false, vddAfter = 1, waitForDisplay = false, takeover = false,
 }) {
   const requests = [];
   // During handoff the retired listener accepts serverinfo, then the new
@@ -46,7 +46,7 @@ async function scenario({ profile, identity, host, clientCert }, {
   let prepared = false;
   const vdd = { index: 0, device_id: 'current-vdd', display_name: 'DISPLAY3', is_primary: true, friendly_name: 'Zako HDR' };
   const info = paired => {
-    const id = requests.length ? next : current;
+    const id = takeover && requests.length >= 2 ? 99 : requests.length ? next : current;
     return root('<uniqueid>recovery-test</uniqueid><appversion>7.1.1.0</appversion>' +
       '<HttpsPort>' + secure.address().port + '</HttpsPort><PairStatus>' + Number(paired) + '</PairStatus>' +
       '<state>SUNSHINE_SERVER_' + (id ? 'BUSY' : 'FREE') + '</state><currentgame>' + id + '</currentgame>');
@@ -132,7 +132,9 @@ async function scenario({ profile, identity, host, clientCert }, {
     } else if (!recoverable || code === 'NO_WORKING_ENCODER') {
       assert.equal(events.at(-1).startCode, 'START_FAILED', name);
       if (code === 'NO_WORKING_ENCODER') assert.match(events.at(-1).message, /无法采集或编码/, name);
-    } else if (explicitVirtual && auto && next !== 99) {
+    } else if (takeover) {
+      assert.match(events.at(-1).message, /其他应用/, name);
+    } else if (waitForDisplay || (explicitVirtual && auto && next !== 99)) {
       assert.match(events.at(-1).message, /已尝试重连 3 次/, name);
     } else if (next !== 99) assert.equal(events.at(-1).startCode, deferred, name);
     assert(!events.some(event => ['ready', 'patch'].includes(event.type)), name);
@@ -168,12 +170,16 @@ async function checkPlayer(fixture) {
   const resume = ['/resume', mode, null, null];
   const create = ['/resume', mode, '1', '4', null];
   const reuse = ['/resume', '0x0x0', '0', '0', 'current-vdd'];
+  const follow = ['/resume', '0x0x0', null, null];
+  const waiting = Array(3).fill(follow);
   for (const test of [
-    { name: 'known empty desktop requests a temporary display only once', headless: true,
-      expected: [['/resume', mode, '1', '4'], ['/resume', '0x0x0', null, null]] },
+    { name: 'known empty desktop requests a temporary display only once', headless: true, waitForDisplay: true,
+      expected: [['/resume', mode, '1', '4'], follow, ...waiting] },
+    { name: 'another app takes over during desktop recovery', headless: true, takeover: true,
+      expected: [['/resume', mode, '1', '4'], follow] },
     { name: 'headless host with recovery disabled makes no VDD request', headless: true, auto: false, expected: [resume] },
-    { name: 'headless host without the driver stays on default', headless: true, driver: false,
-      expected: [resume, ['/resume', '0x0x0', null, null]] },
+    { name: 'headless host without the driver stays on default', headless: true, driver: false, waitForDisplay: true,
+      expected: [resume, follow, ...waiting] },
     { name: 'explicit virtual start waits for capture and reuses the new output', explicitVirtual: true, expected: [create, reuse, reuse, reuse] },
     { name: 'topology rejection activates once then attaches by ID', explicitVirtual: true, vddAfter: 2,
       code: 'DISPLAY_TOPOLOGY_FAILED', expected: [create, ['/resume', mode, '1', '1', null], reuse, reuse, reuse] },
@@ -183,10 +189,10 @@ async function checkPlayer(fixture) {
       code: 'DISPLAY_TOPOLOGY_FAILED', auto: false, expected: [create] },
     { name: 'explicit virtual does not replace another app', explicitVirtual: true, next: 99, expected: [create] },
     { name: 'explicit virtual honors disabled recovery', explicitVirtual: true, auto: false, expected: [create] },
-    { name: 'resume on a newly headless host', expected: [resume, ['/resume', mode, '1', '4']] },
-    { name: 'resume without driver keeps host mode', driver: false, expected: [resume, ['/resume', '0x0x0', null, null]] },
-    { name: 'launch always has valid dimensions', current: 0, expected: [launch, ['/launch', mode, '1', '4']] },
-    { name: 'expired desktop rechecks idle state', next: 0, code: 'NO_APP_TO_RESUME', expected: [resume, launch] },
+    { name: 'resume on a newly headless host', waitForDisplay: true, expected: [resume, ['/resume', mode, '1', '4'], ...waiting] },
+    { name: 'resume without driver keeps host mode', driver: false, waitForDisplay: true, expected: [resume, follow, ...waiting] },
+    { name: 'launch always has valid dimensions', current: 0, waitForDisplay: true, expected: [launch, ['/launch', mode, '1', '4'], launch, launch, launch] },
+    { name: 'expired desktop rechecks idle state', next: 0, code: 'NO_APP_TO_RESUME', waitForDisplay: true, expected: [resume, launch, launch, launch, launch] },
     { name: 'other application takes over', next: 99, expected: [resume] },
     { name: 'automatic retry disabled', auto: false, expected: [resume] },
     { name: 'lost launch response does not issue a second launch', current: 0, lostReply: true, expected: [launch] },
@@ -197,5 +203,9 @@ async function checkPlayer(fixture) {
     { name: 'nonrecoverable missing display stops before repair', code: 'NO_ACTIVE_DISPLAY',
       recoverable: false, expected: [resume] },
     { name: 'stalled resume stops without a second launch', stall: true, expected: [resume] },
-  ]) await scenario(fixture, test);
+  ]) {
+    if (process.argv.includes('--display-handoff-only') && !test.waitForDisplay && !test.takeover
+        && !test.lostReply && test.code !== 'NO_WORKING_ENCODER' && test.auto !== false) continue;
+    await scenario(fixture, test);
+  }
 }

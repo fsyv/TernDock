@@ -132,6 +132,42 @@ bool td_screen_mode(intptr_t parent, uint32_t *mode) {
     return mode[0] && mode[1];
 }
 
+// The player is a layer, not a separate NSWindow. Test the owning window
+// first and then the very same viewport and nested masks used to present it.
+bool td_media_drag_hit(void *ptr, intptr_t parent, int32_t *hit) {
+    @autoreleasepool {
+        TDStream *stream = (__bridge TDStream *)ptr;
+        __block BOOL found = NO;
+        void (^read)(void) = ^{
+            NSWindow *window = lookupWindow(parent);
+            NSView *view = window.contentView;
+            CALayer *viewport = stream.viewport;
+            if (!window || !view.layer || !viewport || viewport.hidden ||
+                viewport.superlayer != view.layer || ![window isVisible] || [window isMiniaturized] ||
+                [window ignoresMouseEvents] || ![NSApp isActive]) return;
+            NSPoint screen = NSEvent.mouseLocation;
+            if ([NSWindow windowNumberAtPoint:screen belowWindowWithWindowNumber:0] != window.windowNumber) return;
+            NSPoint inView = [view convertPoint:[window convertPointFromScreen:screen] fromView:nil];
+            CGPoint p = [viewport convertPoint:inView fromLayer:view.layer];
+            if (!CGRectContainsPoint(viewport.bounds, p)) return;
+            for (CALayer *m = viewport.mask; m; m = m.mask) {
+                if (![m isKindOfClass:CAShapeLayer.class]) return;
+                CGPathRef path = ((CAShapeLayer *)m).path;
+                if (!path || !CGPathContainsPoint(path, NULL, p, true)) return;
+            }
+            CGFloat scale = window.backingScaleFactor;
+            hit[0] = (int32_t)floor(p.x * scale);
+            hit[1] = (int32_t)floor((view.isFlipped ? p.y : viewport.bounds.size.height-p.y) * scale);
+            hit[2] = (int32_t)round(viewport.bounds.size.width * scale);
+            hit[3] = (int32_t)round(viewport.bounds.size.height * scale);
+            found = YES;
+        };
+        if (NSThread.isMainThread) read();
+        else dispatch_sync(dispatch_get_main_queue(), read);
+        return found;
+    }
+}
+
 void td_media_place(void *ptr, intptr_t parent, const int32_t *rect, const int32_t *holes,
                     size_t count, int scaling) {
     @autoreleasepool {
@@ -211,11 +247,14 @@ void td_media_place(void *ptr, intptr_t parent, const int32_t *rect, const int32
     }
 }
 
-static BOOL configure(TDStream *stream, const uint8_t *sps, size_t ns, const uint8_t *pps, size_t np, bool hardware) {
-    const uint8_t *sets[] = {sps, pps};
-    size_t sizes[] = {ns, np};
+static BOOL configure(TDStream *stream, const uint8_t *vps, size_t nv, const uint8_t *sps, size_t ns, const uint8_t *pps, size_t np, bool hardware) {
+    const uint8_t *sets[] = {vps, sps, pps};
+    size_t sizes[] = {nv, ns, np};
     CMVideoFormatDescriptionRef desc = NULL;
-    if (CMVideoFormatDescriptionCreateFromH264ParameterSets(NULL, 2, sets, sizes, 4, &desc)) return NO;
+    OSStatus status = nv
+        ? CMVideoFormatDescriptionCreateFromHEVCParameterSets(NULL, 3, sets, sizes, 4, NULL, &desc)
+        : CMVideoFormatDescriptionCreateFromH264ParameterSets(NULL, 2, sets+1, sizes+1, 4, &desc);
+    if (status || !desc) return NO;
     if (stream->decoder && CMFormatDescriptionEqual(desc, stream->format)) {
         CFRelease(desc);
         return YES;
@@ -248,11 +287,11 @@ static BOOL configure(TDStream *stream, const uint8_t *sps, size_t ns, const uin
 
 // Synchronous VideoToolbox decode keeps the caller-owned AVCC packet alive
 // until the output callback returns. There are no delayed/B frames in GameStream.
-int td_media_decode(void *ptr, const uint8_t *sps, size_t ns, const uint8_t *pps, size_t np,
+int td_media_decode(void *ptr, const uint8_t *vps, size_t nv, const uint8_t *sps, size_t ns, const uint8_t *pps, size_t np,
                     const uint8_t *packet, size_t length, bool hardware, uint32_t *info) {
     @autoreleasepool {
         TDStream *stream = (__bridge TDStream *)ptr;
-        if (ns && np && !configure(stream, sps, ns, pps, np, hardware)) return 0;
+        if (ns && np && !configure(stream, vps, nv, sps, ns, pps, np, hardware)) return 0;
         if (!stream->decoder || !length) return 0;
         CMBlockBufferRef block = NULL;
         CMSampleBufferRef sample = NULL;

@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import {
   findHighRiskRemoteDesktopActions,
   findHighRiskRemoteDesktopActionsFromInput,
+  isDesktopControlProtocol,
   isHighRiskRemoteDesktopAction,
   looksLikeRemoteDesktopSecret,
   MAX_REMOTE_DESKTOP_ACTIONS_PER_CALL,
   MAX_REMOTE_DESKTOP_TYPE_TEXT_LENGTH,
   MAX_REMOTE_DESKTOP_WAIT_MS,
   MIN_REMOTE_DESKTOP_WAIT_MS,
+  normalizeDesktopControlProtocol,
   parseKeyChord,
   permilleToFramebufferCoord,
   resolveChordToRdpScancodes,
@@ -21,6 +23,21 @@ import {
 } from './remoteDesktopActionCodec';
 
 describe('remoteDesktopActionCodec', () => {
+  it('preserves the exact native desktop suffix and excludes terminal providers', () => {
+    const native = 'plugin:example.vendor.viewer.nativeDesktop';
+    assert.equal(normalizeDesktopControlProtocol(' RDP '), 'rdp');
+    assert.equal(normalizeDesktopControlProtocol('Sunshine'), 'sunshine');
+    assert.equal(normalizeDesktopControlProtocol(native), native);
+    assert.equal(isDesktopControlProtocol(native), true);
+    assert.equal(isDesktopControlProtocol('plugin:ex.' + 'v'.repeat(125) + '.nativeDesktop'), true);
+    for (const value of [native.toLowerCase(), native + '.shell', 'plugin:Example.viewer.nativeDesktop',
+      'plugin:vendor.nativeDesktop', 'plugin:example.viewer.terminal', 'plugin:example..viewer.nativeDesktop',
+      'plugin:ex.' + 'v'.repeat(126) + '.nativeDesktop', null, 123]) {
+      assert.equal(normalizeDesktopControlProtocol(value), undefined, String(value));
+      assert.equal(isDesktopControlProtocol(value), false, String(value));
+    }
+  });
+
   it('validates and normalizes all supported action types from JSON string or array', () => {
     const payload = JSON.stringify([
       { type: 'click', x: 480.4, y: 612.6, button: 'right', clickCount: 2, modifiers: ['shift', 'ctrl', 'ctrl'] },

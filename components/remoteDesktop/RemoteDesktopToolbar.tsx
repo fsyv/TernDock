@@ -19,7 +19,6 @@ import {
   FileDown,
   FolderOpen,
   FolderPlus,
-  Gauge,
   HardDrive,
   History,
   Keyboard,
@@ -57,9 +56,10 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { watchPaneTopEdge } from '../../application/state/useWindowControls';
+import { desktopCapabilities } from '../../domain/protocols/desktopCapabilities';
 import type { VncOfficePicker } from '../../application/state/useVncOffice';
 import type { VncDisplayControls } from '../../application/state/useVncDisplays';
-import { VncLayoutOptions, VncOfficeOptions, VncScreenSwitcher } from './VncDisplayControls';
+import { VncLayoutOptions, VncOfficeOptions, VncQualityChoices, VncScreenSwitcher } from './VncDisplayControls';
 import type { RdpMultiMonitorMode } from '../../domain/models/connection';
 import {
   DEFAULT_RDP_HIGH_DPI,
@@ -354,18 +354,6 @@ const DISPLAY_MODE_OPTIONS: ReadonlyArray<{
   },
 ];
 
-const QUALITY_OPTIONS: ReadonlyArray<{
-  id: RemoteDesktopQualityPreset;
-  fallback: string;
-  badge?: string;
-}> = [
-  { id: 'auto', fallback: 'Auto', badge: 'Balanced' },
-  { id: 'high', fallback: 'High', badge: 'Sharp' },
-  { id: 'medium', fallback: 'Medium' },
-  { id: 'low', fallback: 'Low (Bandwidth)', badge: 'Fast' },
-  { id: 'lossless', fallback: 'Lossless', badge: 'Raw' },
-];
-
 const NETWORK_TIER_META: Readonly<Record<NetworkQualityTier, {
   bars: number;
   barClass: string;
@@ -645,6 +633,42 @@ const RemoteDesktopNetworkTelemetryPill = React.memo(({
 });
 RemoteDesktopNetworkTelemetryPill.displayName = 'RemoteDesktopNetworkTelemetryPill';
 
+export function ClipboardTransferDetails({ transfer }: { transfer: RemoteDesktopClipboardTransferState }) {
+  return (
+    <div className="space-y-1 rounded-md border border-border/60 bg-muted/50 px-2.5 py-2 text-[11px]">
+      {transfer.phase === 'staged' && transfer.fileCount === 1 && (
+        <div className="truncate text-muted-foreground" title={transfer.fileName} dir="auto">
+          {transfer.fileName}
+        </div>
+      )}
+      <div className="flex items-center justify-between gap-2">
+        <span className={cn(
+          'min-w-0 font-medium text-foreground',
+          transfer.phase === 'transferring' ? 'truncate' : 'whitespace-normal [overflow-wrap:anywhere]',
+        )}>{transfer.message}</span>
+        {transfer.phase === 'transferring' && (
+          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+            {transfer.percent}%
+          </span>
+        )}
+      </div>
+      {transfer.phase === 'transferring' && (
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+          <div
+            className="h-full rounded-full bg-blue-500 transition-all duration-100"
+            style={{ width: `${Math.max(2, Math.min(100, transfer.percent))}%` }}
+          />
+        </div>
+      )}
+      {transfer.totalBytes > 0 && (
+        <div className="font-mono text-[10px] text-muted-foreground">
+          {formatTransferBytes(transfer.transferredBytes)} / {formatTransferBytes(transfer.totalBytes)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.memo(({
   sessionId,
   protocol,
@@ -767,8 +791,9 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
   const isPointerOverPillRef = useRef(false);
   const hasEnteredPillSinceRevealRef = useRef(false);
   const isRdp = protocol === 'rdp';
+  const capabilities = desktopCapabilities(protocol, { dynamicResize: supportsDynamicResize });
 
-  const canPickResolution = Boolean(onSelectResolutionPreset && (isRdp || supportsDynamicResize));
+  const canPickResolution = Boolean(onSelectResolutionPreset && capabilities.dynamicResize);
 
   const handleApplyCustomResolution = () => {
     if (!onSelectResolutionPreset) return;
@@ -974,7 +999,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
     };
   }, [cancelHoverDwellTimer, cancelHoverHideTimer, isFullscreen, pinnedFullscreen, scheduleHoverHide]);
 
-  const hasVncScreens = !isRdp && (vncDisplays?.screens.length ?? 0) > 0;
+  const hasVncScreens = capabilities.canvasScreens && (vncDisplays?.screens.length ?? 0) > 0;
   useEffect(() => {
     const el = isFullscreen ? fullscreenWrapperRef.current : barRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return undefined;
@@ -1338,7 +1363,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
         <PopoverContent onCloseAutoFocus={returnFromPopover} align="start" className="max-h-[80vh] w-64 overflow-y-auto p-2 text-xs">
           <div className="space-y-0.5">
             {DISPLAY_MODE_OPTIONS.map((opt) => {
-              const disabled = opt.id === 'dynamic' && !isRdp && !supportsDynamicResize;
+              const disabled = opt.id === 'dynamic' && !capabilities.dynamicResize;
               return (
                 <PopoverClose key={opt.id} asChild>
                   <button
@@ -1368,7 +1393,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
             })}
           </div>
 
-          {!isRdp && vncDisplays && <VncLayoutOptions view={vncDisplays} />}
+          {capabilities.canvasScreens && vncDisplays && <VncLayoutOptions view={vncDisplays} />}
 
           {/* Resolution Presets + Custom W x H */}
           {canPickResolution && (
@@ -1455,20 +1480,20 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
           )}
 
           {/* HiDPI Toggle (RDP) */}
-          {isRdp && onToggleHighDpi && (
+          {capabilities.highDpi && onToggleHighDpi && (
             <>
               <div className="my-2 h-px bg-border/60" />
               <div className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1">
                 <span className="text-xs font-medium">
                   {tr(t, 'remoteDesktop.display.highDpi', 'High DPI scaling')}
                 </span>
-                <Switch checked={highDpi} onCheckedChange={onToggleHighDpi} />
+                <Switch aria-label={tr(t, 'remoteDesktop.display.highDpi', 'High DPI scaling')} checked={highDpi} onCheckedChange={onToggleHighDpi} />
               </div>
             </>
           )}
 
           {/* Multi-Monitor Layout (RDP) */}
-          {isRdp && onChangeMultiMonitorMode && (
+          {capabilities.multiMonitor && onChangeMultiMonitorMode && (
             <>
               <div className="my-2 h-px bg-border/60" />
               <div className="space-y-1 px-1">
@@ -1522,9 +1547,9 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
         </PopoverContent>
       </Popover>
 
-      {!isRdp && vncDisplays && <VncScreenSwitcher view={vncDisplays} compact={compactLabels} />}
+      {capabilities.canvasScreens && vncDisplays && <VncScreenSwitcher view={vncDisplays} compact={compactLabels} onCloseAutoFocus={returnFromPopover} />}
 
-      {!isRdp && vncDisplays && <VncOfficeOptions view={vncDisplays} quality={quality} changeQuality={onChangeQuality} compact={compactLabels} />}
+      {capabilities.canvasScreens && vncDisplays && <VncOfficeOptions view={vncDisplays} quality={quality} changeQuality={onChangeQuality} compact={compactLabels} onCloseAutoFocus={returnFromPopover} />}
 
       {!isRdp && officePicker && (
         <Popover>
@@ -1573,7 +1598,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
       )}
 
       {/* Active Monitor Switcher Pill (RDP Multi-Monitor >1) */}
-      {isRdp && monitorCount > 1 && onSelectActiveMonitor && (
+      {capabilities.multiMonitor && monitorCount > 1 && onSelectActiveMonitor && (
         <div
           data-testid="rdp-monitor-switcher"
           className="inline-flex h-6 shrink-0 items-center rounded-md border border-border/60 bg-muted/40 p-0.5 text-[10px]"
@@ -1704,7 +1729,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
         )}
 
         {/* Shared Folders (RDPDR) Popover (RDP only) */}
-        {isRdp && onAddSharedFolder && (!narrowMode || sharedFolders.length > 0) && (
+        {capabilities.folders && onAddSharedFolder && (!narrowMode || sharedFolders.length > 0) && (
           <Popover>
             <PopoverTrigger asChild>
               <Button
@@ -1789,6 +1814,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                         <div className="flex items-center justify-between border-t border-border/50 pt-1 text-[10px] text-muted-foreground">
                           <span>{tr(t, 'remoteDesktop.sharedFolders.readOnly', 'Read-only')}</span>
                           <Switch
+                            aria-label={tr(t, 'remoteDesktop.sharedFolders.readOnly', 'Read-only')}
                             checked={folder.readOnly}
                             onCheckedChange={(ro) => onToggleSharedFolderReadOnly(folder.id, ro)}
                           />
@@ -1810,7 +1836,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
         )}
 
         {/* RDP Audio Control */}
-        {!narrowMode && isRdp && audioEnabled && (
+        {!narrowMode && capabilities.sound && audioEnabled && (
           <Popover>
             <PopoverTrigger asChild>
               <Button
@@ -1896,7 +1922,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                 <ClipboardCopy size={13} className="text-emerald-500" />
                 {tr(t, 'remoteDesktop.toolbar.clipboardSync', 'Clipboard Sync')}
               </span>
-              <Switch checked={clipboardSyncEnabled} onCheckedChange={onToggleClipboardSync} />
+              <Switch aria-label={tr(t, 'remoteDesktop.toolbar.clipboardSync', 'Clipboard Sync')} checked={clipboardSyncEnabled} onCheckedChange={onToggleClipboardSync} />
             </div>
             {onSyncClipboardNow && (
               <Button
@@ -1947,29 +1973,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                   )}
                 </div>
                 {clipboardTransfer ? (
-                  <div className="space-y-1 rounded-md border border-border/60 bg-muted/50 px-2.5 py-2 text-[11px]">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate font-medium text-foreground">{clipboardTransfer.message}</span>
-                      {clipboardTransfer.phase === 'transferring' && (
-                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                          {clipboardTransfer.percent}%
-                        </span>
-                      )}
-                    </div>
-                    {clipboardTransfer.phase === 'transferring' && (
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
-                        <div
-                          className="h-full rounded-full bg-blue-500 transition-all duration-100"
-                          style={{ width: `${Math.max(2, Math.min(100, clipboardTransfer.percent))}%` }}
-                        />
-                      </div>
-                    )}
-                    {clipboardTransfer.totalBytes > 0 && (
-                      <div className="font-mono text-[10px] text-muted-foreground">
-                        {formatTransferBytes(clipboardTransfer.transferredBytes)} / {formatTransferBytes(clipboardTransfer.totalBytes)}
-                      </div>
-                    )}
-                  </div>
+                  <ClipboardTransferDetails transfer={clipboardTransfer} />
                 ) : clipboardFileTransferStatus ? (
                   <div className="rounded-md bg-muted/60 px-2 py-1 text-[11px] text-foreground">
                     {clipboardFileTransferStatus}
@@ -2041,15 +2045,15 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                 <Eye size={13} className="text-amber-500" />
                 {tr(t, 'remoteDesktop.toolbar.viewOnly', 'View-Only Mode')}
               </span>
-              <Switch checked={viewOnly} onCheckedChange={onToggleViewOnly} />
+              <Switch aria-label={tr(t, 'remoteDesktop.toolbar.viewOnly', 'View-Only Mode')} checked={viewOnly} onCheckedChange={onToggleViewOnly} />
             </div>
-            {isRdp && onToggleHighDpi && (
+            {capabilities.highDpi && onToggleHighDpi && (
               <div className="flex items-center justify-between border-t border-border/60 pt-2">
                 <span className="inline-flex items-center gap-1.5 font-medium">
                   <Monitor size={13} className="text-sky-500" />
                   {tr(t, 'remoteDesktop.display.highDpi', 'High DPI scaling')}
                 </span>
-                <Switch checked={highDpi} onCheckedChange={onToggleHighDpi} />
+                <Switch aria-label={tr(t, 'remoteDesktop.display.highDpi', 'High DPI scaling')} checked={highDpi} onCheckedChange={onToggleHighDpi} />
               </div>
             )}
             {onToggleMapCmdToCtrl && (
@@ -2058,7 +2062,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                   <Keyboard size={13} className="text-blue-500" />
                   {tr(t, 'remoteDesktop.toolbar.mapCmdToCtrl', 'Map Cmd → Ctrl')}
                 </span>
-                <Switch checked={mapCmdToCtrl} onCheckedChange={onToggleMapCmdToCtrl} />
+                <Switch aria-label={tr(t, 'remoteDesktop.toolbar.mapCmdToCtrl', 'Map Cmd → Ctrl')} checked={mapCmdToCtrl} onCheckedChange={onToggleMapCmdToCtrl} />
               </div>
             )}
             {!isRdp && onToggleShowRemoteCursor && (
@@ -2067,7 +2071,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                   <MousePointer size={13} className="text-teal-500" />
                   {tr(t, 'remoteDesktop.toolbar.showRemoteCursor', 'Show Remote Cursor')}
                 </span>
-                <Switch checked={showRemoteCursor} onCheckedChange={onToggleShowRemoteCursor} />
+                <Switch aria-label={tr(t, 'remoteDesktop.toolbar.showRemoteCursor', 'Show Remote Cursor')} checked={showRemoteCursor} onCheckedChange={onToggleShowRemoteCursor} />
               </div>
             )}
             {!isRdp && onRefreshScreen && (
@@ -2093,30 +2097,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                   <Sparkles size={12} className="text-amber-500" />
                   {tr(t, 'remoteDesktop.toolbar.quality', 'Encoding Quality')}
                 </div>
-                <div className="grid grid-cols-1 gap-1">
-                  {QUALITY_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      className={cn(
-                        'flex items-center justify-between rounded-md px-2 py-1 text-left text-[11px] transition-colors hover:bg-muted/70',
-                        quality === opt.id && 'bg-primary/15 font-medium text-foreground',
-                      )}
-                      onClick={() => onChangeQuality(opt.id)}
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <Gauge size={11} className="text-muted-foreground" />
-                        <span>{opt.fallback}</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1.5">
-                        {opt.badge && (
-                          <span className="text-[10px] text-muted-foreground">{opt.badge}</span>
-                        )}
-                        {quality === opt.id && <Check size={12} className="text-primary" />}
-                      </span>
-                    </button>
-                  ))}
-                </div>
+                <VncQualityChoices quality={quality} changeQuality={onChangeQuality} />
               </div>
             )}
             {onOpenSystemClient && (
@@ -2304,6 +2285,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                         </span>
                       </span>
                       <Switch
+                        aria-label={tr(t, 'ai.vision.privacyLockOff', 'Allow AI to read screen')}
                         checked={!aiReadBlocked}
                         onCheckedChange={(allow) => onToggleAiReadBlocked(!allow)}
                       />
@@ -2378,6 +2360,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
   const barContent = (
     <div
       ref={barRef}
+      data-desktop-toolbar=""
       className={cn(
         'flex items-center gap-1 text-xs select-none overflow-hidden',
         isFullscreen
@@ -2422,6 +2405,9 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                     : tr(t, 'remoteDesktop.toolbar.keysLocal', 'Keys: Local')}
                 </span>
                 <Switch
+                  aria-label={keyboardGrabActive
+                    ? tr(t, 'remoteDesktop.toolbar.keysRemote', 'Keys: Remote')
+                    : tr(t, 'remoteDesktop.toolbar.keysLocal', 'Keys: Local')}
                   checked={keyboardGrabActive}
                   disabled={status !== 'connected' || viewOnly}
                   onCheckedChange={onToggleKeyboardGrab}
@@ -2432,15 +2418,15 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                   <Clipboard size={13} className="text-muted-foreground" />
                   {tr(t, 'remoteDesktop.toolbar.clipboardSync', 'Clipboard Sync')}
                 </span>
-                <Switch checked={clipboardSyncEnabled} onCheckedChange={onToggleClipboardSync} />
+                <Switch aria-label={tr(t, 'remoteDesktop.toolbar.clipboardSync', 'Clipboard Sync')} checked={clipboardSyncEnabled} onCheckedChange={onToggleClipboardSync} />
               </div>
-              {isRdp && audioEnabled && onToggleAudioMute && (
+              {capabilities.sound && audioEnabled && onToggleAudioMute && (
                 <div className="flex items-center justify-between rounded-md px-2 py-1">
                   <span className="inline-flex items-center gap-2 font-medium">
                     {audioMuted ? <VolumeX size={13} className="text-muted-foreground" /> : <Volume2 size={13} className="text-muted-foreground" />}
                     {tr(t, 'remoteDesktop.toolbar.audio', 'RDP Audio')}
                   </span>
-                  <Switch checked={!audioMuted} onCheckedChange={() => onToggleAudioMute()} />
+                  <Switch aria-label={tr(t, 'remoteDesktop.toolbar.audio', 'RDP Audio')} checked={!audioMuted} onCheckedChange={() => onToggleAudioMute()} />
                 </div>
               )}
               <div className="flex items-center justify-between rounded-md px-2 py-1">
@@ -2448,15 +2434,15 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                   <Eye size={13} className="text-muted-foreground" />
                   {tr(t, 'remoteDesktop.toolbar.viewOnly', 'View-Only Mode')}
                 </span>
-                <Switch checked={viewOnly} onCheckedChange={onToggleViewOnly} />
+                <Switch aria-label={tr(t, 'remoteDesktop.toolbar.viewOnly', 'View-Only Mode')} checked={viewOnly} onCheckedChange={onToggleViewOnly} />
               </div>
-              {isRdp && onToggleHighDpi && (
+              {capabilities.highDpi && onToggleHighDpi && (
                 <div className="flex items-center justify-between rounded-md px-2 py-1">
                   <span className="inline-flex items-center gap-2 font-medium">
                     <Monitor size={13} className="text-muted-foreground" />
                     {tr(t, 'remoteDesktop.display.highDpi', 'High DPI scaling')}
                   </span>
-                  <Switch checked={highDpi} onCheckedChange={onToggleHighDpi} />
+                  <Switch aria-label={tr(t, 'remoteDesktop.display.highDpi', 'High DPI scaling')} checked={highDpi} onCheckedChange={onToggleHighDpi} />
                 </div>
               )}
               {onToggleMapCmdToCtrl && (
@@ -2465,7 +2451,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                     <Command size={13} className="text-muted-foreground" />
                     {tr(t, 'remoteDesktop.toolbar.mapCmdToCtrl', 'Map Cmd → Ctrl')}
                   </span>
-                  <Switch checked={mapCmdToCtrl} onCheckedChange={onToggleMapCmdToCtrl} />
+                  <Switch aria-label={tr(t, 'remoteDesktop.toolbar.mapCmdToCtrl', 'Map Cmd → Ctrl')} checked={mapCmdToCtrl} onCheckedChange={onToggleMapCmdToCtrl} />
                 </div>
               )}
               {!isRdp && onToggleShowRemoteCursor && (
@@ -2474,7 +2460,7 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                     <MousePointer size={13} className="text-muted-foreground" />
                     {tr(t, 'remoteDesktop.toolbar.showRemoteCursor', 'Show Remote Cursor')}
                   </span>
-                  <Switch checked={showRemoteCursor} onCheckedChange={onToggleShowRemoteCursor} />
+                  <Switch aria-label={tr(t, 'remoteDesktop.toolbar.showRemoteCursor', 'Show Remote Cursor')} checked={showRemoteCursor} onCheckedChange={onToggleShowRemoteCursor} />
                 </div>
               )}
               {!isRdp && (
@@ -2483,33 +2469,11 @@ export const RemoteDesktopToolbar: React.FC<RemoteDesktopToolbarProps> = React.m
                     <Sparkles size={11} className="text-amber-500" />
                     <span>{tr(t, 'remoteDesktop.toolbar.quality', 'Encoding Quality')}</span>
                   </div>
-                  <div className="grid grid-cols-5 gap-1">
-                    {QUALITY_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        className={cn(
-                          'rounded border px-1 py-0.5 text-center text-[10px] transition-colors',
-                          quality === opt.id
-                            ? 'border-primary/60 bg-primary/15 font-medium text-primary'
-                            : 'border-border/60 bg-secondary/40 text-muted-foreground hover:bg-accent hover:text-foreground',
-                        )}
-                        onClick={() => onChangeQuality(opt.id)}
-                      >
-                        {opt.id === 'lossless'
-                          ? 'Raw'
-                          : opt.id === 'medium'
-                            ? 'Med'
-                            : opt.id === 'low'
-                              ? 'Low'
-                              : opt.fallback}
-                      </button>
-                    ))}
-                  </div>
+                  <VncQualityChoices compact quality={quality} changeQuality={onChangeQuality} />
                 </div>
               )}
               <div className="my-1 h-px bg-border/60" />
-              {isRdp && onAddSharedFolder && (
+              {capabilities.folders && onAddSharedFolder && (
                 <PopoverClose asChild>
                   <button
                     type="button"

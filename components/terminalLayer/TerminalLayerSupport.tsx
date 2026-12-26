@@ -16,6 +16,7 @@ import { useStoredBoolean } from '../../application/state/useStoredBoolean';
 import { DesktopSessionPane } from '../protocols/DesktopSessionPane';
 import { desktopPresentation } from '../../domain/protocols/presentation';
 import { isDesktopProtocol } from '../../domain/protocols/builtins';
+import { desktopPluginId } from '../../domain/nativeDesktop';
 import { isSavedVaultHost } from '../../domain/ephemeralHosts';
 import {
   buildAITerminalSessionInfo,
@@ -41,6 +42,7 @@ import {
   subscribeAddRemoteScreenToAI,
   type RemoteDesktopScreenshotDraftPayload,
 } from '../ai/remoteDesktopAiDraft';
+import { guardHostActivation } from '../remoteDesktop/canvasGesture';
 import { canOpenCompanionRemoteDesktopSftp } from '../remoteDesktop/remoteDesktopHelpers';
 import { RdpProtocolIcon, VncProtocolIcon } from '../icons/RemoteDesktopIcons';
 import { KeyBinding, TerminalSettings } from '../../domain/models';
@@ -1079,7 +1081,7 @@ const getPaneRenderedWorkspaceRect = (props: Pick<TerminalPaneProps, 'session' |
   const workspace = props.workspaceById.get(workspaceId);
   if (!workspace) return null;
   if (
-    !isDesktopProtocol(props.session.protocol)
+    !isDesktopProtocol(props.session.protocol) && !desktopPluginId(props.session)
     && resolveTerminalHibernateEnabledForProtocol(props.terminalSettings, props.host.protocol)
     && activeTabStore.getActiveTabId() !== workspaceId
   ) {
@@ -1104,7 +1106,7 @@ const terminalPanePropsAreEqual = (
   prev.session === next.session &&
   prev.host === next.host &&
   (prev.session.protocol !== 'vnc' || prev.hostMap === next.hostMap) &&
-  (prev.session.protocol !== 'sunshine' || prev.hostMap.get(prev.session.hostId) === next.hostMap.get(next.session.hostId)) &&
+  ((prev.session.protocol !== 'sunshine' && !desktopPluginId(prev.session)) || prev.hostMap.get(prev.session.hostId) === next.hostMap.get(next.session.hostId)) &&
   prev.sessionHostResolved === next.sessionHostResolved &&
   prev.chainHosts === next.chainHosts &&
   prev.sudoAutofillPassword === next.sudoAutofillPassword &&
@@ -1517,7 +1519,7 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
     setPaneVisible(session.id, isVisible);
   }, [session.id, isVisible]);
   useEffect(() => () => removePaneVisible(session.id), [session.id]);
-  const desktop = isDesktopProtocol(session.protocol) ? session.protocol : null;
+  const desktop = desktopPluginId(session) ? 'native' : isDesktopProtocol(session.protocol) ? session.protocol : null;
   const isRemoteDesktop = desktop !== null;
   const inActiveWorkspace = !!activeWorkspaceId;
   const isFocusMode = paneState.mode === 'focus';
@@ -1931,6 +1933,7 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
                   title="Open RDP in split pane"
                   onClick={(e) => {
                     e.stopPropagation();
+                    guardHostActivation(e);
                     onConnectRemoteDesktop?.(host, 'rdp', { splitFromSessionId: session.id });
                   }}
                 >
@@ -1945,6 +1948,7 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
                   title="Open VNC in split pane"
                   onClick={(e) => {
                     e.stopPropagation();
+                    guardHostActivation(e);
                     onConnectRemoteDesktop?.(host, 'vnc', { splitFromSessionId: session.id });
                   }}
                 >
@@ -2270,7 +2274,7 @@ const terminalPanesHostPropsAreEqual = (
   return prev.sessions.every((session) => {
     const isLocalOrRemoteDesktop =
       next.sessionHostsMap.get(session.id)?.protocol === 'local'
-      || isDesktopProtocol(session.protocol);
+      || isDesktopProtocol(session.protocol) || !!desktopPluginId(session);
     const isInVisibleSplitWorkspace = activeWorkspace?.viewMode !== 'focus'
       && session.workspaceId === activeWorkspace?.id;
     if (!isLocalOrRemoteDesktop && !isInVisibleSplitWorkspace) return true;

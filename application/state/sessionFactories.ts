@@ -1,5 +1,6 @@
 import type { Host, SerialConfig, TerminalSession } from "../../domain/models";
 import { terminalSessionPort } from "../../domain/protocols/builtins";
+import { desktopPluginId, desktopPort, desktopPreferences } from "../../domain/nativeDesktop";
 import { getSunshinePort, normalizeSunshineConfig } from "../../domain/sunshine";
 import {
   getHostProtocolPort,
@@ -102,13 +103,15 @@ export const createHostTerminalSession = (
   sessionId: string,
   host: Host,
 ): TerminalSession => {
-  if (host.protocol === "sunshine") {
-    const port = getSunshinePort(host);
+  const adapter = desktopPluginId(host);
+  if (adapter || host.protocol === "sunshine") {
+    const port = adapter ? desktopPort(host) : getSunshinePort(host);
     return {
       id: sessionId, hostId: host.id, hostLabel: host.label || host.hostname,
-      hostname: host.hostname, username: "", protocol: "sunshine", port, status: "connecting",
-      sunshineApp: host.sunshineApp,
-      sunshineConfig: normalizeSunshineConfig({ ...host.sunshineConfig, port }),
+      hostname: host.hostname, username: "", protocol: host.protocol, port, status: "connecting",
+      ...(adapter ? { pluginConnection: structuredClone(host.pluginConnection) } : { sunshineApp: host.sunshineApp }),
+      sunshineConfig: adapter ? desktopPreferences(host, adapter, port)
+        : normalizeSunshineConfig({ ...host.sunshineConfig, port }),
     };
   }
   if (host.protocol === "serial") {

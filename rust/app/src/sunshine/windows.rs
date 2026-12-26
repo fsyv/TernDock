@@ -1,7 +1,7 @@
 use super::{Session, Streams, error, hosts};
 use serde_json::{Value, json};
 use std::{fs, sync::Arc, time::Duration};
-use tauri::{Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent};
+use tauri::{Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent};
 use uuid::Uuid;
 
 // Serde also accepts the four-element array written by earlier versions.
@@ -13,9 +13,125 @@ pub(super) struct Geometry {
     height: u32,
     #[serde(default)]
     maximized: bool,
+    #[serde(default)]
+    scale: Option<f64>,
+    // An automatically fitted viewport is not a user-selected pixel limit.
+    #[serde(default)]
+    manual_size: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anchor: Option<AppAnchor>,
+}
+
+// Keep an app aligned to the same edge when the local display is rearranged
+// or its scale changes. Never store a window title or a document name.
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+struct AppAnchor {
+    monitor: u64,
+    x: f64,
+    y: f64,
+}
+
+fn monitor_id(monitor: &Monitor) -> Option<u64> {
+    let name = monitor.name()?.trim();
+    if name.is_empty() { return None; }
+    let hash = ring::digest::digest(&ring::digest::SHA256, name.as_bytes());
+    Some(u64::from_be_bytes(hash.as_ref()[..8].try_into().ok()?))
+}
+
+impl AppAnchor {
+    fn capture(bounds: Geometry, monitor: u64, origin: PhysicalPosition<i32>, size: PhysicalSize<u32>) -> Self {
+        let fraction = |pos: i32, start: i32, travel: u32| {
+            if travel == 0 { return 0.5; }
+            ((f64::from(pos) - f64::from(start)) / f64::from(travel)).clamp(0., 1.)
+        };
+        Self {
+            monitor,
+            x: fraction(bounds.x, origin.x, size.width.saturating_sub(bounds.width)),
+            y: fraction(bounds.y, origin.y, size.height.saturating_sub(bounds.height)),
+        }
+    }
+
+    fn restore(self, bounds: &mut Geometry, origin: PhysicalPosition<i32>, size: PhysicalSize<u32>) {
+        let offset = |travel: u32, fraction: f64| (f64::from(travel) * fraction.clamp(0., 1.)).round() as i32;
+        bounds.x = origin.x.saturating_add(offset(size.width.saturating_sub(bounds.width), self.x));
+        bounds.y = origin.y.saturating_add(offset(size.height.saturating_sub(bounds.height), self.y));
+    }
+}
+
+// Automatic fitting must not become the next launch's size preference.
+// Otherwise alternating wide and tall source windows shrink on every launch.
+#[derive(Clone, Copy)]
+pub(super) struct AppPlacement {
+    preferred: Geometry,
+    shown: Geometry,
+}
+
+impl AppPlacement {
+    fn remember(self, mut current: Geometry) -> Geometry {
+        let (Some(from), Some(to)) = (self.shown.scale, current.scale) else { return current };
+        if from > 0.0 && to > 0.0 {
+            let scaled = |value: u32| (f64::from(value) * to / from).round() as u32;
+            if current.width.abs_diff(scaled(self.shown.width)) <= 2
+                && current.height.abs_diff(scaled(self.shown.height)) <= 2
+            {
+                // An automatic fallback on a laptop should not erase the
+                // external display preference unless the user moved the app.
+                if self.preferred.anchor.is_some()
+                    && self.preferred.anchor.map(|a| a.monitor) != self.shown.anchor.map(|a| a.monitor)
+                    && current.x.abs_diff(self.shown.x) <= 2
+                    && current.y.abs_diff(self.shown.y) <= 2
+                    && current.maximized == self.shown.maximized
+                {
+                    return self.preferred;
+                }
+                current.width = scaled(self.preferred.width);
+                current.height = scaled(self.preferred.height);
+                current.manual_size = self.preferred.manual_size;
+            } else {
+                current.manual_size = true;
+            }
+        }
+        current
+    }
 }
 
 impl Geometry {
+    // A window can straddle monitors or have its title bar just outside the
+    // work area. A single point would pick the wrong monitor in both cases.
+    fn overlap(&self, origin: PhysicalPosition<i32>, size: PhysicalSize<u32>) -> u64 {
+        let extent = |a: i32, w: u32, b: i32, v: u32| {
+            let start = i64::from(a.max(b));
+            let end = (i64::from(a) + i64::from(w)).min(i64::from(b) + i64::from(v));
+            (end - start).max(0) as u64
+        };
+        extent(self.x, self.width, origin.x, size.width)
+            * extent(self.y, self.height, origin.y, size.height)
+    }
+
+    fn rescale(&mut self, scale: f64) {
+        if let Some(old) = self.scale.filter(|s| (0.5..=10.0).contains(s)) {
+            self.width = (f64::from(self.width) * scale / old).round() as u32;
+            self.height = (f64::from(self.height) * scale / old).round() as u32;
+        }
+        self.scale = Some(scale);
+    }
+
+    // Only choose a viewport on open. Logical window size belongs to the
+    // application, while codec changes and popups belong to the renderer.
+    fn fit_app(&mut self, source: (u32, u32, Option<u32>), area: PhysicalSize<u32>, scale: f64) {
+        if self.manual_size || self.maximized { return; }
+        let (width, height, dpi) = source;
+        let (w, h) = (f64::from(width), f64::from(height));
+        if w < 1. || h < 1. { return; }
+        let native = dpi.map_or(1., |d| scale * 96. / f64::from(d));
+        let factor = native
+            .max(480.0 * scale / w).max(300.0 * scale / h)
+            .min(0.75 * f64::from(area.width) / w)
+            .min(0.75 * f64::from(area.height) / h);
+        self.width = (w * factor).round() as u32;
+        self.height = (h * factor).round() as u32;
+    }
+
     fn fit(&mut self, origin: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale: f64) {
         self.width = self
             .width
@@ -34,30 +150,141 @@ impl Geometry {
     }
 }
 
-fn geometry_name(session: &Session) -> String {
-    match session.view.lock().unwrap().input["appId"].as_u64() {
-        Some(id) => format!("app-{id}-window.json"),
-        None => "window.json".into(),
+// A saved window position belongs to one verified machine and one application.
+// Window handles, document names and command lines are deliberately not keys.
+pub(super) fn geometry_scope(parent: &super::View, surface: &str) -> Option<String> {
+    let peer = parent.adapter_grant.as_ref()?["peerId"].as_str()?;
+    if peer.len() != 64 || !peer.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    let rows = parent.adapter_surfaces.as_ref()?["surfaces"].as_array()?;
+    let mut id = surface;
+    for _ in 0..rows.len() {
+        let target = rows.iter().find(|row| row["id"] == id)?;
+        match target["kind"].as_str()? {
+            "window" => id = target["parentId"].as_str()?,
+            "app" | "display" => return Some(format!("{}\0{}\0{}\0{}", parent.input["nativePluginId"], parent.input["port"], peer, id)),
+            _ => return None,
+        }
     }
+    None
 }
 
-fn restore_geometry(window: &WebviewWindow, session: &Session) -> Option<()> {
+fn geometry_name(view: &super::View) -> Option<String> {
+    if view.input["nativeSurfaceId"].is_string() {
+        // Surface names come from another machine. Never use one as a file path.
+        let scope = format!("{}\0{}", view.geometry_scope.as_ref()?, view.geometry_slot);
+        let hash = ring::digest::digest(&ring::digest::SHA256, scope.as_bytes());
+        let key = u128::from_be_bytes(hash.as_ref()[..16].try_into().unwrap());
+        return Some(format!("surface-{key:032x}-window.json"));
+    }
+    Some(match view.input["appId"].as_u64() {
+        Some(id) => format!("app-{id}-window.json"),
+        None => "window.json".into(),
+    })
+}
+
+fn saved_geometry(session: &Session) -> Option<Geometry> {
     let path = hosts::directory(&session.app, &session.host_id)
         .ok()?
-        .join(geometry_name(session));
-    let mut saved: Geometry = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    let monitor = window
-        .monitor_from_point(f64::from(saved.x) + 40.0, f64::from(saved.y) + 20.0)
-        .ok()??;
+        .join(geometry_name(&session.view.lock().unwrap())?);
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+fn position_popup(owner: &WebviewWindow, window: &WebviewWindow, session: &Session, remember: bool) -> Option<()> {
+    let (slot, frame) = {
+        let view = session.view.lock().unwrap();
+        let frame = view.input["nativeSurfaceId"].as_str()
+            .filter(|id| !id.starts_with("display:"))
+            .map(|_| {
+                let state = view.adapter_window.as_ref().map(|e| &e["windowState"])
+                    .filter(|w| w["minimized"] == false && w["popup"] == false);
+                let source = state.or(view.adapter_video.as_ref());
+                // Fall back to a logical default if detach precedes the first picture.
+                source.and_then(|v| Some((u32::try_from(v["width"].as_u64()?).ok()?,
+                    u32::try_from(v["height"].as_u64()?).ok()?,
+                    state.and_then(|w| w["dpi"].as_u64()).filter(|d| (48..=960).contains(d)).map(|d| d as u32))))
+                    .unwrap_or((1280, 720, Some(96)))
+            });
+        (view.geometry_slot, frame)
+    };
+    let previous = if remember { saved_geometry(session) } else { None };
+    let anchor = previous.and_then(|saved| saved.anchor).filter(|_| frame.is_some());
+    let target = previous.and_then(|saved| {
+        window.available_monitors().ok()?.into_iter().filter_map(|monitor| {
+            let area = monitor.work_area();
+            if area.size.width == 0 || area.size.height == 0 { return None; }
+            let overlap = saved.overlap(area.position, area.size);
+            // Some systems report the same name for two displays. Prefer the
+            // one that overlaps the old position among matching names.
+            let matches = anchor.map_or(overlap > 0, |a| monitor_id(&monitor) == Some(a.monitor));
+            matches.then_some((overlap, monitor))
+        }).max_by_key(|(overlap, _)| *overlap)
+    });
+    let center = target.is_none();
+    let monitor = target.map(|(_, monitor)| monitor)
+        .or_else(|| owner.current_monitor().ok().flatten())
+        .filter(|m| m.work_area().size.width > 0 && m.work_area().size.height > 0)
+        .or_else(|| window.primary_monitor().ok().flatten())?;
     let area = monitor.work_area();
-    saved.fit(area.position, area.size, monitor.scale_factor());
+    if area.size.width == 0 || area.size.height == 0 { return None; }
+    let scale = monitor.scale_factor();
+    let mut saved = previous.unwrap_or(Geometry {
+        x: 0, y: 0, width: 1280, height: 720, maximized: false, scale: Some(1.0), manual_size: false,
+        anchor: None,
+    });
+    saved.rescale(scale);
+    let preferred = saved;
+    if frame.is_some() && center {
+        // Do not maximize over the user's current screen after undocking.
+        saved.maximized = false;
+    }
+    if let Some(frame) = frame {
+        saved.fit_app(frame, area.size, scale);
+        // A manual size may be larger than the remaining display. Keep its
+        // original preference so docking again does not permanently shrink it.
+        if center && saved.manual_size
+            && (saved.width >= area.size.width || saved.height >= area.size.height)
+        {
+            let factor = 0.75 * (f64::from(area.size.width) / f64::from(saved.width))
+                .min(f64::from(area.size.height) / f64::from(saved.height));
+            saved.width = (f64::from(saved.width) * factor).round() as u32;
+            saved.height = (f64::from(saved.height) * factor).round() as u32;
+        }
+    }
+    saved.fit(area.position, area.size, scale);
+    if center {
+        // Open new sessions on the invoking display, also after undocking.
+        let shift = if slot == 0 { 0 } else { ((slot % 6 + 1) as f64 * 20.0 * scale) as i32 };
+        saved.x = area.position.x + ((area.size.width - saved.width) / 2) as i32 + shift;
+        saved.y = area.position.y + ((area.size.height - saved.height) / 2) as i32 + shift;
+        saved.fit(area.position, area.size, scale);
+    } else if let Some(anchor) = anchor {
+        anchor.restore(&mut saved, area.position, area.size);
+    }
+    if frame.is_some() {
+        saved.anchor = monitor_id(&monitor).map(|id| AppAnchor::capture(saved, id, area.position, area.size));
+    }
+    // Let Windows process the move to the target DPI before applying the
+    // physical client size, otherwise WM_DPICHANGED rescales it a second time.
+    window.set_position(area.position).ok()?;
+    if frame.is_some() && (f64::from(area.size.width) < 480.0 * scale
+        || f64::from(area.size.height) < 300.0 * scale)
+    {
+        let _ = window.set_min_size(Some(PhysicalSize::new(
+            area.size.width.min((480.0 * scale).round() as u32),
+            area.size.height.min((300.0 * scale).round() as u32),
+        )));
+    }
     window
         .set_size(PhysicalSize::new(saved.width, saved.height))
         .ok()?;
     window
         .set_position(PhysicalPosition::new(saved.x, saved.y))
         .ok()?;
-    session.view.lock().unwrap().window_geometry = Some(saved);
+    {
+        let mut view = session.view.lock().unwrap();
+        view.window_geometry = Some(saved);
+        view.app_placement = frame.map(|_| AppPlacement { preferred, shown: saved });
+    }
     if saved.maximized {
         window.maximize().ok()?;
     }
@@ -68,38 +295,96 @@ fn track_geometry(window: &WebviewWindow, session: &Session) -> Option<()> {
     if window.is_fullscreen().ok()? || window.is_minimized().ok()? {
         return Some(());
     }
+    let is_app = session.view.lock().unwrap().app_placement.is_some();
+    let monitor = if is_app { window.current_monitor().ok().flatten() } else { None };
     if window.is_maximized().ok()? {
-        session
-            .view
-            .lock()
-            .unwrap()
-            .window_geometry
-            .as_mut()?
-            .maximized = true;
+        let mut view = session.view.lock().unwrap();
+        let bounds = view.window_geometry.as_mut()?;
+        bounds.maximized = true;
+        if let (Some(anchor), Some(id)) = (&mut bounds.anchor, monitor.as_ref().and_then(monitor_id)) {
+            anchor.monitor = id;
+        }
         return Some(());
     }
     let pos = window.outer_position().ok()?;
     let size = window.inner_size().ok()?;
-    session.view.lock().unwrap().window_geometry = Some(Geometry {
+    if size.width == 0 || size.height == 0 {
+        return Some(());
+    }
+    let scale = monitor.as_ref().map(Monitor::scale_factor).or_else(|| window.scale_factor().ok());
+    let mut bounds = Geometry {
         x: pos.x,
         y: pos.y,
         width: size.width,
         height: size.height,
         maximized: false,
+        manual_size: false,
+        scale,
+        anchor: None,
+    };
+    bounds.anchor = monitor.as_ref().and_then(|m| {
+        let area = m.work_area();
+        Some(AppAnchor::capture(bounds, monitor_id(m)?, area.position, area.size))
     });
+    session.view.lock().unwrap().window_geometry = Some(bounds);
     Some(())
 }
 
 fn save_geometry(window: &WebviewWindow, session: &Session) -> Option<()> {
-    if session.view.lock().unwrap().input["preferences"]["rememberWindow"] != true {
-        return None;
-    }
     track_geometry(window, session);
-    let geometry = session.view.lock().unwrap().window_geometry?;
-    let path = hosts::directory(&session.app, &session.host_id)
-        .ok()?
-        .join(geometry_name(session));
+    write_geometry(session, false)
+}
+
+// Programmatic destroy skips CloseRequested. Use the last normal bounds
+// captured by the popup, even if the OS has already destroyed its handle.
+pub(super) fn remember_closed_app(session: &Session) {
+    let _ = write_geometry(session, true);
+}
+
+fn write_geometry(session: &Session, closed_app: bool) -> Option<()> {
+    let (name, geometry) = {
+        let view = session.view.lock().unwrap();
+        if view.input["preferences"]["rememberWindow"] != true
+            || (closed_app && (view.app_placement.is_none()
+                || view.detached.as_deref() != Some(view.owner.as_str())))
+        {
+            return None;
+        }
+        let current = view.window_geometry?;
+        (geometry_name(&view)?, view.app_placement.map_or(current, |placement| placement.remember(current)))
+    };
+    let path = hosts::directory(&session.app, &session.host_id).ok()?.join(name);
     hosts::write(&path, &serde_json::to_vec(&geometry).ok()?).ok()
+}
+
+// Snapshot under the lock and perform native operations only after releasing it.
+// Use catalog identities for titles, never the most recent foreground window.
+pub(super) fn refresh_application(session: &Session) {
+    use base64::{Engine,engine::general_purpose::STANDARD};
+    let snapshot = (|| {
+        let view=session.view.lock().unwrap();
+        let label=view.detached.clone()?;
+        let surface=view.input["nativeSurfaceId"].as_str()?;
+        if surface.starts_with("display:") || view.stopped {return None}
+        let rows=view.adapter_surfaces.as_ref()?["surfaces"].as_array()?;
+        let bound=view.adapter_video.as_ref().and_then(|v|v["boundWindow"].as_str());
+        let mut item=rows.iter().find(|s|s["id"]==surface)?;
+        if item["kind"]=="app" && let Some(win)=rows.iter().find(|s|
+            s["parentId"]==surface && s["id"].as_str()==bound) {item=win}
+        let title=item["title"].as_str()?.to_owned();
+        for _ in 0..rows.len(){
+            if item["kind"]=="app" {break}
+            item=rows.iter().find(|s|s["id"]==item["parentId"])?;
+        }
+        let icon=item["icon"].as_str().and_then(|s|STANDARD.decode(s).ok()).filter(|b|b.len()==1024);
+        let host=view.input["label"].as_str().unwrap_or("TernDock").split(" · ").next()?.to_owned();
+        Some((label,format!("{title} · {host} · TD"),icon))
+    })();
+    if let Some((label,title,icon))=snapshot
+        && let Some(window)=session.app.get_webview_window(&label) {
+        let _=window.set_title(&title);
+        if let Some(icon)=icon { let _=window.set_icon(tauri::image::Image::new_owned(icon,16,16)); }
+    }
 }
 
 pub(super) fn detach(window: &WebviewWindow, session: Arc<Session>) -> Result<(), String> {
@@ -133,25 +418,34 @@ pub(super) fn detach(window: &WebviewWindow, session: Arc<Session>) -> Result<()
             session.view.lock().unwrap().detached = None;
             error(err)
         })?;
-    track_geometry(&popup, &session);
-    if remember {
-        restore_geometry(&popup, &session);
+    refresh_application(&session);
+    if position_popup(window, &popup, &session, remember).is_none() {
+        track_geometry(&popup, &session);
     }
-    let weak = Arc::downgrade(&session);
+    // A reconnect replaces the Session, but keeps the same popup. Resolve
+    // the current owner on every event and reject events from retired popups.
+    let session_id = session.id.clone();
     let handle = app.clone();
     let peer = label.clone();
     popup.on_window_event(move |event| {
-        if matches!(
+        if !matches!(
             event,
-            WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }
-        ) && let Some(session) = weak.upgrade()
-            && let Some(window) = handle.get_webview_window(&peer)
-        {
-            if matches!(event, WindowEvent::CloseRequested { .. }) {
-                save_geometry(&window, &session);
-            } else {
-                track_geometry(&window, &session);
-            }
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::CloseRequested { .. }
+        ) { return; }
+        let Some(streams) = handle.try_state::<Streams>() else { return };
+        let session = streams.sessions.lock().unwrap().get(&session_id).cloned();
+        let Some(session) = session else { return };
+        let app_popup = {
+            let view = session.view.lock().unwrap();
+            if view.detached.as_deref() != Some(peer.as_str()) { return; }
+            view.app_placement.is_some()
+        };
+        let Some(window) = handle.get_webview_window(&peer) else { return };
+        if !app_popup && matches!(event, WindowEvent::CloseRequested { .. }) {
+            save_geometry(&window, &session);
+        } else {
+            track_geometry(&window, &session);
         }
     });
     tauri::async_runtime::spawn(async move {
@@ -253,6 +547,113 @@ pub(super) fn reattach(window: &WebviewWindow, session: &Session) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_restore_tracks_work_area_edges_and_keeps_a_missing_display_until_moved() {
+        let mut g: Geometry = serde_json::from_value(json!({
+            "x":-1200, "y":60, "width":1200, "height":800, "scale":1.0, "manual_size":true
+        })).unwrap();
+        let anchor = AppAnchor::capture(g, 1, PhysicalPosition::new(-1920, 60), PhysicalSize::new(1920, 1020));
+        g.anchor = Some(anchor);
+        g.rescale(1.5);
+        let origin = PhysicalPosition::new(1920, -120);
+        let area = PhysicalSize::new(2560, 1400);
+        anchor.restore(&mut g, origin, area);
+        assert_eq!((g.x, g.y, g.width, g.height), (2680, -120, 1800, 1200));
+
+        let mut fallback = Geometry { x: 150, y: 60, width: 900, height: 600, ..g };
+        fallback.anchor = Some(AppAnchor::capture(fallback, 2, PhysicalPosition::new(0, 0), PhysicalSize::new(1200, 720)));
+        let placement = AppPlacement { preferred: g, shown: fallback };
+        assert_eq!(placement.remember(fallback).anchor.unwrap().monitor, 1);
+        assert_eq!(placement.remember(Geometry { x: 0, ..fallback }).anchor.unwrap().monitor, 2);
+    }
+
+    #[test]
+    fn app_window_slots_follow_verified_application_identity_without_titles() {
+        let mut parent = super::super::View {
+            input: json!({"nativePluginId":"terndock.remote", "port":45970}),
+            adapter_grant: Some(json!({"peerId":"ab".repeat(32)})),
+            adapter_surfaces: Some(json!({"surfaces":[
+                {"kind":"app","id":"app:code","title":"Editor"},
+                {"kind":"window","id":"window:1","parentId":"app:code","title":"private.txt"},
+                {"kind":"window","id":"window:2","parentId":"window:1","title":"Save"}
+            ]})),
+            ..Default::default()
+        };
+        let scope = geometry_scope(&parent, "window:2").unwrap();
+        assert_eq!(geometry_scope(&parent, "app:code").as_ref(), Some(&scope));
+        assert!(!scope.contains("private.txt") && !scope.contains("window:"));
+        let mut child = super::super::View {
+            input: json!({"nativeSurfaceId":"window:2"}),
+            geometry_scope: Some(scope.clone()),
+            ..Default::default()
+        };
+        let first = geometry_name(&child).unwrap();
+        child.geometry_slot = 1;
+        assert_ne!(first, geometry_name(&child).unwrap());
+        parent.adapter_grant = Some(json!({"peerId":"cd".repeat(32)}));
+        assert_ne!(geometry_scope(&parent, "window:2").unwrap(), scope);
+        parent.adapter_grant = None;
+        assert_eq!(geometry_scope(&parent, "window:2"), None);
+    }
+
+    #[test]
+    fn app_opens_inside_work_area_even_for_maximized_source() {
+        let mut g: Geometry = serde_json::from_value(json!({
+            "x":640,"y":151,"width":1808,"height":1440,"maximized":false,"scale":2.0
+        })).unwrap();
+        let area = PhysicalSize::new(3840, 2080);
+        let preferred = g;
+        g.fit_app((3840, 1742, Some(192)), area, 2.0);
+        assert_eq!((g.width, g.height), (2880, 1307));
+        let placement = AppPlacement { preferred, shown: g };
+        assert!(!placement.remember(g).manual_size);
+        assert!(placement.remember(Geometry { width: 1600, ..g }).manual_size);
+        g.fit_app((2000, 1600, Some(192)), area, 1.0);
+        assert_eq!((g.width, g.height), (1000, 800));
+        g.fit_app((900, 600, Some(96)), area, 2.0);
+        assert_eq!((g.width, g.height), (1800, 1200));
+        g.fit_app((1200, 2000, None), area, 2.0);
+        assert_eq!((g.width, g.height), (936, 1560));
+    }
+
+    #[test]
+    fn app_frames_preserve_user_size_through_aspect_switches_and_moves() {
+        let mut preferred = Geometry { x: 0, y: 0, width: 2560, height: 1440, scale: Some(2.0), maximized: false, manual_size: true, anchor: None };
+        let area = PhysicalSize::new(3840, 2080);
+        for frame in [(3840, 1742), (1918, 1522), (3840, 1742)] {
+            let mut shown = preferred;
+            shown.fit_app((frame.0, frame.1, None), area, 2.0);
+            assert_eq!((shown.width, shown.height), (2560, 1440));
+            let placement = AppPlacement { preferred, shown };
+            let manual = placement.remember(Geometry { width: 1630, height: 970, ..shown });
+            assert_eq!((manual.width, manual.height), (1630, 970));
+            preferred = placement.remember(Geometry { x: 90, y: 50, ..shown });
+            assert_eq!((preferred.x, preferred.y, preferred.width, preferred.height), (90, 50, 2560, 1440));
+            let moved = placement.remember(Geometry {
+                width: shown.width.div_ceil(2), height: shown.height.div_ceil(2), scale: Some(1.0), ..shown
+            });
+            assert_eq!((moved.width, moved.height), (1280, 720));
+        }
+    }
+
+    #[test]
+    fn detached_bounds_follow_the_display_with_most_area_and_rescale_only_once() {
+        let mut saved: Geometry = serde_json::from_str(
+            r#"{"x":-100,"y":40,"width":1200,"height":750,"scale":1.25}"#,
+        ).unwrap();
+        let size = PhysicalSize::new(1920, 1080);
+        let origin = PhysicalPosition::new(0, 0);
+        assert_eq!(saved.overlap(PhysicalPosition::new(-1920, 0), size), 100 * 750);
+        assert_eq!(saved.overlap(origin, size), 1100 * 750);
+        assert_eq!(saved.overlap(PhysicalPosition::new(0, -1080), size), 0);
+        saved.rescale(1.5);
+        saved.rescale(1.5);
+        saved.fit(origin, size, 1.5);
+        assert_eq!((saved.x, saved.y, saved.width, saved.height), (0, 40, 1440, 900));
+        saved.rescale(1.0);
+        assert_eq!((saved.width, saved.height), (960, 600));
+    }
 
     #[test]
     fn detached_geometry_restores_legacy_bounds_and_keeps_controls_on_screen() {

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import { sunshine } from '../../infrastructure/sunshine/bridge';
+import { watchWindowDpr } from '../terminal/runtime/rendererDprWatch';
 
 const overlaySelector = [
   '[data-sunshine-overlay]', '[data-native-view-occluder]', '[role="dialog"]',
@@ -38,20 +39,26 @@ interface LayoutOptions {
   focused: boolean;
   fullscreen: boolean;
   onError: (message: string) => void;
+  afterFocus?: { current: (() => void) | null };
 }
 
-export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onError }: LayoutOptions) {
+export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onError, afterFocus }: LayoutOptions) {
   const surface = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     const target = surface.current;
+    // A toolbar panel removes input focus. Consume an explicit action only
+    // on the very next layout, never after returning from another tab.
+    let action = afterFocus?.current;
+    if (afterFocus) afterFocus.current = null;
     if (!target) return;
     let frame = 0;
     let previous = '';
+    let revision = 0;
     let disposed = false;
     const tracked = new Set<Element>();
     const schedule = () => {
-      if (!disposed && !frame) frame = requestAnimationFrame(update);
+      if (!disposed && !frame) frame = requestAnimationFrame(() => update());
     };
     const observer = new ResizeObserver(schedule);
     function update() {
@@ -82,11 +89,22 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
       const layout = {
         ...physicalBounds(rect), visible: active, focused: active && focused && !blocked, cutouts,
       };
+      // Resize can replace a pending layout. Losing focus cancels any
+      // deferred shortcut or paste, even if focus returns before the reply.
+      if (!layout.focused) action = null;
       const next = JSON.stringify(layout);
       if (next !== previous) {
         previous = next;
-        void sunshine.layout(sessionId, layout).catch(reason => {
-          if (!disposed && previous === next && active) onError(String(reason));
+        const request = ++revision;
+        void sunshine.layout(sessionId, layout).then(() => {
+          if (disposed || request !== revision || !action) return;
+          const run = action;
+          action = null;
+          if (target?.isConnected && !document.hidden && !target.closest('[inert]')) run();
+        }).catch(reason => {
+          if (disposed || request !== revision) return;
+          action = null;
+          if (active) onError(String(reason));
         });
       }
       if (!visible) return;
@@ -117,6 +135,9 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
       if (frame) cancelAnimationFrame(frame);
       update();
     };
+    // Moving the same logical window between screens can leave the CSS box
+    // untouched. Recompute the video, input and menu masks in one IPC update.
+    const stopWatchingScale = watchWindowDpr(window, visibilityChanged);
     document.addEventListener('scroll', schedule, true);
     document.addEventListener('visibilitychange', visibilityChanged);
     document.addEventListener('transitionend', schedule, true);
@@ -127,13 +148,14 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
       if (frame) cancelAnimationFrame(frame);
       observer.disconnect();
       mutations.disconnect();
+      stopWatchingScale?.();
       document.removeEventListener('scroll', schedule, true);
       document.removeEventListener('visibilitychange', visibilityChanged);
       document.removeEventListener('transitionend', schedule, true);
       document.removeEventListener('animationend', schedule, true);
       window.removeEventListener('resize', schedule);
     };
-  }, [sessionId, visible, focused, fullscreen, onError]);
+  }, [sessionId, visible, focused, fullscreen, onError, afterFocus]);
 
   useLayoutEffect(() => () => {
     void sunshine.layout(sessionId, {

@@ -129,11 +129,11 @@ export function AppActiveTabChrome({
   }, [editorTabs]);
 
   const activeWindowTitle = useMemo(() => {
-    if (activeTabId === 'vault') return 'Vaults';
+    if (activeTabId === 'vault') return t('topTabs.vault');
     if (activeTabId === 'sftp') return 'SFTP';
     if (isEditorTabId(activeTabId)) {
       const editorTab = editorTabs.find((tab) => tab.id === fromEditorTabId(activeTabId));
-      if (!editorTab) return 'Editor';
+      if (!editorTab) return t('sftp.editor.windowTitle');
       const suffix = (editorTabFileNameCounts.get(editorTab.fileName) ?? 0) > 1
         ? ` · ${editorTab.remotePath.split('/').slice(-2, -1)[0] || '/'}`
         : '';

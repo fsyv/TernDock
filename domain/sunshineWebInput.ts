@@ -1,10 +1,39 @@
 import type { SunshineConfig } from './sunshine';
 import type { SunshineDesktopInput } from './sunshineDesktopInput';
 
-export type SunshineWebInput = SunshineDesktopInput
+export type SunshineWebInput = Exclude<SunshineDesktopInput, { type: 'button' }>
+  | { type: 'button'; button: 1 | 2 | 3 | 4 | 5; down: boolean }
+  | { type: 'keyRepeat'; vk: number; modifiers: number }
   | { type: 'focus' | 'blur' }
   | { type: 'relative'; delta: [number, number] }
-  | { type: 'gamepad'; pad: ReturnType<typeof sunshinePad> | null };
+  | { type: 'gamepad'; slot?: number; pad: ReturnType<typeof sunshinePad> | null };
+
+// DOM uses zero-based left, middle, right, back and forward. Only the
+// native transport accepts side buttons from this WebKit input surface.
+export function sunshineMouseButton(button: number, native = false) {
+  if (!Number.isInteger(button) || button < 0 || button > (native ? 4 : 2)) return;
+  return ([1, 2, 3, 4, 5] as const)[button];
+}
+
+/** Keep each controller assigned to its original player across hot-plug.
+ * WebKit may expose an array with holes and refresh the Gamepad objects. */
+export function controllerSlots(previous: readonly (number | undefined)[], devices: readonly (Gamepad | null)[], limit: 1 | 4) {
+  const connected = new Map<number, Gamepad>();
+  devices.forEach((gamepad, index) => {
+    if (gamepad?.connected && gamepad.mapping === 'standard') connected.set(gamepad.index ?? index, gamepad);
+  });
+  const slots = Array.from({ length: limit }, (_, i) => {
+    const id = previous[i];
+    return id !== undefined && connected.has(id) ? id : undefined;
+  });
+  for (const id of connected.keys()) {
+    if (slots.includes(id)) continue;
+    const available = slots.indexOf(undefined);
+    if (available < 0) break;
+    slots[available] = id;
+  }
+  return { slots, devices: slots.map(id => id === undefined ? undefined : connected.get(id)) };
+}
 
 // The CALayer displays the remote pixels in backing-store units. Map CSS
 // coordinates through the exact same centering and letterboxing rules.
@@ -55,10 +84,13 @@ export function signedDelta(value: number) {
 export function sunshinePad(gamepad: Pick<Gamepad, 'buttons' | 'axes'>) {
   const buttonBits = [0x1000, 0x2000, 0x4000, 0x8000, 0x100, 0x200, 0, 0, 32, 16, 64, 128, 1, 2, 4, 8, 1024];
   const axis = (index: number, sign: number) => {
-    const value = gamepad.axes[index] ?? 0;
+    const value = Number.isFinite(gamepad.axes[index]) ? Math.max(-1, Math.min(1, gamepad.axes[index])) : 0;
     return Math.abs(value) < 0.08 ? 0 : signedDelta(value * 32767 * sign);
   };
-  const trigger = (index: number) => Math.round((gamepad.buttons[index]?.value ?? 0) * 255);
+  const trigger = (index: number) => {
+    const value = gamepad.buttons[index]?.value ?? 0;
+    return Number.isFinite(value) ? Math.round(Math.max(0, Math.min(1, value)) * 255) : 0;
+  };
   return {
     buttons: buttonBits.reduce((mask, bit, index) => gamepad.buttons[index]?.pressed ? mask | bit : mask, 0),
     leftTrigger: trigger(6), rightTrigger: trigger(7),

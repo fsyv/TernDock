@@ -1,5 +1,5 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
-import { CheckCircle2, Loader2, Monitor, Radar, RefreshCw } from "lucide-react";
+import { CheckCircle2, CircleAlert, Loader2, Monitor, Radar, RefreshCw } from "lucide-react";
 import type { Host } from "../../types";
 import { getSunshinePort, normalizeSunshineConfig, type SunshineConfig } from "../../domain/sunshine";
 import { clearApplicationCache } from "../../infrastructure/sunshine/applications";
@@ -86,6 +86,7 @@ export function SunshineHostFields({ form, setForm, onPaired }: { form: Host; se
   const endpoint = JSON.stringify([hostId, address, port, revision]);
   const current = result?.endpoint === endpoint ? result : undefined;
   const info = current?.info;
+  const hasSavedPairing = info?.paired || info?.pairingRejected || current?.stored;
 
   useEffect(() => {
     setConfirmForget(false);
@@ -131,15 +132,17 @@ export function SunshineHostFields({ form, setForm, onPaired }: { form: Host; se
               <Loader2 size={13} className="animate-spin" />
               {text("正在检查主机…", "Checking host…")}
             </> : <>
-              {info && <CheckCircle2 size={14} className="shrink-0 text-emerald-500" />}
+              {info?.pairingRejected
+                ? <CircleAlert size={14} className="shrink-0 text-amber-500" />
+                : info && <CheckCircle2 size={14} className="shrink-0 text-emerald-500" />}
               <span className="min-w-0 flex-1 truncate" title={info?.name}>
                 {info
-                  ? (info.name || address) + " · " + (info.paired ? text("已配对", "Paired") : text("未配对", "Unpaired"))
+                  ? (info.name || address) + " · " + (info.pairingRejected ? text("需要重新配对", "Pair again to connect")
+                    : info.paired ? text("已配对", "Paired") : text("未配对", "Unpaired"))
                   : text("无法连接主机", "Host unavailable")}
               </span>
-              {(info || current.stored) && (info?.paired || current.stored
-                ? <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground" onClick={() => setConfirmForget(true)}>{text("忘记配对", "Forget")}</Button>
-                : <Button type="button" size="sm" className="h-7 px-2 text-xs" onClick={() => setPairing(true)}>{text("配对", "Pair")}</Button>)}
+              {hasSavedPairing && <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground" onClick={() => setConfirmForget(true)}>{text("忘记配对", "Forget")}</Button>}
+              {info && !info.paired && <Button type="button" size="sm" className="h-7 px-2 text-xs" onClick={() => setPairing(true)}>{info.pairingRejected ? text("重新配对", "Pair again") : text("配对", "Pair")}</Button>}
               <Button type="button" aria-label={text("重新检查", "Check again")} variant="ghost" size="icon" className="size-7" onClick={refresh}>
                 <RefreshCw size={13} />
               </Button>
@@ -150,7 +153,7 @@ export function SunshineHostFields({ form, setForm, onPaired }: { form: Host; se
             {text("需要通过 RDP 配对？先保存主机，再双击 Sunshine 连接。配对期间可以切换标签页。",
               "Pairing via RDP? Save this host first, then open the Sunshine connection to pair while switching tabs.")}
           </p>}
-          {confirmForget && (info?.paired || current?.stored) && (
+          {confirmForget && hasSavedPairing && (
             <div className="space-y-2 border-t pt-2">
               <p className="text-xs">{text("立即移除本机的配对记录？下次连接需要重新配对。", "Remove this pairing now? You’ll need to pair again to connect.")}</p>
               <div className="flex justify-end gap-1">

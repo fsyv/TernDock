@@ -73,7 +73,7 @@ export function createClosedSessionSnapshot(
   // legacyAlgorithms, deviceType, one-time auth) cannot be faithfully
   // reconstructed from a TerminalSession snapshot alone. Mirror
   // domain/sessionRestore.ts and exclude them.
-  if (session.hiddenFromTabs || session.ephemeralHost) return null;
+  if (session.nativeCatalog || session.desktopView || session.hiddenFromTabs || session.ephemeralHost) return null;
 
   const resolvedCwd = options?.lastCwd?.trim() || session.lastCwd?.trim() || undefined;
 

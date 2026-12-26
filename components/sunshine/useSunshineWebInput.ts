@@ -1,15 +1,17 @@
 import { pendingCommandKeys } from '../remoteDesktop/commandChord';
 import { useEffect, useRef, type RefObject } from 'react';
 import type { SunshineConfig } from '../../domain/sunshine';
-import { signedDelta, sunshineKey, sunshinePad, sunshinePoint, type SunshineWebInput } from '../../domain/sunshineWebInput';
+import { controllerSlots, signedDelta, sunshineKey, sunshineMouseButton, sunshinePad, sunshinePoint, type SunshineWebInput } from '../../domain/sunshineWebInput';
 import { usesSunshineWebInput } from '../../infrastructure/sunshine/availability';
 import { sunshine } from '../../infrastructure/sunshine/bridge';
-import { anchorRemoteIme, positionRemoteImeInput, remoteImeClassName, resetRemoteIme, shouldSkipImeKeyDown } from '../remoteDesktop/remoteDesktopImeInput';
+import { anchorRemoteIme, positionRemoteImeInput, remoteImeClassName, resetRemoteIme, shouldSkipImeKeyDown, takeDirectText } from '../remoteDesktop/remoteDesktopImeInput';
 import { useSunshineText } from './useSunshineText';
 
 interface Options {
   surface: RefObject<HTMLDivElement | null>;
   sessionId: string;
+  sourceKey?: string;
+  native?: boolean;
   enabled: boolean;
   fullscreen: boolean;
   detached?: boolean;
@@ -23,8 +25,9 @@ interface Options {
 /** macOS paints decoded frames above WebKit without intercepting hit tests.
  * Only this pane owns manual input. MCP continues through the native session. */
 export function useSunshineWebInput(options: Options) {
-  const { surface, sessionId, enabled, fullscreen, config: { viewOnly, lockMouse, gamepad } } = options;
+  const { surface, sessionId, sourceKey, native, enabled, fullscreen, config: { viewOnly, lockMouse, gamepad, rumble, remoteKeys } } = options;
   const latest = useRef(options);
+  const queue = useRef(Promise.resolve());
   const text = useSunshineText();
   latest.current = options;
   useEffect(() => {
@@ -33,7 +36,7 @@ export function useSunshineWebInput(options: Options) {
     const listeners = new window.AbortController();
     const { signal } = listeners;
     const editor = document.createElement('textarea');
-    editor.setAttribute('aria-label', 'Sunshine');
+    editor.setAttribute('aria-label', text('远程输入', 'Remote input'));
     editor.spellcheck = false;
     editor.autocapitalize = 'off';
     editor.tabIndex = -1;
@@ -50,18 +53,35 @@ export function useSunshineWebInput(options: Options) {
     node.appendChild(editor);
     positionRemoteImeInput(editor, node, null);
     let active = false;
+    let focusEpoch = 0;
     let frame = 0;
-    let previous = '';
+    const limit = native ? 4 : 1;
+    const previous = Array<string>(limit).fill('');
+    let slots: (number | undefined)[] = [];
+    const motors = new Map<number, GamepadHapticActuator>();
+    const stopMotor = (slot: number) => {
+      void motors.get(slot)?.reset?.().catch(() => {});
+      motors.delete(slot);
+    };
+    const controllers = () => {
+      try {
+        return controllerSlots(slots, Array.from(navigator.getGamepads()), limit);
+      } catch {
+        return controllerSlots(slots, [], limit);
+      }
+    };
+    // DOM buttons puts secondary before middle, unlike button.
+    const buttonBits = [1, 4, 2, 8, 16];
     let pressed = 0;
     let pendingLock: object | undefined;
     let absoluteFallback = false;
-    let queue = Promise.resolve();
     const send = (event: SunshineWebInput) => {
       if (viewOnly) return;
+      const epoch = focusEpoch;
       // Keep down/move/up ordered across async IPC. Coalesce pointer moves
       // independently from button, keyboard and gamepad transitions.
-      queue = queue.then(async () => {
-        if ((!signal.aborted && active) || event.type === 'blur') {
+      queue.current = queue.current.then(async () => {
+        if ((!signal.aborted && active && epoch === focusEpoch) || event.type === 'blur') {
           await sunshine.manualInput(sessionId, event);
         }
       }).catch(error => {
@@ -74,6 +94,7 @@ export function useSunshineWebInput(options: Options) {
       move = undefined;
     };
     const release = () => {
+      for (const slot of motors.keys()) stopMotor(slot);
       pendingLock = undefined;
       absoluteFallback = false;
       if (!active) return;
@@ -82,7 +103,8 @@ export function useSunshineWebInput(options: Options) {
       pressed = 0;
       move = undefined;
       active = false;
-      previous = '';
+      ++focusEpoch;
+      previous.fill('');
       window.cancelAnimationFrame(frame);
       if (document.pointerLockElement === node) document.exitPointerLock();
       send({ type: 'blur' });
@@ -90,14 +112,23 @@ export function useSunshineWebInput(options: Options) {
     const poll = () => {
       if (!active) return;
       flush();
-      if (gamepad && navigator.getGamepads) {
-        const device = Array.from(navigator.getGamepads()).find(g => g?.connected && g.mapping === 'standard');
-        const pad = device ? sunshinePad(device) : null;
-        const serialized = pad ? JSON.stringify(pad) : '';
-        if (previous !== serialized) {
-          send({ type: 'gamepad', pad });
-          previous = serialized;
-        }
+      if (!viewOnly && gamepad && navigator.getGamepads) {
+        const next = controllers();
+        next.devices.forEach((device, slot) => {
+          const address = native ? { slot } : {};
+          if (slots[slot] !== next.slots[slot]) {
+            stopMotor(slot);
+            if (previous[slot]) send({ type: 'gamepad', pad: null, ...address });
+            previous[slot] = '';
+          }
+          const pad = device ? sunshinePad(device) : null;
+          const serialized = pad ? JSON.stringify(pad) : '';
+          if (previous[slot] !== serialized) {
+            send({ type: 'gamepad', pad, ...address });
+            previous[slot] = serialized;
+          }
+        });
+        slots = next.slots;
       }
       frame = window.requestAnimationFrame(poll);
     };
@@ -165,7 +196,8 @@ export function useSunshineWebInput(options: Options) {
     node.addEventListener('contextmenu', event => event.preventDefault(), { signal });
     node.addEventListener('pointerdown', event => {
       if ((event.target as Element).closest('[data-sunshine-overlay]')) return;
-      if (event.button < 0 || event.button > 2) return;
+      const button = sunshineMouseButton(event.button, native);
+      if (!button) return;
       const position = point(event);
       if (!locked() && !position) return;
       event.preventDefault();
@@ -189,10 +221,17 @@ export function useSunshineWebInput(options: Options) {
         requestLock();
         return;
       }
-      if (!locked() && position) send(position);
+      if (!locked() && position) {
+        // An older hover replayed on the next frame would drag the pressed button.
+        move = undefined;
+        send(position);
+      } else if (move?.type === 'relative') {
+        // Preserve the ordering of aiming and clicking between animation frames.
+        flush();
+      }
       if (!locked()) node.setPointerCapture?.(event.pointerId);
-      pressed |= 1 << event.button;
-      send({ type: 'button', button: (event.button + 1) as 1 | 2 | 3, down: true });
+      pressed |= buttonBits[event.button];
+      send({ type: 'button', button, down: true });
     }, { signal });
     node.addEventListener('pointermove', event => {
       // Match the native Windows hotspot. Moving in a game or dragging a
@@ -210,15 +249,28 @@ export function useSunshineWebInput(options: Options) {
         const [dx, dy] = move?.type === 'relative' ? move.delta : [0, 0];
         move = { type: 'relative', delta: [signedDelta(dx + event.movementX), signedDelta(dy + event.movementY)] };
       }
+      // Chorded button changes arrive as pointermove until the last release.
+      // Never replay a click that was only used to acquire pointer lock.
+      if (!pressed || event.pointerType !== 'mouse' || event.button < 0) return;
+      const button = sunshineMouseButton(event.button, native);
+      const bit = buttonBits[event.button];
+      if (!button || !((event.buttons ^ pressed) & bit)) return;
+      const down = !!(event.buttons & bit);
+      pressed = down ? pressed | bit : pressed & ~bit;
+      flush();
+      send({ type: 'button', button, down });
     }, { signal });
     node.addEventListener('pointerup', event => {
-      if (!active || !(pressed & (1 << event.button))) return;
-      pressed &= ~(1 << event.button);
+      const button = sunshineMouseButton(event.button, native);
+      if (!active || !button || !(pressed & buttonBits[event.button])) return;
+      if (button > 3) event.preventDefault();
+      pressed &= ~buttonBits[event.button];
       if (!locked()) move = point(event, true);
       flush();
-      send({ type: 'button', button: (event.button + 1) as 1 | 2 | 3, down: false });
+      send({ type: 'button', button, down: false });
     }, { signal });
     node.addEventListener('pointercancel', release, { signal });
+    node.addEventListener('lostpointercapture', () => { if (pressed) release(); }, { signal });
     node.addEventListener('wheel', event => {
       if (!active || (event.target as Element).closest('[data-sunshine-overlay]')) return;
       event.preventDefault();
@@ -253,26 +305,55 @@ export function useSunshineWebInput(options: Options) {
       event.preventDefault();
       event.stopPropagation();
       if (down) {
-        if (event.repeat || heldKeys.has(event.code)) return;
+        if (event.repeat) {
+          if (native && heldKeys.has(event.code) && !/^(Shift|Control|Alt|Meta)(Left|Right)$/.test(event.code)) {
+            send({ type: 'keyRepeat', vk: action.vk, modifiers: action.modifiers });
+          }
+          return;
+        }
+        if (heldKeys.has(event.code)) return;
         heldKeys.add(event.code);
       }
       send(action);
     };
     editor.addEventListener('keydown', key, { signal });
     editor.addEventListener('keyup', key, { signal });
+    const canCommit = () => active && editor.ownerDocument.activeElement === editor;
     editor.addEventListener('compositionstart', () => {
-      if (!active) return;
+      if (!canCommit()) return;
       positionRemoteImeInput(editor, node, anchor.current);
       editor.dataset.composing = 'true';
     }, { signal });
     editor.addEventListener('compositionend', event => {
-      if (active && event.data) send({ type: 'text', text: event.data });
+      if (canCommit() && editor.dataset.composing === 'true' && event.data) {
+        send({ type: 'text', text: event.data });
+      }
       resetRemoteIme(editor);
+    }, { signal });
+    editor.addEventListener('input', event => {
+      const value = takeDirectText(editor, event as InputEvent);
+      if (value && canCommit()) send({ type: 'text', text: value });
     }, { signal });
     editor.addEventListener('blur', release, { signal });
     window.addEventListener('blur', release, { signal });
     const unsubscribe = sunshine.subscribe(sessionId, event => {
-      if (event.type === 'release' || event.type === 'reconnecting') release();
+      if (event.type === 'release' || event.type === 'reconnecting' || event.type === 'error' ||
+        event.type === 'closed' || (event.type === 'pause' && event.paused) ||
+        (event.type === 'grant' && !event.permissions?.input)) release();
+      if (event.type !== 'rumble' || !active || !gamepad || !rumble || viewOnly) return;
+      const slot = event.slot;
+      if (slot === undefined || !Number.isInteger(slot) || slot < 0 || slot >= limit) return;
+      const { low = 0, high = 0 } = event;
+      if (!low && !high) return stopMotor(slot);
+      const pads = controllers();
+      if (slots[slot] !== pads.slots[slot]) return stopMotor(slot);
+      const actuator = pads.devices[slot]?.vibrationActuator;
+      if (!actuator?.playEffect || ![low, high].every(n => Number.isInteger(n) && n >= 0 && n <= 65535)) return;
+      motors.set(slot, actuator);
+      // WebKit effects are time bounded even if the device or transport vanishes.
+      void actuator.playEffect('dual-rumble', {
+        duration: 1500, strongMagnitude: low / 65535, weakMagnitude: high / 65535,
+      }).catch(() => {});
     });
     return () => {
       cancelDwell();
@@ -281,5 +362,5 @@ export function useSunshineWebInput(options: Options) {
       unsubscribe();
       editor.remove();
     };
-  }, [surface, sessionId, enabled, fullscreen, viewOnly, lockMouse, gamepad, text]);
+  }, [surface, sessionId, sourceKey, native, enabled, fullscreen, viewOnly, lockMouse, gamepad, rumble, remoteKeys, text]);
 }

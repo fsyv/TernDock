@@ -859,7 +859,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
   }, [orderedTabs, editorTabMap, pluginViewTabMap, orphanSessionMap, workspaceMap, logViewMap, workspacePaneCounts]);
 
   const getOverflowTabs = (): OverflowTab[] => {
-    const tabs: OverflowTab[] = [{ id: 'vault', label: 'Vaults' }];
+    const tabs: OverflowTab[] = [{ id: 'vault', label: t('topTabs.vault') }];
     if (showSftpTab) tabs.push({ id: 'sftp', label: 'SFTP' });
     for (const item of orderedTabItems) {
       if (!item) continue;
@@ -1162,7 +1162,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
         <div ref={fixedLeftTabsRef} className="flex items-end gap-0 flex-shrink-0 app-drag">
           <RootTopTab
             tabId="vault"
-            label="Vaults"
+            label={t('topTabs.vault')}
             icon={VAULT_TAB_ICON}
             className="rounded"
             compact={rootTabsCompact}
@@ -1213,6 +1213,9 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
                     variant="ghost"
                     size="icon"
                     data-tab-type="host-tree-toggle"
+                    aria-label={isHostTreeOpen ? t('terminal.layer.hostTree.collapse') : t('terminal.layer.hostTree.expand')}
+                    aria-expanded={!!isHostTreeOpen}
+                    disabled={!effectiveShowHostTreeToggle}
                     data-state={isHostTreeOpen ? 'active' : 'inactive'}
                     className={cn(
                       'h-7 w-7 flex-shrink-0 app-no-drag rounded-none hover:bg-transparent',
@@ -1277,6 +1280,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
                       variant="ghost"
                       size="icon"
                       data-section="top-tabs-quick-switcher-toggle"
+                      aria-label={t('topTabs.openQuickSwitcher')}
                       className="h-7 w-7 flex-shrink-0 app-no-drag mb-0 rounded-none"
                       style={{ color: 'var(--top-tabs-muted, hsl(var(--muted-foreground)))' }}
                       onClick={onOpenQuickSwitcher}
@@ -1316,6 +1320,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
                 size="icon"
                 className="h-7 w-7 shrink-0 app-no-drag top-tab-utility-btn"
                 style={{ color: 'var(--top-tabs-muted, hsl(var(--muted-foreground)))' }}
+                aria-label={t('topTabs.aiAssistant')}
                 onClick={() => window.dispatchEvent(new CustomEvent('netcatty:toggle-ai-panel', { cancelable: true }))}
               >
                 <Sparkles size={16} />
@@ -1337,6 +1342,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
                   size="icon"
                   className="h-7 w-7 shrink-0 app-no-drag top-tab-utility-btn"
                   style={{ color: 'var(--top-tabs-muted, hsl(var(--muted-foreground)))' }}
+                  aria-label={t('topTabs.lockApp')}
                   onClick={onLockApp}
                 >
                   <Lock size={16} />
@@ -1362,6 +1368,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
                 size="icon"
                 className="h-7 w-7 shrink-0 app-no-drag top-tab-utility-btn"
                 style={{ color: 'var(--top-tabs-muted, hsl(var(--muted-foreground)))' }}
+                aria-label={t('topTabs.openSettings')}
                 onClick={onOpenSettings}
               >
                 <Settings size={16} />

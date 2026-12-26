@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
+import en from "../../application/i18n/locales/en.ts";
 
 import {
   createDomRenderer,
@@ -220,7 +221,11 @@ test("announces folder replacement risk and refocuses Merge for each queued conf
 
   await clickFocusedAction("Duplicate");
   assert.match(env.document.body.textContent ?? "", /legacy/);
-  assert.match(env.document.body.textContent ?? "", /type could not be confirmed/);
+  const unknownWarning = en["sftp.conflict.folderUnknownDesc"];
+  assert.ok(unknownWarning);
+  const describedIds = env.document.querySelector("[role=dialog]")?.getAttribute("aria-describedby");
+  assert.ok(describedIds?.split(/\s+/).some(id => env.document.getElementById(id)?.textContent?.includes(unknownWarning)),
+    "the accessible description must explain why an unknown destination cannot be replaced");
   assert.equal(env.document.activeElement?.textContent, "Duplicate");
   assert.equal(
     Array.from(env.document.querySelectorAll("button")).some((button) => button.textContent === "Replace"),

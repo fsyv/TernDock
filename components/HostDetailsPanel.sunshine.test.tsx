@@ -10,8 +10,11 @@ import HostDetailsPanel from "./HostDetailsPanel";
 import { HostDetailsConnectionSections } from "./HostDetailsConnectionSections";
 import { SunshineSelect } from "./sunshine/SunshineSelect";
 import { Input } from "./ui/input";
+import { Switch } from "./ui/switch";
 import { Button } from "./ui/button";
+import { AsidePanel } from "./ui/aside-panel";
 import { TooltipProvider } from "./ui/tooltip";
+import { desktopPluginId, desktopPort, type NativeDesktopChoice } from "../domain/nativeDesktop";
 
 function installEditorDom() {
   const dom = installDomEnvironment();
@@ -28,6 +31,192 @@ function installEditorDom() {
     },
   };
 }
+
+test("native desktop protocols share the host editor, never export credentials, and survive plugin changes", async t => {
+  const dom = installEditorDom();
+  const plugin = (id: string, api: number, kind: string, enabled = true) => ({
+    id, enabled, manifest: { name: id, main: { native: { api, kind, defaultPort: 45970 } } },
+  });
+  let plugins = [
+    plugin("td.client", 2, "desktop"), plugin("td.legacy", 1, "desktop"),
+    plugin("td.host", 2, "host"), plugin("td.disabled", 2, "desktop", false),
+  ];
+  let changed: (() => void) | undefined;
+  Object.assign(dom.window, { netcatty: {
+    sunshineAvailable: true, nativeDesktop: () => assert.fail("editing never starts a connection"),
+    listPlugins: async () => plugins,
+    onPluginContributionsChanged: (cb: () => void) => { changed = cb; return () => { changed = undefined; }; },
+  } });
+  let renderer: ReactTestRenderer | undefined;
+  t.after(async () => {
+    if (renderer) await act(async () => { renderer!.unmount(); });
+    dom.cleanup();
+  });
+  const saved: Host[] = [];
+  const opened: string[] = [];
+  const panel = (initialData?: Host, initialProtocol?: NativeDesktopChoice) => <I18nProvider locale="en"><TooltipProvider>
+    <HostDetailsPanel key={initialData?.id ?? initialProtocol?.id ?? "new"} initialData={initialData} initialProtocol={initialProtocol}
+      availableKeys={[]} identities={[]} groups={[]}
+      terminalThemeId="default" terminalFontSize={14} layout="inline" onSave={host => saved.push(host)}
+      onSaveAndConnect={(host, tab) => { assert.equal(host, saved.at(-1)); opened.push(tab); }} onCancel={() => {}} />
+  </TooltipProvider></I18nProvider>;
+  await act(async () => { renderer = create(panel()); });
+  const root = renderer!.root;
+  const tabs = () => root.findAll(node => node.type === "button" && node.props["data-primary-protocol"]);
+  const select = (id: string) => act(async () => tabs().find(n => n.props["data-primary-protocol"] === id)!.props.onClick());
+  const form = () => root.findByType(HostDetailsConnectionSections).props.form as Host;
+  const launch = () => root.findAllByType(Button).find(button => button.props.children === "Save & connect");
+  const input = (placeholder: string) => root.findAllByType(Input).find(field => field.props.placeholder === placeholder)!;
+  const proto = "plugin:td.client.nativeDesktop";
+  assert.deepEqual(tabs().map(n => n.props["data-primary-protocol"]).filter(p => p.startsWith("plugin:")),
+    [proto], "only enabled API 2 desktop viewers are connectable");
+  const id = form().id;
+  await act(async () => input("IP or Hostname").props.onChange({ target: { value: "8.8.8.8" } }));
+  await select(proto);
+  assert.equal(desktopPort(form()), 45970);
+  assert.equal(input("LAN IPv4 address").props["aria-label"], "LAN IPv4 address");
+  const errorId = input("LAN IPv4 address").props["aria-describedby"];
+  assert.ok(errorId);
+  assert.equal(root.findByProps({ id: errorId }).props.role, "alert");
+  assert.equal(launch()!.props.disabled, true);
+  await act(async () => input("LAN IPv4 address").props.onChange({ target: { value: "169.254.12.34" } }));
+  assert.equal(launch()!.props.disabled, true);
+  assert.match(root.findByProps({ id: errorId }).children.join(""), /169\.254/);
+  await act(async () => input("LAN IPv4 address").props.onChange({ target: { value: "192.168.1.2" } }));
+  assert.equal(input("LAN IPv4 address").props["aria-describedby"], undefined);
+  await act(async () => input("45970").props.onChange({ target: { value: "46000" } }));
+  const preference = (name: string) => root.findAllByType(Switch).find(control => control.props["aria-label"] === name)!;
+  assert.equal(preference("Allow keyboard and mouse").props.checked, true);
+  await act(async () => preference("Allow keyboard and mouse").props.onCheckedChange(false));
+  assert.equal(preference("Allow gamepad").props.disabled, true);
+  await act(async () => preference("Allow remote audio").props.onCheckedChange(false));
+  await select("rdp");
+  assert.equal(form().port, 3389);
+  assert.equal(form().desktopPreferences, undefined);
+  assert.equal(input("IP or Hostname").props["aria-label"], "IP or Hostname");
+  assert.equal(form().pluginConnection, undefined);
+  await select(proto);
+  assert.equal(input("LAN IPv4 address").props["aria-label"], "LAN IPv4 address");
+  assert.equal(preference("Allow remote audio").props.checked, false);
+  assert.equal(preference("Allow keyboard and mouse").props.checked, false);
+  await act(async () => launch()!.props.onClick());
+  assert.deepEqual(opened, [proto]);
+  assert.equal(saved[0].id, id);
+  assert.equal(desktopPluginId(saved[0]), "td.client");
+  assert.equal(desktopPort(saved[0]), 46000);
+  assert.equal(saved[0].desktopPreferences?.["td.client"].viewOnly, true);
+  assert.equal(saved[0].desktopPreferences?.["td.client"].audio, false);
+  assert.equal(saved[0].rdpConfig, undefined);
+  assert.equal(saved[0].port, undefined);
+  assert.equal(saved[0].username, "");
+  await act(async () => renderer!.update(panel(saved[0])));
+  assert.equal(launch()!.props.disabled, false);
+  assert.equal(preference("Allow keyboard and mouse").props.checked, false);
+  await act(async () => preference("Allow keyboard and mouse").props.onCheckedChange(true));
+  assert.equal(preference("Allow gamepad").props.disabled, false);
+  plugins = [plugin("td.client", 2, "desktop", false)];
+  await act(async () => changed?.());
+  assert.equal(launch(), undefined);
+  assert.match(JSON.stringify(renderer!.toJSON()), /This extension is disabled/);
+  plugins = [];
+  await act(async () => changed?.());
+  assert.match(JSON.stringify(renderer!.toJSON()), /This extension is unavailable/);
+  await act(async () => root.findAllByType(Button).find(button => button.props.children === "Save")!.props.onClick());
+  assert.equal(desktopPort(saved[1]), 46000);
+  assert.equal(saved[1].desktopPreferences?.["td.client"].viewOnly, false);
+  assert.equal(saved[1].desktopPreferences?.["td.client"].audio, false);
+  assert.equal(saved[1].id, id);
+  plugins = [plugin("td.client", 2, "desktop")];
+  await act(async () => changed?.());
+  const shortcut = { id: "td.client", name: "TD Remote", enabled: true, defaultPort: 45970 };
+  await act(async () => renderer!.update(panel(undefined, shortcut)));
+  assert.equal(desktopPluginId(form()), shortcut.id);
+  assert.equal(preference("Allow remote audio").props.checked, true);
+  assert.equal(desktopPort(form()), shortcut.defaultPort);
+  assert.equal(launch()!.props.disabled, true);
+  await act(async () => input("LAN IPv4 address").props.onChange({ target: { value: "192.168.1.3" } }));
+  await act(async () => launch()!.props.onClick());
+  assert.equal(opened[1], proto);
+  assert.equal(desktopPort(saved[2]), shortcut.defaultPort);
+  assert.notEqual(saved[2].id, id);
+
+  const td = { ...shortcut, id: "terndock.remote", capabilities: ["discovery"] };
+  const remote = plugin(td.id, 2, "desktop");
+  Object.assign(remote.manifest.main.native, { platform: "windows-x86_64", capabilities: td.capabilities });
+  plugins = [remote];
+  await act(async () => changed?.());
+  await act(async () => renderer!.update(panel(undefined, td)));
+  assert.equal(root.findAllByType(Button).filter(n => n.props.children === "Find nearby computers").length, 1);
+  const manual = root.findAllByType("details").find(n => n.findAllByType(Input).some(field => field.props.placeholder === "Computer address"))!;
+  assert.equal(manual.props.open, false);
+  assert.equal(launch()!.props.disabled, true);
+  await act(async () => manual.props.onToggle({ currentTarget: { open: true } }));
+  await act(async () => input("Computer address").props.onChange({ target: { value: "192.168" } }));
+  assert.equal(input("Computer address").props["aria-invalid"], true);
+  await act(async () => input("Computer address").props.onChange({ target: { value: "192.168.1.9" } }));
+  assert.equal(manual.props.open, true);
+  await act(async () => launch()!.props.onClick());
+  assert.equal(saved[3].label, "Remote PC");
+  assert.equal(saved[3].hostname, "192.168.1.9");
+});
+
+test("a new host only prompts for real edits or a pending pairing when browsing protocols", async t => {
+  const dom = installEditorDom();
+  Object.assign(dom.window, { netcatty: {
+    sunshineAvailable: true,
+    nativeDesktop: () => assert.fail("browsing protocols must not connect"),
+    listPlugins: async () => [{ id: "td.client", enabled: true, manifest: {
+      name: "TD Remote", main: { native: { api: 2, kind: "desktop", defaultPort: 45970 } },
+    } }],
+  } });
+  let closed = 0;
+  let renderer: ReactTestRenderer | undefined;
+  t.after(async () => {
+    if (renderer) await act(async () => { renderer!.unmount(); });
+    dom.cleanup();
+  });
+  const panel = (key: string) => <I18nProvider locale="en"><TooltipProvider>
+    <HostDetailsPanel key={key} availableKeys={[]} identities={[]} groups={[]} layout="inline"
+      terminalThemeId="default" terminalFontSize={14} onSave={() => assert.fail("no save")}
+      onCancel={() => { closed++; }} />
+  </TooltipProvider></I18nProvider>;
+  await act(async () => { renderer = create(panel("preview")); });
+  const root = renderer!.root;
+  const select = (id: string) => act(async () => root.find(node => node.type === "button"
+    && node.props["data-primary-protocol"] === id).props.onClick());
+  const prompt = () => root.find(n => n.props.open && n.props.destructive && typeof n.props.onConfirm === "function");
+  await select("sunshine");
+  await select("rdp");
+  await select("plugin:td.client.nativeDesktop");
+  await act(async () => root.findByType(AsidePanel).props.onClose());
+  assert.equal(closed, 1);
+  await act(async () => renderer!.update(panel("port")));
+  await select("plugin:td.client.nativeDesktop");
+  const port = root.findAllByType(Input).find(n => n.props.placeholder === "45970")!;
+  await act(async () => port.props.onChange({ target: { value: "46000" } }));
+  await select("vnc");
+  await act(async () => root.findByType(AsidePanel).props.onEscape());
+  assert.equal(closed, 1);
+  await act(async () => prompt().props.onConfirm());
+  assert.equal(closed, 2);
+
+  await act(async () => renderer!.update(panel("address")));
+  const address = root.findAllByType(Input).find(n => n.props.placeholder === "IP or Hostname")!;
+  await act(async () => address.props.onChange({ target: { value: "192.168.1.10" } }));
+  await select("plugin:td.client.nativeDesktop");
+  await act(async () => root.findByType(AsidePanel).props.onClose());
+  await act(async () => prompt().props.onOpenChange(false));
+  assert.equal(root.findByType(HostDetailsConnectionSections).props.form.hostname, "192.168.1.10");
+  assert.equal(closed, 2);
+
+  await act(async () => renderer!.update(panel("pairing")));
+  await select("sunshine");
+  await act(async () => root.findByType(HostDetailsConnectionSections).props.onSunshinePaired());
+  await select("rdp");
+  await act(async () => root.findByType(AsidePanel).props.onEscape());
+  assert.ok(prompt());
+  assert.equal(closed, 2);
+});
 
 test("editing a synced host without a player preserves the profile and offers no pairing or launch", async (t) => {
   const dom = installEditorDom();

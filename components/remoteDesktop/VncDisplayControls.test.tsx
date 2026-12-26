@@ -6,7 +6,32 @@ import { loadLocaleMessages } from '../../application/i18n/messages';
 import { useVncDisplays } from '../../application/state/useVncDisplays';
 import type { Host } from '../../domain/models';
 import { createDomRenderer, dispatchDomEvent, installDomEnvironment } from '../test-support/renderReactDom';
-import { VncLayoutOptions, VncScreenSwitcher } from './VncDisplayControls';
+import { VncLayoutOptions, VncQualityChoices, VncScreenSwitcher } from './VncDisplayControls';
+
+test('VNC quality choices retain localized labels and actions in full and overflow menus', async () => {
+  await loadLocaleMessages('zh-CN');
+  const env = installDomEnvironment();
+  const renderer = await createDomRenderer(env.document);
+  const selected: string[] = [];
+  try {
+    for (const compact of [false, true]) {
+      await renderer.render(<I18nProvider locale="zh-CN">
+        <VncQualityChoices compact={compact} quality="auto" changeQuality={q => selected.push(q)} />
+      </I18nProvider>);
+      const options = [...env.document.querySelectorAll('button')];
+      assert.deepEqual(options.map(b => b.getAttribute('aria-label')), ['自动', '高画质', '中等画质', '低带宽', '无损']);
+      assert.deepEqual(options.map(b => b.textContent), compact
+        ? ['自动', '高', '中等', '低', '无损']
+        : ['自动按主机设置', '高画质清晰', '中等画质', '低带宽流畅', '无损不使用 JPEG']);
+      assert.equal(options[0].getAttribute('aria-pressed'), 'true');
+      await dispatchDomEvent(options[3], new env.window.MouseEvent('click', { bubbles: true }));
+    }
+    assert.deepEqual(selected, ['low', 'low']);
+  } finally {
+    await renderer.unmount();
+    env.cleanup();
+  }
+});
 
 function Session({ id, ephemeral }: { id: string; ephemeral?: boolean }) {
   const host = { id, label: 'macmini', ephemeral } as Host;

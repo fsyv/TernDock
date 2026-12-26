@@ -692,20 +692,44 @@ export type MenuContribution = {
 
 export type MenuLocation = "commandPalette" | "application" | "host/context" | "terminal/context" | "terminal/toolbar" | "statusBar";
 
-export type NativeDesktopCapability = "lan" | "input" | "audio" | "clipboard";
+export type NativeDesktopCapability = "lan" | "input" | "audio" | "clipboard" | "gamepad" | "assistant" | "standby" | "images" | "files" | "microphone" | "applications" | "virtualDisplays" | "privacy" | "curtain" | "power" | "discovery" | "wake";
+
+export type NativeDesktopDirection = {
+  toHost: boolean;
+  toViewer: boolean;
+};
 
 export type NativeDesktopEntrypoint = {
-  api: 1;
-  platform: "windows-x86_64";
-  kind: "desktop";
+  api: 2;
+  platform: "windows-x86_64" | "macos-x86_64" | "macos-aarch64";
+  kind: "desktop" | "host";
   defaultPort: number;
-  hostInstaller?: boolean;
   capabilities: Array<NativeDesktopCapability>;
 };
 
+export type NativeDesktopExtra = {
+  clipboard: NativeDesktopDirection;
+  images: NativeDesktopDirection;
+  files: NativeDesktopDirection;
+  microphone: boolean;
+  applications: boolean;
+  virtualDisplays: boolean;
+  privacy: boolean;
+  curtain: boolean;
+  power: boolean;
+};
+
+export type NativeDesktopGrant = {
+  input: boolean;
+  sound: boolean;
+  assistant: boolean;
+  gamepad: boolean;
+  extra?: NativeDesktopExtra;
+};
+
 export type NativeDesktopOpen = {
-  api: 1;
-  operation: "probe" | "connect";
+  api: 2;
+  operation: "probe" | "connect" | "manage";
   address: string;
   port: number;
   dataDir: string;
@@ -713,8 +737,19 @@ export type NativeDesktopOpen = {
 };
 
 export type NativeDesktopReady = {
-  api: 1;
+  api: 2;
   ready: true;
+};
+
+export type NativeDesktopVideo = {
+  type: "video";
+  codec: "h264" | "hevc" | "av1";
+  hdr?: boolean;
+  chroma444?: boolean;
+  targetKbps?: number;
+  width: number;
+  height: number;
+  fps: number;
 };
 
 export type NetworkCredentialLeaseFeature = "network.credential-lease";

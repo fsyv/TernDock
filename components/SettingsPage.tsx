@@ -2,9 +2,11 @@ import { useAppThemeStyle } from "../application/app/useAppThemeStyle";
 import { selectPluginThemeTokens } from "../application/state/pluginContributionEnvironment";
 /**
  * Settings Page - Standalone settings window content
- * This component is rendered in a separate Electron window
+ * This component is rendered in the dedicated settings window.
  */
-import { AppWindow, Cloud, FileType, HardDrive, Keyboard, Palette, Puzzle, Sparkles, TerminalSquare, X } from "lucide-react";
+import { AppWindow, Cloud, FileType, HardDrive, Keyboard, MonitorUp, Palette, Puzzle, Sparkles, TerminalSquare, X } from "lucide-react";
+import type { HostSettingsInfo } from "./settings/tabs/SettingsHostTab";
+import { useNativeExtensions } from "../application/state/nativeDesktops";
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useAISettingsState } from "../application/state/useAISettingsState";
 import { useAvailableFonts } from "../application/state/fontStore";
@@ -17,7 +19,7 @@ import { sanitizePortForwardingRulesForSync } from "../application/syncPayload";
 import { ReportRendererReady, type AppLockGateRenderContext } from "./AppLockGate";
 import { toast } from "./ui/toast";
 import { SettingsTabContent } from "./settings/settings-ui";
-import { listenForSyncSettings } from "../application/syncSettingsNavigation";
+import { listenForSyncSettings, listenForPluginSettings } from "../application/syncSettingsNavigation";
 import { SettingsFocusProvider, useSettingsFocus } from "./settings/SettingsFocusContext";
 import { SettingsSearchControl } from "./settings/SettingsSearchControl";
 import { cancelSettingsFocus, focusSettingsAnchor } from "./settings/settingsFocus";
@@ -41,6 +43,7 @@ const LazySettingsSyncTab = lazy(() => import("./settings/tabs/SettingsSyncTab")
 const LazySettingsTerminalTab = lazy(() => import("./settings/tabs/SettingsTerminalTab"));
 const LazySettingsSystemTab = lazy(() => import("./settings/tabs/SettingsSystemTab"));
 const LazySettingsPluginsTab = lazy(() => import("./settings/tabs/SettingsPluginsTab"));
+const LazySettingsHostTab = lazy(() => import("./settings/tabs/SettingsHostTab"));
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -74,7 +77,7 @@ type SettingsState = AppLockGateRenderContext["settings"];
 type AppLockState = AppLockGateRenderContext["appLock"];
 
 const settingsTabTriggerClassName =
-    "w-full justify-start gap-2 px-3 py-2 text-sm data-[state=active]:bg-background hover:bg-background/60 rounded-md transition-colors overflow-hidden";
+    "w-full shrink-0 justify-start gap-2 px-3 py-2 text-sm data-[state=active]:bg-background hover:bg-background/60 rounded-md transition-colors overflow-hidden";
 const settingsTabIconClassName = "shrink-0";
 const settingsTabLabelClassName = "min-w-0 truncate";
 
@@ -339,7 +342,7 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
     // This publisher also runs in detached Settings: never broadcast a local preview.
     const committedAppThemeStyle = useAppThemeStyle(false);
     const pluginThemeTokens = useMemo(() => selectPluginThemeTokens(committedAppThemeStyle as Record<string, unknown>), [committedAppThemeStyle]);
-    const { t } = useI18n();
+    const { t, resolvedLocale } = useI18n();
     const { request, clearFocus, openSearch } = useSettingsFocus();
     const { closeSettingsWindow, onWindowCommandCloseRequested } = useWindowControls();
     const { updateState, checkNow, installUpdate, openReleasePage, startDownload, isUpdateDemoMode } = useUpdateCheck({
@@ -349,12 +352,39 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
         onNeedsSave: () => toast.warning(t('update.needsSave.message'), t('update.needsSave.title')),
     });
     const [activeTab, setActiveTab] = useState("application");
+    const [hostInfo, setHostInfo] = useState<HostSettingsInfo>();
+    const [pendingHosts, setPendingHosts] = useState(() => new Set<string>());
+    const onIncoming = useCallback((value: string, pending: boolean) => {
+        setPendingHosts(previous => {
+            if (previous.has(value) === pending) return previous;
+            const next = new Set(previous);
+            if (pending) next.add(value);
+            else next.delete(value);
+            return next;
+        });
+    }, []);
     useEffect(() => listenForSyncSettings(() => {
         clearFocus();
         setActiveTab("sync");
     }), [clearFocus]);
     const [mountedTabs, setMountedTabs] = useState(() => new Set(["application"]));
-    const { available: pluginRuntimeAvailable } = usePluginContributions();
+    const { available: pluginRuntimeAvailable, themesAvailable } = usePluginContributions();
+    useEffect(() => {
+        if (!pluginRuntimeAvailable) return;
+        return listenForPluginSettings(() => {
+            clearFocus();
+            setActiveTab("plugins");
+        });
+    }, [clearFocus, pluginRuntimeAvailable]);
+    const extensions = useNativeExtensions();
+    const hostPlugins = useMemo(() => extensions.filter(plugin =>
+        plugin.enabled && plugin.manifest?.main.native?.kind === "host" && plugin.manifest.main.native.api === 2
+    ), [extensions]);
+    useEffect(() => {
+        if (activeTab.startsWith("host:") && !hostPlugins.some(p => activeTab === "host:" + p.id)) {
+            setActiveTab(pluginRuntimeAvailable ? "plugins" : "application");
+        }
+    }, [activeTab, hostPlugins, pluginRuntimeAvailable]);
     const nativeCommandWClosesSettings = isNativeCloseTabBound(settings.hotkeyScheme, settings.keyBindings, true);
 
     useEffect(() => {
@@ -402,6 +432,10 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
 
     useEffect(() => {
         if (!request) return;
+        if (request.tab.startsWith("host:") && !hostPlugins.some(p => request.tab === "host:" + p.id)) {
+            clearFocus();
+            return;
+        }
         if (activeTab !== request.tab) {
             setActiveTab(request.tab);
             return;
@@ -424,7 +458,7 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
             window.clearTimeout(focusHandle);
             cancelSettingsFocus();
         };
-    }, [request, activeTab, clearFocus]);
+    }, [request, activeTab, clearFocus, hostPlugins]);
 
     const handleTabChange = useCallback((tab: string) => {
         // Manual sidebar navigation should cancel any pending search jump.
@@ -468,8 +502,8 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                 className="flex-1 flex overflow-hidden"
             >
                 <div className="w-56 border-r border-border flex flex-col shrink-0 px-3 py-3">
-                    <SettingsSearchControl includePlugins={pluginRuntimeAvailable} />
-                    <TabsList className="flex flex-col h-auto bg-transparent gap-1 p-0 justify-start">
+                    <SettingsSearchControl includePlugins={pluginRuntimeAvailable} hosts={extensions} />
+                    <TabsList className="flex min-h-0 flex-col h-auto overflow-y-auto bg-transparent gap-1 p-0 justify-start">
                         <TabsTrigger
                             value="application"
                             className={settingsTabTriggerClassName}
@@ -483,6 +517,20 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                                 <span className={settingsTabLabelClassName}>{t("settings.tab.plugins")}</span>
                             </TabsTrigger>
                         )}
+                        {hostPlugins.map(plugin => (
+                            <TabsTrigger key={plugin.id} value={"host:" + plugin.id}
+                                title={plugin.manifest?.name} className={settingsTabTriggerClassName}>
+                                <MonitorUp size={14} className={settingsTabIconClassName} />
+                                {pendingHosts.has("host:" + plugin.id) && (
+                                    <span role="status" className="shrink-0 rounded-full bg-primary px-1.5 text-[11px] text-primary-foreground">
+                                        {resolvedLocale.startsWith("zh") ? "待收" : "Inbox"}
+                                    </span>
+                                )}
+                                <span className={settingsTabLabelClassName}>
+                                    {hostPlugins.length === 1 ? (resolvedLocale.startsWith("zh") ? "被控端" : "Host") : plugin.manifest?.name}
+                                </span>
+                            </TabsTrigger>
+                        ))}
                         <TabsTrigger
                             value="appearance"
                             className={settingsTabTriggerClassName}
@@ -553,7 +601,7 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                     {mountedTabs.has("appearance") && (
                         <SettingsLazyTab value="appearance">
                             <LazySettingsAppearanceTab
-                                pluginRuntimeAvailable={pluginRuntimeAvailable}
+                                pluginRuntimeAvailable={themesAvailable}
                                 theme={settings.theme}
                                 resolvedTheme={settings.resolvedTheme}
                                 setTheme={settings.setTheme}
@@ -730,9 +778,23 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                     )}
                     {mountedTabs.has("plugins") && pluginRuntimeAvailable && (
                         <SettingsLazyTab value="plugins">
-                            <LazySettingsPluginsTab />
+                            <LazySettingsPluginsTab hostInfo={hostInfo} onOpenHost={handleTabChange} />
                         </SettingsLazyTab>
                     )}
+                    {/* Keep approval listeners active even when another settings tab is open. */}
+                    {!appLock?.locked && hostPlugins.map(plugin => (
+                        <SettingsLazyTab key={plugin.id + plugin.archiveSha256} value={"host:" + plugin.id}>
+                            <LazySettingsHostTab onHostStatus={setHostInfo} onIncoming={onIncoming} onReviewTransfers={handleTabChange} plugin={plugin} value={"host:" + plugin.id}
+                                appLockEnabled={settings.appLockSettings.enabled}
+                                setAutoLaunch={settings.autoLaunchSupported ? settings.setAutoLaunchEnabled : undefined}
+                                closeToTray={settings.closeToTray && settings.showTrayIcon}
+                                setCloseToTray={value => {
+                                  if (value) settings.setShowTrayIcon(true);
+                                  settings.setCloseToTray(value);
+                                }}
+                                autoLaunch={settings.autoLaunchSupported && settings.autoLaunchEnabled} />
+                        </SettingsLazyTab>
+                    ))}
                 </div>
             </Tabs>
         </div>

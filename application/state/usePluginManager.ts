@@ -4,10 +4,13 @@ import { netcattyBridge } from '../../infrastructure/services/netcattyBridge';
 export function usePluginManager() {
   const [plugins, setPlugins] = useState<NetcattyInstalledPlugin[]>([]);
   const [available, setAvailable] = useState(false);
+  const [nativeDesktopOnly, setNativeDesktopOnly] = useState(false);
   const [statusKnown, setStatusKnown] = useState(false);
   const [credentialStorageAvailable, setCredentialStorageAvailable] = useState<boolean | undefined>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [review, setReview] = useState<{ path: string; preview: NetcattyPluginReview }>();
+  const [desktopImport, setDesktopImport] = useState<{ id: string; hash: string; unchanged: boolean } | null>(null);
   const generation = useRef(0);
   const mutation = useRef(false);
   const refresh = useCallback(async (options?: { clearError?: boolean }) => {
@@ -19,6 +22,7 @@ export function usePluginManager() {
       const list = status?.available ? await bridge?.listPlugins?.() ?? [] : [];
       if (current !== generation.current) return;
       setAvailable(status?.available === true);
+      setNativeDesktopOnly(status?.nativeDesktopOnly === true);
       setStatusKnown(true);
       setCredentialStorageAvailable(status?.credentialStorageAvailable);
       setPlugins(list);
@@ -43,6 +47,7 @@ export function usePluginManager() {
     mutation.current = true;
     setBusy(true);
     setError(null);
+    setDesktopImport(null);
     let failure: Error | null = null;
     try { await action(netcattyBridge.require()); }
     catch (cause) { failure = cause instanceof Error ? cause : new Error(String(cause)); setError(failure.message); }
@@ -53,23 +58,52 @@ export function usePluginManager() {
     }
     if (throwOnError && failure) throw failure;
   }, [refresh]);
+  const install = async (bridge: NetcattyBridge, path: string, reviewed?: NetcattyPluginReview) => {
+    if (!bridge.installPluginPackage) throw new Error('Plugin import unavailable');
+    const installed = await bridge.installPluginPackage(path, { enable: false, ...(reviewed && { reviewed }) });
+    if (installed?.manifest?.main?.native && installed.archiveSha256) {
+      const { id, archiveSha256: hash } = installed;
+      setDesktopImport({ id, hash, unchanged: plugins.some(p => p.id === id && p.archiveSha256 === hash) });
+    }
+  };
   return {
+    ...(review ? { reviewPackage: {
+      preview: review.preview,
+      cancel: () => setReview(undefined),
+      confirm: () => run(async bridge => {
+        setReview(undefined);
+        await install(bridge, review.path, review.preview);
+      }),
+    } } : {}),
     plugins, available, statusKnown, busy, error, credentialStorageAvailable, refresh,
-    desktopAction: (plugin: NetcattyInstalledPlugin, action: 'enable' | 'installer' | 'rollback' | 'probe' | 'stop' | 'connect' | 'clear' | 'remove',
-      options?: { version?: string; address?: string; port?: number }) => run(async (bridge) => {
+    ...(nativeDesktopOnly ? { nativeDesktopOnly: true } : {}),
+    ...(desktopImport ? { desktopImport } : {}),
+    desktopAction: (plugin: NetcattyInstalledPlugin, action: 'enable' | 'rollback' | 'removeVersions' | 'probe' | 'clear' | 'remove',
+      options?: { versions?: string[]; version?: string; removeStandby?: boolean }) => run(async (bridge) => {
       if (!bridge.nativeDesktop || !bridge.uninstallPlugin) throw new Error('Desktop extensions unavailable');
-      if (action === 'remove' || action === 'clear') return bridge.uninstallPlugin(plugin.id, action === 'clear');
-      return bridge.nativeDesktop(plugin.id, action, { ...options, archiveSha256: plugin.archiveSha256 });
+      const { removeStandby, ...nativeOptions } = options ?? {};
+      if (action === 'remove' || action === 'clear') {
+        if (!removeStandby) return bridge.uninstallPlugin(plugin.id, action === 'clear');
+        if (!plugin.archiveSha256) throw new Error('Extension identity unavailable');
+        return bridge.uninstallPlugin(plugin.id, action === 'clear', plugin.archiveSha256);
+      }
+      return bridge.nativeDesktop(plugin.id, action, { ...nativeOptions, archiveSha256: plugin.archiveSha256 });
     }, true),
     importPackage: () => run(async (bridge) => {
       if (!bridge.selectFile || !bridge.installPluginPackage) throw new Error('Plugin import unavailable');
       const path = await bridge.selectFile('TernDock', undefined, [{ name: 'TernDock extension', extensions: ['ncpkg'] }]);
-      if (path) await bridge.installPluginPackage(path, { enable: false });
+      if (!path) return;
+      const preview = await bridge.previewLocalPlugin?.(path);
+      if (preview?.manifest.main.native) {
+        setReview({ path, preview });
+        return;
+      }
+      await install(bridge, path, preview);
     }),
-    setEnabled: (id: string, enabled: boolean) => run(async (bridge) => {
+    setEnabled: (id: string, enabled: boolean, throwOnError = false) => run(async (bridge) => {
       if (!bridge.setPluginEnabled) throw new Error('Plugin management unavailable');
       return bridge.setPluginEnabled(id, enabled);
-    }),
+    }, throwOnError),
     uninstall: (id: string, clearSource = false) => run(async (bridge) => {
       if (!bridge.uninstallPlugin) throw new Error('Plugin management unavailable');
       const source = clearSource ? await bridge.getPluginSourceBinding?.(id) : null;

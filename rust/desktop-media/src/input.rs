@@ -161,6 +161,8 @@ impl VideoRect {
 pub struct InputRouter {
     video: Option<VideoRect>,
     pointer: Option<(f64, f64)>,
+    // Fraction of the presented video, not of the client area or monitor.
+    ime_anchor: Option<(f64, f64)>,
     buttons: BTreeSet<MouseButton>,
     keys: BTreeMap<u16, WindowsKey>,
     focused: bool,
@@ -177,6 +179,23 @@ impl InputRouter {
         self.video
             .zip(self.pointer)
             .is_some_and(|(rect, (x, y))| rect.contains(x, y))
+    }
+
+    /// Windows needs a client-local caret hint. There is no remote caret
+    /// metadata, so follow the last accepted selection endpoint, never hover.
+    pub fn ime_position(&self) -> Option<(f64, f64)> {
+        let rect = self.video?;
+        let (u, v) = self.ime_anchor.unwrap_or((0.5, 0.5));
+        Some((rect.left + u * rect.width, rect.top + v * rect.height))
+    }
+
+    /// A document jump invalidates the old click even if the mouse never
+    /// moved. Use the corresponding edge of the picture as a fallback,
+    /// leaving space for the editor chrome and the candidate list.
+    pub fn ime_document_boundary(&mut self, end: bool) {
+        if self.focused && self.mode == PointerMode::Free && self.video.is_some() {
+            self.ime_anchor = Some((0.15, if end { 0.82 } else { 0.16 }));
+        }
     }
 
     pub fn has_active_drag(&self) -> bool {
@@ -274,10 +293,22 @@ impl InputRouter {
         if self.mode == PointerMode::Free
             && let Some((rect, (x, y))) = self.video.zip(self.pointer)
         {
+            if button == MouseButton::Left && rect.contains(x, y) {
+                self.ime_anchor = Some(((x - rect.left) / rect.width, (y - rect.top) / rect.height));
+            }
             return vec![rect.map(x, y), action];
         }
 
         vec![action]
+    }
+
+    /// Position an absolute gesture even if the mouse has not moved since focus changed.
+    pub fn absolute_target(&self) -> Option<InputEvent> {
+        if self.mode != PointerMode::Free || !self.pointer_over_video() {
+            return None;
+        }
+        let (x, y) = self.pointer?;
+        Some(self.video?.map(x, y))
     }
 
     /// High-resolution scroll units, with 120 units per normal Windows wheel detent.
@@ -308,6 +339,16 @@ impl InputRouter {
         }
 
         Some(key.event(pressed, self.active_modifiers()))
+    }
+
+    /// Forward an explicit OS repeat only for an already forwarded key.
+    /// Ordinary duplicate downs still go through key() and stay idempotent.
+    pub fn key_repeat(&self, code: KeyCode) -> Option<InputEvent> {
+        let key = map_windows_key(code)?;
+        if !self.focused || key.modifier != 0 || !self.keys.contains_key(&key.identity()) {
+            return None;
+        }
+        Some(key.event(true, self.active_modifiers()))
     }
 
     pub fn release_all(&mut self) -> Vec<InputEvent> {
@@ -372,6 +413,42 @@ mod tests {
         router.set_video_rect(VideoRect::fit(1000.0, 800.0, 1600, 900));
         router.focus_changed(true);
         router
+    }
+
+    #[test]
+    fn ime_follows_a_click_through_resizing_but_not_hover_or_black_bars() {
+        let mut r = window();
+        r.set_video_rect(VideoRect::new(0., 100., 800., 600.));
+        r.pointer_moved(200., 250.);
+        r.button(MouseButton::Left, true);
+        r.pointer_moved(800., 700.);
+        r.button(MouseButton::Left, false);
+        r.pointer_moved(4., 10.);
+        r.button(MouseButton::Left, true);
+        assert_eq!(r.ime_position(), Some((200., 250.)));
+        r.set_video_rect(VideoRect::new(40., 0., 400., 300.));
+        assert_eq!(r.ime_position(), Some((140., 75.)));
+        r.set_video_rect(None);
+        assert_eq!(r.ime_position(), None);
+    }
+
+    #[test]
+    fn ime_tracks_drag_end_and_keyboard_document_jumps() {
+        let mut r = window();
+        r.set_video_rect(VideoRect::new(50., 100., 800., 600.));
+        r.pointer_moved(110., 210.);
+        r.button(MouseButton::Left, true);
+        r.pointer_moved(450., 550.);
+        r.button(MouseButton::Left, false);
+        r.pointer_moved(600., 300.);
+        assert_eq!(r.ime_position(), Some((450., 550.)));
+        r.ime_document_boundary(true);
+        assert_eq!(r.ime_position(), Some((170., 592.)));
+        r.ime_document_boundary(false);
+        assert_eq!(r.ime_position(), Some((170., 196.)));
+        r.focus_changed(false);
+        r.ime_document_boundary(true);
+        assert_eq!(r.ime_position(), Some((170., 196.)));
     }
 
     #[test]
@@ -454,6 +531,31 @@ mod tests {
         );
         assert!(router.button(MouseButton::Left, false).is_empty());
         assert_eq!(router.pointer_moved(1510.0, 350.0), None);
+    }
+
+    #[test]
+    fn os_repeat_requires_the_same_held_key_and_keeps_just_one_release() {
+        let mut router = window();
+        assert_eq!(router.key_repeat(KeyCode::ArrowLeft), None);
+        router.key(KeyCode::ShiftLeft, true);
+        router.key(KeyCode::ArrowLeft, true);
+        assert_eq!(router.key_repeat(KeyCode::ShiftLeft), None);
+        assert_eq!(router.key(KeyCode::ArrowLeft, true), None);
+        for _ in 0..2 {
+            assert_eq!(
+                router.key_repeat(KeyCode::ArrowLeft),
+                Some(keystroke(0x25, true, SHIFT | EXTENDED))
+            );
+        }
+        assert_eq!(
+            router.focus_changed(false),
+            [keystroke(0x25, false, EXTENDED), keystroke(0xa0, false, 0)]
+        );
+        router.focus_changed(true);
+        assert_eq!(router.key_repeat(KeyCode::ArrowLeft), None);
+        router.key(KeyCode::NumpadEnter, true);
+        assert_eq!(router.key_repeat(KeyCode::Enter), None);
+        assert_eq!(router.key_repeat(KeyCode::NumpadEnter), Some(keystroke(13, true, EXTENDED)));
     }
 
     #[test]

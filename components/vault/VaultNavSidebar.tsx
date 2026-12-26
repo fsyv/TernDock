@@ -108,7 +108,7 @@ export const VaultNavSidebarList: React.FC<VaultNavSidebarListProps> = ({
 
   return (
     <nav
-      aria-label="Vault"
+      aria-label={t('topTabs.vault')}
       data-section="vault-nav-list"
       className={cn(
         'min-h-0 flex-1 overflow-y-auto space-y-1',

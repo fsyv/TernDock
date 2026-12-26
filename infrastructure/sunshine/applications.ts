@@ -76,14 +76,32 @@ export function quitApp(host: Host, app: RemoteApplication) {
 // Fetch covers only for visible cards. A missing or stale cover never blocks a launch.
 let active = 0;
 const waiting: Array<() => void> = [];
+function waitForCover(signal: AbortSignal) {
+  return new Promise<boolean>(resolve => {
+    const start = () => {
+      signal.removeEventListener('abort', cancel);
+      resolve(true);
+    };
+    const cancel = () => {
+      const index = waiting.indexOf(start);
+      if (index !== -1) waiting.splice(index, 1);
+      resolve(false);
+    };
+    waiting.push(start);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+}
+
 export async function poster(host: Host, app: RemoteApplication, signal: AbortSignal) {
+  if (signal.aborted) return;
   const url = new URL('/td-app-poster/' + encodeURIComponent(applicationKey(host, app)), location.href);
   const cache = await globalThis.caches?.open('td-app-posters-v1').catch(() => undefined);
   const current = await cache?.match(url).catch(() => undefined);
+  if (signal.aborted) return;
   if (current && app.art_version && current.headers.get('version') === encodeURIComponent(app.art_version))
     return current.text();
-  if (active >= 3) await new Promise<void>((resolve) => waiting.push(resolve));
-  active++;
+  if (active < 3) active++;
+  else if (!await waitForCover(signal)) return;
   try {
     if (signal.aborted) return;
     const data = await sunshineRequest<string>('appPoster', { ...endpoint(host), appId: app.id });
@@ -94,7 +112,9 @@ export async function poster(host: Host, app: RemoteApplication, signal: AbortSi
   } catch {
     return current?.text();
   } finally {
-    active--;
-    waiting.shift()?.();
+    // Hand the slot to the next visible cover without opening a fourth slot.
+    const next = waiting.shift();
+    if (next) next();
+    else active--;
   }
 }

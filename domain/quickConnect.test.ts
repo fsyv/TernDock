@@ -52,12 +52,14 @@ test("quick connect applies a suffix port to the JumpServer endpoint", () => {
 
 test("ssh command ports apply to the JumpServer endpoint", () => {
   assert.deepEqual(parseQuickConnectInput("ssh -p 2222 chenyi@root@10.2.0.8@jump.corp.example"), {
+    protocol: "ssh",
     hostname: "jump.corp.example",
     username: "chenyi@root@10.2.0.8",
     port: 2222,
     isJumpServerLogin: true,
   });
   assert.deepEqual(parseQuickConnectInput("ssh -o Port=2200 chenyi@root@10.2.0.8@jump"), {
+    protocol: "ssh",
     hostname: "jump",
     username: "chenyi@root@10.2.0.8",
     port: 2200,
@@ -69,6 +71,7 @@ test("ssh HostName override keeps the JumpServer login name", () => {
   assert.deepEqual(
     parseQuickConnectInput("ssh -o HostName=actual-jump.example -p 2222 chenyi@root@10.2.0.8@jump"),
     {
+      protocol: "ssh",
       hostname: "actual-jump.example",
       username: "chenyi@root@10.2.0.8",
       port: 2222,
@@ -78,6 +81,7 @@ test("ssh HostName override keeps the JumpServer login name", () => {
   assert.deepEqual(
     parseQuickConnectInput("ssh -o HostName=actual-jump.example chenyi@root@10.2.0.8@alias_name"),
     {
+      protocol: "ssh",
       hostname: "actual-jump.example",
       username: "chenyi@root@10.2.0.8",
       port: undefined,
@@ -88,26 +92,31 @@ test("ssh HostName override keeps the JumpServer login name", () => {
 
 test("ordinary SSH options still resolve single-@ targets", () => {
   assert.deepEqual(parseQuickConnectInput("ssh -p 2200 deploy@host.example"), {
+    protocol: "ssh",
     hostname: "host.example",
     username: "deploy",
     port: 2200,
   });
   assert.deepEqual(parseQuickConnectInput("ssh -o HostName=actual.example -l deploy alias"), {
+    protocol: "ssh",
     hostname: "actual.example",
     username: "deploy",
     port: undefined,
   });
   assert.deepEqual(parseQuickConnectInput("ssh -o HostName=actual.example deploy@alias_name"), {
+    protocol: "ssh",
     hostname: "actual.example",
     username: "deploy",
     port: undefined,
   });
   assert.deepEqual(parseQuickConnectInput("ssh -l user@realm host.example"), {
+    protocol: "ssh",
     hostname: "host.example",
     username: "user@realm",
     port: undefined,
   });
   assert.deepEqual(parseQuickConnectInput("ssh -o User=user@realm host.example"), {
+    protocol: "ssh",
     hostname: "host.example",
     username: "user@realm",
     port: undefined,

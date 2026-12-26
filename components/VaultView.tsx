@@ -1,4 +1,8 @@
 import { isImeKey } from "./ui/imeKey";
+import { isPluginHostProtocol } from "../domain/pluginConnection";
+import type { NativeDesktopChoice } from "../domain/nativeDesktop";
+import type { PluginHostProtocol } from "../domain/models/connection";
+import type { NewHostProtocol } from "./HostDetailsPanel.helpers";
 import {
   Activity,
   BookMarked,
@@ -122,6 +126,7 @@ import { getVaultHostGridColumnCount } from "./vault/vaultHostGridLayout";
 import { HostTreeView } from "./HostTreeView";
 import {
   isQuickConnectInput,
+  type QuickConnectTarget,
   parseQuickConnectInputWithWarnings,
 } from "../domain/quickConnect";
 import { LazyNotesManager as NotesManager } from "./notes/LazyNotesManager";
@@ -556,7 +561,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
   // Host panel state (local to hosts section)
   const [isHostPanelOpen, setIsHostPanelOpen] = useState(false);
   const [editingHost, setEditingHost] = useState<Host | null>(null);
-  const [newHostProtocol, setNewHostProtocol] = useState<"ssh" | "rdp" | "vnc" | "sunshine">("ssh");
+  const [newHostProtocol, setNewHostProtocol] = useState<NewHostProtocol>("ssh");
   const [newHostGroupPath, setNewHostGroupPath] = useState<string | null>(null);
   // Local shell (CMD) host panel state — a vault host entry with protocol 'local'
   const [isLocalShellHostPanelOpen, setIsLocalShellHostPanelOpen] = useState(false);
@@ -646,11 +651,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
     [proxyProfiles],
   );
   // Quick connect state
-  const [quickConnectTarget, setQuickConnectTarget] = useState<{
-    hostname: string;
-    username?: string;
-    port?: number;
-  } | null>(null);
+  const [quickConnectTarget, setQuickConnectTarget] = useState<QuickConnectTarget | null>(null);
   const [isQuickConnectOpen, setIsQuickConnectOpen] = useState(false);
   const [quickConnectWarnings, setQuickConnectWarnings] = useState<string[]>(
     [],
@@ -716,7 +717,11 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
 
   // An explicit tab choice affects only this launch, never the saved default.
   const handleHostConnect = useCallback(
-    (host: Host, selected?: EditableHostProtocol) => {
+    (host: Host, selected?: EditableHostProtocol | PluginHostProtocol) => {
+      if (isPluginHostProtocol(host.protocol) || isPluginHostProtocol(selected)) {
+        onConnect(host);
+        return;
+      }
       const effective = host.group
         ? applyGroupDefaults(
             host,
@@ -802,6 +807,11 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
   const handleNewSunshineHost = useCallback(() => {
     handleNewHost();
     setNewHostProtocol("sunshine");
+  }, [handleNewHost]);
+
+  const handleNewDesktopHost = useCallback((choice: NativeDesktopChoice) => {
+    handleNewHost();
+    setNewHostProtocol(choice);
   }, [handleNewHost]);
 
   const handleNewRdpHost = useCallback(() => {
@@ -1725,6 +1735,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           handleImportFileSelected,
           handleNewHost,
           handleNewSunshineHost,
+          handleNewDesktopHost,
           handleNewRdpHost,
           handleNewVncHost,
           handleNewLocalShellHost,

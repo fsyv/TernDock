@@ -1,8 +1,12 @@
 import type { Host } from '../../domain/models';
+import type { NativeDesktopGrant } from '@netcatty/plugin-contract';
+import type { LayoutRequest, NativeShortcut, TransferRequest, WindowAction } from '../../domain/nativeWorkspace';
+import { desktopPluginId, desktopPort } from '../../domain/nativeDesktop';
+import { validSurfaceTarget, type NativeSurfaceTarget, type DesktopSurface, type RemoteWindowState } from '../../domain/desktopSurfaces';
 import type { SunshineWebInput } from '../../domain/sunshineWebInput';
 import type { SunshineDesktopInput } from '../../domain/sunshineDesktopInput';
 import { isSunshineAvailable } from './availability';
-import { estimateSunshineBitrate, getSunshinePort, normalizeSunshineConfig, type SunshineConfig } from '../../domain/sunshine';
+import { estimateSunshineBitrate, getSunshinePort, normalizeStreamPreferences, type SunshineConfig } from '../../domain/sunshine';
 
 export type SunshineDisplay = {
   id: string; name: string; active?: boolean; primary?: boolean; isVirtual?: boolean;
@@ -23,12 +27,67 @@ type Bounds = { x: number; y: number; width: number; height: number };
 type Layout = Bounds & { visible: boolean; focused: boolean; cutouts?: (Bounds & { radius?: number })[] };
 type Command = 'rebuildDesktop' | 'reconnect' | 'screenshot' | 'release' | 'paste' | 'ctrlAltDel' | 'stop';
 
+export type NativePermissions = NativeDesktopGrant;
+export interface NativeApproval {
+  unattendedAvailable?: boolean;
+  hostDecides?: boolean;
+  passwordRequired?: boolean;
+  waitingForHost?: boolean;
+  identityChanged?: boolean;
+  needsRepair?: boolean;
+  code: string;
+  peerId: string;
+  known: boolean;
+  label?: string;
+  address: string;
+  permissions: NativePermissions;
+}
+export interface NativeDecision {
+  password?: string;
+  type: 'approve' | 'deny';
+  peerId: string;
+  code: string;
+  mode: 'once' | 'remember' | 'unattended';
+  label?: string;
+  permissions: NativePermissions;
+}
+
 export interface SunshineEvent {
   sessionId: string;
   hostId: string;
   type: 'ready' | 'error' | 'status' | 'stats' | 'focus'
     | 'config' | 'patch' | 'displays' | 'release' | 'closed' | 'detached' | 'attached'
-    | 'folderProgress' | 'reconnecting' | 'desktopPreempt';
+    | 'folderProgress' | 'reconnecting' | 'desktopPreempt' | 'pasteOffer'
+    | 'approval' | 'grant' | 'video' | 'pause' | 'rumble' | 'surfaces' | 'openNativeSurface' | 'windowState'
+    | 'microphone' | 'transfer' | 'displayLayout' | 'power';
+  pasteKind?: 'file' | 'image';
+  surfaces?: DesktopSurface[];
+  boundWindow?: string;
+  followWindow?: boolean;
+  capabilities?: string[];
+  id?: string | number;
+  surface?: DesktopSurface;
+  windowState?: RemoteWindowState;
+  newInstance?: boolean;
+  viewOnly?: boolean;
+  slot?: number;
+  low?: number;
+  high?: number;
+  code?: string;
+  peerId?: string;
+  hostDecides?: boolean;
+  passwordRequired?: boolean;
+  waitingForHost?: boolean;
+  identityChanged?: boolean;
+  needsRepair?: boolean;
+  known?: boolean;
+  unattendedAvailable?: boolean;
+  label?: string;
+  address?: string;
+  permissions?: NativePermissions;
+  paused?: boolean;
+  recovering?: boolean;
+  waitingDesktop?: boolean;
   transferId?: string;
   files?: number;
   bytes?: number;
@@ -38,6 +97,7 @@ export interface SunshineEvent {
   vddState?: string | null;
   captureOutputId?: string | null;
   fps?: number;
+  requestedFps?: number;
   receivedFps?: number;
   decodedFps?: number;
   submittedFps?: number;
@@ -45,11 +105,22 @@ export interface SunshineEvent {
   latency?: number;
   bitrate?: number | null;
   targetBitrate?: number;
+  /** Gaps among received video sequence numbers, independent of renderer skips. */
+  videoGapPct?: number;
   requestedBitrate?: number;
   hostMaxBitrate?: number | null;
   decodeMs?: number;
+  captureMs?: number;
+  encodeMs?: number;
+  uploadMs?: number;
+  hostPipelineMs?: number;
+  hostSampleCount?: number;
+  hostQueueDrops?: number;
   loss?: number;
   codec?: string;
+  hdr?: boolean;
+  chroma444?: boolean;
+  decoderFallback?: boolean;
   width?: number;
   height?: number;
   hardware?: boolean;
@@ -58,6 +129,7 @@ export interface SunshineEvent {
     state: 'waiting' | 'playing' | 'silent' | 'unavailable' | 'decodeError';
   };
   displays?: SunshineDisplay[];
+  selected?: string;
   config?: SunshineConfig;
   patch?: SunshineConfig;
   save?: boolean;
@@ -67,6 +139,7 @@ interface Native {
   core: { invoke<T>(cmd: string, args: object): Promise<T> };
   webviewWindow: {
     getCurrentWebviewWindow(): {
+      label?: string;
       listen(name: string, handler: (event: { payload: SunshineEvent }) => void): Promise<() => void>;
     };
   };
@@ -75,6 +148,12 @@ interface Native {
 function native(): Native | undefined {
   if (!isSunshineAvailable()) return;
   return (window as Window & { __TAURI__?: Native }).__TAURI__;
+}
+
+// createAppLink and takeAppLaunch are both registered only on Windows.
+function applicationLinkApi() {
+  if (typeof window === 'undefined' || !window.navigator.userAgent.includes('Windows')) return;
+  return native();
 }
 
 async function request<T = void>(action: string, input: object = {}): Promise<T> {
@@ -113,8 +192,8 @@ function subscribeAll(handler: Handler) {
   return () => { listeners.delete(handler); };
 }
 
-function options(value: SunshineConfig) {
-  const preferences = normalizeSunshineConfig(value);
+function options(value: SunshineConfig, adapter = false) {
+  const preferences = normalizeStreamPreferences(value, adapter);
   const { bitrate } = preferences;
   return {
     preferences,
@@ -132,7 +211,7 @@ export const sunshine = {
     request<{ ok: boolean; error?: string; png?: string }>('desktopRequest', { sessionId, op, event }),
   discover: () => request<{ name: string; address: string; port: number }[]>('discover'),
   probe: (hostId: string, address: string, port: number) =>
-    request<SunshineDisplays & { name: string; paired: boolean }>('probe', { hostId, address, port }),
+    request<SunshineDisplays & { name: string; paired: boolean; pairingRejected?: boolean }>('probe', { hostId, address, port }),
   displays: (sessionId: string) => request<SunshineDisplays>('displays', { sessionId }),
   displayScale: (sessionId: string, displayId: string, scale: number) =>
     request<{ effective: boolean; restartRequired: boolean }>('displayScale', { sessionId, displayId, scale }),
@@ -143,23 +222,80 @@ export const sunshine = {
   forget: (hostId: string) => request('forget', { hostId }),
   hasPairing: (hostId: string) => request<boolean>('hasPairing', { hostId }),
   openPairPage: (address: string, port: number) => request('openPairPage', { address, port }),
-  async start(sessionId: string, host: Host) {
+  async start(sessionId: string, host: Host, target?: NativeSurfaceTarget, catalog = false) {
     await ensureListening();
-    const port = getSunshinePort(host);
-    const settings = options({ ...host.sunshineConfig, port });
-    await request('start', { sessionId, ...(host.sunshineApp && {appId:host.sunshineApp.id,appName:host.sunshineApp.name}), hostId: host.id, label: host.label || host.hostname, address: host.hostname, port, ...settings });
+    const nativePluginId = desktopPluginId(host);
+    if (catalog && (target || nativePluginId !== 'terndock.remote')) throw new Error('Invalid application catalog');
+    if (target && (!nativePluginId || !validSurfaceTarget(target) || target.nativeParentSessionId === sessionId)) {
+      throw new Error('Invalid remote view');
+    }
+    const port = nativePluginId ? desktopPort(host) : getSunshinePort(host);
+    const settings = options({ ...host.sunshineConfig, port }, !!nativePluginId);
+    await request('start', {
+      sessionId, hostId: host.id, label: host.label || host.hostname, address: host.hostname, port, ...settings,
+      ...(catalog && { nativeCatalog: true }),
+      ...(nativePluginId ? { nativePluginId } : host.sunshineApp && { appId: host.sunshineApp.id, appName: host.sunshineApp.name }),
+      ...(target && { nativeParentSessionId: target.nativeParentSessionId, nativeSurfaceId: target.nativeSurfaceId }),
+      ...(target?.nativeNewInstance && { nativeNewInstance: true }),
+      ...(target?.nativeExpectedPeer && { nativeExpectedPeer: target.nativeExpectedPeer }),
+      ...(target?.nativeExpectedTitle && { nativeExpectedTitle: target.nativeExpectedTitle }),
+    });
   },
+  supportsAppLinks: () => !!applicationLinkApi(),
+  createAppLink: (sessionId: string, id: string, title: string, peer: string, key: string) =>
+    request<{ created: boolean }>('createAppLink', { sessionId, id, title, peer, key }),
+  async receiveAppLaunch(handler: (key: string) => Promise<void>, disposed = () => false) {
+    const api = applicationLinkApi();
+    if (!api || api.webviewWindow.getCurrentWebviewWindow().label !== 'main') return;
+    // One authorization may still be in flight when the second shortcut arrives.
+    // Do not race two consumers for the same catalog or miss a wake-up at the end.
+    let draining = false;
+    let notified = false;
+    const take = async () => {
+      notified = true;
+      if (draining) return;
+      draining = true;
+      try {
+        while (!disposed()) {
+          notified = false;
+          const key = await request<string | null>('takeAppLaunch');
+          if (!key && !notified) return;
+          if (key && /^[0-9a-f]{32}$/.test(key) && !disposed()) await handler(key);
+        }
+      } finally {
+        draining = false;
+      }
+    };
+    const stop = await api.webviewWindow.getCurrentWebviewWindow().listen('terndock:app-launch', () => void take().catch(console.error));
+    void take().catch(console.error);
+    return stop;
+  },
+  nativeDecision: (sessionId: string, decision: NativeDecision) => request('nativeDecision', { sessionId, decision }),
+  nativeDisplay: (sessionId: string, id: string) => request('nativeDisplay', { sessionId, id }),
+  nativeDiscover: (sessionId: string, catalogPeer?: string) => request('nativeDiscover', { sessionId, catalogPeer }),
+  openNativeSurface: (sessionId: string, id: string, options?: { newInstance?: boolean; catalogPeer?: string; expectedPeer?: string; expectedTitle?: string }) =>
+    request('openNativeSurface', { sessionId, id, ...options }),
+  nativeTransfer: (sessionId: string, { type: _type, ...command }: TransferRequest) =>
+    request('nativeTransfer', { ...command, sessionId }),
+  nativePower: (sessionId: string, command: import('../../domain/nativePower').PowerRequest) =>
+    request('nativePower', { sessionId, ...command }),
+  nativeMicrophone: (sessionId: string, enabled: boolean) => request('nativeMicrophone', { sessionId, enabled }),
+  nativeShortcut: (sessionId: string, chord: NativeShortcut) => request('nativeShortcut', { sessionId, chord }),
+  nativeDisplayLayout: (sessionId: string, operation: LayoutRequest) => request('nativeDisplayLayout', { sessionId, ...operation }),
+  nativeWindow: (sessionId: string, operation: { action: Exclude<WindowAction, 'resize'> } | { action: 'resize'; width: number; height: number }
+    | { action: 'place'; display: string; x: number; y: number; width: number; height: number }) =>
+    request('nativeWindow', { sessionId, ...operation }),
   layout: (sessionId: string, layout: Layout) => request('layout', { sessionId, layout }),
   command: (sessionId: string, action: Command) => request(action, { sessionId }),
   configure: (sessionId: string, hostId: string, patch: SunshineConfig, preferences: Required<SunshineConfig>) =>
     request('configure', { sessionId, hostId, ...options(preferences), patch }),
   sync: (sessionId: string, host: Host) =>
-    request('sync', { sessionId, hostId: host.id, ...options({ ...host.sunshineConfig, port: getSunshinePort(host) }) }),
+    request('sync', { sessionId, hostId: host.id, ...options({ ...host.sunshineConfig, port: desktopPluginId(host) ? desktopPort(host) : getSunshinePort(host) }, !!desktopPluginId(host)) }),
   fullscreen: (sessionId: string, enabled: boolean) => request('fullscreen', { sessionId, enabled }),
   detach: (sessionId: string) => request('detach', { sessionId }),
   reattach: (sessionId: string) => request('reattach', { sessionId }),
   activate: (sessionId: string) => request('activate', { sessionId }),
-  popup: () => request<{ appId?: number; appName?: string; sessionId: string; hostId: string; label: string; address: string; port: number; preferences: SunshineConfig }>('popup'),
+  popup: () => request<Partial<NativeSurfaceTarget> & { nativePluginId?: string; appId?: number; appName?: string; sessionId: string; hostId: string; label: string; address: string; port: number; preferences: SunshineConfig }>('popup'),
   subscribeAll,
   subscribe: (sessionId: string, handler: Handler) => subscribeAll(event => {
     if (event.sessionId === sessionId) handler(event);

@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { signedDelta, sunshineKey, sunshinePad, sunshinePoint } from './sunshineWebInput';
+import { controllerSlots, signedDelta, sunshineKey, sunshinePad, sunshinePoint } from './sunshineWebInput';
+
+test('controllers keep their player slot when another device is unplugged or re-enumerated', () => {
+  const pad = (index: number) => ({ connected: true, index, mapping: 'standard' } as Gamepad);
+  const first = controllerSlots([], [null, pad(1), null, pad(3)], 4);
+  assert.deepEqual(first.slots, [1, 3, undefined, undefined]);
+  const removed = controllerSlots(first.slots, [null, null, null, pad(3)], 4);
+  assert.deepEqual(removed.slots, [undefined, 3, undefined, undefined]);
+  const added = controllerSlots(removed.slots, [pad(0), pad(1), null, pad(3)], 4);
+  assert.deepEqual(added.slots, [0, 3, 1, undefined]);
+  assert.deepEqual(controllerSlots([3], [pad(0), null, null, pad(3)], 1).slots, [3]);
+  const bounded = sunshinePad({ buttons: [], axes: [NaN, -3, 2, Infinity] });
+  assert.deepEqual([bounded.leftX, bounded.leftY, bounded.rightX, bounded.rightY], [0, 32767, 32767, 0]);
+});
 
 test('Sunshine maps Retina letterboxing, original pixels and stretched input to the same frame', () => {
   const rect = { left: 100, top: 20, width: 1200, height: 800 };

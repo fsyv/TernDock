@@ -1,4 +1,5 @@
 import { pendingCommandKeys } from './commandChord';
+import { useCanvasGesture } from './canvasGesture';
 import React, {
   forwardRef,
   useCallback,
@@ -1131,8 +1132,15 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           }
 
           case 'type': {
-            if (isCancelled()) return;
-            sendRdpText(action.text, applyAiEvents);
+            // A fast-path batch fitting on the wire can still overwhelm the
+            // receiving editor. Yield between small bursts and before a
+            // following Enter, and allow local takeover to stop the suffix.
+            const chars = Array.from(action.text.replace(/\r\n?/g, '\n'));
+            for (let index = 0; index < chars.length; index += 24) {
+              if (isCancelled()) return;
+              sendRdpText(chars.slice(index, index + 24).join(''), applyAiEvents);
+              if (chars.length > 24) await sleep(50);
+            }
             return;
           }
 
@@ -2016,8 +2024,9 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
 
     // Capture the physical pointer, but keep using mouse events for the RDP
     // button transitions. Pointer events alone miss secondary button chords.
+    const canvasGesture = useCanvasGesture();
     const captureMouse = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
-      if (e.pointerType !== 'mouse' || !sessionRef.current || propsRef.current.viewOnly) return;
+      if (e.defaultPrevented || e.pointerType !== 'mouse' || !sessionRef.current || propsRef.current.viewOnly) return;
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
         capturedPointer.current = e.pointerId;
@@ -2472,6 +2481,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
 
     const canvasElement = (
       <canvas
+        {...canvasGesture}
         ref={canvasRef}
         data-remote-keyboard=""
         tabIndex={keyboardGrabActive ? 0 : -1}

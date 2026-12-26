@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import type { StreamControlProtocol } from '../../domain/remoteDesktopActionCodec';
 import {
   getRemoteDesktopAiControlState, preemptRemoteDesktopControl, subscribeRemoteDesktopAiControlState,
 } from '../../infrastructure/remoteDesktop/remoteDesktopControlRegistry';
@@ -11,7 +12,8 @@ import {
 } from '../../infrastructure/sunshine/desktopController';
 
 export function useSunshineDesktop(sessionId: string, playing: boolean, label: string, hostname: string,
-  width: number, height: number, transferred: boolean, viewOnly = false) {
+  width: number, height: number, transferred: boolean, viewOnly = false, protocol: StreamControlProtocol = 'sunshine',
+  sourceKey = '') {
   const state = useRef({ width, height, viewOnly });
   const [blocked, setBlocked] = useState(() => restoreSunshinePrivacy(sessionId, transferred));
   const [controlling, setControlling] = useState(false);
@@ -41,7 +43,7 @@ export function useSunshineDesktop(sessionId: string, playing: boolean, label: s
       return;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const dispose = registerSunshineDesktop(sessionId, label, hostname, () => state.current);
+    const dispose = registerSunshineDesktop(sessionId, label, hostname, () => state.current, protocol);
     setControlling(getRemoteDesktopAiControlState(sessionId).aiControlling);
     const control = subscribeRemoteDesktopAiControlState(sessionId, state => setControlling(state.aiControlling));
     const capture = subscribeRemoteDesktopCaptureEvents(sessionId, event => {
@@ -56,7 +58,9 @@ export function useSunshineDesktop(sessionId: string, playing: boolean, label: s
       capture();
       dispose();
     };
-  }, [sessionId, playing, label, hostname, width, height]);
+  // Equal-sized monitors and remote windows can have unrelated coordinates.
+  // Re-register to invalidate cached frames and abort any pending drag.
+  }, [sessionId, playing, label, hostname, width, height, protocol, sourceKey]);
 
   return { blocked, controlling, viewing, stop, toggle: () => setSunshinePrivacy(sessionId, !blocked) };
 }

@@ -79,7 +79,7 @@ pub(super) async fn terminal_context(
             );
         };
         let selected = selected.ok_or("Terminal session is outside the external MCP scope.")?;
-        if matches!(selected.protocol.as_str(), "vnc" | "rdp" | "sunshine") {
+        if selected.graphical() {
             return Err("Graphical sessions do not support terminal_read_context.".into());
         }
         selected.session_id.clone()
@@ -87,7 +87,7 @@ pub(super) async fn terminal_context(
     let result = read_terminal(app, "main", &id, arguments, false).await?;
     let result = scope.redact(app, result).await?;
     let still_scoped = scope.sessions.lock().unwrap().iter().any(|session| {
-        session.session_id == id && !matches!(session.protocol.as_str(), "vnc" | "rdp" | "sunshine")
+        session.session_id == id && !session.graphical()
     });
     if !still_scoped {
         return Err("Terminal session changed while its context was being read.".into());
@@ -239,7 +239,7 @@ pub(crate) async fn saved_terminal_host(
         return Err("Saved host is unavailable".into());
     }
     let host = &selected["host"];
-    if matches!(host["protocol"].as_str(), Some("rdp" | "vnc" | "sunshine")) {
+    if host["protocol"].as_str().is_some_and(super::screen::is_desktop_protocol) {
         return Err("Graphical hosts require the remote desktop interface".into());
     }
     Ok(host.clone())
