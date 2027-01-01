@@ -802,14 +802,34 @@ export interface RemoteDesktopConnectionSpec {
   vncConfig?: NormalizedVncConfig;
 }
 
+/** Explicit, session-only interactive sign-in. Never retry saved credentials or
+ * override a host that requires NLA, a broker, or a published application. */
+export function windowsSignInSpec(spec: RemoteDesktopConnectionSpec): RemoteDesktopConnectionSpec | null {
+  const config = spec.rdpConfig;
+  if (spec.protocol !== 'rdp' || !config || !['auto', 'tls'].includes(config.securityMode)
+    || config.loadBalanceInfo || config.remoteApplicationMode || config.alternateShell) return null;
+  return {
+    ...spec,
+    username: '', domain: '', password: '', identityId: undefined, credentialSource: 'prompt',
+    rdpConfig: { ...config, securityMode: 'tls', ignoreCertErrors: false },
+  };
+}
+
+export function isInteractiveRdpQuickConnect(host: Pick<Host, 'ephemeral'>, spec: RemoteDesktopConnectionSpec): boolean {
+  return host.ephemeral === true && spec.rdpConfig?.securityMode === 'tls'
+    && !spec.username && !spec.password && !spec.identityId && !!windowsSignInSpec(spec);
+}
+
 export function initialRemoteDesktopAction(
   spec: Pick<RemoteDesktopConnectionSpec, 'protocol' | 'needsPasswordPrompt' | 'username'>,
   restoredDisconnected: boolean,
+  interactive = false,
 ): 'connect' | 'prompt' | 'wait' {
   // Any RDP client can displace a Windows console or another RDP user.
   // Restoring the layout alone must never start that login.
   if (spec.protocol !== 'rdp') return 'connect';
   if (restoredDisconnected) return 'wait';
+  if (interactive) return 'connect';
   return spec.needsPasswordPrompt || !spec.username ? 'prompt' : 'connect';
 }
 
@@ -1316,7 +1336,7 @@ export function resolveRemoteDesktopDisconnectHint(
   }
   // An empty close reason does not distinguish a network change from a
   // server-side disconnect. Keep explicit reasons and auth errors intact.
-  if (/^(?:read frame:\s*)?WebSocket Closed:\s*code:\s*100[56],\s*reason:\s*$/i.test(message.trim())) {
+  if (/^(?:read frame(?: by hint)?:\s*|\[read frame(?: by hint)?\]\s*custom error:\s*)?WebSocket Closed:\s*code:\s*100[56],\s*reason:\s*$/i.test(message.trim())) {
     return 'transportClosed';
   }
   return null;
@@ -1376,6 +1396,11 @@ export function resolveNextRdpAutoFallback(options: {
     return null;
   }
   const errorMessage = options.errorMessage ?? '';
+  // An empty relay close can happen after CredSSP has already sent credentials.
+  // Never replay them using a different security mode on that signal.
+  if (resolveRemoteDesktopDisconnectHint('rdp', errorMessage.split('\n', 1)[0], false) === 'transportClosed') {
+    return null;
+  }
   if (!options.isNegotiationFailure) {
     if (STANDARD_RDP_PROTOCOL_MISMATCH_RE.test(errorMessage)) {
       return 'rdp';

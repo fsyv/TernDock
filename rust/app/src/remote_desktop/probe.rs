@@ -131,6 +131,42 @@ fn security_name(code: u32) -> String {
     .into()
 }
 
+/// Exercise the same negotiation as Test Connection, without creating a
+/// desktop session, submitting credentials or persisting certificate trust.
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "Requires TERNDOCK_TEST_RDP_HOST pointing to an authorized Windows test host"]
+async fn live_rdp_handshake() {
+    let host = std::env::var("TERNDOCK_TEST_RDP_HOST").expect("set TERNDOCK_TEST_RDP_HOST");
+    let mode = std::env::var("TERNDOCK_TEST_RDP_MODE").unwrap_or_else(|_| "auto".into());
+    assert!(matches!(mode.as_str(), "auto" | "tls"));
+    let config: Config = serde_json::from_value(json!({
+        "protocol": "rdp", "hostname": host, "securityMode": mode,
+    }))
+    .unwrap();
+    let mut report = json!({});
+    timeout(std::time::Duration::from_secs(12), async {
+        let mut socket: Box<dyn Stream> = Box::new(
+            tokio::net::TcpStream::connect((host.as_str(), 3389))
+                .await
+                .map_err(display)?,
+        );
+        probe_rdp(&mut socket, &config, &mut report, |step, _| {
+            println!("{step}")
+        })
+        .await
+    })
+    .await
+    .expect("RDP connection test timed out")
+    .expect("RDP handshake failed");
+    assert_eq!(report["bannerVerified"], true);
+    assert!(report["cert"]["fingerprintSha256"].is_string());
+    println!("Negotiated {}, certificate received", report["rdpSecurity"]);
+    if mode == "tls" {
+        assert_eq!(report["rdpSecurity"], "tls");
+    }
+}
+
 async fn probe_vencrypt(
     stream: &mut Box<dyn Stream>,
     config: &Config,

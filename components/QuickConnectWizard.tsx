@@ -249,7 +249,7 @@ const QuickConnectWizard: React.FC<QuickConnectWizardProps> = ({
   };
 
   // Create host and connect
-  const handleConnect = (save = false) => {
+  const handleConnect = (save = false, windowsSignIn = false) => {
     const isRemoteDesktop = protocol === "rdp" || protocol === "vnc";
     const effectiveUsername = isRemoteDesktop
       ? (username.trim() || target.username?.trim() || "")
@@ -262,12 +262,13 @@ const QuickConnectWizard: React.FC<QuickConnectWizardProps> = ({
       target,
       protocol,
       port: effectivePort,
-      username: effectiveUsername,
-      domain: protocol === "rdp" ? (domain.trim() || undefined) : undefined,
+      username: windowsSignIn ? "" : effectiveUsername,
+      domain: protocol === "rdp" && !windowsSignIn ? (domain.trim() || undefined) : undefined,
+      rdpConfig: windowsSignIn ? { securityMode: "tls" } : undefined,
       authMethod: isRemoteDesktop ? "password" : authMethod,
-      password,
+      password: windowsSignIn ? undefined : password,
       selectedKeyId,
-      selectedIdentityId: selectedIdentity?.id,
+      selectedIdentityId: windowsSignIn ? undefined : selectedIdentity?.id,
       save,
     });
 
@@ -764,6 +765,12 @@ const QuickConnectWizard: React.FC<QuickConnectWizardProps> = ({
             )}
           </Button>
 
+          {protocol === "rdp" && (
+            <Button variant="outline" title={t("remoteDesktop.auth.windowsHint")}
+              onClick={() => handleConnect(false, true)}>
+              {t("remoteDesktop.auth.windows")}
+            </Button>
+          )}
           {step === "auth" ? (
             <div className="flex items-center gap-2">
               {onAddKey &&

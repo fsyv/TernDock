@@ -33,6 +33,7 @@ import {
   resolveEffectiveRdpSecurityMode,
   resolveNextRdpAutoFallback,
   resolveRemoteDesktopConnectionSpec,
+  windowsSignInSpec,
   resolveRemoteDesktopDisconnectHint,
   sanitizeRdpConfig,
   sanitizeVncConfig,
@@ -51,6 +52,15 @@ test('RDP restores a disconnected tab on every client without taking over the co
 
 test('RDP explains an empty socket close without hiding explicit reasons or changing VNC', () => {
   const raw = 'read frame: WebSocket Closed: code: 1005, reason:';
+  const wasm = raw.replace('read frame:', '[read frame by hint] custom error:');
+  assert.equal(resolveRemoteDesktopDisconnectHint('rdp', wasm, false), 'transportClosed');
+  assert.equal(resolveRemoteDesktopDisconnectHint('rdp', wasm + ' Access denied', false), null);
+  assert.equal(resolveRemoteDesktopDisconnectHint('vnc', wasm, false), null);
+  for (const currentStage of ['none', 'tls'] as const) {
+    assert.equal(resolveNextRdpAutoFallback({
+      configuredMode: 'auto', currentStage, isNegotiationFailure: true, errorMessage: wasm,
+    }), null);
+  }
   for (const isMac of [true, false]) {
     assert.equal(resolveRemoteDesktopDisconnectHint('rdp', raw, isMac), 'transportClosed');
     assert.equal(resolveRemoteDesktopDisconnectHint('rdp', raw.replace('1005', '1006'), isMac), 'transportClosed');
@@ -268,6 +278,24 @@ test('standalone VNC and RDP host builders satisfy cross-client iOS sync invaria
   assert.equal(vncHost.authMethod, 'password');
   assert.equal(vncHost.password, 'vnc-secret');
   assert.equal('password' in (vncHost.vncConfig ?? {}), false);
+});
+
+test('Windows sign-in is explicit, uses TLS and sends no saved desktop credentials', () => {
+  const host = buildStandaloneRdpHost({ hostname: 'example.test', rdpConfig: { enabled: true } });
+  const spec = { ...resolveRemoteDesktopConnectionSpec(host, 'rdp', []),
+    username: 'user', password: 'saved', domain: 'domain', identityId: 'saved-id' };
+  const interactive = windowsSignInSpec(spec);
+  assert.ok(interactive);
+  assert.equal(interactive.rdpConfig?.securityMode, 'tls');
+  assert.equal(interactive.rdpConfig?.ignoreCertErrors, false);
+  assert.deepEqual([interactive.username, interactive.domain, interactive.password], ['', '', '']);
+  assert.equal(interactive.identityId, undefined);
+  assert.equal(spec.password, 'saved');
+  assert.equal(spec.rdpConfig?.securityMode, 'auto');
+  for (const override of [{ securityMode: 'nla' }, { securityMode: 'rdp' },
+    { remoteApplicationMode: true }, { loadBalanceInfo: 'broker' }] as const) {
+    assert.equal(windowsSignInSpec({ ...spec, rdpConfig: { ...spec.rdpConfig!, ...override } }), null);
+  }
 });
 
 test('resolveRemoteDesktopConnectionSpec resolves standalone and companion credentials and SSH tunneling', () => {
