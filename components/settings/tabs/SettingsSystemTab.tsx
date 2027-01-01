@@ -754,7 +754,8 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
                   )}
                   {updateState.manualCheckStatus === 'error' && (
                     <p className="text-sm text-destructive">
-                      {(!manualUpdates && updateState.error) || t('settings.update.error')}
+                      {manualUpdates ? t(`settings.update.${updateState.manualFailure ?? 'error'}`)
+                        : updateState.error || t('settings.update.error')}
                     </p>
                   )}
                 </>
@@ -811,7 +812,7 @@ const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
                   (manualUpdates || updateState.manualCheckStatus === 'available' || updateState.manualCheckStatus === 'error' || (updateState.manualCheckStatus === 'idle' && updateState.hasUpdate)) && (
                   <Button variant="ghost" size="sm" onClick={openReleasePage}>
                     <ExternalLink size={14} className="mr-1.5" />
-                    {t('settings.update.manualDownload')}
+                    {t(manualUpdates && !updateState.hasUpdate ? 'settings.update.viewReleases' : 'settings.update.manualDownload')}
                   </Button>
                 )}
               </div>

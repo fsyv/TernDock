@@ -1,6 +1,7 @@
 import type { Messages } from '../types';
 
 export const enVaultMessages: Messages = {
+  'vault.loading.macKeychain': 'Loading hosts… If macOS asks for Keychain access, respond in the system dialog.',
   // Notes
   'notes.search.placeholder': 'Search notes, hosts, tags...',
   'notes.action.newNote': 'New Note',
@@ -1336,6 +1337,7 @@ export const enVaultMessages: Messages = {
   'remoteDesktop.clipboard.noContent': 'No text or image in the clipboard',
   'remoteDesktop.clipboard.readFailed': 'Unable to read clipboard',
   'remoteDesktop.clipboard.pushFailed': 'Clipboard not sent. Check the connection and retry.',
+  'remoteDesktop.disconnected.restored': 'Tab restored. Reconnecting may interrupt another Windows session.',
   'remoteDesktop.disconnected.title': 'Session Disconnected',
   'remoteDesktop.disconnected.macLocalNetwork': 'Check the address and port. For LAN hosts, allow TernDock in System Settings → Privacy & Security → Local Network.',
   'remoteDesktop.disconnected.otherUser': 'The host switched sessions. Reconnecting may interrupt the current user.',

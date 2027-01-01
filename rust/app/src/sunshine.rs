@@ -1,4 +1,3 @@
-#[cfg(windows)]
 pub(crate) mod launch;
 mod configuration;
 pub(crate) mod desktop;
@@ -44,7 +43,6 @@ pub struct Streams {
 
 // The LAN helper may learn only a peer that has passed approval and sent
 // a frame on the root view. Discovery replies and editor text are not proof.
-#[cfg(windows)]
 impl Streams {
     pub(crate) fn wake_peer(&self, id: &str, plugin: &str) -> Option<(String, Uuid)> {
         let session = self.sessions.lock().ok()?.get(id)?.clone();
@@ -118,6 +116,15 @@ struct View {
     adapter_approval: native::Approval,
     adapter_grant: Option<Value>,
     adapter_video: Option<Value>,
+    // The hub may already have invalidated a queued frame while macOS decodes it.
+    #[cfg(target_os = "macos")]
+    adapter_video_epoch: u64,
+    // Effective playback visibility includes AppKit minimization and hiding.
+    #[cfg(target_os = "macos")]
+    adapter_visible: bool,
+    // The focused pane in a background window does not own Mac input.
+    #[cfg(target_os = "macos")]
+    adapter_focused: bool,
     desktop_stats: Option<(std::time::Instant, Value)>,
     adapter_pause: Option<Value>,
     owner: String,
@@ -139,8 +146,62 @@ struct View {
 }
 
 impl View {
+    #[cfg(target_os = "macos")]
+    fn manual_packet(&self, owner: &str, event: &Value) -> Result<Option<Value>, &'static str> {
+        const UNAVAILABLE: &str = "此窗口无法控制当前桌面。";
+        if self.stopped || self.owner != owner {
+            return Err(UNAVAILABLE);
+        }
+        // A lost focus is an instruction to release controls, even after
+        // the view lost its grant, switched to read-only or changed format.
+        let native = self.adapter_grant.is_some();
+        if !(native && event["type"] == "blur") {
+            if self.input["config"]["viewOnly"] != false {
+                return Err(UNAVAILABLE);
+            }
+            if !self.ready {
+                // The hub sees video before the WebView. Do not replay
+                // motion or key presses from the old frame at a new size.
+                if native && self.desktop_generation != 0 && self.adapter_video_epoch != 0
+                    && !self.adapter_pause.as_ref().is_some_and(|p| p["paused"] == true)
+                {
+                    return Ok(None);
+                }
+                return Err(UNAVAILABLE);
+            }
+        }
+        Ok(Some(json!({"type":"manualInput","event":event,"desktopGeneration":self.desktop_generation})))
+    }
+
     fn replay_if_running(&self) -> Option<(bool, Option<Value>)> {
         (!self.stopped).then(|| (self.ready, self.displays.clone()))
+    }
+
+    fn adapter_replay(&self) -> [Option<Value>; 9] {
+        // A recovery pause invalidates the previous transport. Replay it
+        // before any replacement format or minimized-window binding.
+        [
+            self.adapter_approval.pending().cloned(),
+            self.adapter_grant.clone(),
+            self.adapter_pause.clone(),
+            self.adapter_surfaces.clone(),
+            self.adapter_window.clone(),
+            self.adapter_video.clone(),
+            self.adapter_layout.clone(),
+            self.adapter_microphone.clone(),
+            self.adapter_power.clone(),
+        ]
+    }
+
+    fn discard_pending_drop(&self) {
+        if let Some(link) = &self.adapter_link {
+            link.drops.retire(self.connection_id, &self.owner);
+        }
+    }
+
+    fn renew_connection(&mut self) {
+        self.discard_pending_drop();
+        self.connection_id = Uuid::new_v4();
     }
 
     fn accept_player_event(&mut self, event: &Value) -> bool {
@@ -152,7 +213,7 @@ impl View {
                 self.ready = true;
                 self.desktop_stats = None;
                 self.desktop_generation = event["desktopGeneration"].as_u64().unwrap_or_default();
-                self.connection_id = Uuid::new_v4();
+                self.renew_connection();
             }
             Some("displays") => self.displays = Some(event.clone()),
             Some(kind @ ("error" | "reconnecting")) => {
@@ -315,6 +376,8 @@ impl Session {
         if let Some(popup) = popup
             && let Some(peer) = self.app.get_webview_window(&popup)
         {
+            #[cfg(target_os = "macos")]
+            let _ = windows::order_launcher(self, &peer);
             let _ = peer.destroy();
         }
     }
@@ -322,6 +385,7 @@ impl Session {
     fn stop(&self) {
         self.adapter_stop.cancel();
         let mut view = self.view.lock().unwrap();
+        view.discard_pending_drop();
         view.ready = false;
         view.stopped = true;
         view.pending_config.take();
@@ -490,17 +554,8 @@ impl Session {
                 return Err("串流会话与主机不匹配".into());
             }
             if let Some((ready, displays)) = view.replay_if_running() {
-                let replay = [
-                    view.adapter_approval.pending().cloned(),
-                    view.adapter_grant.clone(),
-                    view.adapter_surfaces.clone(),
-                    view.adapter_window.clone(),
-                    view.adapter_video.clone(),
-                    view.adapter_pause.clone(),
-                    view.adapter_layout.clone(),
-                    view.adapter_microphone.clone(),
-                    view.adapter_power.clone(),
-                ];
+                let generation = view.desktop_generation;
+                let replay = view.adapter_replay();
                 drop(view);
                 drop(sessions);
                 for event in replay.into_iter().flatten() {
@@ -511,7 +566,7 @@ impl Session {
                     session.emit(displays);
                 }
                 if ready {
-                    session.emit(json!({"type":"ready"}));
+                    session.emit(json!({"type":"ready","desktopGeneration":generation}));
                 }
                 return Ok(());
             }
@@ -615,7 +670,11 @@ impl Session {
             } else {
                 session.supervise(receiver, peers)
             };
-            session.view.lock().unwrap().ready = false;
+            {
+                let mut view = session.view.lock().unwrap();
+                view.discard_pending_drop();
+                view.ready = false;
+            }
             session.desktop.cancel();
             #[cfg(windows)]
             session.usb.stop_all();
@@ -717,9 +776,7 @@ pub async fn sunshine(
     window.state::<AppLock>().require_unlocked()?;
     let app = window.app_handle().clone();
     match action.as_str() {
-        #[cfg(windows)]
         "takeAppLaunch" if label == "main" => return Ok(launch::take()),
-        #[cfg(windows)]
         "createAppLink" => return launch::create(&window, &input).await,
         "applications" | "appPoster" | "quitApplication" => {
             return tauri::async_runtime::spawn_blocking(move || {
@@ -869,16 +926,31 @@ pub async fn sunshine(
             return Err("USB 映射需要 Windows 的 usbipd-win。".into());
         }
         #[cfg(target_os = "macos")]
+        "nativeMicrophone" => macos::microphone::dispatch(&session, &window, &input)?,
+        #[cfg(target_os = "macos")]
+        "nativeShortcut" if session.adapter.is_none() => {
+            let chord = field(&input, "chord")?;
+            if window.label() != owner || !window.is_focused().unwrap_or(false)
+                || native::shortcuts::keys(chord, true, false).is_none()
+            {
+                return Err("请先激活远程画面".into());
+            }
+            let view = session.view.lock().unwrap();
+            if view.owner != owner || !view.ready || view.stopped || view.input["config"]["viewOnly"] != false {
+                return Err("当前无法发送快捷键".into());
+            }
+            session.send(json!({"type":"shortcut","chord":chord,"owner":owner,"connection":view.connection_id}))?;
+        }
+        #[cfg(target_os = "macos")]
         "manualInput" => {
             let view = session.view.lock().unwrap();
-            if view.owner != window.label()
-                || !view.ready
-                || view.stopped
-                || view.input["config"]["viewOnly"] != false
-            {
-                return Err("此窗口无法控制当前桌面。".into());
+            let Some(packet) = view.manual_packet(window.label(), &input["event"])? else {
+                return Ok(json!({"skipped":"formatChanged"}));
+            };
+            if let Err(error) = session.send(packet) {
+                if input["event"]["type"] == "blur" { session.adapter_stop.cancel(); }
+                return Err(error);
             }
-            session.send(json!({"type":"manualInput", "event":input["event"],"desktopGeneration":view.desktop_generation}))?;
         }
         #[cfg(windows)]
         "usbStatus" | "usbConnect" | "usbDisconnect" => {
@@ -932,6 +1004,11 @@ pub async fn sunshine(
             session.send(json!({"type":action, "generation":generation}))?;
         }
         "reconnect" | "screenshot" | "release" | "paste" | "ctrlAltDel" => {
+            #[cfg(target_os = "macos")]
+            if action == "paste" {
+                macos::request_paste(&session, window.label())?;
+                return Ok(Value::Null);
+            }
             session.send(json!({"type":action}))?;
         }
         _ => return Err("未知的串流操作".into()),
@@ -980,6 +1057,33 @@ mod tests {
         }
         assert!(view.replay_if_running().is_none());
         assert_eq!(view.generation, 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_format_change_drops_old_motion_but_accepts_owner_blur() {
+        let mut view = View {
+            owner: "main".into(),
+            input: json!({"config":{"viewOnly":false}}),
+            adapter_video_epoch: 1,
+            adapter_grant: Some(json!({"permissions":{"input":true}})),
+            ..Default::default()
+        };
+        let movement = json!({"type":"move"});
+        let blur = json!({"type":"blur"});
+        assert!(view.manual_packet("main", &movement).is_err());
+        view.accept_player_event(&json!({"type":"ready","desktopGeneration":1}));
+        assert_eq!(view.manual_packet("main", &movement).unwrap().unwrap()["desktopGeneration"], 1);
+        view.ready = false;
+        view.adapter_video_epoch = 2;
+        assert!(view.manual_packet("main", &movement).unwrap().is_none());
+        assert!(view.manual_packet("other", &blur).is_err());
+        view.adapter_pause = Some(json!({"paused":true}));
+        assert!(view.manual_packet("main", &movement).is_err());
+        view.input["config"]["viewOnly"] = json!(true);
+        assert_eq!(view.manual_packet("main", &blur).unwrap().unwrap()["event"], blur);
+        view.stopped = true;
+        assert!(view.manual_packet("main", &blur).is_err());
     }
 
     #[test]

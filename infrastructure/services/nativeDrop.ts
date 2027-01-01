@@ -12,8 +12,22 @@ export class NativeDropError extends Error {
   }
 }
 const invalid = () => new NativeDropError('dropInvalid');
+// Match native_bridge/transfer/drops.rs and the receiving Windows file system.
+const reservedName = /^(?:CON|NUL|PRN|AUX|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³])$/i;
 type Row = DropEntry & { file?: File };
 type Request = (command: TransferRequest) => Promise<void>;
+
+// A Finder item can be waiting for iCloud or a removable volume. WebKit
+// has no cancellation method for directory readers or Blob.arrayBuffer().
+// Stop waiting for that read without racing a native commit or confirmation.
+function readLocal<T>(work: Promise<T>, signal: AbortSignal) {
+  return new Promise<T>((resolve, reject) => {
+    const cancel = () => reject(signal.reason);
+    signal.addEventListener('abort', cancel, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
+    if (signal.aborted) cancel();
+  });
+}
 
 /** Keep File references only in this WebView. An entry never contains a
  * native path, and opening a dropped directory cannot silently skip files. */
@@ -30,7 +44,7 @@ async function collect(transfer: DataTransfer, signal: AbortSignal) {
   function add(parts: string[], file?: File) {
     if (parts.length > maxDepth) throw new NativeDropError('dropDepth');
     if (parts.some(s => !s || /[\\/:"*?<>|\p{Cc}\p{Cs}\p{Bidi_Control}\u2028\u2029]/u.test(s)
-      || /[. ]$/.test(s) || encoder.encode(s).length > 255)
+      || reservedName.test(s.split('.', 1)[0].trimEnd()) || /[. ]$/.test(s) || encoder.encode(s).length > 255)
       || encoder.encode(parts.join('/')).length > 960) throw invalid();
     const key = parts.join('/').normalize().toLowerCase();
     if (unique.has(key)) throw new NativeDropError('dropDuplicate');
@@ -44,7 +58,8 @@ async function collect(transfer: DataTransfer, signal: AbortSignal) {
   async function visit(entry: FileSystemEntry, parts: string[]) {
     signal.throwIfAborted();
     if (entry.isFile) {
-      const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject));
+      const file = await readLocal(new Promise<File>((resolve, reject) =>
+        (entry as FileSystemFileEntry).file(resolve, reject)), signal);
       add(parts, file);
       return;
     }
@@ -53,15 +68,32 @@ async function collect(transfer: DataTransfer, signal: AbortSignal) {
     const reader = (entry as FileSystemDirectoryEntry).createReader();
     for (;;) {
       signal.throwIfAborted();
-      const entries = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+      const entries = await readLocal(new Promise<FileSystemEntry[]>((resolve, reject) =>
+        reader.readEntries(resolve, reject)), signal);
       if (!entries.length) return;
       if (entries.length + rows.length > maxEntries) throw new NativeDropError('dropCount');
       for (const item of entries) await visit(item, [...parts, item.name]);
     }
   }
+  // A flat WebKit FileList can carry the only copy of the directory tree.
+  // Count inferred directories just like explicit entries for validation and
+  // for the native confirmation. Never merge case-colliding folders.
+  const inferred = new Set<string>();
   for (const root of roots) {
-    if (root.file && !root.isDirectory) add([root.name], root.file);
-    else if (root.fsEntry) await visit(root.fsEntry, [root.name]);
+    if (root.file && !root.isDirectory) {
+      const parts = root.relativePath?.split('/', maxDepth + 1) ?? [root.name];
+      if (parts.length > maxDepth) throw new NativeDropError('dropDepth');
+      if (root.relativePath && (parts.at(-1)?.normalize() !== root.name.normalize()
+        || root.file.name.normalize() !== root.name.normalize())) throw invalid();
+      for (let i = 1; i < parts.length; i++) {
+        const parent = parts.slice(0, i);
+        const path = parent.join('/');
+        if (inferred.has(path)) continue;
+        add(parent);
+        inferred.add(path);
+      }
+      add(parts, root.file);
+    } else if (root.fsEntry) await visit(root.fsEntry, [root.name]);
     else throw invalid();
   }
   return { rows, total };
@@ -95,7 +127,7 @@ export async function stageNativeDrop(transfer: DataTransfer, request: Request, 
       if (!file) continue;
       for (let offset = 0; offset < size; offset += chunk) {
         signal.throwIfAborted();
-        const buffer = await file.slice(offset, offset + chunk).arrayBuffer();
+        const buffer = await readLocal(file.slice(offset, offset + chunk).arrayBuffer(), signal);
         if (buffer.byteLength !== Math.min(chunk, size - offset)) throw invalid();
         signal.throwIfAborted();
         await request({ type: 'transfer', action: 'dropChunk', dropId, index, offset, data: encode(buffer) });

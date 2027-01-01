@@ -1,8 +1,10 @@
+import { waitForRemoteInput } from '../remoteDesktop/remoteInputTiming';
 import { sunshineInputSteps, type SunshineDesktopInput } from '../../domain/sunshineDesktopInput';
 import type { StreamControlProtocol } from '../../domain/remoteDesktopActionCodec';
 import { SUNSHINE_DESKTOP_PRIVACY_PREFIX } from '../config/storageKeys';
 import { localStorageAdapter } from '../persistence/localStorageAdapter';
 import {
+  RemoteDesktopInputRejection,
   preemptRemoteDesktopControl,
   registerRemoteDesktopController,
 } from '../remoteDesktop/remoteDesktopControlRegistry';
@@ -75,7 +77,17 @@ export function registerSunshineDesktop(sessionId: string, hostLabel: string, ho
         throw new Error('Remote desktop input interrupted.');
       }
       const result = await sunshine.desktopRequest(sessionId, event ? 'input' : 'release', event);
-      if (!result.ok) throw new Error('Remote desktop input was not accepted.');
+      if (!result.ok) {
+        // The native session already released the automated inputs. A late
+        // rejection from a cancelled run must not preempt its replacement.
+        if (event && attached && !signal?.aborted && result.manualInput === true) {
+          preemptRemoteDesktopControl(sessionId, 'local-held');
+        }
+        if (event && (result.inputRejection === 'outside' || result.inputRejection === 'background' || result.inputRejection === 'inactive')) {
+          throw new RemoteDesktopInputRejection(result.inputRejection);
+        }
+        throw new Error('Remote desktop input was not accepted.');
+      }
     });
     queue = task.catch(() => {});
     return task;
@@ -90,7 +102,7 @@ export function registerSunshineDesktop(sessionId: string, hostLabel: string, ho
     performAction: async (action, options) => {
       for (const step of sunshineInputSteps(action)) {
         if (!attached || options?.signal?.aborted) return;
-        if (step.type === 'wait') await new Promise(resolve => setTimeout(resolve, step.ms));
+        if (step.type === 'wait') await waitForRemoteInput(step.ms, options?.signal);
         else await send(step, options?.signal);
       }
     },

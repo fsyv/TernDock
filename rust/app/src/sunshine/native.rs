@@ -10,6 +10,9 @@ use std::{
 use tokio::sync::mpsc;
 
 mod activity;
+#[cfg(target_os = "macos")]
+use crate::native_bridge::mac_clipboard;
+use crate::native_bridge::paste_stamp;
 mod catalog;
 mod assistant;
 mod approval;
@@ -46,6 +49,9 @@ pub(super) async fn paste(s: &Session, owner: &str) -> Result<(), String> {
         activity::foreground(s).then_some(id)
     };
     let connection = target().ok_or("请在已授权键鼠和剪贴板的当前桌面中操作")?;
+    #[cfg(target_os = "macos")]
+    let revision = mac_clipboard::text_revision(netcatty_macos_login::pasteboard::content())?;
+    #[cfg(not(target_os = "macos"))]
     let revision = crate::clipboard::revision().ok_or("剪贴板暂不可用，请重试")?;
     let text = crate::clipboard::text(None)
         .await
@@ -173,11 +179,49 @@ fn allowed(config: &Value, grant: &Value, paused: bool) -> Value {
 /// The game is a separate surface from its launcher. Send physical keys to
 /// that surface without switching the user's keyboard layout or locking the
 /// pointer in a windowed game. Never take this hint from saved preferences.
+pub(super) fn game_window(input: &Value) -> bool {
+    input["nativePluginId"] == "terndock.remote"
+        && input["nativeSurfaceId"].as_str().is_some_and(|id| id.starts_with("window:g-"))
+}
+
+fn application_window(input: &Value) -> bool {
+    input["nativeSurfaceId"].as_str().is_some_and(|id| !id.starts_with("display:"))
+}
+
+fn raw_app_keys(input: &Value, config: &Value) -> bool {
+    config["remoteKeys"] == true && input["nativePluginId"] == "terndock.remote"
+        && input["nativeSurfaceId"].as_str()
+            .is_some_and(|id| id.starts_with("app:") || id.starts_with("window:"))
+}
+
+// The Mac editor maps Command+C/X/V to Ctrl strokes. In a game the same
+// physical Ctrl combination belongs to the game, even without pointer lock.
+// Use the live configuration because the toolbar can change it mid-session.
+fn clipboard_shortcut(input: &Value, config: &Value, key: &Value) -> bool {
+    // Ctrl+C / Ctrl+V belong to the remote Mac's terminal. Only plain
+    // Command editing chords participate in its clipboard exchange.
+    let edit_modifier = if input["macHost"] == true { 8 } else { 2 };
+    if key["type"] != "key" || key["pressed"] != true || key["modifiers"] != edit_modifier
+        || !matches!(key["virtualKey"].as_u64(), Some(0x43 | 0x58 | 0x56))
+    {
+        return false;
+    }
+    if cfg!(target_os = "macos") {
+        !game_window(input) && config["gameMode"] != true && config["lockMouse"] != true
+            && !raw_app_keys(input, config)
+    } else {
+        application_window(input)
+    }
+}
+
 fn player_config(input: &Value, config: &Value, grant: &Value, paused: bool) -> Value {
     let mut local = allowed(config, grant, paused);
-    let game = input["nativePluginId"] == "terndock.remote"
-        && input["nativeSurfaceId"].as_str().is_some_and(|id| id.starts_with("window:g-"));
-    local["gameWindow"] = json!(game && local["viewOnly"] == false);
+    local["gameWindow"] = json!(game_window(input) && local["viewOnly"] == false);
+    #[cfg(target_os = "macos")]
+    {
+        local["macHost"] = json!(input["macHost"] == true);
+        local["rawAppKeys"] = json!(raw_app_keys(input, &local) && local["viewOnly"] == false);
+    }
     local
 }
 fn text_enabled(config: &Value, grant: &Value, direction: &str) -> bool {
@@ -305,11 +349,13 @@ pub(super) async fn run(
     let mut video = false;
     let mut fallback = false;
     let mut attention = activity::Attention::default();
+    #[cfg(target_os = "macos")]
+    let mut microphone_requested = false;
     let mut follow: Option<surfaces::Follow> = None;
     let mut network = Value::Null;
     let mut timing = HostTiming::default();
     let mut target = Value::Null;
-    let app_window=input["nativeSurfaceId"].as_str().is_some_and(|id|!id.starts_with("display:"));
+    let app_window = application_window(&input);
     let mut next_clip = Instant::now();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     let mut expired = Instant::now() + Duration::from_secs(110);
@@ -321,6 +367,15 @@ pub(super) async fn run(
                 s.app.state::<AppLock>().require_unlocked()?;
                 attention.refresh(s,&mut player,&mut child,!grant.is_null(),None).await?;
                 #[cfg(target_os="macos")]
+                if microphone_requested && (paused || !attention.focused() || config["viewOnly"] != false
+                    || grant["extra"]["microphone"] != true
+                    || deskferry_stream::macos_meter::access(false) != Some(true)) {
+                    microphone_requested = false;
+                    if !paused && !grant.is_null() {
+                        child.send(&json!({"type":"microphone","enabled":false})).await?;
+                    }
+                }
+                #[cfg(target_os="macos")]
                 player.mac.tick()?;
                 if !grant.is_null() && !paused && !fallback && profile.poll(s, &config) {
                     let next = profile.resolve(&config);
@@ -329,7 +384,7 @@ pub(super) async fn run(
                         resolved = next;
                     }
                 }
-                if (!video || fallback) && Instant::now()>=expired{return Err("等待桌面超时，请重新连接".into())}
+                if !paused && (!video || fallback) && Instant::now()>=expired{return Err("等待桌面超时，请重新连接".into())}
                 if Instant::now()>=next_clip || attention.clipboard.needs_baseline() {
                     next_clip=Instant::now()+Duration::from_millis(300);
                     attention.observe_clipboard(!paused && text_enabled(&config,&grant,"toHost"));
@@ -399,34 +454,41 @@ pub(super) async fn run(
                                 || (key["type"]=="key" && key["virtualKey"]==13 && key["modifiers"]==0)) {
                                 follow=surfaces::Follow::begin(&s.view.lock().unwrap());
                             }
-                            if app_window && key["type"]=="key" && key["pressed"]==true && key["modifiers"]==2
-                                && attention.in_foreground(s) {
+                            if clipboard_shortcut(&input, &config, key) && attention.in_foreground(s) {
                                 if matches!(key["virtualKey"].as_u64(),Some(0x43|0x58)) {
-                                    attention.copied_on_host=true;
+                                    attention.copy_on_host();
                                 }
-                                if key["virtualKey"]==0x56 && !attention.copied_on_host {
-                                    // A physical paste gesture is scoped to the focused local player.
-                                    // File and image contents still require an explicit send.
-                                    #[cfg(windows)]
-                                    {
-                                        let files=clipboard_win::is_format_avail(15);
-                                        let image=!files && !clipboard_win::is_format_avail(13) &&
-                                            (clipboard_win::is_format_avail(8) || clipboard_win::is_format_avail(17));
-                                        if (files && grant["extra"]["files"]["toHost"]==true)
-                                            || (image && grant["extra"]["images"]["toHost"]==true){
-                                            s.emit(json!({"type":"pasteOffer","pasteKind": if files {"file"} else {"image"}}));
+                                if key["virtualKey"]==0x56 {
+                                    let paste = activity::paste(&attention,&grant,text_enabled(&config,&grant,"toHost"));
+                                    match paste {
+                                        activity::Paste::Offer(kind, revision) => {
+                                            let stamp = revision.map(|rev| {
+                                                let view = s.view.lock().unwrap();
+                                                paste_stamp(view.connection_id, kind, rev)
+                                            });
+                                            s.emit(json!({"type":"pasteOffer","pasteKind":kind,"pasteStamp":stamp}));
                                             continue;
                                         }
-                                    }
-                                    if text_enabled(&config,&grant,"toHost") {
-                                        let rev=crate::clipboard::revision();
-                                        match tokio::time::timeout(Duration::from_millis(450),crate::clipboard::text(None)).await{
-                                            Ok(Ok(Some(text))) if text.is_empty()=>{},
-                                            Ok(Ok(Some(text))) if text.len()<=8192 && !text.contains('\0') && rev.is_some()
+                                        #[cfg(target_os = "macos")]
+                                        activity::Paste::Blocked(message) => {
+                                            s.emit(json!({"type":"status","message":message}));
+                                            continue;
+                                        }
+                                        activity::Paste::Remote => {}
+                                        activity::Paste::Text(rev) => match tokio::time::timeout(Duration::from_millis(450),crate::clipboard::text(None)).await{
+                                            Ok(Ok(Some(text))) if text.is_empty() && cfg!(windows)=>{},
+                                            Ok(Ok(Some(text))) if !text.is_empty() && text.len()<=8192 && !text.contains('\0') && rev.is_some()
                                                 && rev==crate::clipboard::revision() && attention.in_foreground(s)=>{
                                                 attention.clipboard.baseline(rev);
-                                                child.send(&json!({"type":"clipboard","paste":true,"text":text})).await?;
-                                                continue;
+                                                // Application windows use the Host's target-bound
+                                                // paste operation. Displays receive the clipboard on
+                                                // the same ordered channel before the physical V.
+                                                if app_window {
+                                                    child.send(&json!({"type":"clipboard","paste":true,"text":text})).await?;
+                                                    continue;
+                                                }
+                                                child.send(&json!({"type":"clipboard","text":text})).await?;
+                                                if !attention.in_foreground(s) { continue; }
                                             }
                                             _=>{
                                                 s.emit(json!({"type":"status","message":"剪贴板内容已变化或过长，未粘贴"}));
@@ -477,14 +539,34 @@ pub(super) async fn run(
                     Some("selectDisplay") if video && !paused && input["nativeSurfaceId"].is_null()=>{child.send(&cmd).await?;}
                     Some("discover") if !grant.is_null() && !paused=>{child.send(&json!({"type":"discover"})).await?;}
                     Some("displayLayout"|"transfer"|"microphone"|"power") if !paused && !grant.is_null()=>{
+                        #[cfg(target_os = "macos")]
+                        if cmd["clipboardRevision"].as_u64().is_some_and(|rev| Some(rev) != crate::clipboard::revision()) {
+                            s.emit(json!({"type":"status","message":mac_clipboard::CHANGED}));
+                            continue;
+                        }
                         if extras::current(&s.view.lock().unwrap(),&cmd) {
+                            #[cfg(target_os="macos")]
+                            if cmd["type"] == "microphone" {
+                                if cmd["enabled"] == true {
+                                    attention.refresh(s,&mut player,&mut child,true,None).await?;
+                                    if !attention.in_foreground(s) || deskferry_stream::macos_meter::access(false) != Some(true)
+                                        || !extras::current(&s.view.lock().unwrap(),&cmd) {
+                                        s.emit(json!({"type":"status","message":"窗口或麦克风权限已变化，请重新开启。"}));
+                                        continue;
+                                    }
+                                }
+                                microphone_requested = cmd["enabled"] == true;
+                            }
                             cmd.as_object_mut().unwrap().remove("connection");
                             child.send(&cmd).await?;
                         } else {
                             s.emit(json!({"type":"status","message":"连接或权限已变化，已取消本次操作"}));
                         }
                     }
-                    Some("shortcut"|"window") if video && !paused && grant["input"]==true && config["viewOnly"]==false=>{
+                    // A minimized window may have sent only WindowState.
+                    // WGC cannot provide its first frame until it is restored.
+                    Some("shortcut"|"window") if !paused && grant["input"]==true && config["viewOnly"]==false
+                        && (video || (cmd["type"]=="window" && cmd["action"]=="restore"))=>{
                         attention.refresh(s,&mut player,&mut child,true,None).await?;
                         let valid = {
                             let view = s.view.lock().unwrap();
@@ -559,6 +641,7 @@ pub(super) async fn run(
                     Some("grant") if grant.is_null()=>{
                         s.view.lock().unwrap().adapter_approval.verify(&event["permissions"])?;
                         grant=event["permissions"].clone();
+                        input["macHost"]=json!(input["nativePluginId"]=="terndock.remote" && event["hostPlatform"]=="macos");
                         player.command(&json!({"type":"configure","config":player_config(&input,&config,&grant,false)})).await?;
                         child.send(&json!({"type":"configure","config":resolved})).await?;
                         child.send(&attention.command()).await?;
@@ -570,8 +653,8 @@ pub(super) async fn run(
                         video=true;
                         let compatible=event["codec"]=="h264" && event["chroma444"]!=true && event["hdr"]!=true;
                         if fallback && !compatible{return Err("主机无法使用兼容画质".into())}
-                        let hevc_sdr=event["codec"]=="hevc" && event["hdr"]!=true && event["chroma444"]!=true;
-                        if cfg!(target_os="macos") && !compatible && !hevc_sdr {
+                        #[cfg(target_os = "macos")]
+                        if !super::native_mac::playable(&event, config["hardware"] != false) {
                             fallback=true;
                             profile.fallback();
                             expired=Instant::now()+Duration::from_secs(15);
@@ -585,6 +668,8 @@ pub(super) async fn run(
                         s.desktop.cancel();
                         s.view.lock().unwrap().adapter_video=Some(event.clone());
                         super::windows::refresh_application(s);
+                        #[cfg(target_os = "macos")]
+                        player.mac.set_video_epoch(child.epoch());
                         player.send(&packet).await?;
                         s.emit(event);
                     }
@@ -596,7 +681,13 @@ pub(super) async fn run(
                         player.command(&json!({"type":"audio","enabled":event["enabled"],"channels":channels})).await?
                     }
                     Some("network") if video=>{
-                        if event["targetKbps"].is_number(){target=event["targetKbps"].clone();}
+                        // A bitrate-only switch can reuse the decoder and
+                        // omit a video event. Keep the new target's report
+                        // free of accumulated samples from the previous rate.
+                        if event["targetKbps"].is_number() && target != event["targetKbps"] {
+                            target = event["targetKbps"].clone();
+                            timing = HostTiming::default();
+                        }
                         network=event;
                     }
                     Some("network")=>(),
@@ -674,26 +765,32 @@ pub(super) async fn run(
                     }
                     Some("pause") if !grant.is_null() && event["paused"].is_boolean()=>{
                         follow=None;
+                        let was_paused=paused;
                         paused=event["paused"]==true;
+                        if was_paused && !paused && (!video || fallback) {
+                            expired=Instant::now()+Duration::from_secs(15);
+                        }
                         if paused {
                             timing=HostTiming::default();
                             let mut view=s.view.lock().unwrap();
-                            view.adapter_power = None;
-                            // Invalidate again in packet order, after any old layout
-                            // queued when the hub first observed the interruption.
-                            if event["recovering"] == true { view.adapter_layout = None; }
                             s.desktop.pause(&mut view,&event);
                             drop(view);
-                            attention.clipboard.baseline(None);
+                            attention.pause_clipboard(event["recovering"] == true);
                         }
                         player.command(&json!({"type":"configure","config":player_config(&input,&config,&grant,paused)})).await?;
+                        #[cfg(target_os="macos")]
+                        if paused && !was_paused && event["recovering"]!=true && input["nativePluginId"]=="terndock.remote" {
+                            player.mac.suspend_video()?;
+                        }
                         if !paused { s.view.lock().unwrap().adapter_pause=Some(event.clone()); }
                         s.emit(event)
                     }
                     Some("clipboard")=>{
                         if !paused && attention.in_foreground(s) && text_enabled(&config,&grant,"toViewer")
                             && let Some(text)=event["text"].as_str().filter(|t|!t.is_empty() && t.len()<=8192 && !t.contains('\0'))
-                            && crate::clipboard::text(Some(text.to_string())).await.is_ok(){attention.clipboard.baseline(crate::clipboard::revision());}
+                        {
+                            attention.receive_text(text.to_owned()).await;
+                        }
                     }
                     Some("error")=>return Err(event["message"].as_str().unwrap_or("远程连接失败").chars().take(512).collect()),
                     Some("closed")=>return Err("对方已结束共享".into()),
@@ -825,6 +922,68 @@ mod tests {
         );
         assert_eq!(empty, json!({}));
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_host_only_command_triggers_clipboard_exchange() {
+        let mut input = json!({"nativePluginId":"terndock.remote","macHost":true});
+        let config = json!({"remoteKeys":false,"lockMouse":false,"gameMode":false});
+        for surface in [Value::Null, json!("window:editor")] {
+            input["nativeSurfaceId"] = surface;
+            assert_eq!(player_config(&input, &config, &json!({"input":true}), false)["macHost"],true);
+            for vk in [b'C', b'X', b'V'] {
+                for modifiers in [2, 8, 9, 10, 12] {
+                    let key = json!({"type":"key","virtualKey":vk,"pressed":true,"modifiers":modifiers});
+                    assert_eq!(clipboard_shortcut(&input, &config, &key), modifiers == 8);
+                    assert!(!clipboard_shortcut(&input, &json!({"gameMode":true}), &key));
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_physical_game_chords_follow_live_keyboard_mode_without_pasting() {
+        let mut input = json!({"nativePluginId":"terndock.remote","nativeSurfaceId":"app:direct"});
+        let mut config = json!({"remoteKeys":false,"lockMouse":false,"gameMode":false});
+        let ctrl = |vk: u8| json!({"type":"key","virtualKey":vk,"pressed":true,"modifiers":2});
+        for id in ["app:direct", "window:direct"] {
+            input["nativeSurfaceId"] = json!(id);
+            for vk in [b'C', b'X', b'V'] {
+                let key = ctrl(vk);
+                assert!(clipboard_shortcut(&input, &config, &key));
+                for toggle in ["remoteKeys", "lockMouse", "gameMode"] {
+                    config[toggle] = json!(true);
+                    assert!(!clipboard_shortcut(&input, &config, &key));
+                    config[toggle] = json!(false);
+                    assert!(clipboard_shortcut(&input, &config, &key));
+                }
+            }
+        }
+        let mut key = ctrl(b'V');
+        key["modifiers"] = json!(8); // A physical Command/Windows key is not Ctrl.
+        assert!(!clipboard_shortcut(&input, &config, &key));
+        input["nativeSurfaceId"] = json!("window:g-demo");
+        assert!(!clipboard_shortcut(&input, &config, &ctrl(b'V')));
+        // Forwarding the Windows key on a full desktop does not disable Ctrl+V.
+        config["remoteKeys"] = json!(true);
+        input["nativeSurfaceId"] = json!("display:1");
+        assert!(clipboard_shortcut(&input, &config, &ctrl(b'V')));
+        input["nativeSurfaceId"] = Value::Null;
+        assert!(clipboard_shortcut(&input, &config, &ctrl(b'V')));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_raw_app_keys_require_an_explicit_granted_application() {
+        let config = json!({"viewOnly":false,"remoteKeys":true,"rawAppKeys":true});
+        let grant = json!({"input":true});
+        for id in ["app:direct", "window:direct", "display:1"] {
+            let input = json!({"nativePluginId":"terndock.remote","nativeSurfaceId":id});
+            assert_eq!(player_config(&input, &config, &grant, false)["rawAppKeys"], id != "display:1");
+            assert_eq!(player_config(&input, &config, &grant, true)["rawAppKeys"], false);
+            assert_eq!(player_config(&input, &config, &Value::Null, false)["rawAppKeys"], false);
+        }
+    }
+
     #[test]
     fn game_window_keys_are_local_to_the_granted_view() {
         let mut input = json!({"nativePluginId":"terndock.remote","nativeSurfaceId":"window:g-demo"});

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import React from 'react';
 import type { VncScreen, VncViewport } from '../../domain/vncDisplays';
+import { executeRemoteDesktopActions, registerRemoteDesktopController } from '../../infrastructure/remoteDesktop/remoteDesktopControlRegistry';
 import { HostRemoteDesktopIndicators } from '../host/HostRemoteDesktopIndicators';
 import { createDomRenderer, dispatchDomEvent, installDomEnvironment, runWithAct } from '../test-support/renderReactDom';
 import { TooltipProvider } from '../ui/tooltip';
@@ -303,7 +304,12 @@ test('macOS VNC reads only for the focused session and discards a pending sync w
   let browserReads = 0;
   let read = async () => 'local';
   Object.defineProperty(env.window, 'netcatty', { value: {
-    readClipboardText: () => { nativeReads++; return read(); },
+    readClipboardText: () => { throw new Error('local-only paste'); },
+    readClipboardForSync: async (image: boolean) => {
+      assert.equal(image, false);
+      nativeReads++;
+      return { text: await read(), pngBytes: null };
+    },
   } });
   Object.defineProperty(env.document, 'hidden', { value: false });
   Object.defineProperty(env.window.navigator, 'platform', { value: 'MacIntel' });
@@ -376,26 +382,121 @@ test('a late VNC copy after MCP input cannot overwrite the local clipboard', asy
   assert.deepEqual(writes, ['manual', 'resumed']);
 });
 
+function holdRemoteDelays(env: ReturnType<typeof installDomEnvironment>) {
+  const pending: Array<{ ms: number; resume: () => void }> = [];
+  const delayInput = (ms: number) => new Promise<void>(resume => pending.push({ ms, resume }));
+  Object.defineProperty(env.window, 'netcatty', { value: { remoteDesktop: { delayInput } } });
+  return async (ms: number) => {
+    await new Promise(resolve => setImmediate(resolve));
+    const next = pending.shift();
+    assert.ok(next);
+    assert.equal(next.ms, ms);
+    return next.resume;
+  };
+}
+
+test('a VNC MCP run releases its chord before the next run presses it on the same socket', async t => {
+  const { env, sent, handle } = await mountVnc(t);
+  const next = holdRemoteDelays(env);
+  const sessionId = 'vnc-takeover';
+  t.after(registerRemoteDesktopController(sessionId, {
+    getState: () => ({ connected: true, viewOnly: false, protocol: 'vnc', desktopWidth: 7680, desktopHeight: 2160 }),
+    performAction: (action, options) => handle.current!.performAiAction!(action, options),
+    releaseAllInputs: () => handle.current!.releaseAllInputs(),
+  }));
+  const run = () => executeRemoteDesktopActions(sessionId, [{ type: 'key', key: 'Ctrl+C' }], {
+    chatSessionId: '__external_mcp__',
+  });
+  const keys = () => sent.filter(f => f[0] === 0x11).map(f => [new DataView(f.buffer).getUint32(1), f[5]]);
+  const down = [[0xffe3, 1], [99, 1]];
+  const up = [[99, 0], [0xffe3, 0]];
+  const first = run();
+  const resumeFirst = await next(20);
+  const second = run();
+  assert.deepEqual(keys(), [...down, ...up, ...down]);
+  const resumeSecond = await next(20);
+  resumeFirst();
+  assert.equal((await first).ok, false);
+  assert.deepEqual(keys(), [...down, ...up, ...down]);
+  resumeSecond();
+  assert.equal((await second).ok, true);
+  assert.deepEqual(keys(), [...down, ...up, ...down, ...up]);
+});
+
+test('VNC releases a drag synchronously at its last position and cannot reset a later physical drag', async t => {
+  const { env, canvas, pointers, handle, render } = await mountVnc(t);
+  const next = holdRemoteDelays(env);
+  const drag = handle.current!.performAiAction!({
+    type: 'drag', fromX: 0, fromY: 0, toX: 800, toY: 800, steps: 6,
+  });
+  (await next(20))();
+  (await next(16))();
+  const late = await next(16);
+  const [x, y, mask] = pointers().at(-1)!;
+  assert.ok(x > 0 && y > 0 && mask === 1);
+  await dispatchDomEvent(canvas, new env.window.MouseEvent('mousemove', { bubbles: true, clientX: 300, clientY: 200 }));
+  await dispatchDomEvent(env.window, new env.window.Event('blur'));
+  await render(null, false);
+  await render(null, true);
+  assert.deepEqual(pointers().at(-1), [x, y, 1]);
+  handle.current!.releaseAllInputs();
+  handle.current!.releaseAllInputs();
+  assert.deepEqual(pointers().at(-1), [x, y, 0]);
+  const mouse = (type: string, buttons: number) => dispatchDomEvent(canvas, new env.window.MouseEvent(type, {
+    bubbles: true, clientX: 580, clientY: 320, buttons,
+  }));
+  await mouse('mousedown', 1);
+  late();
+  await drag;
+  assert.deepEqual(pointers().map(frame => frame[2]), [0, 1, 1, 0, 1]);
+  await mouse('mouseup', 0);
+  assert.deepEqual(pointers().at(-1), [3840, 1080, 0]);
+});
+
+test('aborting a VNC modified double click releases the button and modifier before local takeover', async t => {
+  const { env, canvas, sent, handle } = await mountVnc(t);
+  const next = holdRemoteDelays(env);
+  const abort = new AbortController();
+  const click = handle.current!.performAiAction!({
+    type: 'click', x: 0, y: 0, clickCount: 2, modifiers: ['shift'],
+  }, { signal: abort.signal });
+  const resume = await next(24);
+  const input = () => sent.filter(f => f[0] === 0x11 || f[0] === 0x10).map(f => [f[0], f[5]]);
+  abort.abort();
+  const released = [[0x10, 0], [0x11, 1], [0x10, 1], [0x10, 0], [0x11, 0]];
+  assert.deepEqual(input(), released);
+  const key = (type: string) => dispatchDomEvent(canvas, new env.window.KeyboardEvent(type, {
+    key: 'Shift', code: 'ShiftLeft', bubbles: true,
+  }));
+  await key('keydown');
+  resume();
+  await click;
+  assert.deepEqual(input(), [...released, [0x11, 1]]);
+  await key('keyup');
+  assert.deepEqual(input(), [...released, [0x11, 1], [0x11, 0]]);
+});
+
 test('a VNC chord cannot release keys on a replacement socket', async t => {
   const { env, sockets, sent, render, handle } = await mountVnc(t);
-  const original = env.window.setTimeout.bind(env.window);
-  let resume!: () => void;
-  const restore = Object.getOwnPropertyDescriptor(env.window, 'setTimeout')!;
-  Object.defineProperty(env.window, 'setTimeout', { configurable: true, value: (fn: () => void, ms: number) => {
-    if (ms !== 20) return original(fn, ms);
-    resume = fn;
-    return 123;
-  } });
-  const chord = handle.current!.performAiAction!({ type: 'key', key: 'Ctrl+C' });
-  Object.defineProperty(env.window, 'setTimeout', restore);
-  assert.equal(sent.filter(f => f[0] === 0x11).length, 2);
+  const next = holdRemoteDelays(env);
+  const ctrlC = () => handle.current!.performAiAction!({ type: 'key', key: 'Ctrl+C' });
+  const keys = () => sent.filter(f => f[0] === 0x11).map(f => f[5]);
+  const old = ctrlC();
+  const late = await next(20);
+  assert.deepEqual(keys(), [1, 1]);
   await render(null, true, { wsUrl: 'ws://127.0.0.1:9999/reconnected' });
+  assert.deepEqual(keys(), [1, 1, 0, 0]);
   await new Promise(resolve => env.window.setTimeout(resolve, 0));
   assert.equal(sockets.length, 2);
   sent.length = 0;
+  const current = ctrlC();
+  const resume = await next(20);
+  late();
+  await old;
+  assert.deepEqual(keys(), [1, 1]);
   resume();
-  await chord;
-  assert.deepEqual(sent.filter(f => f[0] === 0x11), []);
+  await current;
+  assert.deepEqual(keys(), [1, 1, 0, 0]);
 });
 
 test('VNC refresh coverage requires every pixel even across word boundaries and overlapped tiles', () => {
@@ -591,6 +692,19 @@ test('VNC releases only the changed mouse button inside and outside the canvas',
   await mouse('mouseup', 1, 0, env.window);
   assert.deepEqual(masks(), [1, 5, 1, 3, 2, 0]);
   assert.equal(handle.current?.isLocalInputHeld?.(), false);
+});
+
+test('visible VNC split releases held input on focus change and ignores late repeat', async t => {
+  const { env, render, sent, canvas } = await mountVnc(t);
+  const key = (repeat: boolean) => dispatchDomEvent(canvas, new env.window.KeyboardEvent('keydown', {
+    key: 'w', code: 'KeyW', repeat, bubbles: true,
+  }));
+  await key(false);
+  await render(null, true, { isFocused: false });
+  await key(false);
+  await render(null, true, { isFocused: true });
+  await key(true);
+  assert.deepEqual(sent.filter(f => f[0] === 0x11).map(f => f[5]), [1, 0]);
 });
 
 test('VNC clears held mouse buttons and keys once on window blur and ignores late releases', async t => {

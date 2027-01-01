@@ -130,6 +130,7 @@ import {
   type RemoteDesktopSnipRect,
 } from './RemoteDesktopSnipOverlay';
 import { RemoteDesktopToolbar } from './RemoteDesktopToolbar';
+import { useRemoteDesktopClipboardTyping } from './useRemoteDesktopClipboardTyping';
 import { useRemoteDesktopRecorder } from './useRemoteDesktopRecorder';
 import { useRemoteDesktopSnapshotProvider } from './useRemoteDesktopSnapshotProvider';
 import { VncCanvasView, type VncCapabilities } from './VncCanvasView';
@@ -237,6 +238,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
 }) => {
   const { t } = useI18n();
   const { readClipboardTextForSync } = useClipboardBackend();
+  const { type: typeClipboard, cancel: cancelClipboardTyping, pending: pendingClipboardTyping } = useRemoteDesktopClipboardTyping();
   const isRdp = protocol === 'rdp';
   const paneRootRef = useRef<HTMLDivElement | null>(null);
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null);
@@ -278,7 +280,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
 
   const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
   const isWindows = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
-  const initialAction = initialRemoteDesktopAction(spec, restoredDisconnected, isMac);
+  const initialAction = initialRemoteDesktopAction(spec, restoredDisconnected);
   const [needsAuthPrompt, setNeedsAuthPrompt] = useState(initialAction === 'prompt');
   // Explicit connection intent prevents dismissing the credential prompt from auto-connecting.
   const [connectionIntent, setConnectionIntent] = useState<'active' | 'idle'>(
@@ -747,10 +749,11 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     return subscribeRemoteDesktopAiControlState(sessionId, (state) => {
       setAiControlActive(state.aiControlling);
       if (state.aiControlling) {
+        cancelClipboardTyping();
         refreshAiOverlayRect();
       }
     });
-  }, [refreshAiOverlayRect, sessionId]);
+  }, [cancelClipboardTyping, refreshAiOverlayRect, sessionId]);
 
   useEffect(() => {
     if (!aiControlActive) return undefined;
@@ -825,9 +828,10 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     });
   }, [effectiveLabel, protocol, spec.hostHostname]);
   const resetCaptureSelection = useCallback(() => {
+    cancelClipboardTyping();
     setIsSnipping(false);
     setAiCropHighlight(null);
-  }, []);
+  }, [cancelClipboardTyping]);
   useRemoteDesktopSnapshotProvider(sessionId, captureFrame, status === 'connected' && visibleSize ? {
     id: isRdp ? activeMonitorIndex : vncDisplays.viewport?.id ?? 'all',
     left: rdpViewport?.left ?? vncDisplays.viewport?.x ?? 0,
@@ -1008,11 +1012,12 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   useEffect(() => bindFullscreenExit(
     window,
     () => !!paneRootRef.current && ownsPaneFullscreen(paneRootRef.current),
-    () => forwardEscapeRef.current || isSnipping || isRemoteDesktopAiControlling(sessionId) || !!document.querySelector(
+    () => forwardEscapeRef.current || isSnipping || pendingClipboardTyping.current !== null
+      || isRemoteDesktopAiControlling(sessionId) || !!document.querySelector(
       '[data-app-lock-overlay], [role="dialog"][data-state="open"], [role="alertdialog"], [data-radix-popper-content-wrapper] [data-state="open"]',
     ),
     () => void exitFullscreenIfActive(),
-  ), [exitFullscreenIfActive, isSnipping, sessionId]);
+  ), [exitFullscreenIfActive, isSnipping, pendingClipboardTyping, sessionId]);
 
   useEffect(() => {
     if (!isVisible) void exitFullscreenIfActive();
@@ -1344,28 +1349,25 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
 
   // Don't let a delayed read type into a new connection or a background desktop,
   // even if the user has switched away and back to the same tab.
-  const clipboardRequest = useRef(0);
+  const syncClipboardRequest = useRef(0);
   React.useLayoutEffect(() => () => {
-    clipboardRequest.current++;
-  }, [sessionId, wsUrl, status, viewOnly, isVisible, isFocused, aiControlActive]);
+    syncClipboardRequest.current++;
+    cancelClipboardTyping();
+  }, [sessionId, wsUrl, status, viewOnly, isVisible, isFocused, aiControlActive, cancelClipboardTyping]);
 
-  const handleTypeClipboard = useCallback(async () => {
-    if (!isVisible || !isFocused || status !== 'connected' || viewOnly || !canvasHandleRef.current) return;
-    const request = ++clipboardRequest.current;
-    try {
-      const text = await readClipboardTextForSync();
-      if (request !== clipboardRequest.current || isRemoteDesktopAiControlling(sessionId)
-          || document.hidden || !document.hasFocus()) return;
+  const handleTypeClipboard = useCallback(() => {
+    if (!isVisible || !isFocused || status !== 'connected' || viewOnly || !canvasHandleRef.current
+        || isRemoteDesktopAiControlling(sessionId)) return;
+    void typeClipboard(readClipboardTextForSync, text => {
+      if (isRemoteDesktopAiControlling(sessionId)) return;
       if (!text) {
         toast.info(tr(t, 'remoteDesktop.clipboard.noText', 'No text in the clipboard'));
         return;
       }
       canvasHandleRef.current?.typeText(text);
       canvasHandleRef.current?.focusInput?.();
-    } catch {
-      if (request === clipboardRequest.current) toast.error(tr(t, 'remoteDesktop.clipboard.readFailed', 'Unable to read clipboard'));
-    }
-  }, [isFocused, isVisible, readClipboardTextForSync, sessionId, status, t, viewOnly]);
+    }, () => toast.error(tr(t, 'remoteDesktop.clipboard.readFailed', 'Unable to read clipboard')));
+  }, [isFocused, isVisible, readClipboardTextForSync, sessionId, status, t, typeClipboard, viewOnly]);
 
   const handleScreenshotCopy = useCallback(async () => {
     const blob = await canvasHandleRef.current?.captureScreenshot();
@@ -1538,18 +1540,20 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   }, [isVisible, isFocused, status, viewOnly, isSnipping, sessionId]);
 
   const handleSendSpecialKey = useCallback((id: RemoteDesktopSpecialKeyId) => {
+    cancelClipboardTyping();
     canvasHandleRef.current?.sendSpecialKey(id);
     canvasHandleRef.current?.focusInput?.();
-  }, []);
+  }, [cancelClipboardTyping]);
 
   const handleRefreshScreen = useCallback(() => {
     canvasHandleRef.current?.requestRefresh?.();
   }, []);
 
   const handleSyncClipboardNow = useCallback(async () => {
-    const request = ++clipboardRequest.current;
+    cancelClipboardTyping();
+    const request = ++syncClipboardRequest.current;
     const result = await canvasHandleRef.current?.syncClipboardNow?.();
-    if (request !== clipboardRequest.current) return;
+    if (request !== syncClipboardRequest.current) return;
     if (result === 'sent') {
       toast.success(tr(t, 'remoteDesktop.clipboard.pushed', 'Clipboard sent to remote desktop'));
     } else if (result === 'empty') {
@@ -1559,7 +1563,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     } else {
       toast.error(tr(t, 'remoteDesktop.clipboard.pushFailed', 'Clipboard not sent. Check the connection and retry.'));
     }
-  }, [isRdp, t]);
+  }, [cancelClipboardTyping, isRdp, t]);
 
   const handleToggleClipboardSync = useCallback((enabled: boolean) => {
     setClipboardSyncEnabled(enabled);
@@ -1567,10 +1571,6 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       void canvasHandleRef.current?.syncClipboardNow?.();
     }
   }, []);
-
-  const handleTypeClipboardClick = useCallback(() => {
-    void handleTypeClipboard();
-  }, [handleTypeClipboard]);
 
   const handleToggleAudioMute = useCallback(() => {
     setAudioMuted((m) => !m);
@@ -2022,7 +2022,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         onToggleKeyboardGrab={handleToggleKeyboardGrab}
         onReturnToDesktop={handleReturnToDesktop}
         onSendSpecialKey={handleSendSpecialKey}
-        onTypeClipboard={handleTypeClipboardClick}
+        onTypeClipboard={handleTypeClipboard}
         displayMode={effectiveDisplayMode}
         onChangeDisplayMode={handleChangeDisplayMode}
         supportsDynamicResize={isRdp || (supportsDynamicResize && !vncDisplays.disableRemoteResize)}
@@ -2496,7 +2496,9 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
                   ) : (
                     <div className="flex items-center gap-2 text-muted-foreground">
                       <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/60" />
-                      <span>{tr(t, 'remoteDesktop.disconnected.title', 'Session Disconnected')}</span>
+                      <span>{initialAction === 'wait'
+                        ? tr(t, 'remoteDesktop.disconnected.restored', 'Tab restored. Reconnecting may interrupt another Windows session.')
+                        : tr(t, 'remoteDesktop.disconnected.title', 'Session Disconnected')}</span>
                     </div>
                   )}
                 </div>

@@ -9,13 +9,13 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { DesktopSurfacePicker, isFilteringSurfaces } from './DesktopSurfacePicker';
 
-export function ApplicationPickerDialog({ hosts }: { hosts: readonly Host[] }) {
+export function ApplicationPickerDialog({ hosts, initialized }: { hosts: readonly Host[]; initialized: boolean }) {
   const picker = useApplicationPicker();
   const view = picker?.view;
   const text = useSunshineText();
   const current = useRef({ hosts, text });
   current.current = { hosts, text };
-  const initialized = hosts.length > 0;
+  // A hydrated vault can be empty after a host was removed. Consume its stale shortcuts too.
   useEffect(() => {
     if (!initialized) return;
     let disposed = false;
@@ -59,7 +59,7 @@ export function ApplicationPickerDialog({ hosts }: { hosts: readonly Host[] }) {
         {text('这些窗口已关闭或不再共享。', 'These windows were closed or are no longer shared.')}
       </p> : <DesktopSurfacePicker key={JSON.stringify([view.id, appId])}
         link={{ sessionId: view.id, address: view.address }} text={text} surfaces={surfaces}
-        applicationAccess={!view.canView ? 'permission' : view.features?.includes('window') ? 'allowed' : 'unsupported'}
+        applicationAccess={!view.canView ? 'reconnect' : view.features?.includes('window') ? 'allowed' : 'unsupported'}
         canLaunch={view.granted && !view.readOnly} canCreateInstance={view.features?.includes('newInstance')}
         scope={desktopScope(view.plugin, host.id, view.port)} peerId={view.peerId}
         onRefresh={() => sunshine.nativeDiscover(view.id, view.peerId)}

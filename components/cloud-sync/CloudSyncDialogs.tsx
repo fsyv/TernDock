@@ -1,6 +1,6 @@
-import React, { type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import React, { type Dispatch, type SetStateAction } from 'react';
 import { AlertTriangle, Cloud, Database, Download, History, Key, Loader2, ShieldCheck, Trash2 } from 'lucide-react';
-import type { CloudProvider, ConflictResolution, SyncPayload, SyncResult, WebDAVAuthType } from '../../domain/sync';
+import type { ConflictResolution, SyncPayload, SyncResult, WebDAVAuthType } from '../../domain/sync';
 import type { ShrinkFinding } from '../../domain/syncGuards';
 import { stripSyncPayloadEncryptedCredentials } from '../../domain/credentials';
 import type { useCloudSync } from '../../application/state/useCloudSync';
@@ -42,10 +42,7 @@ interface CloudSyncDialogsProps {
   gitHubUserCode: string;
   gitHubVerificationUri: string;
   isPollingGitHub: boolean;
-  activeGitHubAttemptIdRef: MutableRefObject<number | null>;
-  setShowGitHubModal: BooleanSetter;
-  setIsPollingGitHub: BooleanSetter;
-  endPendingConnect: (provider: CloudProvider) => void;
+  onCloseGitHub: () => void;
   showConflictModal: boolean;
   setShowConflictModal: BooleanSetter;
   handleResolveConflict: (resolution: ConflictResolution) => Promise<void>;
@@ -153,10 +150,7 @@ export const CloudSyncDialogs: React.FC<CloudSyncDialogsProps> = ({
   gitHubUserCode,
   gitHubVerificationUri,
   isPollingGitHub,
-  activeGitHubAttemptIdRef,
-  setShowGitHubModal,
-  setIsPollingGitHub,
-  endPendingConnect,
+  onCloseGitHub,
   showConflictModal,
   setShowConflictModal,
   handleResolveConflict,
@@ -259,13 +253,7 @@ export const CloudSyncDialogs: React.FC<CloudSyncDialogsProps> = ({
                 userCode={gitHubUserCode}
                 verificationUri={gitHubVerificationUri}
                 isPolling={isPollingGitHub}
-                onClose={() => {
-                    activeGitHubAttemptIdRef.current = null;
-                    setShowGitHubModal(false);
-                    setIsPollingGitHub(false);
-                    endPendingConnect('github');
-                    sync.cancelOAuthConnect();
-                }}
+                onClose={onCloseGitHub}
             />
 
             <ConflictModal

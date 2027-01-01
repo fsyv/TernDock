@@ -26,21 +26,30 @@ class ActiveTabStore {
   private previousActiveTabId: string | null = null;
   private listeners = new Set<Listener>();
   private syncListeners = new Set<SyncListener>();
-  private notifyRafId: number | null = null;
+  private pendingNotify: Listener | null = null;
 
   getActiveTabId = () => this.activeTabId;
 
   getPreviousActiveTabId = () => this.previousActiveTabId;
 
   private scheduleNotify = () => {
-    if (this.notifyRafId !== null) return;
-    const schedule = typeof requestAnimationFrame === 'function'
-      ? requestAnimationFrame
-      : (cb: () => void) => window.setTimeout(cb, 0) as unknown as number;
-    this.notifyRafId = schedule(() => {
-      this.notifyRafId = null;
+    if (this.pendingNotify) return;
+    // WKWebView can suspend animation frames in an occluded window. Keep
+    // Vault and session visibility in sync even when the frame never arrives.
+    let frameId: number | undefined;
+    const notify = () => {
+      if (this.pendingNotify !== notify) return;
+      this.pendingNotify = null;
+      clearTimeout(timer);
+      if (frameId !== undefined && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frameId);
+      }
       this.listeners.forEach((listener) => listener());
-    });
+    };
+    this.pendingNotify = notify;
+    const hasFrames = typeof requestAnimationFrame === 'function';
+    const timer = setTimeout(notify, hasFrames ? 100 : 0);
+    if (hasFrames) frameId = requestAnimationFrame(notify);
   };
 
   setActiveTabId = (id: string, options?: SetActiveTabOptions) => {

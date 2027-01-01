@@ -11,15 +11,16 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
-import { frameTarget, measureFrame } from "./macos-mcp-frame.mjs";
+import { performance } from "node:perf_hooks";
+import { frameSelector, frameTarget, isDesktopView, measureFrame, statsSelector, streamSampler } from "./macos-mcp-frame.mjs";
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
 }
 
 const [app, option, file, ...extra] = process.argv.slice(2);
-const frameCheck = option === "--live" && extra.length === 3 && extra[0] === "--frame"
-  && ["rdp", "vnc", "sunshine"].includes(extra[1]) && !!extra[2].trim();
+const frameCheck = option === "--live" && frameSelector(extra);
+const statsCheck = option === "--live" && statsSelector(extra);
 const binary = app && resolve(app, "Contents/MacOS/terndock");
 const desktop = "--desktop-mcp-stdio";
 const initialize = { method: "initialize", params: { protocolVersion: "2025-11-25" } };
@@ -37,7 +38,7 @@ function decode(text) {
 
 // The desktop launcher cancels in-flight HTTP requests when stdin closes.
 // Wait for each corresponding reply, including the last one, before EOF.
-export async function exchange(executable, args, commands, timeout = 15_000) {
+export async function exchange(executable, args, commands, timeout = 15_000, onReply) {
   const child = spawn(executable, args, {
     stdio: ["pipe", "pipe", "ignore"], timeout, killSignal: "SIGKILL", windowsHide: true,
   });
@@ -67,6 +68,7 @@ export async function exchange(executable, args, commands, timeout = 15_000) {
       check(replies.length < commands.length && reply?.jsonrpc === "2.0" && reply.id === replies.length,
         "Invalid stdio reply sequence");
       replies.push(reply);
+      if (onReply) await onReply(reply);
       sendNext();
     }
     check(await closed === 0 && !failed, "The native MCP launcher did not exit cleanly");
@@ -78,8 +80,8 @@ export async function exchange(executable, args, commands, timeout = 15_000) {
   }
 }
 
-async function run(mode, path, commands, timeout) {
-  const replies = await exchange(binary, [mode, path], commands, timeout);
+async function run(mode, path, commands, timeout, onReply) {
+  const replies = await exchange(binary, [mode, path], commands, timeout, onReply);
   check(replies[0].result?.serverInfo?.name === "terndock", "Unexpected MCP identity");
   check(Array.isArray(replies[1].result?.tools), "Missing MCP tools");
   const tools = replies[1].result.tools.map(tool => tool.name);
@@ -132,11 +134,27 @@ async function checkLive(path, childPid) {
   const sessions = environment(full.replies[2], "netcatty-terminal");
   const visible = environment((await run(desktop, path, commands)).replies[2], "terndock-desktop");
   if (childPid) check(!sessions.length && !visible.length, "Isolated smoke profile must start without sessions");
-  check(visible.every(view => view.connected && ["rdp", "vnc", "sunshine"].includes(view.protocol)),
+  check(visible.every(isDesktopView),
     "Desktop profile listed a disconnected or non-graphical session");
   console.log("Passed local MCP authentication, Origin check and enumeration.", sessions.length, "sessions,", visible.length, "desktops.");
+  if (statsCheck) {
+    const sample = streamSampler(visible, statsCheck);
+    const rows = [];
+    // Reuse one launcher so process startup does not perturb every sample.
+    const reads = Array(statsCheck.count).fill(call("get_environment"));
+    let start;
+    await run(desktop, path, [initialize, list, ...reads], 15_000 + reads.length * 1500, async reply => {
+      if (reply.id < 2) return;
+      const now = performance.now();
+      start ??= now;
+      rows.push(sample(environment(reply, "terndock-desktop"), now - start));
+      if (rows.length < reads.length) await delay(1000);
+    });
+    console.log(JSON.stringify({ samples: rows }));
+    check(rows.some(row => row.status === "sample"), "No fresh stream statistics were available");
+  }
   if (frameCheck) {
-    const target = frameTarget(visible, extra[1], extra[2]);
+    const target = frameTarget(visible, frameCheck.protocol, frameCheck.hostname, frameCheck.kind);
     const read = call("remote_desktop_read_screen", { sessionId: target.sessionId, quality: "high" });
     const reply = (await run(desktop, path, [initialize, list, read], 130_000)).replies[2];
     check(!reply.error && !reply.result?.isError, "Screen read failed or was denied");
@@ -195,6 +213,8 @@ async function smoke() {
         child.stdin.end("1");
       } else if (line === "TERNDOCK_MACOS_MCP_STOPPED") {
         stopped = true;
+      } else if (/^Minimized input clock: 256 native delays in \d+ms$/.test(line)) {
+        console.log(line);
       } else if (line.startsWith("TernDock MCP smoke failed:")) {
         throw new Error(line);
       }
@@ -208,8 +228,8 @@ async function smoke() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
-  check(app && (!extra.length || frameCheck) && (option === undefined || (option === "--smoke" && !file) || (option === "--live" && file)),
-    "Usage: node scripts/check-macos-mcp.mjs /path/to/TernDock.app [--smoke | --live /path/to/discovery.json [--frame rdp|vnc|sunshine hostname]]");
+  check(app && (!extra.length || frameCheck || statsCheck) && (option === undefined || (option === "--smoke" && !file) || (option === "--live" && file)),
+    "Usage: node scripts/check-macos-mcp.mjs /path/to/TernDock.app [--smoke | --live /path/to/discovery.json [--frame rdp|vnc|sunshine|td-remote hostname [kind] | --stats count sunshine|td-remote hostname [kind]]]");
   const absent = join(resolve(app), "Contents", randomUUID(), "discovery.json");
   const { replies } = await run(desktop, absent, [
     initialize, list, call("get_environment"), call("terminal_read_context"),

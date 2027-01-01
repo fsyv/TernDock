@@ -32,7 +32,26 @@ impl Bridge {
     pub(super) fn pause(&self, view: &mut View, event: &Value) {
         view.adapter_pause = Some(event.clone());
         view.desktop_stats = None;
-        view.connection_id = Uuid::new_v4();
+        // Called when the hub first sees the interruption and again in
+        // packet order, after any pre-interruption messages in the queue.
+        if event["paused"] == true {
+            view.adapter_power = None;
+            view.adapter_microphone = None;
+            if event["recovering"] == true {
+                view.adapter_layout = None;
+                view.adapter_video = None;
+                view.adapter_window = None;
+                view.adapter_surfaces = None;
+                view.displays = None;
+                view.ready = false;
+            }
+        }
+        // Resuming sharing authorizes a new frame, never the cached picture.
+        #[cfg(target_os = "macos")]
+        if event["paused"] == true && view.input["nativePluginId"] == "terndock.remote" {
+            view.ready = false;
+        }
+        view.renew_connection();
         self.cancel();
     }
 
@@ -84,8 +103,11 @@ impl Bridge {
         {
             // Never send screenshots to the global Sunshine event bus.
             if let Some(fields) = reply.as_object_mut() {
-                fields.retain(|name, _| {
+                fields.retain(|name, value| {
                     matches!(name.as_str(), "ok" | "error" | "png" | "width" | "height")
+                        || (name == "inputRejection"
+                            && matches!(value.as_str(), Some("background" | "outside" | "inactive")))
+                        || (name == "manualInput" && value.as_bool() == Some(true))
                 });
             }
             let _ = tx.send(reply);
@@ -179,9 +201,17 @@ fn description(view: &View) -> Option<Value> {
     let kind = authorized_kind(view)?;
     let mut info = json!({"kind":kind,"detached":view.detached.is_some()});
     if let Some((_, layout)) = &view.layout {
-        // Client focus is independent of the remote foreground window.
-        info["clientVisible"] = json!(layout.visible);
-        info["clientFocused"] = json!(layout.visible && layout.focused);
+        // A detached window can keep a selected pane even while minimized.
+        // Use the adapter's AppKit sample, but honor a newer pane blur immediately.
+        let (visible, focused) = (layout.visible, layout.focused);
+        #[cfg(target_os = "macos")]
+        let (visible, focused) = if view.input["nativePluginId"].is_null() {
+            (visible, focused)
+        } else {
+            (visible && view.adapter_visible, focused && view.adapter_focused)
+        };
+        info["clientVisible"] = json!(visible);
+        info["clientFocused"] = json!(visible && focused);
     }
     if matches!(kind, "window" | "application") {
         if let Some(state) = &view.adapter_window {
@@ -202,6 +232,11 @@ fn description(view: &View) -> Option<Value> {
                 ("bitrate","receivedMbps"), ("targetBitrate","targetMbps"),
                 ("videoGapPct","videoGapPct"), ("skipped","skipped"),
                 ("droppedBeforeDecode","droppedBeforeDecode"),
+                ("decodedFps","decodedFps"), ("submittedFps","submittedFps"),
+                ("renderedFps","renderedFps"), ("rendererDrops","rendererDrops"),
+                ("captureMs","captureMs"), ("encodeMs","encodeMs"), ("uploadMs","uploadMs"),
+                ("hostPipelineMs","hostPipelineMs"), ("hostSampleCount","hostSampleCount"),
+                ("hostQueueDrops","hostQueueDrops"),
             ] {
                 if stats[key].as_f64().is_some_and(|n| n.is_finite() && n >= 0.0) {
                     sample[name] = stats[key].clone();
@@ -217,6 +252,22 @@ pub(crate) struct Access {
     session: Arc<Session>,
     id: Uuid,
     generation: u64,
+}
+
+#[cfg(target_os = "macos")]
+impl Access {
+    // Never retain the decoder or its last image during the settle period.
+    // Drop the input grant before starting a separately authorized snapshot.
+    pub(crate) fn background_frames(&self) -> Option<impl Fn() -> Option<u64> + use<>> {
+        let view = self.session.view.lock().unwrap();
+        if view.input["nativePluginId"].is_null()
+            || (view.adapter_visible && view.layout.as_ref().is_some_and(|(_, l)| l.visible))
+        {
+            return None;
+        }
+        let surface = Arc::downgrade(view.surface.as_ref()?);
+        Some(move || surface.upgrade().map(|s| s.decoded_frames()))
+    }
 }
 
 impl Drop for Access {
@@ -328,6 +379,47 @@ pub(super) async fn request(
 mod tests {
     use super::*;
     use crate::sunshine::{Layout, Rect};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_mcp_reports_window_activity_separately_from_selected_pane() {
+        let mut view = View {
+            owner: "detached".into(),
+            detached: Some("detached".into()),
+            layout: Some((0, Layout {
+                rect: Rect::default(), visible: true, focused: true, cutouts: vec![],
+            })),
+            input: json!({"nativePluginId":"example.viewer","config":{"viewOnly":false}}),
+            adapter_grant: Some(json!({"permissions":{"assistant":true,"input":true}})),
+            ..Default::default()
+        };
+        view.accept_player_event(&json!({"type":"ready","desktopGeneration":1}));
+        let activity = |v: &View| {
+            let info = description(v).unwrap();
+            (
+                info["clientVisible"].as_bool().unwrap(),
+                info["clientFocused"].as_bool().unwrap(),
+            )
+        };
+        assert_eq!(activity(&view), (false, false)); // Minimized, pane still selected.
+        view.adapter_visible = true;
+        assert_eq!(activity(&view), (true, false)); // Visible behind another window.
+        view.adapter_focused = true;
+        assert_eq!(activity(&view), (true, true));
+        view.layout.as_mut().unwrap().1.focused = false;
+        assert_eq!(activity(&view), (true, false));
+        view.layout.as_mut().unwrap().1.visible = false;
+        assert_eq!(activity(&view), (false, false));
+
+        // Built-in Sunshine has no adapter activity feed.
+        view.input = json!({});
+        view.layout.as_mut().unwrap().1.visible = true;
+        view.layout.as_mut().unwrap().1.focused = true;
+        view.adapter_visible = false;
+        view.adapter_focused = false;
+        assert_eq!(activity(&view), (true, true));
+    }
+
     #[test]
     fn mcp_describes_only_the_authorized_view_with_fresh_numeric_stats() {
         let mut view = View {
@@ -359,6 +451,24 @@ mod tests {
         assert_eq!(info["stats"]["displayedFps"], 42);
         assert_eq!(info["stats"]["rttMs"], 6);
         assert!(info["stats"]["skipped"].is_null());
+        view.accept_player_event(&json!({"type":"stats","receivedFps":60,"decodedFps":59,
+            "submittedFps":57,"renderedFps":54.5,"rendererDrops":2,"captureMs":1.5,
+            "encodeMs":2,"uploadMs":-1,"hostPipelineMs":5,"hostSampleCount":28}));
+        let sample = &description(&view).unwrap()["stats"];
+        assert_eq!(sample["decodedFps"], 59);
+        assert_eq!(sample["submittedFps"], 57);
+        assert_eq!(sample["renderedFps"], 54.5);
+        assert_eq!(sample["rendererDrops"], 2);
+        assert_eq!(sample["hostPipelineMs"], 5);
+        assert!(sample.get("uploadMs").is_none());
+        assert!(sample.get("displayedFps").is_none());
+        view.accept_player_event(&json!({"type":"stats","submittedFps":0,
+            "renderedFps":null,"rendererDrops":-1,"decodedFps":3}));
+        let hidden = &description(&view).unwrap()["stats"];
+        assert_eq!(hidden["decodedFps"], 3);
+        assert_eq!(hidden["submittedFps"], 0);
+        assert!(hidden.get("renderedFps").is_none());
+        assert!(hidden.get("rendererDrops").is_none());
         view.desktop_stats.as_mut().unwrap().0 -= Duration::from_secs(6);
         assert!(description(&view).unwrap()["stats"].is_null());
         view.adapter_grant.as_mut().unwrap()["permissions"]["extra"]["applications"] = json!(false);
@@ -372,6 +482,11 @@ mod tests {
         bridge.pause(&mut view, &json!({"paused":true}));
         assert!(description(&view).is_none());
         bridge.pause(&mut view, &json!({"paused":false}));
+        #[cfg(target_os = "macos")]
+        {
+            assert!(description(&view).is_none());
+            view.accept_player_event(&json!({"type":"ready","desktopGeneration":2}));
+        }
         assert!(description(&view).unwrap()["stats"].is_null());
         view.input["nativeCatalog"] = json!(true);
         assert!(!ready(&view, &view.owner, view.connection_id));
@@ -434,6 +549,50 @@ mod tests {
         first.pause(&mut a, &json!({"type":"pause","paused":true}));
         assert!(!first.owns(&first_key, &a));
         assert!(second.owns(&second_key, &b));
+    }
+
+    #[test]
+    fn reattaching_during_recovery_replays_only_the_new_binding_after_pause() {
+        let bridge = Bridge::default();
+        let mut view = View {
+            adapter_grant: Some(json!({"type":"grant"})),
+            adapter_surfaces: Some(json!({"type":"oldInventory"})),
+            adapter_video: Some(json!({"type":"oldVideo"})),
+            adapter_window: Some(json!({"type":"oldBinding"})),
+            adapter_layout: Some(json!({"type":"oldLayout"})),
+            ..Default::default()
+        };
+        let types = |view: &View| view.adapter_replay().into_iter().flatten()
+            .map(|v| v["type"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        bridge.pause(&mut view, &json!({"type":"pause","paused":true,"recovering":true}));
+        assert_eq!(types(&view), ["grant", "pause"]);
+        view.adapter_surfaces = Some(json!({"type":"surfaces"}));
+        view.adapter_window = Some(json!({"type":"windowState","windowState":{"minimized":true}}));
+        assert_eq!(types(&view), ["grant", "pause", "surfaces", "windowState"]);
+        view.adapter_window = None;
+        view.adapter_video = Some(json!({"type":"video"}));
+        assert_eq!(types(&view), ["grant", "pause", "surfaces", "video"]);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn macos_resume_waits_for_a_fresh_frame_before_desktop_access() {
+        let bridge = Bridge::default();
+        let mut view = View {
+            owner: "main".into(),
+            input: json!({"nativePluginId":"terndock.remote","config":{"viewOnly":false}}),
+            adapter_grant: Some(json!({"permissions":{"assistant":true,"input":true}})),
+            ..Default::default()
+        };
+        view.accept_player_event(&json!({"type":"ready","desktopGeneration":7}));
+        let prior = view.connection_id;
+        assert!(ready(&view, "main", prior));
+        bridge.pause(&mut view, &json!({"type":"pause","paused":true}));
+        view.adapter_pause = Some(json!({"type":"pause","paused":false}));
+        assert!(!ready(&view, "main", view.connection_id));
+        view.accept_player_event(&json!({"type":"ready","desktopGeneration":8}));
+        assert!(ready(&view, "main", view.connection_id));
+        assert!(!ready(&view, "main", prior));
     }
 
     #[test]

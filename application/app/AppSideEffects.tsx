@@ -2358,5 +2358,5 @@ export function AppSideEffects() {
     registerAppHandlers(null);
   }, []);
 
-  return appLockLocked ? null : <><RemoteApplications hosts={vaultState.hosts} runtime={sessionState} /><ApplicationPickerDialog hosts={vaultState.hosts} /></>;
+  return appLockLocked ? null : <><RemoteApplications hosts={vaultState.hosts} runtime={sessionState} /><ApplicationPickerDialog hosts={vaultState.hosts} initialized={isVaultInitialized} /></>;
 }

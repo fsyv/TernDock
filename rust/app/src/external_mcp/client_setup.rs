@@ -31,6 +31,7 @@ metadata:
 - Use `terminal_read_context` for a terminal's visible text or scrollback. Use `vault_hosts_list` to search saved host metadata.
 - On RDP, VNC, Sunshine and authorized desktop extensions, inspect `remote_desktop_read_screen` before input. The optional grid uses 0-1000 coordinates across the entire desktop, even when cropping.
 - Send `remote_desktop_act` only for user-requested interaction. Pass actions as a JSON string of 1 to 12 steps. Inspect the returned image before acting again. Do not repeat completed steps when a screenshot fails.
+- On a full desktop, verify the focused field before typing. Do not append a newline. Before submitting or executing text, inspect the resulting window, field and text. Use a separate call for Enter or the submit button. Stop if focus changes or the image is stale.
 - Stop for user intervention, a privacy lock, view-only mode, denied approvals or scope errors. Never approve your own requests.
 "#;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);

@@ -2,7 +2,7 @@ import { useI18n } from "../../application/i18n/I18nProvider";
 import { usesSunshineWebInput } from "../../infrastructure/sunshine/availability";
 
 export function releaseShortcut() {
-  return usesSunshineWebInput() ? 'Ctrl+Option+Shift' : 'Ctrl+Alt+Shift';
+  return usesSunshineWebInput() ? 'Ctrl+Option+G' : 'Ctrl+Alt+Shift';
 }
 
 const chinese = (zh: string, _en: string) => zh;

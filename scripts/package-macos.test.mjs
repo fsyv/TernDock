@@ -4,9 +4,26 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { URL } from "node:url";
 import { runInNewContext } from "node:vm";
-import { macBuildPlan, smokeCheck, smokeObserverInit, verifyMacBundle } from "./package-macos.mjs";
+import { finderAssociations, macBuildPlan, smokeCheck, smokeObserverInit, verifyMacBundle, verifyMacImage } from "./package-macos.mjs";
 import { checkMacDependencies, checkMacResources } from "./check-macos.mjs";
 import { windowsPackageVersion, windowsInstallerName } from "./windows-release.mjs";
+
+test("DMG verification retries transient file contention without accepting corrupt images", async () => {
+  const waits = [];
+  const wait = ms => waits.push(ms);
+  const failure = stderr => Object.assign(new Error(stderr), { stderr });
+  const busy = failure("hdiutil: verify failed - 资源暂时不可用");
+  await verifyMacImage("QA.dmg", (command, args) => {
+    assert.equal(command, "/usr/bin/hdiutil");
+    assert.deepEqual(args, ["verify", "QA.dmg"]);
+    if (!waits.length) throw busy;
+  }, wait);
+  assert.deepEqual(waits, [250]);
+  await assert.rejects(verifyMacImage("bad.dmg", () => { throw failure("invalid checksum"); }, wait), /checksum/);
+  assert.deepEqual(waits, [250]);
+  await assert.rejects(verifyMacImage("QA.dmg", () => { throw busy; }, wait), /资源暂时不可用/);
+  assert.deepEqual(waits, [250, 250, 500, 1000]);
+});
 
 const config = name => JSON.parse(readFileSync(new URL("../rust/app/" + name, import.meta.url), "utf8"));
 
@@ -23,11 +40,27 @@ test("macOS shares Windows stable versions, and smoke runs use a separate native
   assert.equal(plan.image, "TernDock_1.2.3.5_universal.dmg");
   assert.equal(plan.identifier, config("tauri.release.windows.json").identifier);
   assert.equal(plan.target, "universal-apple-darwin");
+  const qa = macBuildPlan(["v1.2.4.1", "--qa", "--arch=arm64"]);
+  assert.equal(qa.identifier, "app.terndock.qa");
+  assert.equal(qa.image, "TernDock_QA_1.2.4.1_arm64.dmg");
+  assert.equal(qa.smoke, false);
+  assert.equal(qa.productName, "TernDock QA");
+  assert.deepEqual(finderAssociations(qa)[0].ext, ["tdremoteqa"]);
+  assert.deepEqual(finderAssociations(plan)[0].ext, ["tdremote"]);
+  for (const build of [plan, qa]) {
+    const [type] = finderAssociations(build);
+    assert.deepEqual(type.contentTypes, [build.identifier + ".remote-app"]);
+    assert.equal(type.exportedType.identifier, type.contentTypes[0]);
+  }
+  assert.equal(plan.productName, "TernDock");
+  assert.throws(() => macBuildPlan(["--qa", "--smoke"]));
+  assert.throws(() => macBuildPlan(["--smoke", "--qa"]));
   for (const [arch, triple] of [["x64", "x86_64"], ["arm64", "aarch64"]]) {
     const smoke = macBuildPlan(["--smoke"], arch);
     assert.equal(smoke.identifier, "app.terndock.smoke");
     assert.equal(smoke.target, triple + "-apple-darwin");
     assert.equal(smoke.image, null);
+    assert.deepEqual(finderAssociations(smoke), []);
     const thin = macBuildPlan(["v1.2.3", "--arch=" + arch]);
     assert.equal(thin.target, smoke.target);
     assert.equal(thin.image, "TernDock_1.2.3.1_" + arch + ".dmg");
@@ -68,7 +101,7 @@ test("Darwin dependency graph needs keychain and login support and excludes Wind
 test("native bundle checks reject a different version, missing architecture, or invalid code signature", () => {
   const app = join("local build", "TernDock.app");
   const plan = macBuildPlan(["v1.2.3.5"]);
-  const values = { CFBundleIdentifier: plan.identifier, CFBundleExecutable: "terndock", CFBundleName: "TernDock", CFBundleIconFile: "icon.icns",
+  const values = { CFBundleIdentifier: plan.identifier, CFBundleExecutable: "terndock", CFBundleName: "TernDock", CFBundleDisplayName: "TernDock", CFBundleIconFile: "icon.icns",
     CFBundleShortVersionString: plan.shortVersion, CFBundleVersion: plan.buildVersion };
   const run = (program, args) => {
     if (program.endsWith("/plutil")) return values[args[1]];

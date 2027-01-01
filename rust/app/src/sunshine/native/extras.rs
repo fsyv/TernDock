@@ -143,17 +143,27 @@ fn prepare(view: &View, owner: &str, action: &str, input: &Value) -> Result<Valu
             !(input["action"]=="read" || input["action"]=="curtain" && input["enabled"]==false) => Err(DENIED.into()),
         "nativeDisplayLayout" => layout(grant,view.adapter_layout.as_ref(),input),
         "nativeMicrophone" if input["enabled"].is_boolean()
-            && (input["enabled"] == false || grant["extra"]["microphone"] == true) => {
+            && (input["enabled"] == false || (grant["extra"]["microphone"] == true
+                && (!cfg!(target_os = "macos") || view.input["config"]["viewOnly"] == false))) => {
             Ok(json!({"type":"microphone","enabled":input["enabled"]}))
         }
         _ => Err(DENIED.into()),
     }
 }
 
+fn recheck(view: &View, connection: uuid::Uuid, owner: &str, action: &str, input: &Value) -> Result<(), String> {
+    if connection != view.connection_id { return Err("连接已变化，请重新操作".into()); }
+    prepare(view, owner, action, input).map(|_| ())
+}
+
 pub(in crate::sunshine) async fn dispatch(
     session: &Session, window: &WebviewWindow, action: &str, input: &Value,
 ) -> Result<(),String> {
-    if !window.is_focused().unwrap_or(false) && !activity::foreground(session) {
+    // A failed chunk after Cmd+Tab must still release its local staging slot.
+    // The owner, transfer grant and connection checks below apply as usual.
+    let cleanup = (action == "nativeTransfer" && input["action"] == "dropCancel")
+        || (action == "nativeMicrophone" && input["enabled"] == false);
+    if !cleanup && !window.is_focused().unwrap_or(false) && !activity::foreground(session) {
         return Err("请先激活当前连接窗口".into());
     }
     let (connection, mut cmd, selection) = {
@@ -162,18 +172,40 @@ pub(in crate::sunshine) async fn dispatch(
             (link.drops.clone(),transfer::destination(view.input["address"].as_str().unwrap_or_default(), view.input.get("label"))));
         (view.connection_id, prepare(&view,window.label(),action,input)?,selection)
     };
+    #[cfg(target_os = "macos")]
+    if action == "nativeMicrophone" && input["enabled"] == true {
+        if !activity::foreground(session) { return Err("请先激活当前连接窗口".into()); }
+        crate::sunshine::macos::microphone::authorize()?;
+    }
     if action == "nativeTransfer" {
-        let (drops, peer) = selection.ok_or(DENIED)?;
-        let Some(selected) = drops.select(window.clone(), connection, cmd, input, &peer).await?
-            else { return Ok(()) };
+        let (drops, peer) = selection.as_ref().ok_or(DENIED)?;
+        let Some(selected) = drops.select(window.clone(), connection, cmd, input, peer).await? else {
+            // dropBegin stages locally and has no outgoing adapter command.
+            // Its dialog can outlive pause, resize, window handoff or app lock.
+            if input["action"] == "dropBegin" {
+                let valid = window.state::<AppLock>().require_unlocked().and_then(|_| {
+                    recheck(&session.view.lock().unwrap(), connection, window.label(), action, input)
+                });
+                if let Err(error) = valid {
+                    drops.discard_confirmation(connection, window.label(), input);
+                    return Err(error);
+                }
+            }
+            return Ok(());
+        };
         cmd = selected;
     }
-    window.state::<AppLock>().require_unlocked()?;
-    let view = session.view.lock().unwrap();
-    if connection != view.connection_id { return Err("连接已变化，请重新操作".into()); }
-    prepare(&view,window.label(),action,input)?;
-    cmd["connection"] = json!(connection.to_string());
-    session.send(cmd)
+    let queued = window.state::<AppLock>().require_unlocked().and_then(|_| {
+        let view = session.view.lock().unwrap();
+        recheck(&view, connection, window.label(), action, input)?;
+        cmd["connection"] = json!(connection.to_string());
+        session.send(cmd)
+    });
+    if queued.is_err() && action == "nativeTransfer" && input["action"] == "dropCommit"
+        && let Some((drops, _)) = selection {
+        drops.discard_unsent(connection, window.label(), input);
+    }
+    queued
 }
 
 #[cfg(windows)]
@@ -227,6 +259,75 @@ pub(super) fn current(view: &View, cmd: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_microphone_needs_live_grant_and_never_blocks_mute_on_revocation() {
+        let mut view = View {
+            owner: "main".into(), ready: true, connection_id: uuid::Uuid::new_v4(),
+            input: json!({"config":{"viewOnly":false}}),
+            adapter_grant: Some(json!({"permissions":{"extra":{"microphone":true}}})),
+            ..Default::default()
+        };
+        let check = |v: &View, owner: &str, enabled| {
+            prepare(v, owner, "nativeMicrophone", &json!({"enabled":enabled}))
+        };
+        assert!(check(&view, "main", true).is_ok());
+        assert!(check(&view, "other", true).is_err());
+        view.input["config"]["viewOnly"] = json!(true);
+        assert!(check(&view, "main", true).is_err());
+        assert!(check(&view, "main", false).is_ok());
+        view.input["config"]["viewOnly"] = json!(false);
+        view.adapter_grant.as_mut().unwrap()["permissions"]["extra"]["microphone"] = json!(false);
+        assert!(check(&view, "main", true).is_err());
+        assert!(check(&view, "main", false).is_ok());
+    }
+
+    #[test]
+    fn drop_begin_rechecks_the_view_after_the_native_dialog() {
+        let mut view = View {
+            owner: "main".into(), ready: true, connection_id: uuid::Uuid::new_v4(),
+            adapter_grant: Some(json!({"permissions":{"extra":{"files":{"toHost":true}}}})),
+            ..Default::default()
+        };
+        let request = json!({"action":"dropBegin"});
+        let check = |view: &View, id| recheck(view, id, "main", "nativeTransfer", &request);
+        let previous = view.connection_id;
+        assert!(check(&view, previous).is_ok());
+        view.renew_connection();
+        assert!(check(&view, previous).is_err());
+        let current = view.connection_id;
+        assert!(check(&view, current).is_ok());
+        view.adapter_pause = Some(json!({"paused":true}));
+        assert!(check(&view, current).is_err());
+        view.adapter_pause = None;
+        view.ready = false;
+        assert!(check(&view, current).is_err());
+        view.ready = true;
+        view.owner = "popup".into();
+        assert!(check(&view, current).is_err());
+        view.owner = "main".into();
+        view.adapter_grant = None;
+        assert!(check(&view, current).is_err());
+    }
+
+    #[test]
+    fn drop_cancel_still_requires_the_owner_and_live_file_grant() {
+        let mut view = View {
+            owner: "main".into(), ready: true,
+            adapter_grant: Some(json!({"permissions":{"extra":{"files":{"toHost":true}}}})),
+            ..Default::default()
+        };
+        let request = json!({"action":"dropCancel"});
+        let cancel = |view: &View, owner: &str| prepare(view, owner, "nativeTransfer", &request);
+        assert!(cancel(&view, "main").is_ok());
+        assert!(cancel(&view, "popup").is_err());
+        view.adapter_pause = Some(json!({"paused":true}));
+        assert!(cancel(&view, "main").is_err());
+        view.adapter_pause = None;
+        view.adapter_grant = Some(json!({"permissions":{"extra":{"files":{"toViewer":true}}}}));
+        assert!(cancel(&view, "main").is_err());
+    }
 
     #[test]
     fn power_requires_an_active_owner_and_is_never_an_arbitrary_command() {

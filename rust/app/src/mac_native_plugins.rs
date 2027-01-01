@@ -1,6 +1,11 @@
-//! macOS supports signed API 2 desktop viewers only. The package format,
+//! macOS supports signed API 2 viewers and hosts. The package format,
 //! immutable archive store and child transport are shared with Windows.
-//! No browser guest, catalog, service installer or Host command is registered.
+//! Host management is separate from outbound viewer connections.
+#[cfg(target_os = "macos")]
+pub(crate) mod host;
+#[cfg(target_os = "macos")]
+#[path = "plugin_guest/native/integrated/settings.rs"]
+mod host_settings;
 use crate::{
     app_lock::AppLock,
     native_bridge::Child,
@@ -27,6 +32,12 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+// Use the same discovery protocol, activation checks and on-link restrictions
+// as the Windows viewer, without bringing in the Windows plugin guest.
+#[cfg(target_os = "macos")]
+#[path = "plugin_guest/native/lan.rs"]
+pub(crate) mod lan;
+
 type Endpoint = (Ipv4Addr, u16);
 
 fn endpoint(address: &str, port: u16) -> Result<Endpoint, String> {
@@ -43,7 +54,36 @@ fn viewer(manifest: &Value) -> bool {
         && native["platform"] == format!("macos-{}", std::env::consts::ARCH)
 }
 
-// Each viewer package targets the running TD process architecture. Reject
+fn host_plugin(manifest: &Value) -> bool {
+    let entry = &manifest["main"]["native"];
+    manifest["id"] == "terndock.host"
+        && entry["kind"] == "host"
+        && entry["api"] == 2
+        && entry["platform"] == format!("macos-{}", std::env::consts::ARCH)
+}
+
+fn supported(manifest: &Value) -> bool {
+    (viewer(manifest) && manifest["id"] != "terndock.host") || host_plugin(manifest)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Operation {
+    Probe,
+    Connect(Endpoint),
+    Manage,
+}
+
+impl Operation {
+    fn allowed(self, manifest: &Value, enabled: bool) -> bool {
+        match self {
+            Self::Probe => supported(manifest),
+            Self::Connect(_) => enabled && supported(manifest) && viewer(manifest),
+            Self::Manage => enabled && host_plugin(manifest),
+        }
+    }
+}
+
+// Each desktop package targets the running TD process architecture. Reject
 // mismatched payloads before replacing a working plugin or stopping sessions.
 fn check_executable(bytes: &[u8]) -> Result<(), String> {
     let cpu: u32 = match std::env::consts::ARCH {
@@ -114,7 +154,7 @@ fn validate_open(params: &Value) -> Result<(), String> {
 
 struct Running {
     id: String,
-    endpoint: Option<Endpoint>,
+    operation: Operation,
     cancel: CancellationToken,
 }
 type Processes = Arc<Mutex<HashMap<Uuid, Running>>>;
@@ -138,6 +178,8 @@ pub(crate) struct MacNativePlugins {
     data: PathBuf,
     mutation: tokio::sync::Mutex<()>,
     processes: Processes,
+    #[cfg(target_os = "macos")]
+    manager: Mutex<Option<host::ManagerHandle>>,
 }
 
 impl MacNativePlugins {
@@ -156,6 +198,8 @@ impl MacNativePlugins {
             data: root.join("guest-data").join("desktop"),
             mutation: Default::default(),
             processes: Default::default(),
+            #[cfg(target_os = "macos")]
+            manager: Default::default(),
         })
     }
 
@@ -181,7 +225,7 @@ impl MacNativePlugins {
     fn installed(&self, id: &str) -> Result<InstalledPlugin, String> {
         self.store
             .get(id)?
-            .filter(|p| viewer(&p.manifest))
+            .filter(|p| supported(&p.manifest))
             .ok_or_else(|| "此桌面扩展尚未安装".into())
     }
 
@@ -205,7 +249,7 @@ impl MacNativePlugins {
     fn register(
         &self,
         id: &str,
-        endpoint: Option<Endpoint>,
+        operation: Operation,
     ) -> Result<(Registration, CancellationToken), String> {
         let mut processes = self.processes.lock().unwrap();
         if processes.len() >= 8 {
@@ -213,7 +257,7 @@ impl MacNativePlugins {
         }
         if processes
             .values()
-            .any(|p| p.id == id && p.endpoint == endpoint)
+            .any(|p| p.id == id && p.operation == operation)
         {
             return Err("此桌面已有活动连接".into());
         }
@@ -223,7 +267,7 @@ impl MacNativePlugins {
             key,
             Running {
                 id: id.to_owned(),
-                endpoint,
+                operation,
                 cancel: cancel.clone(),
             },
         );
@@ -256,36 +300,19 @@ impl MacNativePlugins {
         Ok(profile)
     }
 
-    async fn launch(
+    async fn prepare_client(
         &self,
-        app: &AppHandle,
         plugin: &InstalledPlugin,
-        target: Option<Endpoint>,
-    ) -> Result<Child, String> {
-        app.state::<AppLock>().require_unlocked()?;
-        if !viewer(&plugin.manifest) || (target.is_some() && !plugin.enabled) {
-            return Err("请先在设置中启用此桌面扩展".into());
-        }
-        let (registration, cancel) = self.register(&plugin.id, target)?;
-        let entry = &plugin.manifest["main"]["native"];
-        let data = self.profile(&plugin.id)?;
-        let params = match target {
-            Some((ip, port)) => {
-                json!({"api":2,"operation":"connect","address":ip.to_string(),"port":port,
-                "dataDir":data,"capabilities":entry["capabilities"]})
-            }
-            None => json!({"api":2,"operation":"probe","address":"","port":entry["defaultPort"],
-                "dataDir":data,"capabilities":entry["capabilities"]}),
-        };
-        validate_open(&params)?;
+        data: &Path,
+    ) -> Result<(Command, tempfile::TempDir), String> {
         let package = self.store.open_active(&plugin.id)?;
         if package.inspection.archive_sha256 != plugin.archive_sha256 {
             return Err("扩展已更新，请重新检查权限".into());
         }
-        fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+        fs::create_dir_all(data).map_err(|e| e.to_string())?;
         let dir = tempfile::Builder::new()
             .prefix("td-")
-            .tempdir_in(&data)
+            .tempdir_in(data)
             .map_err(|e| e.to_string())?;
         let path = dir.path().join("client");
         let mut options = fs::OpenOptions::new();
@@ -313,6 +340,36 @@ impl MacNativePlugins {
                 command.env(name, value);
             }
         }
+        Ok((command, dir))
+    }
+
+    async fn launch(
+        &self,
+        app: &AppHandle,
+        plugin: &InstalledPlugin,
+        operation: Operation,
+    ) -> Result<Child, String> {
+        app.state::<AppLock>().require_unlocked()?;
+        if !operation.allowed(&plugin.manifest, plugin.enabled) {
+            return Err("请先在设置中启用此桌面扩展".into());
+        }
+        let target = match operation {
+            Operation::Connect(addr) => Some(addr),
+            _ => None,
+        };
+        let (registration, cancel) = self.register(&plugin.id, operation)?;
+        let entry = &plugin.manifest["main"]["native"];
+        let data = self.profile(&plugin.id)?;
+        let params = match target {
+            Some((ip, port)) => {
+                json!({"api":2,"operation":"connect","address":ip.to_string(),"port":port,
+                "dataDir":data,"capabilities":entry["capabilities"]})
+            }
+            None => json!({"api":2,"operation":if matches!(operation, Operation::Manage) {"manage"} else {"probe"},"address":"","port":entry["defaultPort"],
+                "dataDir":data,"capabilities":entry["capabilities"]}),
+        };
+        validate_open(&params)?;
+        let (command, dir) = self.prepare_client(plugin, &data).await?;
         app.state::<AppLock>().require_unlocked()?;
         let mut child = tokio::select! {
             biased;
@@ -349,8 +406,8 @@ impl MacNativePlugins {
             return Err("请选择 .ncpkg 扩展文件".into());
         }
         let package = self.store.preview_local(path)?;
-        if !viewer(&package.inspection.manifest) {
-            return Err("请选择适用于此 Mac 的桌面控制端扩展".into());
+        if !supported(&package.inspection.manifest) {
+            return Err("请选择适用于此 Mac 的桌面扩展".into());
         }
         check_executable(&package.read_file("client", 50 * 1024 * 1024)?)?;
         let inspection = package.inspection;
@@ -419,7 +476,7 @@ impl MacNativePlugins {
                     return Err("请先启用此扩展".into());
                 }
                 let probe = async {
-                    self.launch(app, &plugin, None).await?.check_probe().await
+                    self.launch(app, &plugin, Operation::Probe).await?.check_probe().await
                 }.await;
                 app.state::<AppLock>().require_unlocked()?;
                 if let Err(error) = probe {
@@ -479,7 +536,7 @@ pub(crate) async fn open(
         .ok_or("桌面扩展不可用")?;
     let _mutation = host.mutation.lock().await;
     let plugin = host.installed(plugin_id)?;
-    host.launch(app, &plugin, Some(target)).await
+    host.launch(app, &plugin, Operation::Connect(target)).await
 }
 
 #[cfg_attr(target_os = "macos", tauri::command)]
@@ -506,7 +563,7 @@ pub(crate) async fn plugins_request(
             host.store
                 .list()?
                 .into_iter()
-                .filter(|p| viewer(&p.manifest))
+                .filter(|p| supported(&p.manifest))
                 .map(|p| host.detail(p))
                 .collect::<Result<_, _>>()?,
         )),
@@ -520,8 +577,8 @@ pub(crate) async fn plugins_request(
         "previewLocal" if manager => {
             let package = host.store.preview_local(Path::new(field(&request, "archivePath")?))?;
             let inspection = &package.inspection;
-            if !viewer(&inspection.manifest) {
-                return Err("请选择适用于此 Mac 的桌面控制端扩展".into());
+            if !supported(&inspection.manifest) {
+                return Err("请选择适用于此 Mac 的桌面扩展".into());
             }
             check_executable(&package.read_file("client", 50 * 1024 * 1024)?)?;
             host.store.supports(&inspection.manifest)?;
@@ -535,13 +592,107 @@ pub(crate) async fn plugins_request(
             );
             Ok(result)
         }
-        _ => Err("此平台仅支持桌面控制端扩展".into()),
+        _ => Err("此平台仅支持原生桌面扩展".into()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Explicit native integration test. Never use the live store or start a
+    // listener. Probe only publisher-signed packages for the running CPU.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires candidate TAURI_CONFIG and TD_NATIVE_PACKAGES with signed Mac adapters"]
+    async fn signed_mac_adapters_install_upgrade_and_probe() {
+        let packages = PathBuf::from(std::env::var_os("TD_NATIVE_PACKAGES").unwrap());
+        let root = tempfile::tempdir().unwrap();
+        let version = crate::desktop_context().package_info().version.to_string();
+        assert_ne!(version, "0.0.0");
+        let plugins = MacNativePlugins {
+            store: PackageStore::open(root.path().join("plugins"), version, vec!["desktop.native".into()]).unwrap(),
+            data: root.path().join("guest-data").join("desktop"),
+            mutation: Default::default(),
+            processes: Default::default(),
+            manager: Default::default(),
+        };
+        let store = &plugins.store;
+        let previous = std::env::var_os("TD_PREVIOUS_NATIVE_PACKAGE").map(|path| {
+            let old = store.install(Path::new(&path), InstallOptions::default()).unwrap();
+            assert!(store.set_enabled(&old.id, true).unwrap().enabled);
+            old
+        });
+        let mut upgraded = false;
+        for kind in ["Remote", "Host"] {
+            let arch = std::env::consts::ARCH;
+            let file = packages.join(format!("TD-{kind}-macos-{arch}.ncpkg"));
+            let preview = store.preview_local(&file).unwrap();
+            assert!(supported(&preview.inspection.manifest));
+            assert_eq!(host_plugin(&preview.inspection.manifest), kind == "Host");
+            let plugin = store.install(&file, InstallOptions {
+                enable: Some(false),
+                ..Default::default()
+            }).unwrap();
+            assert_eq!(plugin.archive_sha256, preview.inspection.archive_sha256);
+            assert!(!plugin.enabled);
+            assert!(Operation::Probe.allowed(&plugin.manifest, plugin.enabled));
+            let data = plugins.profile(&plugin.id).unwrap();
+            let native = &plugin.manifest["main"]["native"];
+            let params = json!({"api":2,"operation":"probe","address":"","port":native["defaultPort"],
+                "dataDir":data,"capabilities":native["capabilities"]});
+            validate_open(&params).unwrap();
+            let (command, dir) = plugins.prepare_client(&plugin, &data).await.unwrap();
+            let extracted = dir.path().to_owned();
+            let mut child = Child::launch(command, params, dir, CancellationToken::new()).await.unwrap();
+            // The same asynchronous cleanup also releases the registration at runtime.
+            let (notify, cleaned) = tokio::sync::oneshot::channel();
+            child.cleanup = Some(Box::new(move || { let _ = notify.send(()); }));
+            child.check_probe().await.unwrap();
+            timeout(Duration::from_secs(4), cleaned).await.unwrap().unwrap();
+            assert!(!extracted.exists());
+            assert!(store.set_enabled(&plugin.id, true).unwrap().enabled);
+            // Reimporting the same archive from Settings preserves consent.
+            let reimport = store.install(&file, InstallOptions {
+                enable: Some(false),
+                ..Default::default()
+            }).unwrap();
+            assert!(reimport.enabled);
+            // A rejected update must leave the active version and consent intact.
+            let other = if arch == "aarch64" { "x86_64" } else { "aarch64" };
+            let wrong_cpu = packages.join(format!("TD-{kind}-macos-{other}.ncpkg"));
+            if wrong_cpu.is_file() {
+                let reason = store.preview_local(&wrong_cpu).unwrap_err();
+                assert!(reason.contains(&format!("macos-{arch}")), "{reason}");
+                assert!(store.install(&wrong_cpu, InstallOptions::default()).is_err());
+            }
+            let partial = root.path().join("incomplete.ncpkg");
+            let archive = fs::read(&file).unwrap();
+            fs::write(&partial, &archive[..archive.len() / 2]).unwrap();
+            assert!(store.install(&partial, InstallOptions::default()).is_err());
+            let retained = store.get(&plugin.id).unwrap().unwrap();
+            assert!(retained.enabled);
+            assert_eq!(retained.archive_sha256, plugin.archive_sha256);
+            assert_eq!(store.open_active(&plugin.id).unwrap().inspection.archive_sha256,
+                       plugin.archive_sha256);
+            if let Some(old) = previous.as_ref().filter(|old| old.id == plugin.id) {
+                assert_ne!(old.active_version, plugin.active_version);
+                let restored = store.restore_active_version(&plugin.id, &plugin.active_version, &old.active_version).unwrap();
+                assert!(!restored.enabled);
+                assert_eq!(restored.archive_sha256, old.archive_sha256);
+                assert!(plugins.prepare_client(&plugin, &data).await.is_err());
+                let current = store.restore_active_version(&plugin.id, &old.active_version, &plugin.active_version).unwrap();
+                assert!(!current.enabled);
+                assert_eq!(current.archive_sha256, plugin.archive_sha256);
+                upgraded = true;
+            }
+            assert!(!store.set_enabled(&plugin.id, false).unwrap().enabled);
+            assert!(store.uninstall(&plugin.id).unwrap());
+            assert!(store.get(&plugin.id).unwrap().is_none());
+        }
+        assert_eq!(previous.is_some(), upgraded);
+        assert!(store.list().unwrap().is_empty());
+    }
 
     #[test]
     fn mismatched_or_truncated_viewer_rejected_before_replacement() {
@@ -582,9 +733,31 @@ mod tests {
     }
 
     #[test]
+    fn host_cannot_connect_and_viewer_cannot_manage() {
+        let mut m = json!({"id":"terndock.host","main":{"native":{
+            "kind":"host","api":2,"platform":format!("macos-{}",std::env::consts::ARCH)
+        }}});
+        let connect = Operation::Connect((Ipv4Addr::LOCALHOST, 45970));
+        assert!(Operation::Probe.allowed(&m, false));
+        assert!(!Operation::Manage.allowed(&m, false));
+        assert!(Operation::Manage.allowed(&m, true));
+        assert!(!connect.allowed(&m, true));
+        m["id"] = json!("other.host");
+        assert!(!supported(&m));
+        m["main"]["native"]["kind"] = json!("desktop");
+        assert!(!Operation::Manage.allowed(&m, true));
+        assert!(connect.allowed(&m, true));
+        m["id"] = json!("terndock.host");
+        assert!(!connect.allowed(&m, true));
+    }
+
+    #[test]
     fn child_parameters_follow_the_shared_contract() {
         let mut params = json!({"api":2,"operation":"probe","address":"","port":45970,
             "dataDir":"/example","capabilities":["lan","audio"]});
+        validate_open(&params).unwrap();
+        params["operation"] = json!("manage");
+        params["capabilities"] = json!(["lan", "input"]);
         validate_open(&params).unwrap();
         params["capabilities"] = json!(["lan", "unexpected"]);
         assert!(validate_open(&params).is_err());
@@ -606,8 +779,15 @@ mod tests {
             data: root.path().join("guest-data").join("desktop"),
             mutation: Default::default(),
             processes: Default::default(),
+            #[cfg(target_os = "macos")]
+            manager: Default::default(),
         };
-        let target = Some(endpoint("127.0.0.1", 45970).unwrap());
+        let target = Operation::Connect(endpoint("127.0.0.1", 45970).unwrap());
+        {
+            let _manager = host.register("host-a", Operation::Manage).unwrap();
+            assert!(host.register("host-a", Operation::Manage).is_err());
+            assert!(host.register("host-a", Operation::Probe).is_ok());
+        }
         let (first, a) = host.register("viewer-a", target).unwrap();
         let (second, b) = host.register("viewer-b", target).unwrap();
         assert!(host.register("viewer-a", target).is_err());

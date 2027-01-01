@@ -1,6 +1,15 @@
 //! Manual discovery and Wake-on-LAN. Replies are hints only and never grant
 //! trust, trigger a connection, disclose a machine name or create a listener.
-use super::{AppLock, Command, Ipv4Addr, Manager, Plugins, Stdio, Value, field, json};
+use super::{AppLock, Command, Ipv4Addr, Manager, Value, field, json};
+#[cfg(windows)]
+use super::{Plugins, Stdio};
+#[cfg(target_os = "macos")]
+use super::MacNativePlugins as Plugins;
+#[cfg(target_os = "macos")]
+#[path = "lan/macos.rs"]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::subnets;
 use std::{collections::BTreeMap, net::{SocketAddr, SocketAddrV4}, time::{Duration, Instant}};
 use tokio::{net::UdpSocket, task::JoinSet, time::{timeout, timeout_at}};
 
@@ -9,7 +18,7 @@ const PRIVATE_ONLY: &str = "未找到可用的专用局域网，请检查网络�
 const BUSY: &str = "正在搜索或唤醒设备，请稍候";
 static LAN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 // Background lookups never occupy the interactive discovery / wake slot.
-// Limit both the number of waiters and the number of PowerShell processes.
+// Limit both the number of waiters and the number of neighbour lookups.
 static LEARN_QUEUE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 static LEARN_WORKER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
@@ -25,10 +34,14 @@ struct Subnet {
 }
 
 impl Subnet {
+    #[cfg(any(windows, test))]
     fn parse(line: &str) -> Option<Self> {
         let (address, length) = line.trim().split_once('/')?;
         let local = address.parse::<Ipv4Addr>().ok()?;
         let bits = length.parse::<u32>().ok()?;
+        Self::new(local, bits)
+    }
+    fn new(local: Ipv4Addr, bits: u32) -> Option<Self> {
         if !local.is_private() || !(8..=30).contains(&bits) { return None; }
         let subnet = Self { local, mask: u32::MAX << (32 - bits) };
         if !subnet.network().is_private() || !subnet.broadcast().is_private()
@@ -130,6 +143,7 @@ fn wake_packet(mac: &str, learned: bool, active: Option<&str>) -> Result<[u8; 10
 // Query Windows' network profile in addition to validating IPv4 addresses.
 // Use a fixed system script with no interpolated renderer arguments. No
 // discovery if the profile is public, ambiguous, missing or unreadable.
+#[cfg(windows)]
 async fn subnets(peer: Option<Ipv4Addr>) -> Result<Vec<(Subnet, Option<String>)>, String> {
     const SCRIPT: &str = r#"
 $ErrorActionPreference='Stop'
@@ -186,7 +200,11 @@ pub(crate) async fn native_lan(
         if window.label() != "main" { return Err("请在主窗口中操作".into()); }
         window.state::<AppLock>().require_unlocked()?;
         let plugins = window.try_state::<Plugins>().ok_or("扩展不可用")?;
-        let plugin = plugins.store.get(&plugin_id)?.filter(|p| p.enabled).ok_or("扩展未启用")?;
+        #[cfg(windows)]
+        let plugin = plugins.store.get(&plugin_id)?.ok_or("扩展未启用")?;
+        #[cfg(target_os = "macos")]
+        let plugin = plugins.installed(&plugin_id)?;
+        if !plugin.enabled { return Err("扩展未启用".into()); }
         let entry = &plugin.manifest["main"]["native"];
         if entry["api"] != 2 || entry["kind"] != "desktop"
             || !entry["capabilities"].as_array().is_some_and(|v| v.iter().any(|k| k == cap)) {

@@ -1,12 +1,12 @@
 import {
   Activity, AppWindow, ArrowDownLeft, Camera, ClipboardPaste, Ellipsis, Gamepad2, Keyboard, Eye, History, OctagonX,
   ChevronLeft, ChevronRight, FolderOpen, LoaderCircle, Maximize, Minimize, MonitorUp, MonitorCog, Power, RefreshCw,
-  Pin, PinOff, Shield, ShieldCheck, SlidersHorizontal, Usb, Video, Volume2, VolumeX, X,
+  Mouse, Pin, PinOff, Shield, ShieldCheck, SlidersHorizontal, Usb, Video, Volume2, VolumeX, X,
 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { useSunshineDesktop } from '../../application/state/useSunshineDesktop';
 import type { SunshineConfig } from '../../domain/sunshine';
-import type { DesktopSurface } from '../../domain/desktopSurfaces';
+import { isGameWindow, type DesktopSurface } from '../../domain/desktopSurfaces';
 import type { DisplayLayout, LayoutRequest, NativeShortcut, Transfer, TransferRequest, WindowAction } from '../../domain/nativeWorkspace';
 import { clipboardSyncDirections } from '../../domain/nativeGrants';
 import { desktopCapabilities } from '../../domain/protocols/desktopCapabilities';
@@ -39,6 +39,7 @@ export type SunshinePanel = 'settings' | 'sound' | 'clipboard' | 'displays' | 's
 interface ToolbarProps {
   application?: boolean;
   native?: NativePermissions;
+  macHost?: boolean;
   nativePreferences?: Required<SunshineConfig>;
   nativeCapabilities?: readonly string[];
   surfaces?: readonly DesktopSurface[];
@@ -66,7 +67,7 @@ interface ToolbarProps {
   desktop: ReturnType<typeof useSunshineDesktop>;
   onAudit: () => void;
   config: Required<SunshineConfig>;
-  configure: (patch: SunshineConfig) => void;
+  configure: (patch: SunshineConfig, intent?: 'mute') => void;
   displays: { id: string; name: string; width?: number; height?: number; primary?: boolean }[];
   selectedDisplay?: string;
   onSelectDisplay?: (id: string) => void;
@@ -78,6 +79,7 @@ interface ToolbarProps {
   fullscreen: boolean;
   detached: boolean;
   revealed: boolean;
+  pointerLocked?: boolean;
   notice: string;
   panel: SunshinePanel;
   setPanel: (panel: ToolbarProps['panel']) => void;
@@ -110,8 +112,11 @@ function StreamStatistics({ stats, onHide }: { stats?: SunshineEvent; onHide: ()
       </span>
       <span className="grid grid-cols-2 gap-x-5 gap-y-1">
         {stats?.decodedFps != null ? <>
+          {stats.receivedFps != null && <span>{text('接收', 'Received')} {metric(stats.receivedFps, ' FPS', 1)}</span>}
           <span>{text('解码帧率', 'Decoded')} {metric(stats.decodedFps, ' FPS', 1)}</span>
           <span>{text('提交帧率', 'Submitted')} {metric(stats.submittedFps, ' FPS', 1)}</span>
+          {stats.renderedFps != null && <span>{text('呈现帧率', 'Rendered')} {metric(stats.renderedFps, ' FPS', 1)}</span>}
+          {stats.rendererDrops != null && <span>{text('渲染丢帧', 'Renderer drops')} {stats.rendererDrops}</span>}
         </> : <>
           <span>{text('接收', 'Received')} {metric(stats?.receivedFps, ' FPS', 1)}</span>
           <span>{text('显示', 'Displayed')} {metric(stats?.fps, ' FPS', 1)}</span>
@@ -156,13 +161,50 @@ function Action({ label, icon, shortcut, onClick, destructive, disabled, next }:
   );
 }
 
+function NativeAccessNotice({ grant, preferences, capabilities }: {
+  grant: NativePermissions;
+  preferences?: Required<SunshineConfig>;
+  capabilities?: readonly string[];
+}) {
+  const text = useSunshineText();
+  const input = !grant.input && (!capabilities || capabilities.includes('input'));
+  const audio = !grant.sound && (!capabilities || capabilities.includes('audio'));
+  if (!input && !audio) return null;
+  const missing = input && audio ? text('键鼠和声音', 'Keyboard, mouse and audio')
+    : input ? text('键鼠', 'Keyboard and mouse') : text('声音', 'Audio');
+  const enableInput = input && preferences?.viewOnly;
+  const enableAudio = audio && preferences?.audio === false;
+  const setting = enableInput && enableAudio ? text('键鼠控制和远端声音', 'keyboard, mouse and audio')
+    : enableInput ? text('「允许键鼠控制」', '“Allow keyboard and mouse”')
+      : enableAudio ? text('「允许播放远端声音」', '“Allow remote audio”') : undefined;
+  // A local preference may account for only one of two missing grants.
+  const hostOnly = preferences && input && audio && !!enableInput !== !!enableAudio
+    ? enableInput ? text('声音', 'audio') : text('键鼠', 'keyboard and mouse')
+    : undefined;
+  const hint = hostOnly
+    ? text(`在下方「下次连接」开启${setting}。重连时请对方同时允许${hostOnly}。`,
+      `Enable ${setting} under Next connection. When reconnecting, ask the host to also allow ${hostOnly}.`)
+    : setting
+    ? text(`在下方「下次连接」开启${setting}，再重新连接并请对方允许。`,
+      `Enable ${setting} under Next connection, then reconnect and ask the host to allow access.`)
+    : !preferences
+      ? text(`在本机「连接偏好」检查${missing}设置，重新连接时请对方允许。`,
+        `Check ${missing.toLowerCase()} in Connection preferences and ask the host to allow access when reconnecting.`)
+      : text(`重连时请对方允许${missing}。如已配对，请对方检查「设置 → 被控端 → 已配对设备」。`,
+        `Ask the host to allow ${missing.toLowerCase()} when reconnecting. If paired, check Settings → Host → Paired devices on the host.`);
+  return <div className="space-y-1 border-b border-border/60 p-3 text-xs">
+    <p className="font-medium">{text(`本次未授权${missing}`, `${missing} access not granted`)}</p>
+    <p className="text-muted-foreground">{hint}</p>
+  </div>;
+}
+
 export function SunshineToolbar({
   sessionId, application, hostLabel = 'Sunshine', desktop, onAudit, config, configure, displays, stats, playing, reconfiguring = false, fullscreen, detached, revealed, notice,
   panel, setPanel, onHover, onFullscreen, onMove, onOpenApps, onClose, onReconnect, onCommand,
-  reconnectSeconds, onCancelReconnect = onClose, native, nativePreferences, nativeCapabilities, selectedDisplay, onSelectDisplay,
+  reconnectSeconds, onCancelReconnect = onClose, native, macHost, nativePreferences, nativeCapabilities, selectedDisplay, onSelectDisplay,
   surfaces, surfaceFeatures, currentSurfaceId, nativePeerId, windowPlacement, windowMinimized, onOpenSurface, onRefreshSurfaces, onWindowAction, onShortcut,
   nativePower, onNativePower, nativeLayout, nativeLayoutKey, onNativeLayout, nativeTransfers, onNativeTransfer, onNativeMicrophone,
-  transferControls, pasteKind,
+  transferControls, pasteKind, pointerLocked,
 }: ToolbarProps) {
   const text = useSunshineText();
   const latency = stats?.latency;
@@ -212,11 +254,20 @@ export function SunshineToolbar({
   });
   const displayState = useSunshineDisplays(sessionId, playing && tools.displayManager, config.displayId, panel === 'displays');
   const { input: canControl, sound: canHear, assistant: canAssist, clipboard: hasClipboardAccess } = tools;
+  const sessionMic = tools.microphone && (!!native || usesSunshineWebInput());
   const syncDirections = native && clipboardSyncDirections(config.extra, native.extra);
   const canOpenView = tools.independentViews && playing && !!onOpenSurface && !!onRefreshSurfaces;
+  // Only the main desktop exposes the next-connection preferences. A catalog
+  // requests apps separately, even if the saved desktop preference is off.
+  const appAccessOff = nativePreferences && nativeCapabilities?.includes('applications')
+    && !nativePreferences.extra?.applications;
   const canManageWindow = tools.windowActions && !windowMinimized && surfaces?.some(s => s.id === currentSurfaceId && s.kind !== 'display');
   const desktopTarget = !currentSurfaceId || surfaces?.some(s => s.id === currentSurfaceId && s.kind === 'display');
-  const canSendKeys = !!native && playing && !!onShortcut && canControl && !config.viewOnly;
+  // A minimized Mac stream has no WebKit input surface or edge hotspot.
+  // Keep local controls reachable without dispatching keys to a hidden app.
+  const macMinimized = !!windowMinimized && usesSunshineWebInput();
+  const inputDisabled = !playing || config.viewOnly || macMinimized;
+  const canSendKeys = (!!native || usesSunshineWebInput()) && !!onShortcut && canControl && !inputDisabled;
   const canTransfer = tools.nativeTransfers && playing && !!onNativeTransfer;
   const showPower = !!native && !currentSurfaceId && playing && !!onNativePower
     && (nativeCapabilities?.includes('power') === true || surfaceFeatures?.includes('power') === true);
@@ -248,7 +299,9 @@ export function SunshineToolbar({
       || (!hasClipboardAccess && panel === 'clipboard')) setPanel(null);
   }, [showPower, tools.nativeCurtain, canSendKeys, canManageWindow, canOpenView, canArrange, canTransfer, tools.displayManager, tools.folders, tools.usb, canControl, canHear, hasClipboardAccess, panel, setPanel]);
   const gameLabel = text('游戏操控', 'Game controls');
-  const inputDisabled = !playing || config.viewOnly;
+  const lockLabel = text('锁定鼠标', 'Lock mouse');
+  const waitingForLock = pointerLocked === false && config.lockMouse && !config.viewOnly;
+  const gamePaused = !native && waitingForLock && config.gameMode;
   const clipboardDisabled = !playing || (!native && config.viewOnly);
   const iconButton = 'size-7 shrink-0 rounded-md';
   const keyboardFocus = '[&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-ring';
@@ -260,7 +313,7 @@ export function SunshineToolbar({
   const pinKey = fullscreen ? 'toolbarPinned' : 'windowToolbarPinned';
   const pinned = config[pinKey];
   const pinLabel = pinned ? text('自动隐藏工具栏', 'Auto-hide toolbar') : text('固定工具栏', 'Pin toolbar');
-  const barVisible = !floating || pinned || revealed || !!panel || displayMenuOpen || desktop.controlling
+  const barVisible = !floating || pinned || revealed || macMinimized || !!panel || displayMenuOpen || desktop.controlling
     || desktop.viewing || reconfiguring || !!incoming;
   const bar = useRef<HTMLDivElement>(null);
   const popup = useRef<HTMLElement>(null);
@@ -330,7 +383,7 @@ export function SunshineToolbar({
   if (!showToolbar) {
     if (windowed) return <SunshineWaitingBar title={hostLabel} onClose={onClose} />;
     return fullscreen ? (
-      <Button type="button" variant="ghost" size="sm" className="absolute right-2 top-2 z-10 gap-1"
+      <Button type="button" variant="ghost" size="sm" className="absolute right-2 top-2 z-20 gap-1"
         aria-label={fullscreenLabel} onClick={onFullscreen}>
         <Minimize size={15} /> {fullscreenLabel}
       </Button>
@@ -383,7 +436,7 @@ export function SunshineToolbar({
           </Button>}
           {!immersive && <div className={windowed ? 'hidden @min-[56rem]:contents' : 'contents'}>
             <div className="mx-0.5 hidden h-4 border-r border-border/70 @md:block" />
-            <SunshineSettings native={native} child={!!currentSurfaceId} application={application} key={playing ? 'ready' : 'waiting'} config={config} onChange={configure}
+            <SunshineSettings native={native} macHost={macHost} child={!!currentSurfaceId} application={application} key={playing ? 'ready' : 'waiting'} config={config} onChange={configure}
               receivedSize={playing && stats?.width && stats.height ? `${stats.width}×${stats.height}` : undefined}
               requestedFps={playing ? stats?.requestedFps : undefined}
               disabled={!playing} inSession section="display" onDisplayMenuChange={menuChanged} />
@@ -420,7 +473,7 @@ export function SunshineToolbar({
               className="h-7 gap-1 text-xs" onClick={() => setPanel(panel === 'transfers' ? null : 'transfers')}>
               <FolderOpen size={14} />{transferLabel}
             </Button>}
-            {native && tools.microphone && config.microphone && onNativeMicrophone &&
+            {sessionMic && config.microphone && onNativeMicrophone &&
               <Button type="button" size="sm" variant="destructive" className="h-7 text-xs" data-sunshine-panel-toggle
                 onClick={() => onNativeMicrophone(false)}>{text('关闭麦克风', 'Mute mic')}</Button>}
             {desktop.controlling ? (
@@ -441,28 +494,50 @@ export function SunshineToolbar({
               title={privacyLabel} aria-label={privacyLabel} aria-pressed={desktop.blocked} onClick={desktop.toggle}>
               {desktop.blocked ? <ShieldCheck size={15} /> : <Shield size={15} />}
             </Button>}
+            {waitingForLock && playing && canControl && !inputDisabled && !panel && (
+              <Button type="button" variant="outline" size="sm" className="h-7 gap-1 px-2 text-xs"
+                onClick={() => configure({ lockMouse: true })}>
+                {gamePaused ? <Gamepad2 size={14} /> : <Mouse size={14} />}
+                {text('恢复控制', 'Resume control')}
+              </Button>
+            )}
+            {playing && native && canControl && (!immersive || isGameWindow(currentSurfaceId)) &&
+              <Button type="button" variant="ghost" size="icon"
+                className={cn(iconButton, 'hidden @min-[46rem]:inline-flex', config.lockMouse && !waitingForLock && !inputDisabled && 'bg-primary/10 text-primary')}
+                disabled={inputDisabled} aria-label={lockLabel} aria-pressed={!!config.lockMouse && !waitingForLock && !inputDisabled}
+                title={config.viewOnly ? viewOnlyLabel : config.lockMouse
+                  ? text('取消鼠标锁定', 'Unlock mouse')
+                  : text(`锁定鼠标 · ${releaseShortcut()} 释放键鼠`, `Lock mouse · ${releaseShortcut()} to release input`)}
+                onClick={() => configure({ lockMouse: !config.lockMouse })}>
+                <Mouse size={16} />
+              </Button>}
             {!immersive && playing && <div className="hidden items-center gap-0.5 @min-[46rem]:flex">
               {canSendKeys && <Button type="button" variant="ghost" size="icon" className={iconButton}
                 title={titles.shortcuts} aria-label={titles.shortcuts} data-sunshine-panel-toggle
                 aria-expanded={panel === 'shortcuts'} onClick={() => setPanel(panel === 'shortcuts' ? null : 'shortcuts')}>
                 <Keyboard size={16} />
               </Button>}
-              {canControl && <Button type="button" variant="ghost" size="icon"
-                className={cn(iconButton, config.gameMode && !config.viewOnly && 'bg-primary/10 text-primary')}
-                disabled={config.viewOnly} aria-label={gameLabel} aria-pressed={config.gameMode && !config.viewOnly}
+              {canControl && !native && (gamePaused ? <Button type="button" variant="ghost" size="sm"
+                className="h-7 shrink-0 gap-1 px-2 text-xs" disabled={inputDisabled}
+                title={text('关闭游戏操控，恢复普通鼠标和输入法', 'Turn off game controls and restore the pointer and text input')}
+                onClick={() => configure(gameControls(false))}>
+                <Mouse size={14} />{text('桌面操控', 'Desktop controls')}
+              </Button> : <Button type="button" variant="ghost" size="icon"
+                className={cn(iconButton, config.gameMode && !waitingForLock && !config.viewOnly && 'bg-primary/10 text-primary')}
+                disabled={inputDisabled} aria-label={gameLabel} aria-pressed={!!config.gameMode && !waitingForLock && !config.viewOnly}
                 title={config.viewOnly ? viewOnlyLabel : config.gameMode
-                  ? text('切换到办公操控', 'Switch to desktop controls')
+                  ? text('关闭游戏操控', 'Turn off game controls')
                   : text(`游戏操控 · ${releaseShortcut()} 释放键鼠`, `Game controls · ${releaseShortcut()} to release input`)}
                 onClick={() => configure(gameControls(!config.gameMode))}>
                 <Gamepad2 size={16} />
-              </Button>}
+              </Button>)}
               {hasClipboardAccess && <Button type="button" variant="ghost" size="icon" className={iconButton} disabled={clipboardDisabled}
                 title={clipboardDisabled ? viewOnlyLabel : titles.clipboard} aria-label={titles.clipboard}
                 data-sunshine-panel-toggle aria-expanded={panel === 'clipboard'} onClick={() => setPanel(panel === 'clipboard' ? null : 'clipboard')}>
                 <ClipboardPaste size={15} />
               </Button>}
               <Button type="button" variant="ghost" size="icon" className={iconButton}
-                title={screenshotLabel} aria-label={screenshotLabel} onClick={() => onCommand('screenshot')}>
+                disabled={macMinimized} title={screenshotLabel} aria-label={screenshotLabel} onClick={() => onCommand('screenshot')}>
                 <Camera size={15} />
               </Button>
             </div>}
@@ -550,7 +625,7 @@ export function SunshineToolbar({
           </header>
           {panel === 'surfaces' ? canOpenView && surfaces && onOpenSurface && onRefreshSurfaces && (
             <DesktopSurfacePicker text={text} surfaces={surfaces} current={currentSurfaceId ?? (selectedDisplay && 'display:' + selectedDisplay)}
-              applicationAccess={!native?.extra?.applications ? 'permission'
+              applicationAccess={!native?.extra?.applications ? (appAccessOff ? 'preferences' : 'permission')
                 : nativeLayout?.screens.some(s => s.private) ? 'private'
                 : surfaceFeatures?.includes('window') ? 'allowed' : 'unsupported'}
               canLaunch={canControl && !config.viewOnly && surfaceFeatures?.includes('window') === true} scope={nativeLayoutKey}
@@ -558,19 +633,22 @@ export function SunshineToolbar({
               onRefresh={onRefreshSurfaces} onOpen={onOpenSurface} onClose={() => setPanel(null)} />
           ) : panel === 'shortcuts' ? canSendKeys && onShortcut && (
             <div className="space-y-1 p-2">
-              {desktopTarget && <>
-                <Action icon={<MonitorUp size={14} />} label={text('显示桌面', 'Show desktop')} shortcut="Win+D" onClick={() => onShortcut('showDesktop')} />
+              {desktopTarget && macHost && <Action icon={<AppWindow size={14} />} label={text('切换应用', 'Switch app')} shortcut="⌘+Tab" onClick={() => onShortcut('switchWindow')} />}
+              {desktopTarget && !macHost && <>
+                <Action icon={<AppWindow size={14} />} label={text('开始菜单', 'Start menu')} shortcut={usesSunshineWebInput() ? '⌘ / Win' : 'Win'} onClick={() => onShortcut('startMenu')} />
+                <Action icon={<MonitorUp size={14} />} label={text('显示桌面', 'Show desktop')} shortcut={usesSunshineWebInput() ? '⌘D / Win+D' : 'Win+D'} onClick={() => onShortcut('showDesktop')} />
                 <Action icon={<AppWindow size={14} />} label={text('切换窗口', 'Switch window')} shortcut="Alt+Tab" onClick={() => onShortcut('switchWindow')} />
                 <Action icon={<FolderOpen size={14} />} label={text('文件资源管理器', 'File Explorer')} shortcut="Win+E" onClick={() => onShortcut('explorer')} />
                 <Action icon={<Activity size={14} />} label={text('任务管理器', 'Task Manager')} shortcut="Ctrl+Shift+Esc" onClick={() => onShortcut('taskManager')} />
               </>}
-              <Action icon={<Keyboard size={14} />} label={text('全选', 'Select all')} shortcut="Ctrl+A" onClick={() => onShortcut('selectAll')} />
-              <Action icon={<Keyboard size={14} />} label={text('远端复制', 'Copy on remote')} shortcut="Ctrl+C" onClick={() => onShortcut('copy')} />
-              <Action icon={<Keyboard size={14} />} label={text('远端粘贴', 'Paste on remote')} shortcut="Ctrl+V" onClick={() => onShortcut('paste')} />
+              <Action icon={<Keyboard size={14} />} label={text('全选', 'Select all')} shortcut={macHost ? '⌘+A' : 'Ctrl+A'} onClick={() => onShortcut('selectAll')} />
+              <Action icon={<Keyboard size={14} />} label={text('远端复制', 'Copy on remote')} shortcut={macHost ? '⌘+C' : 'Ctrl+C'} onClick={() => onShortcut('copy')} />
+              <Action icon={<Keyboard size={14} />} label={text('远端粘贴', 'Paste on remote')} shortcut={macHost ? '⌘+V' : 'Ctrl+V'} onClick={() => onShortcut('paste')} />
               <Action icon={<Keyboard size={14} />} label={text('取消', 'Escape')} shortcut="Esc" onClick={() => onShortcut('escape')} />
             </div>
           ) : panel === 'transfers' ? canTransfer && native && onNativeTransfer && (
-            <NativeTransfers grant={native} transfers={nativeTransfers} controls={transferControls} pasteKind={pasteKind} onRequest={onNativeTransfer} />
+            <NativeTransfers grant={native} transfers={nativeTransfers} controls={transferControls} pasteKind={pasteKind}
+              onReturnToSession={() => setPanel(null)} onRequest={onNativeTransfer} />
           ) : panel === 'privacy' ? tools.nativeCurtain && onNativeLayout && (
             <div className="space-y-3 p-3 text-sm">
               <HostCover layout={nativeLayout} send={onNativeLayout} viewOnly={!!config.viewOnly} />
@@ -641,7 +719,7 @@ export function SunshineToolbar({
               <div className="flex items-center gap-2">
                 <Button type="button" size="icon" variant="ghost" className={iconButton}
                   disabled={!playing} aria-label={muted ? text('取消静音', 'Unmute') : text('静音', 'Mute')}
-                  onClick={() => configure({ audio: muted, volume: config.volume || lastAudible.current })}>
+                  onClick={() => configure({ audio: muted, volume: config.volume || lastAudible.current }, 'mute')}>
                   {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
                 </Button>
                 <input type="range" min={0} max={100} className="min-w-0 flex-1 accent-primary"
@@ -649,6 +727,9 @@ export function SunshineToolbar({
                   onChange={event => configure({ audio: true, volume: Number(event.target.value) })} />
                 <span className="w-10 text-right text-xs tabular-nums">{muted ? 0 : config.volume}%</span>
               </div>
+              {native && application && usesSunshineWebInput() && <p className="text-xs text-muted-foreground">
+                {text('同一连接的远程应用共用音量。', 'Remote apps on this connection share one volume level.')}
+              </p>}
               {output && <div className="space-y-1 border-t border-border/60 pt-2 text-xs">
                 {output.device && <p className="break-words">{output.device}</p>}
                 <p className={audioIssue ? 'text-amber-500' : 'text-muted-foreground'}>{outputLabel}</p>
@@ -657,25 +738,14 @@ export function SunshineToolbar({
           ) : panel !== 'settings' ? (
             <div inert={!playing} aria-busy={!playing} className={cn('p-3', !playing && 'opacity-60')}>
               {/* Portaled pickers sit outside the inert panel. Discard them on a stream transition. */}
-              <SunshineSettings native={native} child={!!currentSurfaceId} application={application} key={playing ? 'ready' : 'waiting'} config={config} onChange={configure}
+              <SunshineSettings native={native} macHost={macHost} child={!!currentSurfaceId} application={application} key={playing ? 'ready' : 'waiting'} config={config} onChange={configure}
                 inSession section="advanced" group={panel} displays={displays}
                 activeFormat={playing ? stats : undefined}
                 requestedBitrate={stats?.requestedBitrate} hostMaxBitrate={stats?.hostMaxBitrate} />
             </div>
           ) : (
             <>
-              {native && playing && (!canControl || !canHear) && (
-                <div className="space-y-1 border-b border-border/60 p-3 text-xs">
-                  <p className="font-medium">{!canControl && !canHear
-                    ? text('本次未授权键鼠和声音', 'Keyboard, mouse and audio access not granted')
-                    : !canControl ? text('本次未授权键鼠', 'Keyboard and mouse access not granted')
-                      : text('本次未授权声音', 'Audio access not granted')}</p>
-                  <p className="text-muted-foreground">{text(
-                    '先检查本机的「连接偏好」。如果仍然只能观看，请在被控电脑的「设置 → 被控端 → 已配对设备」中检查键鼠权限，再重新连接。',
-                    'Check Connection preferences. If you still have view-only access, check the device under Settings → Host → Paired devices on the host and reconnect.',
-                  )}</p>
-                </div>
-              )}
+              {native && playing && <NativeAccessNotice grant={native} preferences={nativePreferences} capabilities={nativeCapabilities} />}
               {windowed && playing && <div className="border-b border-border/60 p-2 @min-[56rem]:hidden">
                 <SunshineSettings native={native} config={config} onChange={configure} inSession section="display" />
               </div>}
@@ -689,11 +759,13 @@ export function SunshineToolbar({
                 {showPower && <Action icon={<Power size={14} />} next
                   label={nativePower?.state === 'pending' ? text('查看电源操作', 'View power action') : titles.power}
                   onClick={() => setPanel('power')} />}
-                {native && tools.microphone && onNativeMicrophone && <label className="flex items-center justify-between px-2 py-1.5 text-xs">
+                {sessionMic && onNativeMicrophone && <label className="flex items-center justify-between px-2 py-1.5 text-xs">
                   <span>{text('转发本机麦克风', 'Forward local microphone')}
-                    <span className="block text-muted-foreground">{text('切换窗口或断开后停止', 'Stops on focus loss or disconnect')}</span>
+                    <span className="block text-muted-foreground">{native
+                      ? text('切换窗口或断开后停止', 'Stops on focus loss or disconnect')
+                      : text('首次需短暂重连，随后再次点击开启。切换窗口后停止。', 'First reconnect to prepare the channel, then switch on. Stops on focus loss.')}</span>
                   </span>
-                  <Switch disabled={!playing} checked={config.microphone}
+                  <Switch disabled={!playing || (usesSunshineWebInput() && config.viewOnly && !config.microphone)} checked={config.microphone}
                     aria-label={text('转发本机麦克风', 'Forward local microphone')} onCheckedChange={onNativeMicrophone} />
                 </label>}
                 {canManageWindow && onWindowAction && <>
@@ -728,7 +800,7 @@ export function SunshineToolbar({
                   onClick={() => onCommand('paste')} />}
                 {native && hasClipboardAccess && <Action disabled={clipboardDisabled} icon={<ClipboardPaste size={14} />}
                   label={titles.clipboard} next onClick={() => setPanel('clipboard')} />}
-                <Action disabled={!playing} icon={<Camera size={14} />} label={screenshotLabel} onClick={() => onCommand('screenshot')} />
+                <Action disabled={!playing || macMinimized} icon={<Camera size={14} />} label={screenshotLabel} onClick={() => onCommand('screenshot')} />
               </div>
               <div className="space-y-0.5 p-2">
                 {canControl && <Action disabled={!playing} icon={<Gamepad2 size={14} />} label={titles.input} next onClick={() => setPanel('input')} />}
@@ -749,7 +821,7 @@ export function SunshineToolbar({
       {playing && config.statistics && <StreamStatistics stats={stats} onHide={() => configure({ statistics: false })} />}
       {playing && notice && (
         <div data-sunshine-overlay="" role="status"
-          className="absolute bottom-4 left-1/2 z-10 max-w-[80%] -translate-x-1/2 rounded-lg border border-white/15 bg-zinc-950 px-3 py-2 text-xs text-white">
+          className="pointer-events-none absolute bottom-4 left-1/2 z-10 max-w-[80%] -translate-x-1/2 rounded-lg border border-white/15 bg-zinc-950 px-3 py-2 text-xs text-white">
           {notice}
         </div>
       )}

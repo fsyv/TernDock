@@ -344,6 +344,27 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     }
   });
 
+  await t.test('Mac app switching during a grab leaves Tab local and clears held keys before blur', async () => {
+    await render({ keyboardGrabActive: true, mapCmdToCtrl: true });
+    const platform = Object.getOwnPropertyDescriptor(env.window.navigator, 'platform');
+    Object.defineProperty(env.window.navigator, 'platform', { value: 'MacIntel', configurable: true });
+    try {
+      events.length = 0;
+      const down = (code: string, key: string, metaKey: boolean, repeat = false) => new env.window.KeyboardEvent(
+        'keydown', { code, key, bubbles: true, cancelable: true, metaKey, repeat });
+      await dispatchDomEvent(canvas, down('KeyW', 'w', false));
+      const tab = down('Tab', 'Tab', true);
+      await dispatchDomEvent(canvas, tab);
+      assert.equal(tab.defaultPrevented, false);
+      assert.equal(ref.current!.isLocalInputHeld!(), false);
+      await dispatchDomEvent(canvas, down('KeyW', 'w', false, true));
+      assert.deepEqual(events.filter(([kind]) => kind === 'keyDown'), [['keyDown', 0x11]]);
+    } finally {
+      if (platform) Object.defineProperty(env.window.navigator, 'platform', platform);
+      else Reflect.deleteProperty(env.window.navigator, 'platform');
+    }
+  });
+
   await t.test('Mac Command releases a missing shortcut keyup before Ctrl without dropping Shift', async () => {
     await render({ keyboardGrabActive: false, mapCmdToCtrl: true });
     events.length = 0;
@@ -395,6 +416,8 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     await dispatchDomEvent(ime, new env.window.CompositionEvent('compositionend', {
       data: committed, bubbles: true,
     }));
+    assert.equal(ime.value, '');
+    await t.waitFor(() => assert.equal(ref.current!.isLocalInputHeld!(), false), { timeout: 3500 });
     assert.equal(events.filter(([kind]) => kind === 'textDown').map(([, ch]) => ch).join(''), committed);
   });
 
@@ -525,7 +548,7 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     }
   });
 
-  await t.test('RDP MCP sends long editor input in small, ordered bursts without splitting surrogate pairs', async () => {
+  await t.test('RDP MCP sends long editor input one character at a time without splitting surrogate pairs', async () => {
     // A single 81-character input lost or reordered characters on a Windows
     // desktop even though the RDP transport accepted the transaction.
     const text = 'a'.repeat(23) + '🚀' + '测'.repeat(23) + '🚀' + '0123456789'.repeat(3) + 'end';
@@ -538,14 +561,14 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     };
     try {
       await ref.current!.performAiAction!({ type: 'type', text });
-      assert.deepEqual(bursts, [24, 24, 24, 9]);
+      assert.deepEqual(bursts, Array.from(text, () => 1));
       assert.deepEqual(events, Array.from(text).flatMap(ch => [['textDown', ch], ['textUp', ch]]));
     } finally {
       channel.applied = () => {};
     }
   });
 
-  await t.test('RDP AI yields before the next text burst and stops on takeover', async () => {
+  await t.test('RDP AI yields before the next character and stops on takeover', async () => {
     const abort = new AbortController();
     events.length = 0;
     const prefix = '中🚀'.repeat(12);
@@ -554,7 +577,135 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     await Promise.resolve();
     abort.abort();
     await typing;
-    assert.deepEqual(events, Array.from(prefix).flatMap(ch => [['textDown', ch], ['textUp', ch]]));
+    assert.deepEqual(events, [['textDown', '中'], ['textUp', '中']]);
+  });
+
+  await t.test('RDP terminal input yields before a final CRLF and abort stops the submit', async () => {
+    const abort = new AbortController();
+    events.length = 0;
+    const text = 'A0 你好!'.repeat(14) + '🚀z';
+    const chunks: number[] = [];
+    let sent = 0;
+    channel.applied = () => {
+      chunks.push((events.length - sent) / 2);
+      sent = events.length;
+      if (sent === Array.from(text).length * 2) abort.abort();
+    };
+    try {
+      await ref.current!.performAiAction!({ type: 'type', text: text + '\r\n' }, { signal: abort.signal });
+      assert.deepEqual(chunks, Array.from(text, () => 1));
+      assert.deepEqual(events, Array.from(text).flatMap(ch => [['textDown', ch], ['textUp', ch]]));
+    } finally {
+      channel.applied = () => {};
+    }
+  });
+
+  await t.test('a reset while the last RDP character settles stops the following MCP key', async (subtest) => {
+    const sessionId = 'test-rdp-pointer';
+    subtest.after(registerRemoteDesktopController(sessionId, {
+      getState: () => ({ connected: true, viewOnly: false, protocol: 'rdp', desktopWidth: 1280, desktopHeight: 800 }),
+      performAction: (action, options) => ref.current!.performAiAction!(action, options),
+      releaseAllInputs: () => ref.current!.releaseAllInputs(),
+    }));
+    events.length = 0;
+    channel.applied = () => {
+      if (events.length === 50) queueMicrotask(() => ref.current!.releaseAllInputs());
+    };
+    try {
+      const result = await executeRemoteDesktopActions(sessionId, [
+        { type: 'type', text: 'x'.repeat(25) }, { type: 'key', key: 'Enter' },
+      ], { chatSessionId: '__external_mcp__', interActionDelayMs: 0 });
+      assert.equal(result.ok, false);
+      assert.ok(events.some(([kind]) => kind === 'reset'));
+      assert.ok(!events.some(([kind]) => kind === 'keyDown'));
+    } finally {
+      channel.applied = () => {};
+    }
+  });
+
+  await t.test('RDP manual typing keeps a following commit and physical Enter after the whole line', async () => {
+    await render();
+    const ime = env.document.querySelector('textarea')!;
+    ime.focus();
+    events.length = 0;
+    const text = '界'.repeat(23) + '🚀' + 'ABC123'.repeat(6);
+    ref.current!.typeText(text);
+    assert.equal(events.length, 2);
+    assert.equal(ref.current!.isLocalInputHeld!(), true);
+    ref.current!.typeText('。');
+    for (const type of ['keydown', 'keyup']) {
+      await dispatchDomEvent(ime, new env.window.KeyboardEvent(type, {
+        code: 'Enter', key: 'Enter', keyCode: 13, bubbles: true, cancelable: true,
+      }));
+    }
+    await t.waitFor(() => assert.equal(ref.current!.isLocalInputHeld!(), false), { timeout: 1500 });
+    assert.deepEqual(events, [
+      ...Array.from(text + '。').flatMap(ch => [['textDown', ch], ['textUp', ch]]),
+      ['keyDown', 28], ['keyUp', 28],
+    ]);
+  });
+
+  await t.test('typing and keypad Enter cannot truncate or submit a partial paste', async () => {
+    await render();
+    const ime = env.document.querySelector('textarea')!;
+    ime.focus();
+    events.length = 0;
+    const text = 'abc123'.repeat(10);
+    ref.current!.typeText(text);
+    for (const [code, key] of [['ShiftLeft', 'Shift'], ['KeyA', 'A'], ['NumpadEnter', 'Enter']]) {
+      for (const type of ['keydown', 'keyup']) {
+        await dispatchDomEvent(ime, new env.window.KeyboardEvent(type, {
+          code, key, location: code === 'NumpadEnter' ? 3 : 0, bubbles: true, cancelable: true,
+        }));
+      }
+    }
+    await t.waitFor(() => assert.equal(ref.current!.isLocalInputHeld!(), false), { timeout: 1500 });
+    assert.deepEqual(events, [
+      ...Array.from(text).flatMap(ch => [['textDown', ch], ['textUp', ch]]),
+      ...[0x2a, 0x1e, 0xe01c].flatMap(scan => [['keyDown', scan], ['keyUp', scan]]),
+    ]);
+  });
+
+  await t.test('Escape cancels the remaining paste and the queued keypad submit', async () => {
+    await render();
+    const ime = env.document.querySelector('textarea')!;
+    ime.focus();
+    events.length = 0;
+    ref.current!.typeText('y'.repeat(55));
+    for (const [code, key] of [['NumpadEnter', 'Enter'], ['Escape', 'Escape']]) {
+      for (const type of ['keydown', 'keyup']) {
+        await dispatchDomEvent(ime, new env.window.KeyboardEvent(type, {
+          code, key, bubbles: true, cancelable: true,
+        }));
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 125));
+    assert.equal(ref.current!.isLocalInputHeld!(), false);
+    assert.deepEqual(events.filter(([kind]) => kind !== 'reset' && kind !== 'sync'),
+      [['textDown', 'y'], ['textUp', 'y']]);
+  });
+
+  await t.test('RDP discards pending manual text and submit on blur, tab switch, reset or failure', async () => {
+    for (const stop of ['blur', 'tab', 'reset', 'failure']) {
+      await render();
+      events.length = 0;
+      ref.current!.typeText('x'.repeat(24) + 'suffix\r\n');
+      if (stop === 'blur') await dispatchDomEvent(env.window, new env.window.Event('blur'));
+      if (stop === 'tab') {
+        await render({ isVisible: false });
+        await render();
+      }
+      if (stop === 'reset') ref.current!.releaseAllInputs();
+      if (stop === 'failure') channel.fail = true;
+      try {
+        await new Promise(resolve => setTimeout(resolve, 110));
+        assert.equal(ref.current!.isLocalInputHeld!(), false);
+        assert.deepEqual(events.filter(([kind]) => kind !== 'reset' && kind !== 'sync'),
+          [['textDown', 'x'], ['textUp', 'x']]);
+      } finally {
+        channel.fail = false;
+      }
+    }
   });
 
   await t.test('RDP AI never releases the new human input after a takeover', async () => {
@@ -750,6 +901,19 @@ test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => 
     assert.deepEqual(browserReads, []);
     assert.deepEqual(events, [['clipboard', 'Windows 原生剪贴板']]);
     events.length = 0;
+    let snapshots = 0;
+    Object.assign(bridge, { readClipboardForSync: async (includeImage: boolean) => {
+      assert.equal(includeImage, true);
+      snapshots++;
+      if (snapshots === 1) return { text: '', pngBytes: null };
+      throw new Error('changed during read');
+    } });
+    await channel.update();
+    await channel.update();
+    assert.equal(snapshots, 2);
+    assert.equal(nativeReads, 4);
+    assert.deepEqual(browserReads, []);
+    assert.deepEqual(events, []);
     // Standalone browser preview has no native bridge.
     Reflect.deleteProperty(env.window, 'netcatty');
     await channel.update();

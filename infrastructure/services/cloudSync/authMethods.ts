@@ -69,6 +69,7 @@ export async function startProviderAuthImpl(this: any,
         // GitHub uses Device Flow
         const ghAdapter = adapter as GitHubAdapter;
         const deviceFlow = await ghAdapter.startAuth();
+        if (!this.isActiveAuthAttempt(provider, authAttemptId)) throw new Error(`${provider} auth superseded`);
 
         return {
           type: 'device_code',
@@ -86,10 +87,12 @@ export async function startProviderAuthImpl(this: any,
         if (provider === 'google') {
           const gdAdapter = adapter as GoogleDriveAdapter;
           const url = await gdAdapter.startAuth(redirectUri);
+          if (!this.isActiveAuthAttempt(provider, authAttemptId)) throw new Error(`${provider} auth superseded`);
           return { type: 'url', data: { url, redirectUri, authAttemptId } };
         } else {
           const odAdapter = adapter as OneDriveAdapter;
           const url = await odAdapter.startAuth(redirectUri);
+          if (!this.isActiveAuthAttempt(provider, authAttemptId)) throw new Error(`${provider} auth superseded`);
           return { type: 'url', data: { url, redirectUri, authAttemptId } };
         }
       }
@@ -165,6 +168,9 @@ export async function completeGitHubAuthImpl(this: any,
       const sameAccount = newId !== null && previousId !== null && newId === previousId;
       if (!sameAccount) {
         await clearProviderMergeStateImpl.call(this, 'github');
+        if (authAttemptId != null && !this.isActiveAuthAttempt('github', authAttemptId)) {
+          throw new Error('github auth superseded');
+        }
       }
       if (newId) {
         this.saveProviderAccountId('github', newId);

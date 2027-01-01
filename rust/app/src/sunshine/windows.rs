@@ -96,9 +96,23 @@ impl AppPlacement {
 }
 
 impl Geometry {
+    fn saved_scale(&self) -> Option<f64> {
+        self.scale.filter(|s| (0.5..=10.0).contains(s))
+    }
+
     // A window can straddle monitors or have its title bar just outside the
     // work area. A single point would pick the wrong monitor in both cases.
-    fn overlap(&self, origin: PhysicalPosition<i32>, size: PhysicalSize<u32>) -> u64 {
+    fn overlap(&self, origin: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale: f64) -> u64 {
+        // On macOS each monitor multiplies its global point coordinates by
+        // its own backing scale. Compare all work areas in the saved window's
+        // pixel grid. Legacy records without a scale retain their raw bounds.
+        let (origin, size) = match self.saved_scale() {
+            Some(old) if cfg!(target_os = "macos") => (
+                origin.to_logical::<f64>(scale).to_physical::<i32>(old),
+                size.to_logical::<f64>(scale).to_physical::<u32>(old),
+            ),
+            _ => (origin, size),
+        };
         let extent = |a: i32, w: u32, b: i32, v: u32| {
             let start = i64::from(a.max(b));
             let end = (i64::from(a) + i64::from(w)).min(i64::from(b) + i64::from(v));
@@ -109,7 +123,11 @@ impl Geometry {
     }
 
     fn rescale(&mut self, scale: f64) {
-        if let Some(old) = self.scale.filter(|s| (0.5..=10.0).contains(s)) {
+        if let Some(old) = self.saved_scale() {
+            if cfg!(target_os = "macos") {
+                self.x = (f64::from(self.x) * scale / old).round() as i32;
+                self.y = (f64::from(self.y) * scale / old).round() as i32;
+            }
             self.width = (f64::from(self.width) * scale / old).round() as u32;
             self.height = (f64::from(self.height) * scale / old).round() as u32;
         }
@@ -147,6 +165,24 @@ impl Geometry {
         self.y = self
             .y
             .clamp(origin.y, origin.y + (size.height - self.height) as i32);
+    }
+}
+
+// AppKit positions the window in points. Passing physical values would
+// make Tao convert them using the popup's current screen, before it moves.
+fn popup_position(position: PhysicalPosition<i32>, scale: f64) -> tauri::Position {
+    if cfg!(target_os = "macos") {
+        position.to_logical::<f64>(scale).into()
+    } else {
+        position.into()
+    }
+}
+
+fn popup_size(size: PhysicalSize<u32>, scale: f64) -> tauri::Size {
+    if cfg!(target_os = "macos") {
+        size.to_logical::<f64>(scale).into()
+    } else {
+        size.into()
     }
 }
 
@@ -212,7 +248,7 @@ fn position_popup(owner: &WebviewWindow, window: &WebviewWindow, session: &Sessi
         window.available_monitors().ok()?.into_iter().filter_map(|monitor| {
             let area = monitor.work_area();
             if area.size.width == 0 || area.size.height == 0 { return None; }
-            let overlap = saved.overlap(area.position, area.size);
+            let overlap = saved.overlap(area.position, area.size, monitor.scale_factor());
             // Some systems report the same name for two displays. Prefer the
             // one that overlaps the old position among matching names.
             let matches = anchor.map_or(overlap > 0, |a| monitor_id(&monitor) == Some(a.monitor));
@@ -265,20 +301,22 @@ fn position_popup(owner: &WebviewWindow, window: &WebviewWindow, session: &Sessi
     }
     // Let Windows process the move to the target DPI before applying the
     // physical client size, otherwise WM_DPICHANGED rescales it a second time.
+    #[cfg(not(target_os = "macos"))]
     window.set_position(area.position).ok()?;
-    if frame.is_some() && (f64::from(area.size.width) < 480.0 * scale
+    if (frame.is_some() || cfg!(target_os = "macos")) && (f64::from(area.size.width) < 480.0 * scale
         || f64::from(area.size.height) < 300.0 * scale)
     {
-        let _ = window.set_min_size(Some(PhysicalSize::new(
+        let minimum = PhysicalSize::new(
             area.size.width.min((480.0 * scale).round() as u32),
             area.size.height.min((300.0 * scale).round() as u32),
-        )));
+        );
+        let _ = window.set_min_size(Some(popup_size(minimum, scale)));
     }
     window
-        .set_size(PhysicalSize::new(saved.width, saved.height))
+        .set_size(popup_size(PhysicalSize::new(saved.width, saved.height), scale))
         .ok()?;
     window
-        .set_position(PhysicalPosition::new(saved.x, saved.y))
+        .set_position(popup_position(PhysicalPosition::new(saved.x, saved.y), scale))
         .ok()?;
     {
         let mut view = session.view.lock().unwrap();
@@ -357,6 +395,45 @@ fn write_geometry(session: &Session, closed_app: bool) -> Option<()> {
     hosts::write(&path, &serde_json::to_vec(&geometry).ok()?).ok()
 }
 
+// Never look up a launcher by title or address. A replacement with the
+// same session ID may already belong to another connection.
+#[cfg(target_os = "macos")]
+pub(super) fn order_launcher(session: &Session, closing: &WebviewWindow) -> Option<()> {
+    let (parent_id, link) = {
+        let view = session.view.lock().ok()?;
+        if !super::native::game_window(&view.input) { return None; }
+        (view.input["nativeParentSessionId"].as_str()?.to_owned(), view.adapter_link.clone()?)
+    };
+    let streams = session.app.state::<Streams>();
+    let parent = streams.sessions.lock().ok()?.get(&parent_id)?.clone();
+    if session.host_id != parent.host_id || session.root != parent.root { return None; }
+    let label = {
+        let view = parent.view.lock().ok()?;
+        if view.stopped || !view.ready || !link.shares_connection(view.adapter_link.as_ref()?)
+            || view.adapter_pause.as_ref().is_some_and(|e| e["paused"] == true) {
+            return None;
+        }
+        view.detached.clone()?
+    };
+    let source = session.app.get_webview_window(&label)?;
+    let game = closing.clone();
+    closing.run_on_main_thread(move || {
+        if let (Ok(game), Ok(source)) = (super::window_id(&game), super::window_id(&source)) {
+            deskferry_stream::macos::order_launcher(game, source);
+        }
+    }).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn sync_window_menu(window: &WebviewWindow, opening: bool) {
+    let popup = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        if let Ok(parent) = super::window_id(&popup) {
+            deskferry_stream::macos::player_window_menu(parent, opening);
+        }
+    });
+}
+
 // Snapshot under the lock and perform native operations only after releasing it.
 // Use catalog identities for titles, never the most recent foreground window.
 pub(super) fn refresh_application(session: &Session) {
@@ -383,6 +460,8 @@ pub(super) fn refresh_application(session: &Session) {
     if let Some((label,title,icon))=snapshot
         && let Some(window)=session.app.get_webview_window(&label) {
         let _=window.set_title(&title);
+        #[cfg(target_os = "macos")]
+        sync_window_menu(&window, false);
         if let Some(icon)=icon { let _=window.set_icon(tauri::image::Image::new_owned(icon,16,16)); }
     }
 }
@@ -487,6 +566,7 @@ pub(super) fn claim(window: &WebviewWindow) -> Result<Value, String> {
             return Err("独立窗口已关闭".into());
         }
         if view.owner != window.label() {
+            view.discard_pending_drop();
             view.owner = window.label().to_owned();
             view.layout = None;
             if let Some(surface) = &view.surface {
@@ -502,6 +582,8 @@ pub(super) fn claim(window: &WebviewWindow) -> Result<Value, String> {
     // Foreground activation is best effort. A visible, unfocused player can
     // still be activated with a click and must receive its session payload.
     let _ = window.set_focus();
+    #[cfg(target_os = "macos")]
+    sync_window_menu(window, true);
     session.emit(json!({"type":"detached"}));
     Ok(payload)
 }
@@ -531,7 +613,10 @@ pub(super) fn reattach(window: &WebviewWindow, session: &Session) -> Result<(), 
             #[cfg(target_os = "macos")]
             surface.hide();
         }
-        view.owner = session.root.clone();
+        if view.owner != session.root {
+            view.discard_pending_drop();
+            view.owner = session.root.clone();
+        }
         view.layout = None;
         view.detached = None;
         // Late blur events from the popup are rejected after the owner flips.
@@ -638,19 +723,57 @@ mod tests {
     }
 
     #[test]
+    fn detached_popup_uses_the_destination_display_even_before_the_move() {
+        for (current, target, x, y) in [(2.0, 1.0, 2208, 40), (1.0, 2.0, -3217, -43)] {
+            let origin = PhysicalPosition::new(x, y);
+            let size = PhysicalSize::new(961, 601);
+            let position = popup_position(origin, target);
+            let dimensions = popup_size(size, target);
+            if cfg!(target_os = "macos") {
+                // Tao still has the old window's backing scale at this point.
+                assert_eq!(position.to_logical::<f64>(current), origin.to_logical::<f64>(target));
+                assert_eq!(dimensions.to_logical::<f64>(current), size.to_logical::<f64>(target));
+            } else {
+                assert_eq!(position, tauri::Position::Physical(origin));
+                assert_eq!(dimensions, tauri::Size::Physical(size));
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_detached_bounds_compare_mixed_displays_in_one_coordinate_space() {
+        let primary = (PhysicalPosition::new(0, 0), PhysicalSize::new(3456, 2234));
+        let external = (PhysicalPosition::new(1728, -120), PhysicalSize::new(1920, 1080));
+        // Both windows used to appear completely inside both displays.
+        let retina: Geometry = serde_json::from_str(
+            r#"{"x":1900,"y":80,"width":1200,"height":720,"scale":2.0}"#,
+        ).unwrap();
+        let standard: Geometry = serde_json::from_str(
+            r#"{"x":2208,"y":50,"width":960,"height":600,"scale":1.0}"#,
+        ).unwrap();
+        assert_eq!(retina.overlap(primary.0, primary.1, 2.0), 1200 * 720);
+        assert_eq!(retina.overlap(external.0, external.1, 1.0), 0);
+        assert_eq!(standard.overlap(primary.0, primary.1, 2.0), 0);
+        assert_eq!(standard.overlap(external.0, external.1, 1.0), 960 * 600);
+    }
+
+    #[test]
     fn detached_bounds_follow_the_display_with_most_area_and_rescale_only_once() {
         let mut saved: Geometry = serde_json::from_str(
             r#"{"x":-100,"y":40,"width":1200,"height":750,"scale":1.25}"#,
         ).unwrap();
         let size = PhysicalSize::new(1920, 1080);
         let origin = PhysicalPosition::new(0, 0);
-        assert_eq!(saved.overlap(PhysicalPosition::new(-1920, 0), size), 100 * 750);
-        assert_eq!(saved.overlap(origin, size), 1100 * 750);
-        assert_eq!(saved.overlap(PhysicalPosition::new(0, -1080), size), 0);
+        assert_eq!(saved.overlap(PhysicalPosition::new(-1920, 0), size, 1.25), 100 * 750);
+        assert_eq!(saved.overlap(origin, size, 1.25), 1100 * 750);
+        assert_eq!(saved.overlap(PhysicalPosition::new(0, -1080), size, 1.25), 0);
         saved.rescale(1.5);
         saved.rescale(1.5);
+        let expected = if cfg!(target_os = "macos") { (-120, 48) } else { (-100, 40) };
+        assert_eq!((saved.x, saved.y), expected);
         saved.fit(origin, size, 1.5);
-        assert_eq!((saved.x, saved.y, saved.width, saved.height), (0, 40, 1440, 900));
+        assert_eq!((saved.x, saved.y, saved.width, saved.height), (0, expected.1, 1440, 900));
         saved.rescale(1.0);
         assert_eq!((saved.width, saved.height), (960, 600));
     }
@@ -659,6 +782,9 @@ mod tests {
     fn detached_geometry_restores_legacy_bounds_and_keeps_controls_on_screen() {
         let mut saved: Geometry = serde_json::from_str("[-900,600,1280,760]").unwrap();
         assert!(!saved.maximized);
+        assert_eq!(saved.overlap(PhysicalPosition::new(-1600, 20), PhysicalSize::new(1600, 880), 1.5), 900 * 300);
+        saved.rescale(1.5);
+        assert_eq!((saved.x, saved.y, saved.width, saved.height), (-900, 600, 1280, 760));
         saved.fit(
             PhysicalPosition::new(-1600, 20),
             PhysicalSize::new(1600, 880),

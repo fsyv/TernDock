@@ -1,6 +1,7 @@
 import type { Messages } from '../types';
 
 export const zhCNVaultMessages: Messages = {
+  'vault.loading.macKeychain': '正在加载主机库… 如果 macOS 提示访问钥匙串，请在系统弹窗中确认。',
   // Notes
   'notes.search.placeholder': '搜索笔记、主机、标签...',
   'notes.action.newNote': '新建笔记',
@@ -1302,6 +1303,7 @@ export const zhCNVaultMessages: Messages = {
   'remoteDesktop.clipboard.noContent': '剪贴板里没有可发送的文本或图片',
   'remoteDesktop.clipboard.readFailed': '无法读取本机剪贴板',
   'remoteDesktop.clipboard.pushFailed': '剪贴板内容未发送，请检查连接后重试。',
+  'remoteDesktop.disconnected.restored': '已恢复标签页。重新连接可能会中断其他 Windows 会话。',
   'remoteDesktop.disconnected.title': '远程桌面会话已断开',
   'remoteDesktop.disconnected.macLocalNetwork': '请核对地址和端口。连接局域网主机时，在「系统设置 → 隐私与安全性 → 本地网络」中允许 TernDock 访问。',
   'remoteDesktop.disconnected.otherUser': '远端已切换会话。重新连接可能会中断当前用户的操作。',

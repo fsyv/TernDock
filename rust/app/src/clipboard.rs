@@ -17,6 +17,58 @@ fn access<T>(work: impl FnOnce() -> T) -> T {
     work()
 }
 
+/// Only the classified representation of one pasteboard owner may leave the Mac.
+/// A terminal's explicit local Paste still uses the ordinary clipboard API.
+#[cfg(target_os = "macos")]
+pub(crate) fn sync_text(expected: Option<u64>) -> Result<String, String> {
+    use netcatty_macos_login::pasteboard::{self, Content};
+    access(|| {
+        let (revision, kind) = pasteboard::content();
+        if expected.is_some_and(|rev| rev != revision) {
+            return Err("剪贴板已变化，请重新复制。".into());
+        }
+        if kind != Content::Text {
+            return Ok(String::new());
+        }
+        let text = read_text()?;
+        if revision != pasteboard::change_count() {
+            return Err("剪贴板已变化，请重新复制。".into());
+        }
+        Ok(text)
+    })
+}
+
+/// One IPC read for both formats. A one-byte tag distinguishes UTF-8 (1)
+/// and PNG (2). An empty response means there is no shareable item.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn clipboard_for_sync(window: WebviewWindow, include_image: bool) -> Result<Response, String> {
+    use netcatty_macos_login::pasteboard::{self, Content};
+    tauri::async_runtime::spawn_blocking(move || {
+        let lock = window.state::<crate::app_lock::AppLock>();
+        lock.require_unlocked()?;
+        let (revision, kind) = pasteboard::content();
+        let mut bytes = Vec::new();
+        match kind {
+            Content::Text => {
+                bytes.push(1);
+                bytes.extend_from_slice(sync_text(Some(revision))?.as_bytes());
+            }
+            Content::Image if include_image => {
+                let image = png().ok_or("无法读取剪贴板图片")?;
+                bytes.push(2);
+                bytes.extend_from_slice(&image);
+            }
+            _ => {}
+        }
+        lock.require_unlocked()?;
+        if revision != pasteboard::change_count() {
+            return Err("剪贴板已变化，请重新复制。".to_owned());
+        }
+        Ok(Response::new(bytes))
+    }).await.map_err(|error| error.to_string())?
+}
+
 fn describe(paths: impl IntoIterator<Item = PathBuf>) -> Vec<Value> {
     let mut seen = HashSet::new();
     paths

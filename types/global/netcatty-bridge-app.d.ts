@@ -5,6 +5,9 @@ declare global {
     updateSource?: 'native' | 'manual';
     readonly sunshineAvailable?: boolean;
     readonly sunshineWebInput?: boolean;
+    readonly sunshineMouseCapture?: boolean;
+    readonly nativeAv1?: boolean;
+    readonly finderAppLinks?: boolean;
     checkForUpdate?(): Promise<{
       available: boolean;
       supported?: boolean;

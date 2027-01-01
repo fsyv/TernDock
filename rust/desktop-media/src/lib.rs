@@ -6,7 +6,7 @@ pub mod audio;
 pub mod gamepad;
 #[cfg(feature = "input")]
 pub mod input;
-#[cfg(all(windows, feature = "microphone"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "microphone"))]
 pub mod microphone;
 #[cfg(all(windows, feature = "video"))]
 pub mod video;

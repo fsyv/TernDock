@@ -5,7 +5,8 @@ import { desktopPluginId, desktopPort } from '../../domain/nativeDesktop';
 import { validSurfaceTarget, type NativeSurfaceTarget, type DesktopSurface, type RemoteWindowState } from '../../domain/desktopSurfaces';
 import type { SunshineWebInput } from '../../domain/sunshineWebInput';
 import type { SunshineDesktopInput } from '../../domain/sunshineDesktopInput';
-import { isSunshineAvailable } from './availability';
+import { isSunshineAvailable, usesSunshineWebInput } from './availability';
+import { netcattyBridge } from '../services/netcattyBridge';
 import { estimateSunshineBitrate, getSunshinePort, normalizeStreamPreferences, type SunshineConfig } from '../../domain/sunshine';
 
 export type SunshineDisplay = {
@@ -56,11 +57,13 @@ export interface SunshineEvent {
   sessionId: string;
   hostId: string;
   type: 'ready' | 'error' | 'status' | 'stats' | 'focus'
-    | 'config' | 'patch' | 'displays' | 'release' | 'closed' | 'detached' | 'attached'
-    | 'folderProgress' | 'reconnecting' | 'desktopPreempt' | 'pasteOffer'
+    | 'captureResult' | 'config' | 'patch' | 'displays' | 'release' | 'closed' | 'detached' | 'attached'
+    | 'folderProgress' | 'reconnecting' | 'desktopPreempt' | 'pasteOffer' | 'windowActivated'
     | 'approval' | 'grant' | 'video' | 'pause' | 'rumble' | 'surfaces' | 'openNativeSurface' | 'windowState'
     | 'microphone' | 'transfer' | 'displayLayout' | 'power';
+  locked?: boolean;
   pasteKind?: 'file' | 'image';
+  pasteStamp?: string | null;
   surfaces?: DesktopSurface[];
   boundWindow?: string;
   followWindow?: boolean;
@@ -75,6 +78,7 @@ export interface SunshineEvent {
   high?: number;
   code?: string;
   peerId?: string;
+  hostPlatform?: 'macos';
   hostDecides?: boolean;
   passwordRequired?: boolean;
   waitingForHost?: boolean;
@@ -85,6 +89,9 @@ export interface SunshineEvent {
   label?: string;
   address?: string;
   permissions?: NativePermissions;
+  /** Transient microphone state from this live connection. */
+  enabled?: boolean;
+  error?: string;
   paused?: boolean;
   recovering?: boolean;
   waitingDesktop?: boolean;
@@ -101,6 +108,8 @@ export interface SunshineEvent {
   receivedFps?: number;
   decodedFps?: number;
   submittedFps?: number;
+  renderedFps?: number | null;
+  rendererDrops?: number | null;
   blackDesktop?: boolean;
   latency?: number;
   bitrate?: number | null;
@@ -121,6 +130,9 @@ export interface SunshineEvent {
   hdr?: boolean;
   chroma444?: boolean;
   decoderFallback?: boolean;
+  desktopGeneration?: number;
+  /** Live shared gain for application windows, separate from each view's mute. */
+  appMix?: { volume: number; viewVolume: number };
   width?: number;
   height?: number;
   hardware?: boolean;
@@ -150,9 +162,10 @@ function native(): Native | undefined {
   return (window as Window & { __TAURI__?: Native }).__TAURI__;
 }
 
-// createAppLink and takeAppLaunch are both registered only on Windows.
+// An unpackaged Mac build cannot receive Finder document open events.
 function applicationLinkApi() {
-  if (typeof window === 'undefined' || !window.navigator.userAgent.includes('Windows')) return;
+  if (typeof window === 'undefined' || (!window.navigator.userAgent.includes('Windows')
+    && netcattyBridge.get()?.finderAppLinks !== true)) return;
   return native();
 }
 
@@ -199,6 +212,8 @@ function options(value: SunshineConfig, adapter = false) {
     preferences,
     config: {
       ...preferences,
+      // Apply Mac output limits only to the player, never to synced preferences.
+      ...(usesSunshineWebInput() && { hdr: false, chroma444: false, channels: 2 }),
       bitrate: bitrate || estimateSunshineBitrate(preferences),
       autoBitrate: !bitrate,
     },
@@ -208,7 +223,7 @@ function options(value: SunshineConfig, adapter = false) {
 export const sunshine = {
   manualInput: (sessionId: string, event: SunshineWebInput) => request('manualInput', { sessionId, event }),
   desktopRequest: (sessionId: string, op: 'snapshot' | 'input' | 'release', event?: SunshineDesktopInput) =>
-    request<{ ok: boolean; error?: string; png?: string }>('desktopRequest', { sessionId, op, event }),
+    request<{ ok: boolean; error?: string; png?: string; manualInput?: boolean; inputRejection?: string }>('desktopRequest', { sessionId, op, event }),
   discover: () => request<{ name: string; address: string; port: number }[]>('discover'),
   probe: (hostId: string, address: string, port: number) =>
     request<SunshineDisplays & { name: string; paired: boolean; pairingRejected?: boolean }>('probe', { hostId, address, port }),
@@ -287,8 +302,8 @@ export const sunshine = {
     request('nativeWindow', { sessionId, ...operation }),
   layout: (sessionId: string, layout: Layout) => request('layout', { sessionId, layout }),
   command: (sessionId: string, action: Command) => request(action, { sessionId }),
-  configure: (sessionId: string, hostId: string, patch: SunshineConfig, preferences: Required<SunshineConfig>) =>
-    request('configure', { sessionId, hostId, ...options(preferences), patch }),
+  configure: (sessionId: string, hostId: string, patch: SunshineConfig, preferences: Required<SunshineConfig>, adjustMix?: boolean) =>
+    request('configure', { sessionId, hostId, ...options(preferences), patch, ...(adjustMix && { adjustMix }) }),
   sync: (sessionId: string, host: Host) =>
     request('sync', { sessionId, hostId: host.id, ...options({ ...host.sunshineConfig, port: desktopPluginId(host) ? desktopPort(host) : getSunshinePort(host) }, !!desktopPluginId(host)) }),
   fullscreen: (sessionId: string, enabled: boolean) => request('fullscreen', { sessionId, enabled }),

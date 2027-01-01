@@ -28,7 +28,7 @@ interface PickerProps {
   text: (zh: string, en: string) => string;
   surfaces: readonly DesktopSurface[];
   link?: { sessionId: string; address: string };
-  applicationAccess: 'allowed' | 'permission' | 'private' | 'unsupported';
+  applicationAccess: 'allowed' | 'preferences' | 'permission' | 'reconnect' | 'private' | 'unsupported';
   catalog?: boolean;
   current?: string;
   scope?: string;
@@ -54,18 +54,19 @@ export function DesktopSurfacePicker({ link, text, surfaces: inventoryRows, appl
   const searchLabel = !hasApps ? text('搜索屏幕', 'Search displays')
     : surfaces.some(s => s.kind === 'display') ? text('搜索屏幕、窗口或应用', 'Search displays, windows or apps')
       : text('搜索应用或窗口', 'Search apps or windows');
-  const accessHint = applicationAccess === 'permission'
-    ? text('请在对方电脑上允许「查看和打开应用窗口」，然后重新连接。',
-      'App access was not granted. Allow “List and open app windows” on the host, then reconnect.')
-    : applicationAccess === 'private'
-      ? text('当前仅共享虚拟屏。请在「屏幕布局」中查看共享范围。',
-        'Only private virtual displays are shared. Check Screen layout for the current sharing scope.')
-      : applicationAccess === 'unsupported'
-        ? text('被控端未提供应用窗口功能。请检查 TD Host 版本。', 'App windows are unavailable. Check the TD Host version.')
-        : !hasApps
-          ? text('对方还没有共享应用。请先断开连接，在对方电脑的「设置 → 被控端 → 管理应用」中添加，再重新连接。',
-            'No apps are shared. Disconnect, add a program under TD Host settings → Allowed applications on the host, then reconnect.')
-          : undefined;
+  const accessHint = {
+    preferences: text('在本机「更多 → 下次连接」勾选「查看和打开应用窗口」，再重新连接并请对方允许。',
+      'Enable “List and open app windows” under More → Next connection on this device. Reconnect and ask the host to allow access.'),
+    permission: text('本次连接未获应用权限。请重新连接，并请对方允许「查看和打开应用窗口」。',
+      'App access was not granted. Reconnect and ask the host to allow “List and open app windows”.'),
+    reconnect: text('当前连接没有应用权限。请先断开，再从主机列表选择「远程应用」，请对方允许「查看和打开应用窗口」。',
+      'This session has no app access. Disconnect, choose Remote apps in the host list and ask the host to allow “List and open app windows”.'),
+    private: text('当前仅共享虚拟屏。请在「屏幕布局」中查看共享范围。',
+      'Only private virtual displays are shared. Check Screen layout for the current sharing scope.'),
+    unsupported: text('被控端未提供应用窗口功能。请检查 TD Host 版本。', 'App windows are unavailable. Check the TD Host version.'),
+    allowed: hasApps ? undefined : text('对方还没有共享应用。请先断开连接，在对方电脑的「设置 → 被控端 → 管理应用」中添加，再重新连接。',
+      'No apps are shared. Disconnect, add a program under TD Host settings → Allowed applications on the host, then reconnect.'),
+  }[applicationAccess];
   async function request(id?: string, newFrom?: string) {
     if (pending) return;
     setPending({ action: newFrom ? 'new' : id === undefined ? 'refresh' : 'open', id: newFrom ?? id });

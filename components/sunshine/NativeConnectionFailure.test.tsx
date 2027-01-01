@@ -83,6 +83,33 @@ test('only an unanswered connection offers wake, while a refusal points to shari
   assert.ok(app.button('Wake and connect'));
 });
 
+test('Mac local denial offers reconnect without wake or misleading firewall advice, while unconfirmed failures keep details', async t => {
+  const app = setup(t, host);
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' });
+  const retry = t.mock.fn();
+  const show = (failureCode: string) => app.render(<NativeConnectionFailure host={host}
+    sessionId={app.session.id} failedAt="connecting" failureCode={failureCode} detail="Host firewall detail"
+    onWake={() => assert.fail()} onWait={() => assert.fail()} onClose={() => assert.fail()} onRetry={retry} />);
+  await show('local_network_denied');
+  assert.match(app.text(), /macOS blocked local network access.*Privacy & Security → Local Network.*use “\+” to add it/);
+  assert.doesNotMatch(app.text(), /firewall|Wake and connect|Wait for host/);
+  await act(async () => app.button('Reconnect').props.onClick());
+  assert.equal(retry.mock.callCount(), 1);
+  for (const code of ['network_timeout', 'network_unreachable']) {
+    await show(code);
+    assert.match(app.text(), /Also check.*Local Network/);
+    assert.match(app.text(), /Host firewall detail/);
+    assert.doesNotMatch(app.text(), /macOS blocked/);
+    assert.ok(app.button('Wake and connect'));
+  }
+  await show('connection_refused');
+  assert.doesNotMatch(app.text(), /Local Network/);
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' });
+  await show('network_timeout');
+  assert.match(app.text(), /firewall prompt/);
+  assert.doesNotMatch(app.text(), /Local Network/);
+});
+
 test('failure shows the reached step, hides EOF, and repairs the same saved host without resetting preferences', async t => {
   const app = setup(t, host);
   await app.render(<NativeConnectionFailure host={host} sessionId={app.session.id} failedAt="connecting"

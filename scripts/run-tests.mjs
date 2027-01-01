@@ -26,7 +26,7 @@ const UNIT_ROOT_FILES = ["vite.config.test.ts"];
 // Paths use forward slashes here on every platform. Match RDP as a prefix
 // of a component or module, so e.g. clipboardPaste isn't a desktop test.
 const DESKTOP_TEST_GROUPS = [
-  /remoteDesktop|nativeDesktop|sunshine|vnc|(?:^|[/.])rdp/i,
+  /remoteDesktop|nativeDesktop|nativeWorkspace|nativeDrop|sunshine|vnc|(?:^|[/.])rdp/i,
   /^(?:application|domain)\/protocols\/|\/(?:sessionFactories|terminalProtocol|terminalBroadcast|createTerminalSessionStarters)(?:\.|$)/,
   /sessionRestore|sessionSnapshot|closedTabHistory|pluginConnection|useExternalMcp|ExternalMcpCard/,
   /\/(workspace|terminalSelection|sftpColumnVisibility|localeParityLocales)\.test\./,

@@ -154,6 +154,38 @@ async fn while_current<T>(
     }
 }
 
+// A low-rate background stream can still be showing the previous keystroke
+// after the requested delay. Wait for a decoder update without requiring a
+// visible window, polling the renderer, or forcing a keyframe on a static host.
+#[cfg(target_os = "macos")]
+async fn background_capture_warning(
+    frames: impl Fn() -> Option<u64>,
+    baseline: u64,
+    limit: Duration,
+) -> Result<Option<&'static str>, String> {
+    // A frame already being encoded at key-up may contain the previous
+    // text. Allow a second decode, bounded even for a still image.
+    let count = || frames().map(|n| n.wrapping_sub(baseline));
+    let _ = tokio::time::timeout(limit, async {
+        while matches!(count(), Some(0 | 1)) {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    match count() {
+        None => Err(UNCONFIRMED_ACTION.into()),
+        Some(0) => Ok(Some(
+            "No new video frame since input. Read the screen again before acting.",
+        )),
+        Some(1) => Ok(Some(
+            "The only new frame may predate the input. Read the screen again before acting.",
+        )),
+        Some(_) => Ok(None),
+    }
+}
+
+const UNCONFIRMED_ACTION: &str = "The remote desktop action could not be confirmed. Input may have taken effect. Read the screen again before deciding whether to retry.";
+
 impl Request<'_> {
     fn current(&self) -> Result<(), String> {
         self.app.state::<AppLock>().require_unlocked()?;
@@ -261,20 +293,46 @@ impl Request<'_> {
             .then(|| stream::authorize(self.app, self.session.id(), &self.target, true))
             .transpose()?;
         let dispatch = renderer_request(self.app, &self.target.owner, "remoteDesktop.act", input);
-        let mut outcome = while_current(dispatch, || self.current()).await?;
+        // The key-down may already have dismissed the dialog by the time
+        // the connection changes. Reject all old-scope data and never replay.
+        let mut outcome = while_current(dispatch, || self.current())
+            .await
+            .map_err(|_| UNCONFIRMED_ACTION)?;
         cancel.armed = false;
+        #[cfg(target_os = "macos")]
+        let background = access.as_ref().and_then(stream::Access::background_frames);
         drop(access);
         if outcome["sessionId"] != self.session.id() || !outcome["ok"].is_boolean() {
-            return Err(
-                "Unknown remote desktop action outcome. Inspect the screen before retrying.".into(),
-            );
+            return Err(UNCONFIRMED_ACTION.into());
         }
         let mut image = None;
         if outcome["ok"] == true && args["captureAfter"] == true {
-            sleep(Duration::from_millis(
-                args["settleMs"].as_u64().unwrap_or(350),
-            ))
-            .await;
+            let delay = Duration::from_millis(args["settleMs"].as_u64().unwrap_or(350));
+            #[cfg(target_os = "macos")]
+            let probe = background.filter(|_| !delay.is_zero());
+            let warning = while_current(
+                async {
+                    #[cfg(target_os = "macos")]
+                    let baseline = probe.as_ref().and_then(|frames| frames());
+                    sleep(delay).await;
+                    #[cfg(target_os = "macos")]
+                    if let Some(frames) = probe {
+                        return background_capture_warning(
+                            frames,
+                            baseline.ok_or(UNCONFIRMED_ACTION)?,
+                            Duration::from_millis(1100),
+                        )
+                        .await;
+                    }
+                    Ok(None::<&str>)
+                },
+                || self.current(),
+            )
+            .await
+            .map_err(|_| UNCONFIRMED_ACTION)?;
+            if let Some(message) = warning {
+                outcome["captureWarning"] = json!(message);
+            }
             // Never report completed input as a failed action merely because
             // the verification screenshot was unavailable. Replaying can be unsafe.
             match self.frame(&args).await {
@@ -285,7 +343,9 @@ impl Request<'_> {
                 Err(error) => outcome["captureError"] = json!(error),
             }
         }
-        self.result(outcome, image).await
+        self.result(outcome, image)
+            .await
+            .map_err(|_| UNCONFIRMED_ACTION.into())
     }
 }
 
@@ -403,6 +463,42 @@ pub(super) async fn external(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn background_verification_uses_decoded_frames_and_bounds_static_streams() {
+        use std::cell::Cell;
+
+        let reads = Cell::new(0_u64);
+        let counter = || {
+            reads.set(reads.get() + 1);
+            Some(5 + reads.get().saturating_sub(1).min(2))
+        };
+        assert_eq!(
+            background_capture_warning(counter, 5, Duration::from_secs(1))
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(reads.get() >= 4);
+        for (frame, warning) in [(5, "No new"), (6, "only new frame")] {
+            let result = background_capture_warning(|| Some(frame), 5, Duration::from_millis(1))
+                .await
+                .unwrap();
+            assert!(result.unwrap().contains(warning));
+        }
+        assert!(
+            background_capture_warning(|| None, 5, Duration::ZERO)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            background_capture_warning(|| Some(7), 5, Duration::ZERO)
+                .await
+                .unwrap(),
+            None
+        );
+    }
 
     #[tokio::test]
     async fn stale_desktop_requests_release_pending_approvals() {

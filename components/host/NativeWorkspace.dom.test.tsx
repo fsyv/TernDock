@@ -203,6 +203,166 @@ test('transfer outcomes explain who declined or withdrew and keep receipts read-
   assert.doesNotMatch(container.textContent!, /private-name/);
 });
 
+test('transfer receipts distinguish saving, clipboard handoff and an unsent batch', async t => {
+  const { render, container } = await renderWorkspace(t);
+  const { NativeTransfers } = await import('./NativeTransfers');
+  const grant = { ...viewOnly, extra: extraGrant({ files: { toHost: true, toViewer: true },
+    images: { toHost: true, toViewer: true } }) };
+  const item: Transfer = { type:'transfer', id:1, incoming:false, state:'complete', result:'sent',
+    kind:'file', size:12, done:12, name:'document' };
+  const show = (row: Transfer) => render(<NativeTransfers grant={grant} transfers={[row]} onRequest={async () => {}} />);
+  await show(item);
+  assert.match(container.textContent!, /Saved on the other device.*Open the file/);
+  await show({ ...item, kind:'image' });
+  assert.match(container.textContent!, /other device’s clipboard.*Paste it/);
+  await show({ ...item, incoming:true, result:'received', copied:true });
+  assert.match(container.textContent!, /Copied to your clipboard/);
+  await show({ ...item, incoming:true, result:'received', error:'文件已保存。剪贴板已变化，未覆盖新内容。' });
+  assert.match(container.textContent!, /newer clipboard contents were kept/);
+  assert.doesNotMatch(container.textContent!, /Copied to your clipboard/);
+  await show({ ...item, kind:'image', incoming:true, state:'cancelled', result:'changed' });
+  assert.match(container.textContent!, /image was not copied/);
+  await show({ ...item, state:'sending', result:undefined, remaining:3 });
+  assert.match(container.textContent!, /Waiting for receipt/);
+  assert.doesNotMatch(container.textContent!, /Saved on the other device/);
+  assert.match(container.textContent!, /3 more queued.*stops the batch/);
+  await show({ ...item, state:'cancelled', result:'cancelled', remaining:3 });
+  assert.match(container.textContent!, /3 left unsent/);
+});
+
+test('Finder drop captures transient files before waiting for foreground confirmation', async t => {
+  const { render } = await renderWorkspace(t);
+  const { useNativeTransferControls } = await import('../../application/state/useNativeTransfers');
+  const { netcattyBridge } = await import('../../infrastructure/services/netcattyBridge');
+  Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+  Object.defineProperty(document, 'visibilityState', { value: 'visible' });
+  Object.defineProperty(document, 'hasFocus', { value: () => false });
+  const calls: string[] = [];
+  let activate!: (ok: boolean) => void;
+  const focused = new Promise<boolean>(resolve => { activate = resolve; });
+  t.mock.method(netcattyBridge, 'get', () => ({
+    windowFocus() { calls.push('focus'); return focused; },
+  }));
+  let controls!: ReturnType<typeof useNativeTransferControls>;
+  function DropTarget() {
+    controls = useNativeTransferControls({
+      grant: { ...viewOnly, extra: extraGrant({ files: { toHost: true } }) },
+      onRequest: async command => { calls.push(command.action); },
+    });
+    return null;
+  }
+  await render(<DropTarget />);
+  await runWithAct(async () => {
+    const input = { files: [new File(['a'], 'code.ts')], items: [] };
+    const work = controls.drop(input as unknown as DataTransfer, true);
+    input.files.length = 0;
+    await Promise.resolve();
+    assert.deepEqual(calls, ['focus']);
+    activate(true);
+    await work;
+  });
+  assert.deepEqual(calls, ['focus', 'dropBegin', 'dropChunk', 'dropCommit']);
+});
+
+test('a refused Finder focus request must not start a transfer in the background', async t => {
+  const { render } = await renderWorkspace(t);
+  const { useNativeTransferControls } = await import('../../application/state/useNativeTransfers');
+  const { netcattyBridge } = await import('../../infrastructure/services/netcattyBridge');
+  Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+  Object.defineProperty(document, 'visibilityState', { value: 'visible' });
+  Object.defineProperty(document, 'hasFocus', { value: () => false });
+  t.mock.method(netcattyBridge, 'get', () => ({ windowFocus: async () => false }));
+  const calls: string[] = [];
+  let controls!: ReturnType<typeof useNativeTransferControls>;
+  function DropTarget() {
+    controls = useNativeTransferControls({
+      grant: { ...viewOnly, extra: extraGrant({ files: { toHost: true } }) },
+      onRequest: async cmd => { calls.push(cmd.action); },
+    });
+    return null;
+  }
+  await render(<DropTarget />);
+  const drop = { files: [new File(['a'], 'code.ts')], items: [] } as unknown as DataTransfer;
+  await runWithAct(() => controls.drop(drop, true));
+  assert.ok(calls.every(action => action === 'dropCancel'));
+  assert.equal(controls.error, 'focus');
+  assert.equal(controls.canDrop, true);
+});
+
+test('a late rejection from a previous paste cannot block the next clipboard offer', async t => {
+  const { render } = await renderWorkspace(t);
+  const { useNativeTransferControls } = await import('../../application/state/useNativeTransfers');
+  let reject!: (e: Error) => void;
+  const pending = new Promise<void>((_, fail) => { reject = fail; });
+  const grant = { ...viewOnly, extra: extraGrant({ files: { toHost: true } }) };
+  let controls!: ReturnType<typeof useNativeTransferControls>;
+  function Panel({ stamp }: { stamp: string }) {
+    controls = useNativeTransferControls({ grant, pasteStamp: stamp, onRequest: () => pending });
+    return null;
+  }
+  await render(<Panel stamp="old" />);
+  let work!: Promise<void>;
+  await runWithAct(() => { work = controls.request('sendClipboardFiles'); });
+  await render(<Panel stamp="new" />);
+  await runWithAct(async () => {
+    reject(new Error('剪贴板已变化，请重新粘贴。'));
+    await work;
+  });
+  assert.equal(controls.error, undefined);
+  assert.equal(controls.task, undefined);
+});
+
+test('clipboard offers stay bound on repeated clicks until another paste or dismissal', async t => {
+  const { render, container, buttons } = await renderWorkspace(t);
+  const { NativeTransfers } = await import('./NativeTransfers');
+  const { useNativeTransferControls } = await import('../../application/state/useNativeTransfers');
+  const calls: TransferRequest[] = [];
+  const grant = { ...viewOnly, extra: extraGrant({ images: { toHost: true }, files: { toHost: true } }) };
+  const onRequest = async (cmd: TransferRequest) => {
+    calls.push(cmd);
+    if ('pasteStamp' in cmd && cmd.pasteStamp === 'first') throw new Error('剪贴板已变化，请重新粘贴。');
+  };
+  let returned = false;
+  function Panel({ pasteStamp, kind }: { pasteStamp?: string; kind?: 'image' | 'file' }) {
+    const controls = useNativeTransferControls({ grant, onRequest, pasteStamp });
+    return <NativeTransfers grant={grant} controls={controls} pasteKind={kind} onRequest={onRequest}
+      onReturnToSession={() => { returned = true; }} />;
+  }
+  const click = (label: string) => runWithAct(() => buttons().find(b => b.textContent === label)!.click());
+  await render(<Panel pasteStamp="first" kind="file" />);
+  await click('Send clipboard files');
+  assert.match(container.querySelector('[role="alert"]')!.textContent!, /clipboard changed/);
+  assert.doesNotMatch(container.textContent!, /Send the files on/);
+  await click('Send clipboard files');
+  assert.equal(calls.length, 1);
+  await click('Return to session to paste again');
+  assert.ok(returned);
+  await render(<Panel pasteStamp="second" kind="image" />);
+  assert.equal(container.querySelector('[role="alert"]'), null);
+  await click('Send clipboard image');
+  await click('Send files');
+  await render(<Panel />);
+  await click('Send clipboard files');
+  assert.deepEqual(calls, [
+    { type: 'transfer', action: 'sendClipboardFiles', id: undefined, pasteStamp: 'first' },
+    { type: 'transfer', action: 'sendImage', id: undefined, pasteStamp: 'second' },
+    { type: 'transfer', action: 'send', id: undefined },
+    { type: 'transfer', action: 'sendClipboardFiles', id: undefined },
+  ]);
+});
+
+test('late clipboard changes explain what to do without suggesting a file disappeared', async t => {
+  const { render, container } = await renderWorkspace(t);
+  const { NativeTransfers } = await import('./NativeTransfers');
+  const grant = { ...viewOnly, extra: extraGrant({ images: { toHost: true } }) };
+  const item: Transfer = { type: 'transfer', id: 4, incoming: false, state: 'cancelled', kind: 'image',
+    size: 0, done: 0, name: 'Clipboard', result: 'changed', error: '剪贴板已变化，请重新粘贴。' };
+  await render(<NativeTransfers grant={grant} transfers={[item]} onRequest={async () => {}} />);
+  assert.match(container.textContent!, /Clipboard changed/);
+  assert.match(container.textContent!, /Paste again/);
+  assert.doesNotMatch(container.textContent!, /File changed/);
+});
+
 test('failed images require a fresh send instead of replaying the clipboard', async t => {
   const { render, container, buttons } = await renderWorkspace(t);
   const { NativeTransfers } = await import('./NativeTransfers');
@@ -422,4 +582,54 @@ test('an incoming transfer needs a user action and a direction-specific grant, e
   assert.equal(calls[1].action, 'sendFolder');
   await render(<NativeTransfers grant={viewOnly} transfers={[item]} onRequest={onRequest} />);
   assert.equal(buttons().length, 0);
+});
+
+test('Finder shortcuts wait for the vault, report a removed host once and only run in the main window', async t => {
+  const { render } = await renderWorkspace(t);
+  const { ApplicationPickerDialog } = await import('./ApplicationPickerDialog');
+  const { netcattyBridge } = await import('../../infrastructure/services/netcattyBridge');
+  const { sunshine } = await import('../../infrastructure/sunshine/bridge');
+  const { toast } = await import('../ui/toast');
+  const messages: string[] = [];
+  t.mock.method(toast, 'error', (message: string) => messages.push(message));
+  let enabled = false;
+  t.mock.method(netcattyBridge, 'get', () => ({ finderAppLinks: enabled }));
+  const queue = ['malformed', 'ab'.repeat(16)];
+  let label = 'session';
+  let subscribed = 0;
+  let unsubscribed = 0;
+  let notify = () => {};
+  Object.defineProperty(window, '__TAURI__', { configurable: true, value: {
+    core: { invoke: async (command: string, request: { action: string }) => {
+      assert.equal(command, 'sunshine');
+      assert.equal(request.action, 'takeAppLaunch');
+      return queue.shift() ?? null;
+    } },
+    webviewWindow: { getCurrentWebviewWindow: () => ({
+      label,
+      listen: async (event: string, callback: () => void) => {
+        assert.equal(event, 'terndock:app-launch');
+        subscribed++;
+        notify = callback;
+        return () => { unsubscribed++; };
+      },
+    }) },
+  } });
+  assert.equal(sunshine.supportsAppLinks(), false);
+  enabled = true;
+  assert.equal(sunshine.supportsAppLinks(), true);
+  await sunshine.receiveAppLaunch(async () => { assert.fail('must not consume in session window'); });
+  label = 'main';
+  await render(<ApplicationPickerDialog hosts={[]} initialized={false} />);
+  assert.equal(subscribed, 0);
+  assert.equal(queue.length, 2);
+  await render(<ApplicationPickerDialog hosts={[]} initialized />);
+  assert.equal(subscribed, 1);
+  assert.equal(queue.length, 0);
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /shortcut is unavailable/);
+  await runWithAct(() => { notify(); notify(); });
+  assert.equal(messages.length, 1);
+  await render(null);
+  assert.equal(unsubscribed, 1);
 });

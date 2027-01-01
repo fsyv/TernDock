@@ -114,9 +114,20 @@ export function normalizeSunshineConfig(value?: SunshineConfig | null): Required
 export const NATIVE_MAX_FPS = 240;
 export const NATIVE_MAX_PIXELS = 33_554_432;
 
+// Keep the native viewer's check_video bounds. An app can be smaller than
+// the minimum desktop preference. Neither axis may be inferred from it.
+export function nativeVideoSize({ width, height }: { width?: number; height?: number }) {
+  const valid = (axis?: number): axis is number =>
+    typeof axis === 'number' && axis >= 64 && axis <= 8192 && axis % 2 === 0;
+  if (valid(width) && valid(height) && width * height <= NATIVE_MAX_PIXELS) return { width, height };
+}
+
 export function normalizeStreamPreferences(value?: SunshineConfig | null, native = false): Required<SunshineConfig> {
   const prefs = normalizeSunshineConfig(value);
   if (!native) return prefs;
+  // Legacy bundles set lockMouse and remoteKeys together. Preserve each
+  // resolved switch, with no hidden mode left behind after unlocking.
+  prefs.gameMode = prefs.lockMouse;
   const text = prefs.extra?.clipboard;
   prefs.clipboard = prefs.clipboard && !!(text?.toHost || text?.toViewer);
   prefs.fps = Math.min(NATIVE_MAX_FPS, prefs.fps);

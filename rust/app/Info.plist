@@ -3,7 +3,9 @@
 <plist version="1.0">
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>TernDock 需要访问本地网络，以连接你选择的 SSH、SFTP、RDP、VNC、Sunshine 和 TD Remote 主机。</string>
+  <string>TernDock 需要访问本地网络，以查找附近的电脑、发送唤醒请求和连接你选择的主机。</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>你可以在本机测试麦克风，或在允许语音传输后将声音发送到正在连接的远程电脑。</string>
   <key>NSBonjourServices</key>
   <array><string>_nvstream._tcp</string></array>
   <key>NSGameControllerUsageDescription</key>

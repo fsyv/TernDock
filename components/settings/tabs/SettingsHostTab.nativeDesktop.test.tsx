@@ -52,6 +52,20 @@ test('adapter labels are bounded and can name only an advertised LAN address', (
   ]) assert.equal(validHostEvent({ ...idle, interfaceNames }), false);
 });
 
+test('Mac menu events keep the pending deadline and retire a disabled discovery ID', () => {
+  assert.ok(validHostEvent({ type: 'openSettings' }));
+  assert.ok(validHostEvent({ ...request, remainingMs: 0 }));
+  for (const remainingMs of [-1, 88001, 1.1, '12']) assert.equal(validHostEvent({ ...request, remainingMs }), false);
+  const discovery = { type: 'discovery', enabled: true, discoveryId: 'FEDCBA987654' } as const;
+  assert.ok(validHostEvent(discovery));
+  assert.equal(validHostEvent({ ...discovery, discoveryId: 'wrong' }), false);
+  const enabled = hostEvent({ snapshot: { ...idle, listening: true } }, discovery);
+  assert.equal(enabled.snapshot?.discoveryId, discovery.discoveryId);
+  const disabled = hostEvent(enabled, { type: 'discovery', enabled: false });
+  assert.equal(disabled.snapshot?.discoveryId, null);
+  assert.equal(disabled.snapshot?.discovery, false);
+});
+
 test('a newly paired device can be revoked before its first session ends', () => {
   const sharing: HostEvent = { type: 'sharing', address: request.address, peerId, permissions: viewOnly,
     devices: [{ peer_id: peerId, label: 'Laptop', access: 'confirm_each_time', permissions: viewOnly }] };
@@ -132,6 +146,16 @@ test('waiting for login is distinct from a paused session or a pending service u
   const ready = hostEvent(waiting, { ...idle, standby: 'available', standbyUpdate: true });
   assert.equal(ready.snapshot?.standbyUpdate, true);
   assert.equal(ready.snapshot?.restorePending, undefined);
+});
+
+test('host exit clears the stale peer and controls, ordinary errors preserve the session', () => {
+  const active = hostEvent({ snapshot: idle }, { type: 'sharing', address: request.address,
+    permissions: viewOnly, peerId, paused: true });
+  const error = { type: 'error', message: 'Refresh' } as const;
+  assert.equal(hostEvent(active, error).sharing?.peerId, peerId);
+  const exited = { ...error, code: 'hostExited' };
+  assert.ok(validHostEvent(exited));
+  assert.deepEqual(hostEvent(active, exited), { error: 'Refresh' });
 });
 
 async function hostSettings(t: TestContext, expectedPluginId = plugin.id) {
@@ -1103,4 +1127,162 @@ test('local approval and sharing identify this PC without claiming the desktop i
   await emit({ type: 'sharing', address, peerId, permissions: viewOnly });
   assert.match(document.body.textContent!, /Sharing in progress/);
   assert.doesNotMatch(document.body.textContent!, /Sharing desktop/);
+});
+
+test('Mac display controls never substitute the primary screen for a withdrawn display', async t => {
+  const host = { ...plugin, id: 'terndock.host', manifest: { name: 'TD Host', main: {
+    native: { api: 2, kind: 'host', platform: 'macos-aarch64', defaultPort: 45970, capabilities: ['lan', 'input', 'audio', 'applications', 'discovery', 'files', 'images', 'clipboard'] },
+  } } } as unknown as NetcattyInstalledPlugin;
+  const { renderer, I18nProvider, Tabs, SettingsHostTab, emit, commands } = await hostSettings(t, host.id);
+  const login: boolean[] = [];
+  await renderer.render(<I18nProvider locale="en"><Tabs defaultValue="host">
+    <SettingsHostTab plugin={host} value="host" setAutoLaunch={enabled => login.push(enabled)} />
+  </Tabs></I18nProvider>);
+  const ready = { ...idle, standby: null, networkCategories: undefined, interfaceNames: undefined, inputAvailable: false,
+    screenRecordingGranted: true };
+  const main = { id: '11111111-1111-4111-8111-111111111111', name: 'LCD', width: 1920, height: 1080, primary: true };
+  const second = { ...main, id: '22222222-2222-4222-8222-222222222222', primary: false };
+  assert.equal(validHostEvent({ ...ready, displays: [main, main] }), false);
+  assert.equal(validHostEvent({ ...ready, displays: [main], listening: true, displayId: second.id }), false);
+  await emit({ ...ready, displays: [main, second], localStop: true });
+  const select = () => document.querySelector<HTMLSelectElement>('select[aria-label="Display to share"]')!;
+  const start = () => [...document.querySelectorAll('button')].find(b => b.textContent?.startsWith('Start sharing'))!;
+  assert.match(document.body.textContent!, /Control \+ Option \+ Shift/);
+  assert.equal(select().value, main.id);
+  assert.equal(start().disabled, false);
+  const previous = commands.length;
+  await act(async () => document.querySelector<HTMLElement>('[aria-label="Launch TernDock at Mac sign-in"]')!.click());
+  assert.deepEqual(login, [true]);
+  assert.equal(commands.length, previous, 'login preference cannot start a share');
+  await act(async () => {
+    select().value = second.id;
+    select().dispatchEvent(new window.Event('change', { bubbles: true }));
+  });
+  await act(async () => start().click());
+  assert.deepEqual(commands.at(-1), {
+    type: 'listen', address: '192.168.1.9', port: 45970, restore: false, displayId: second.id,
+  });
+  await emit({ ...ready, listening: true, address: '192.168.1.9', displays: [main, second], displayId: second.id });
+  assert.match(document.body.textContent!, /Sharing LCD/);
+  const interrupted = { ...ready, displays: [main, second], networkInterrupted: true, retryAddress: null };
+  const before = commands.length;
+  await emit(interrupted);
+  const restart = () => [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Confirm network'))!;
+  assert.equal(restart().disabled, true, 'same address alone does not establish network identity');
+  assert.equal(validHostEvent({ ...interrupted, allowTrustedDevices: true }), false);
+  await emit({ ...interrupted, retryAddress: '192.168.1.9' });
+  assert.equal(restart().disabled, false);
+  assert.equal(commands.length, before, 'network recovery never starts sharing automatically');
+  await act(async () => restart().click());
+  assert.deepEqual(commands.at(-1), {
+    type: 'listen', address: '192.168.1.9', port: 45970, restore: false, displayId: second.id,
+  });
+  await emit({ ...ready, displays: [main] });
+  assert.equal(select().value, '');
+  assert.equal(start().disabled, true);
+  assert.match(document.body.textContent!, /Displays changed/);
+});
+
+test('Mac Host starts on both local networks with one click and never silently restarts', async t => {
+  const host = { ...plugin, id: 'terndock.host', manifest: { name: 'TD Host', main: {
+    native: { api: 2, kind: 'host', platform: 'macos-aarch64', defaultPort: 45970, capabilities: ['lan', 'input', 'discovery'] },
+  } } } as unknown as NetcattyInstalledPlugin;
+  const { renderer, I18nProvider, Tabs, SettingsHostTab, emit, click, commands } = await hostSettings(t, host.id);
+  await renderer.render(<I18nProvider locale="en"><Tabs defaultValue="host">
+    <SettingsHostTab plugin={host} value="host" />
+  </Tabs></I18nProvider>);
+  const addresses = ['192.168.1.9', '192.168.2.8'];
+  const main = { id: '11111111-1111-4111-8111-111111111111', name: 'Panel', width: 1920, height: 1080, primary: true };
+  const networkGeneration = '44444444-4444-4444-8444-444444444444';
+  const ready = { ...idle, standby: null, networkCategories: undefined, addresses, automaticAddresses: addresses, networkGeneration,
+    interfaceNames: { [addresses[0]]: 'Ethernet', [addresses[1]]: 'Wi-Fi' }, screenRecordingGranted: true,
+    displays: [{ ...main, primary: false, id: '22222222-2222-4222-8222-222222222222' }, main] };
+  await emit(ready);
+  assert.doesNotMatch(document.body.textContent!, /Sharing network|Choose a network|192\.168|45970|Windows sign-in/);
+  assert.equal(document.querySelector('input[type=radio]'), null);
+  assert.equal(document.querySelector('input[type=number]')?.closest('details')?.open, false);
+  const trust = () => [...document.querySelectorAll('label')].find(l => l.textContent?.includes('approved for unattended'))!
+    .querySelector('input')!;
+  await act(async () => trust().click());
+  assert.equal(trust().checked, true);
+  await emit({ ...ready, networkGeneration: main.id });
+  assert.equal(trust().checked, false);
+  await emit({ ...ready });
+  await click('Start sharing');
+  assert.deepEqual(commands.at(-1), { type: 'listen', address: addresses[0], automaticAddresses: addresses,
+    networkGeneration, port: 45970, restore: false, displayId: main.id });
+  await emit({ ...ready, listening: true, address: addresses[0], displayId: main.id, listeningAddresses: addresses });
+  const manual = [...document.querySelectorAll('details')].find(d => d.textContent?.includes('Manual connection details'))!;
+  assert.equal(manual.open, false);
+  for (const ip of addresses) assert.ok(manual.textContent?.includes(ip + ':45970'));
+  assert.ok(document.querySelector('[aria-label="Visible to nearby computers"]'));
+  await emit({ type: 'sharing', address: request.address, peerId, permissions: request.permissions });
+  assert.doesNotMatch(document.body.textContent!, /This connection is view only/);
+  await emit({ type: 'sharing', address: request.address, peerId, permissions: viewOnly });
+  assert.match(document.body.textContent!, /This connection is view only/);
+  const previous = commands.length;
+  await emit({ ...ready, networkInterrupted: true, automaticAddresses: [addresses[1]] });
+  assert.equal(commands.length, previous);
+  await click('Start sharing');
+  assert.deepEqual(commands.at(-1), { type: 'listen', address: addresses[1], automaticAddresses: [addresses[1]],
+    networkGeneration, port: 45970, restore: false, displayId: main.id });
+  const offline = { ...ready, addresses: [], automaticAddresses: [], networkGeneration: undefined, interfaceNames: {} };
+  await emit({ ...offline, networkConflict: true });
+  assert.match(document.body.textContent!, /address conflict/);
+  await emit({ ...offline, networkWatchUnavailable: true });
+  assert.match(document.body.textContent!, /Cannot check network/);
+  await emit(offline);
+  assert.ok([...document.querySelectorAll('button')].find(b => b.textContent === 'Start sharing')?.disabled);
+});
+
+test('Mac sharing selects one local address and forgets unattended consent on stop', async t => {
+  const host = { ...plugin, id: 'terndock.host', manifest: { name: 'TD Host', main: {
+    native: { api: 2, kind: 'host', platform: 'macos-aarch64', defaultPort: 45970, capabilities: ['lan', 'input', 'audio', 'applications', 'discovery', 'files', 'images', 'clipboard'] },
+  } } } as unknown as NetcattyInstalledPlugin;
+  const { renderer, I18nProvider, Tabs, SettingsHostTab, emit, click, commands } = await hostSettings(t, host.id);
+  await renderer.render(<I18nProvider locale="en"><Tabs defaultValue="host">
+    <SettingsHostTab plugin={host} value="host" />
+  </Tabs></I18nProvider>);
+  const ready = { ...idle, standby: null, networkCategories: undefined, interfaceNames: undefined, inputAvailable: false,
+    screenRecordingGranted: true };
+  await emit({ ...ready, screenRecordingGranted: false });
+  assert.match(document.body.textContent!, /Allow Screen Recording/);
+  assert.equal(validHostEvent({ ...ready, screenRecordingGranted: 1 }), false);
+  await emit(ready);
+  assert.match(document.body.textContent!, /Screen Recording is allowed/);
+  assert.match(document.body.textContent!, /Accessibility/);
+  await click('Request keyboard and mouse access');
+  assert.deepEqual(commands.at(-1), { type: 'requestInputAccess' });
+  await emit(ready);
+  assert.doesNotMatch(document.body.textContent!, /Windows Firewall|Windows administrator/);
+  const trusted = () => [...document.querySelectorAll('label')].find(l => l.textContent?.includes('approved for unattended'))!
+    .querySelector('input')!;
+  assert.equal(trusted().checked, false);
+  const temporary = () => [...document.querySelectorAll('label')].find(l => l.textContent?.includes('temporary virtual display'))!
+    .querySelector('input')!;
+  assert.equal(temporary().checked, false);
+  assert.doesNotMatch(document.body.textContent!, /Manage apps|Windows driver/);
+  const openWindows = () => [...document.querySelectorAll('label')].find(l => l.textContent?.includes('Allow sharing open windows'))?.querySelector('input');
+  assert.equal(openWindows()?.checked, false);
+  await act(async () => openWindows()!.click());
+  assert.match(document.body.textContent!, /list apps/);
+  await act(async () => temporary().click());
+  assert.match(document.body.textContent!, /entire Mac/);
+  assert.equal(openWindows(), undefined);
+  await act(async () => trusted().click());
+  await click('Start sharing');
+  assert.deepEqual(commands.at(-1), {
+    type: 'listen', address: '192.168.1.9', port: 45970, restore: false, virtualScreen: true, allowTrustedDevices: true,
+  });
+  await emit({ ...ready, listening: true, address: '192.168.1.9', virtualScreen: true, allowTrustedDevices: true });
+  assert.match(document.body.textContent!, /Sharing the temporary virtual display/);
+  assert.doesNotMatch(document.body.textContent!, /Windows Firewall|separate confirmation/);
+  await emit(ready);
+  assert.equal(trusted().checked, false);
+  assert.equal(temporary().checked, true);
+  assert.doesNotMatch(document.body.textContent!, /Allow LAN discovery/);
+  await act(async () => temporary().click());
+  assert.equal(openWindows()?.checked, false);
+  await click('Start sharing (ask every time)');
+  assert.deepEqual(commands.at(-1), { type: 'listen', address: '192.168.1.9', port: 45970, restore: false });
 });

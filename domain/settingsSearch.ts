@@ -71,9 +71,14 @@ function hostSearchHits(plugins: readonly NetcattyInstalledPlugin[], zh: boolean
       hits.push({ entry: { id: anchor, fallbackAnchorId: anchor === root ? undefined : root, tab, labelKey: label, keywords },
         label, tabLabel });
     };
-    add(root, name, ["被控端", "Host", name, id,
+    const mac = entry.platform?.startsWith("macos-");
+    const macShare = ["虚拟屏", "虚拟显示器", "virtual display", "无人值守", "可信设备", "trusted devices",
+      "屏幕录制", "辅助功能", "screen recording", "accessibility",
+      ...(entry.capabilities.includes("discovery") ? ["局域网发现", "LAN discovery"] : []),
+      ...(entry.capabilities.includes("applications") ? ["应用窗口", "远程应用", "app windows", "remote apps"] : [])];
+    add(root, name, ["被控端", "Host", name, id, ...(mac ? macShare : []),
       ...(id === "terndock.host" ? TD_HOST_NAMES : []), "共享", "共享屏幕", "屏幕共享", "Sharing", "Screen sharing"], zh ? "被控端" : "Host");
-    if (entry.capabilities.includes("applications")) {
+    if (!mac && entry.capabilities.includes("applications")) {
       add(tab + "-applications", zh ? "允许启动的应用" : "Allowed applications",
         ["允许启动的应用", "应用窗口", "远程应用", "allowed applications", "app windows", "application windows", "remote apps"]);
     }

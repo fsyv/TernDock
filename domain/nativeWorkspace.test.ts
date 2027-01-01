@@ -65,6 +65,11 @@ test('only manual LAN candidates, device addresses and bounded transfer updates 
   assert.ok(!validWorkspaceEvent({ ...update, id: 0 }));
   assert.equal(mergeTransfers([update], { ...update, state: 'complete', done: 65 }).length, 1);
   const sending = { ...update, incoming: false, state: 'sending' as const };
+  assert.ok(validWorkspaceEvent({ ...sending, remaining: 2 }));
+  assert.ok(!validWorkspaceEvent({ ...sending, remaining: 2049 }));
+  assert.ok(!validWorkspaceEvent({ ...update, remaining: 1 }));
+  assert.ok(!validWorkspaceEvent({ ...update, copied: true }));
+  assert.ok(validWorkspaceEvent({ ...update, state: 'complete', done: 65, result: 'received', copied: true }));
   const next = { ...update, id: 2 };
   assert.deepEqual(mergeTransfers([{ ...update, state: 'failed' }, sending], next), [next, sending]);
 });
@@ -196,7 +201,7 @@ test('an action cannot be invented by a malformed or stale countdown', () => {
 test('automatic wake is bounded and only applies to a manually opened, unreachable desktop', () => {
   assert.ok(mayAutoWake('network_timeout', true, true, 'connecting', true));
   assert.ok(mayAutoWake('network_unreachable', true, true, 'connecting', true));
-  for (const code of ['host_busy', 'connection_refused', 'network_disconnected', 'peerCancelled', 'approval_timeout', 'denied', 'unpaired', undefined]) {
+  for (const code of ['host_busy', 'local_network_denied', 'connection_refused', 'network_disconnected', 'peerCancelled', 'approval_timeout', 'denied', 'unpaired', undefined]) {
     assert.ok(!mayAutoWake(code, true, true, 'connecting', true));
   }
   assert.ok(!mayAutoWake('network_timeout', false, true, 'connecting', true));

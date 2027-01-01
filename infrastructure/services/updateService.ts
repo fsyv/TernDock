@@ -41,6 +41,7 @@ export interface UpdateCheckResult {
   currentVersion: string;
   latestRelease: ReleaseInfo | null;
   error?: string;
+  manualFailure?: 'network' | 'rateLimit' | 'noInstaller' | 'build' | 'invalidRelease';
 }
 
 /**
@@ -79,16 +80,23 @@ export function compareVersions(a: string, b: string): number {
  * Used by useUpdateCheck for the notification banner.
  */
 export async function checkForUpdates(currentVersion: string, macArch?: 'arm64' | 'x64'): Promise<UpdateCheckResult> {
+  let manualFailure: UpdateCheckResult['manualFailure'] = 'network';
+  const controller = macArch ? new AbortController() : undefined;
+  const timeout = controller && setTimeout(() => controller.abort(), 15000);
   try {
     const response = await fetch(GITHUB_API_URL, {
-      ...(macArch && { signal: AbortSignal.timeout(15000), cache: 'no-store' as const }),
+      ...(controller && { signal: controller.signal, cache: 'no-store' as const }),
       headers: { Accept: 'application/vnd.github.v3+json' },
     });
 
     if (!response.ok) {
+      if (response.status === 429 || (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0')) {
+        manualFailure = 'rateLimit';
+      }
       throw new Error(`GitHub API returned ${response.status}`);
     }
 
+    manualFailure = 'invalidRelease';
     const data = await response.json();
     if (macArch && (!/^v[0-9]+(?:\.[0-9]+){2,3}$/.test(data.tag_name) || data.draft || data.prerelease)) {
       throw new Error('Invalid stable release');
@@ -114,6 +122,7 @@ export async function checkForUpdates(currentVersion: string, macArch?: 'arm64' 
     if (macArch && hasUpdate && !latestRelease.assets.some(({ name }) =>
       name === `TernDock_${latestVersion}_${macArch}.dmg` || name === `TernDock_${latestVersion}_universal.dmg`
     )) {
+      manualFailure = 'noInstaller';
       throw new Error('No compatible macOS installer in this release');
     }
 
@@ -124,7 +133,10 @@ export async function checkForUpdates(currentVersion: string, macArch?: 'arm64' 
       currentVersion,
       latestRelease: null,
       error: error instanceof Error ? error.message : 'Unknown error',
+      ...(macArch && { manualFailure: controller?.signal.aborted ? 'network' as const : manualFailure }),
     };
+  } finally {
+    if (controller) clearTimeout(timeout);
   }
 }
 

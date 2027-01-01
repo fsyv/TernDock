@@ -103,7 +103,7 @@ export interface CloudSyncHook {
   verifyPassword: (password: string) => Promise<boolean>;
   
   // Provider Actions
-  connectGitHub: () => Promise<DeviceFlowState>;
+  connectGitHub: (signal?: AbortSignal) => Promise<DeviceFlowState>;
   completeGitHubAuth: (
     deviceCode: string,
     interval: number,
@@ -416,10 +416,17 @@ export const useCloudSync = (): CloudSyncHook => {
   
   // ========== Provider Actions ==========
   
-  const connectGitHub = useCallback(async (): Promise<DeviceFlowState> => {
+  const connectGitHub = useCallback(async (signal?: AbortSignal): Promise<DeviceFlowState> => {
+    if (signal?.aborted) throw new DOMException('GitHub auth cancelled', 'AbortError');
     const result = await manager.startProviderAuth('github');
     if (result.type !== 'device_code') {
       throw new Error('Unexpected auth type');
+    }
+    if (signal?.aborted) {
+      // The settings window closed before the device code arrived. Never
+      // cancel a replacement login owned by a different settings window.
+      if (result.data.authAttemptId != null) manager.cancelProviderAuthAttempt('github', result.data.authAttemptId);
+      throw new DOMException('GitHub auth cancelled', 'AbortError');
     }
     activeGitHubAuthAttemptIdRef.current = result.data.authAttemptId ?? null;
     return result.data;
@@ -434,10 +441,18 @@ export const useCloudSync = (): CloudSyncHook => {
     authAttemptId?: number
   ): Promise<void> => {
     const controller = new AbortController();
-    const abort = () => controller.abort();
+    const abort = () => {
+      if (activeGitHubAuthAbortRef.current === controller) {
+        activeGitHubAuthAbortRef.current = null;
+        activeGitHubAuthAttemptIdRef.current = null;
+        if (authAttemptId != null) manager.cancelProviderAuthAttempt('github', authAttemptId);
+      }
+      controller.abort();
+    };
 
     if (signal?.aborted) {
-      abort();
+      if (authAttemptId != null) manager.cancelProviderAuthAttempt('github', authAttemptId);
+      throw new DOMException('GitHub auth cancelled', 'AbortError');
     } else if (signal) {
       signal.addEventListener('abort', abort, { once: true });
     }
@@ -459,8 +474,6 @@ export const useCloudSync = (): CloudSyncHook => {
       }
       if (activeGitHubAuthAbortRef.current === controller) {
         activeGitHubAuthAbortRef.current = null;
-      }
-      if (activeGitHubAuthAttemptIdRef.current === (authAttemptId ?? null)) {
         activeGitHubAuthAttemptIdRef.current = null;
       }
     }
@@ -725,6 +738,7 @@ export const useCloudSync = (): CloudSyncHook => {
   const cancelOAuthConnect = useCallback(() => {
     const githubAbort = activeGitHubAuthAbortRef.current;
     if (githubAbort) {
+      activeGitHubAuthAbortRef.current = null;
       manager.cancelProviderAuthAttempt('github', activeGitHubAuthAttemptIdRef.current ?? undefined);
       activeGitHubAuthAttemptIdRef.current = null;
       githubAbort.abort();

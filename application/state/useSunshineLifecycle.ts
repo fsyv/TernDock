@@ -3,7 +3,7 @@ import type { Host, TerminalSession } from '../../domain/models';
 import { getSunshinePort, hasSunshine, normalizeSunshineConfig } from '../../domain/sunshine';
 import { desktopPluginId, desktopPort, desktopPreferences, withNativeDesktop } from '../../domain/nativeDesktop';
 import { applicationKey } from '../../domain/remoteApplications';
-import { parseDesktopSurface, sameDesktopGroup } from '../../domain/desktopSurfaces';
+import { isGameWindow, parseDesktopSurface, sameDesktopGroup } from '../../domain/desktopSurfaces';
 import { patchPrefs, selectedHost, clearApplicationCache } from '../../infrastructure/sunshine/applications';
 import { sunshine } from '../../infrastructure/sunshine/bridge';
 import { isSunshineAvailable } from '../../infrastructure/sunshine/availability';
@@ -62,7 +62,17 @@ export function useSunshineLifecycle(vault: ReturnType<typeof useAppVaultRuntime
       }
       return;
     }
-    if (type === 'closed') runtime.closeSession(id);
+    if (type === 'closed') {
+      // A user may have visited unrelated tabs between launch and exit.
+      // Return only from the still-selected game, never on background close.
+      if (!session.poppedOut && activeTabStore.getActiveTabId() === id && isGameWindow(session.desktopView?.nativeSurfaceId)) {
+        const parent = visibleParent(session, runtime.sessions);
+        if (parent && parent.status !== 'disconnected') {
+          activeTabStore.setActiveTabId(parent.workspaceId || parent.id, { recordPrevious: false });
+        }
+      }
+      runtime.closeSession(id);
+    }
     if (type === 'detached') {
       const wasActive = activeTabStore.getActiveTabId() === id;
       // The visible catalog owns the authorization between app windows.

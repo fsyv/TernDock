@@ -1,6 +1,32 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { controllerSlots, signedDelta, sunshineKey, sunshinePad, sunshinePoint } from './sunshineWebInput';
+import { controllerSlots, nativeCommandStroke, signedDelta, sunshineKey, sunshinePad, sunshinePoint } from './sunshineWebInput';
+
+test('Mac editing strokes never synthesize Win or release a physical modifier', () => {
+  const stroke = (code: string, shiftKey = false, held: string[] = []) =>
+    nativeCommandStroke({ code, shiftKey, ctrlKey: false, altKey: false }, new Set(held))
+      ?.map(({ vk, down, modifiers }) => [vk, down, modifiers]);
+  for (const ch of 'ACVXZSF') {
+    assert.deepEqual(stroke('Key' + ch), [
+      [162, true, 2], [ch.charCodeAt(0), true, 2], [ch.charCodeAt(0), false, 2], [162, false, 0],
+    ]);
+  }
+  assert.deepEqual(stroke('KeyZ', true, ['ShiftRight']), [
+    [162, true, 3], [90, true, 3], [90, false, 3], [162, false, 1],
+  ]);
+  assert.deepEqual(stroke('KeyS', false, ['ControlRight']), [[83, true, 2], [83, false, 2]]);
+  assert.deepEqual(stroke('KeyS', false, ['KeyS']), []);
+  assert.deepEqual(stroke('ArrowLeft'), [[36, true, 16], [36, false, 16]]);
+  assert.deepEqual(stroke('ArrowDown'), [
+    [162, true, 2], [35, true, 18], [35, false, 18], [162, false, 0],
+  ]);
+  for (const code of ['MetaLeft', 'Tab', 'Space', 'KeyH', 'KeyM', 'KeyQ', 'KeyW', 'Comma']) {
+    assert.equal(stroke(code), undefined);
+  }
+  for (const [altKey, ctrlKey] of [[true, false], [false, true]]) {
+    assert.equal(nativeCommandStroke({ code: 'KeyF', shiftKey: false, altKey, ctrlKey }, new Set()), undefined);
+  }
+});
 
 test('controllers keep their player slot when another device is unplugged or re-enumerated', () => {
   const pad = (index: number) => ({ connected: true, index, mapping: 'standard' } as Gamepad);

@@ -135,7 +135,7 @@ export default function SettingsApplicationTab({ updateState, checkNow, openRele
 
   const handleCheckForUpdates = async () => {
     // In demo mode, allow checking even for dev builds
-    if (!isUpdateDemoMode && (!appInfo.version || appInfo.version === '0.0.0')) {
+    if (!manualUpdates && !isUpdateDemoMode && (!appInfo.version || appInfo.version === '0.0.0')) {
       // Dev build - just open releases page
       openReleasePage();
       return;
@@ -226,14 +226,14 @@ export default function SettingsApplicationTab({ updateState, checkNow, openRele
                 <p className="text-muted-foreground">{t('settings.update.upToDate')}</p>
               )}
               {updateState.manualCheckStatus === 'error' && (
-                <p className="text-destructive">{t('settings.update.error')}</p>
+                <p className="text-destructive">{t(`settings.update.${updateState.manualFailure ?? 'error'}`)}</p>
               )}
               {updateState.hasUpdate && updateState.latestRelease && (
                 <p>{t('settings.update.available', { version: updateState.latestRelease.version })}</p>
               )}
               {(updateState.hasUpdate || updateState.manualCheckStatus === 'error') && (
                 <Button variant="outline" size="sm" onClick={openReleasePage}>
-                  {t('settings.update.manualDownload')}
+                  {t(updateState.hasUpdate ? 'settings.update.manualDownload' : 'settings.update.viewReleases')}
                 </Button>
               )}
             </div>

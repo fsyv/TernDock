@@ -93,10 +93,40 @@ async fn probe(window: &WebviewWindow) -> Result<(), &'static str> {
     while !window.is_minimized().map_err(|_| "window state")? {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    check_minimized_input_clock(window).await?;
     eprintln!("TERNDOCK_MACOS_MCP_READY");
     // The parent probes both real stdio launchers, then sends one byte.
     match tokio::io::stdin().read_u8().await {
         Ok(b'1') => Ok(()),
         _ => Err("client probes"),
     }
+}
+
+// Exercise the real release bridge in the isolated, minimized debug window.
+// No input, connection, or clipboard contents are needed. Avoid polling the
+// renderer during the sample: doing so can wake an otherwise idle WebView.
+async fn check_minimized_input_clock(window: &WebviewWindow) -> Result<(), &'static str> {
+    window
+        .eval(
+            r#"void (async () => {
+                const start = performance.now();
+                for (let i = 0; i < 256; ++i) await window.netcatty.remoteDesktop.delayInput(5);
+                window.__tdSmokePacingMs = Math.round(performance.now() - start);
+            })().catch(() => { window.__tdSmokePacingMs = -1; })"#,
+        )
+        .map_err(|_| "start input timing")?;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    window
+        .eval_with_callback("window.__tdSmokePacingMs ?? 0", move |value| {
+            let _ = tx.try_send(value);
+        })
+        .map_err(|_| "read input timing")?;
+    let raw = rx.recv().await.ok_or("missing input timing")?;
+    let ms = serde_json::from_str::<u64>(&raw).map_err(|_| "invalid input timing")?;
+    if !(1_200..=6_000).contains(&ms) || !window.is_minimized().map_err(|_| "window state")? {
+        return Err("minimized input timing");
+    }
+    eprintln!("Minimized input clock: 256 native delays in {ms}ms");
+    Ok(())
 }

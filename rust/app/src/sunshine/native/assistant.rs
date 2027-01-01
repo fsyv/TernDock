@@ -12,7 +12,7 @@ struct Pending {
     request:Value,
     outstanding: HashSet<u32>,
     reply:Option<Value>,
-    failure:Option<&'static str>,
+    failure:Option<(&'static str, &'static str)>,
 }
 
 impl Confirmations {
@@ -42,10 +42,10 @@ impl Confirmations {
         if !p.outstanding.remove(&serial) {return None;}
         let failure=match ack["status"].as_str() {
             Some("applied")=>None,
-            Some("background")=>Some("远端目标应用不在前台，未切换焦点。请先确认目标窗口。"),
-            Some("outside")=>Some("鼠标不在目标窗口内，请重新读取画面后定位。"),
-            Some("inactive")=>Some("目标画面或授权已改变，请重新读取画面。"),
-            _=>Some("主机未能完成输入，操作可能部分生效，请先检查远端画面。"),
+            Some("background")=>Some(("background", "远端目标应用不在前台，未切换焦点。请先确认目标窗口。")),
+            Some("outside")=>Some(("outside", "鼠标不在目标窗口内，请重新读取画面后定位。")),
+            Some("inactive")=>Some(("inactive", "目标画面或授权已改变，请重新读取画面。")),
+            _=>Some(("unknown", "主机未能完成输入，操作可能部分生效，请先检查远端画面。")),
         };
         p.failure=p.failure.or(failure);
         self.finish()
@@ -54,8 +54,8 @@ impl Confirmations {
         let p=self.pending.as_mut()?;
         if !p.outstanding.is_empty(){return None;}
         let mut reply=p.reply.take()?;
-        if let Some(reason)=p.failure {
-            reply=json!({"requestId":p.request,"ok":false,"error":reason});
+        if let Some((status, reason))=p.failure {
+            reply=json!({"requestId":p.request,"ok":false,"error":reason,"inputRejection":status});
         }
         self.pending=None;
         Some(reply)
@@ -77,6 +77,7 @@ mod tests {
         assert!(a.remote(&ack).is_none());
         let error=a.remote(&json!({"serial":first,"status":"applied"})).unwrap();
         assert_eq!(error["ok"],false);
+        assert_eq!(error["inputRejection"],"background");
         assert!(error["error"].as_str().unwrap().contains("前台"));
     }
     #[test]

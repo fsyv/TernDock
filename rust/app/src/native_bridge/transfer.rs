@@ -75,10 +75,17 @@ pub(crate) fn event(mut value: Value) -> Result<Value, String> {
     let can_keep_both = value["incoming"] == true && value["kind"] == "file"
         && value["state"] == "failed" && value["result"] == "nameConflict"
         && value["canKeepBoth"] == true;
+    let remaining = value["remaining"].as_u64().filter(|count|
+        value["incoming"] == false && value["kind"] == "file" && value["state"] != "complete"
+        && (1..=2048).contains(count));
+    let copied = value["copied"] == true && value["incoming"] == true && value["kind"] == "file"
+        && value["state"] == "complete" && value["result"] == "received" && value["error"].is_null();
     value.as_object_mut().unwrap().retain(|k,v| !v.is_null() && matches!(k.as_str(),
         "type" | "id" | "incoming" | "state" | "kind" | "name" | "size" | "done" | "error"
             | "folder" | "entries" | "localHold" | "peerHold" | "result"));
     if can_keep_both { value["canKeepBoth"] = json!(true); }
+    if let Some(count) = remaining { value["remaining"] = json!(count); }
+    if copied { value["copied"] = json!(true); }
     Ok(value)
 }
 
@@ -119,7 +126,8 @@ impl Transfers {
 
     pub(crate) fn authorize(&self, grant: &Value, host: bool, requested: &Value) -> Result<Value,String> {
         let action = requested["action"].as_str().ok_or(INVALID)?;
-        if self.active[0].as_ref().is_some_and(|v|v["state"]!="failed") && (action.starts_with("send") || action.starts_with("drop")) {
+        if self.active[0].as_ref().is_some_and(|v|v["state"]!="failed")
+            && (action.starts_with("send") || action.starts_with("drop") && action != "dropCancel") {
             return Err("已有文件正在发送，请完成后重试".into());
         }
         let mut result = json!({"type":"transfer","action":action});
@@ -222,6 +230,34 @@ pub(crate) async fn choose(window: WebviewWindow, mut cmd: Value) -> Result<Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_sibling_send_does_not_block_rolling_back_an_unsubmitted_drop() {
+        let mut state = Transfers::default();
+        state.record(&json!({"id":7,"incoming":false,"state":"sending","kind":"file"}));
+        let grant = json!({"extra":{"files":{"toHost":true}}});
+        let cancel = json!({"action":"dropCancel"});
+        assert!(state.authorize(&grant, false, &cancel).is_ok());
+        assert!(state.authorize(&grant, true, &cancel).is_err());
+        assert!(state.authorize(&grant, false, &json!({"action":"dropCommit"})).is_err());
+    }
+
+    #[test]
+    fn queue_counts_and_clipboard_receipts_are_local_and_directional() {
+        let mut report = json!({"type":"transfer","id":1,"name":"doc","size":1,"done":1,
+            "incoming":false,"kind":"file","state":"sending","remaining":2,"copied":true});
+        let clean = event(report.clone()).unwrap();
+        assert_eq!(clean["remaining"],2);
+        assert!(clean.get("copied").is_none());
+        report["state"] = json!("complete");
+        report["result"] = json!("received");
+        report["incoming"] = json!(true);
+        let clean = event(report.clone()).unwrap();
+        assert_eq!(clean["copied"],true);
+        assert!(clean.get("remaining").is_none());
+        report["error"] = json!("copy failed");
+        assert!(event(report).unwrap().get("copied").is_none());
+    }
+
     #[test]
     fn local_save_failures_reach_the_view_without_the_destination_path() {
         for result in ["nameConflict", "diskFull"] {

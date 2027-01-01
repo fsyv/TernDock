@@ -160,7 +160,12 @@ const SyncDashboard: React.FC<SyncDashboardProps> = ({
     const [gitHubUserCode, setGitHubUserCode] = useState('');
     const [gitHubVerificationUri, setGitHubVerificationUri] = useState('');
     const [isPollingGitHub, setIsPollingGitHub] = useState(false);
-    const activeGitHubAttemptIdRef = useRef<number | null>(null);
+    const gitHubRequest = useRef<AbortController | null>(null);
+    useEffect(() => () => {
+        const request = gitHubRequest.current;
+        gitHubRequest.current = null;
+        request?.abort();
+    }, []);
 
     // Conflict modal
     const [showConflictModal, setShowConflictModal] = useState(false);
@@ -474,51 +479,42 @@ const SyncDashboard: React.FC<SyncDashboardProps> = ({
         return () => clearTimeout(t);
     }, [sync.securityState, sync.hasAnyConnectedProvider, sync.autoSyncEnabled]);
 
-    // Connect GitHub (disconnect others first - single provider only)
+    const closeGitHubLogin = () => {
+        const request = gitHubRequest.current;
+        gitHubRequest.current = null;
+        request?.abort();
+        setShowGitHubModal(false);
+        setIsPollingGitHub(false);
+        setGitHubUserCode('');
+        setGitHubVerificationUri('');
+        endPendingConnect('github');
+    };
+
     const handleConnectGitHub = async () => {
         if (!beginPendingConnect('github')) return;
-        const cancelController = new AbortController();
-        let authAttemptId: number | null = null;
+        const request = new AbortController();
+        gitHubRequest.current = request;
         try {
             await disconnectOtherProviders('github');
-            const deviceFlow = await sync.connectGitHub();
-            authAttemptId = deviceFlow.authAttemptId ?? null;
-            activeGitHubAttemptIdRef.current = authAttemptId;
-            setGitHubUserCode(deviceFlow.userCode);
-            setGitHubVerificationUri(deviceFlow.verificationUri);
+            if (request.signal.aborted) return;
+            const flow = await sync.connectGitHub(request.signal);
+            if (request.signal.aborted) return;
+            setGitHubUserCode(flow.userCode);
+            setGitHubVerificationUri(flow.verificationUri);
             setShowGitHubModal(true);
             setIsPollingGitHub(true);
-
-            await sync.completeGitHubAuth(
-                deviceFlow.deviceCode,
-                deviceFlow.interval,
-                deviceFlow.expiresAt,
-                () => { }, // onPending callback
-                cancelController.signal,
-                authAttemptId ?? undefined
-            );
-
-            if (activeGitHubAttemptIdRef.current === authAttemptId) {
-                activeGitHubAttemptIdRef.current = null;
-                setIsPollingGitHub(false);
-                setShowGitHubModal(false);
-            }
-            toast.success(t('cloudSync.connect.github.success'));
+            await sync.completeGitHubAuth(flow.deviceCode, flow.interval, flow.expiresAt,
+                undefined, request.signal, flow.authAttemptId);
+            if (!request.signal.aborted) toast.success(t('cloudSync.connect.github.success'));
         } catch (error) {
-            if (activeGitHubAttemptIdRef.current === authAttemptId) {
-                activeGitHubAttemptIdRef.current = null;
-                setIsPollingGitHub(false);
-                setShowGitHubModal(false);
-            }
+            if (request.signal.aborted) return;
             const message = getNetworkErrorMessage(error, t('common.unknownError'));
-            if (!message.toLowerCase().includes('cancelled')) {
+            if (!/cancelled|auth superseded/i.test(message)) {
                 toast.error(message, t('cloudSync.connect.github.failedTitle'));
             }
         } finally {
-            cancelController.abort();
-            if (activeGitHubAttemptIdRef.current == null) {
-                endPendingConnect('github');
-            }
+            // A cancelled poll may finish after the user has already retried.
+            if (gitHubRequest.current === request) closeGitHubLogin();
         }
     };
 
@@ -971,10 +967,7 @@ const SyncDashboard: React.FC<SyncDashboardProps> = ({
                 gitHubUserCode={gitHubUserCode}
                 gitHubVerificationUri={gitHubVerificationUri}
                 isPollingGitHub={isPollingGitHub}
-                activeGitHubAttemptIdRef={activeGitHubAttemptIdRef}
-                setShowGitHubModal={setShowGitHubModal}
-                setIsPollingGitHub={setIsPollingGitHub}
-                endPendingConnect={endPendingConnect}
+                onCloseGitHub={closeGitHubLogin}
                 showConflictModal={showConflictModal}
                 setShowConflictModal={setShowConflictModal}
                 handleResolveConflict={handleResolveConflict}

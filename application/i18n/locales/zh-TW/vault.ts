@@ -1,6 +1,7 @@
 import type { Messages } from '../types';
 
 export const zhTWVaultMessages: Messages = {
+  'vault.loading.macKeychain': '正在載入主機庫… 如果 macOS 提示存取鑰匙圈，請在系統視窗中確認。',
   // Notes
   'notes.search.placeholder': '搜尋筆記、主機、標籤...',
   'notes.action.newNote': '新增筆記',
@@ -1332,6 +1333,7 @@ export const zhTWVaultMessages: Messages = {
   'remoteDesktop.clipboard.noContent': '剪貼簿中沒有可傳送的文字或圖片',
   'remoteDesktop.clipboard.readFailed': '無法讀取本機剪貼簿',
   'remoteDesktop.clipboard.pushFailed': '剪貼簿內容未傳送，請檢查連線後重試。',
+  'remoteDesktop.disconnected.restored': '已還原分頁。重新連線可能會中斷其他 Windows 工作階段。',
   'remoteDesktop.disconnected.title': '工作階段已中斷連線',
   'remoteDesktop.disconnected.macLocalNetwork': '請檢查主機位址和連接埠。若主機位於區域網路，請前往「系統設定 → 隱私權與安全性 → 區域網路」，確認 TernDock 是否有存取權限。',
   'remoteDesktop.disconnected.otherUser': '這台主機已切換到其他工作階段，RDP 連線已中斷。重新連線可能會中斷使用中的桌面。',

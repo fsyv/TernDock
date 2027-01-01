@@ -9,6 +9,7 @@ pub(super) struct Playback {
     decode_errors: u8,
     last_pcm: Option<Instant>,
     last_signal: Option<Instant>,
+    full_since: Option<Instant>,
 }
 
 impl Playback {
@@ -38,12 +39,22 @@ impl Playback {
             if now < deadline {
                 return false;
             }
+            let started = Instant::now();
             if !self.start(self.samples, now, open) {
+                return false;
+            }
+            // Opening the new output can take longer than the whole PCM
+            // queue. Discard the packet that triggered such a slow reopen.
+            if started.elapsed() >= Duration::from_millis(50) {
                 return false;
             }
         }
         // Keep in sync with td_media_audio in native/macos.m.
-        match play() {
+        let result = play();
+        if result != 4 {
+            self.full_since = None;
+        }
+        match result {
             -1 => {
                 self.retry = Some(now + Duration::from_secs(1));
                 self.decode_errors = 0;
@@ -61,7 +72,18 @@ impl Playback {
                 self.last_signal = Some(now);
                 self.last_pcm = Some(now);
             }
-            _ => {} // converter buffering or queue already full
+            4 => {
+                // A burst can fill the 50 ms queue. A sustained full queue
+                // means the player stopped consuming even if it reports
+                // "running". Retry from the audio thread, never a callback.
+                let start = *self.full_since.get_or_insert(now);
+                if now.saturating_duration_since(start) >= Duration::from_millis(500) {
+                    self.retry = Some(now + Duration::from_millis(100));
+                    self.decode_errors = 0;
+                    return false;
+                }
+            }
+            _ => {} // converter buffering
         }
         self.decode_errors = 0;
         true
@@ -109,6 +131,23 @@ mod tests {
         assert_eq!(audio.status(now), "playing");
         assert_eq!(audio.status(now + Duration::from_secs(2)), "waiting");
     }
+    #[test]
+    fn only_continuous_queue_saturation_reopens_the_device() {
+        let mut audio = Playback::default();
+        let first = Instant::now();
+        let at = |ms| first + Duration::from_millis(ms);
+        assert!(audio.start(480, first, |_| true));
+        for (ms, result) in [(0, 4), (40, 4), (60, 2), (550, 4), (900, 4)] {
+            assert!(audio.submit(at(ms), |_| panic!(), || result));
+        }
+        assert_eq!(audio.status(at(900)), "silent");
+        assert!(!audio.submit(at(1050), |_| panic!(), || 4));
+        assert_eq!(audio.status(at(1050)), "unavailable");
+        assert!(!audio.submit(at(1100), |_| panic!(), || panic!()));
+        assert!(audio.submit(at(1150), |samples| samples == 480, || 3));
+        assert_eq!(audio.status(at(1150)), "playing");
+    }
+
     #[test]
     fn a_bad_packet_does_not_disable_playback() {
         let mut audio = Playback::default();

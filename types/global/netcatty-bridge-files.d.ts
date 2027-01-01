@@ -173,6 +173,7 @@ declare global {
     listSystemFonts?(): Promise<string[]>;
     readLigatureFont?(family: string): Promise<ArrayBuffer | null>;
     readClipboardText?(): Promise<string>;
+    readClipboardForSync?(includeImage: boolean): Promise<{ text: string; pngBytes: Uint8Array | null }>;
     writeClipboardText?(text: string): Promise<boolean>;
     readClipboardFiles?(): Promise<Array<{ path: string; name: string; isDirectory: boolean; size?: number }>>;
     readClipboardImage?(): Promise<{ path: string; name: string; mediaType: string; size?: number } | null>;

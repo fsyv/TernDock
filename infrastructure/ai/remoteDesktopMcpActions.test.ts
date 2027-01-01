@@ -127,6 +127,28 @@ describe('external MCP remote desktop renderer', () => {
     assert.equal(JSON.stringify([checked, result, invalid, failed, log]).includes(text), false);
   });
 
+  it('rejects oversized paced RDP input before the first action, without exposing text', async () => {
+    const block = { type: 'type', text: 'sample1234'.repeat(200) };
+    const oversized = request(click, block, block, { type: 'key', key: 'Enter' });
+    for (const op of [prepare, act] as const) {
+      const result = await handle(op, oversized);
+      assert.equal(result.code, 'INVALID_ACTIONS');
+      assert.equal(result.completedActions, 0);
+      assert.ok(!JSON.stringify(result).includes('sample1234'));
+      assert.equal((await handle(op, request(...Array(10).fill(wait), block))).code, 'INVALID_ACTIONS');
+    }
+    assert.equal((await handle(prepare, request(block))).ok, true);
+    assert.equal((await handle(act, { ...request(block), expiresAt: Date.now() + 1_000 })).code, 'INVALID_ACTIONS');
+    // Count Unicode scalars and CRLF pairs once, even at the per-action UTF-16 limit.
+    for (const text of ['🚀'.repeat(1000), '\r\n'.repeat(1000)]) {
+      const fits = request(...Array(3).fill({ type: 'type', text }));
+      assert.equal((await handle(prepare, fits)).ok, true);
+    }
+    assert.deepEqual(performed, []);
+    state.protocol = 'vnc';
+    assert.equal((await handle(prepare, oversized)).ok, true);
+  });
+
   it('rejects invalid batches, expired IPC, unknown targets and changed session state after approval', async () => {
     const params = request(click);
     assert.equal((await handle(prepare, params)).ok, true);

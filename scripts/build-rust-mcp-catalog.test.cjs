@@ -17,6 +17,9 @@ test('native external MCP exposes desktop control without adding it to the read-
   const agent = generate('agent.json', writeRustAgentMcpCatalog);
   const actions = tools.filter((tool) => tool.name === 'remote_desktop_act');
   assert.equal(actions.length, 1);
+  assert.match(actions[0].description, /Verify the focused field before typing/i);
+  assert.match(actions[0].description, /submit in a separate call/i);
+  assert.doesNotMatch(actions[0].description, /type text, and press Enter/i);
   const schema = actions[0].inputSchema;
   assert.deepEqual(schema.required, ['actions']);
   assert.equal(schema.properties.actions.type, 'string');

@@ -1,4 +1,4 @@
-import type { Dispatch, SetStateAction } from 'react';
+import { useRef, type Dispatch, type SetStateAction } from 'react';
 import type { Host } from '../types';
 import { useI18n } from '../application/i18n/I18nProvider';
 import { desktopPort, desktopPreferences, withNativeDesktop, type NativeDesktopChoice } from '../domain/nativeDesktop';
@@ -14,6 +14,7 @@ type DesktopForm = {
 };
 
 export function DesktopLanOptions({ form, setForm, id, provider, section }: DesktopForm & { section: 'discovery' | 'wake' | 'all' }) {
+  const suggested = useRef<string | undefined>(undefined);
   const port = desktopPort(form);
   if (!provider?.enabled || !provider.capabilities) return null;
   const capabilities = provider.capabilities.filter(c => section === 'all' || c === section);
@@ -24,11 +25,18 @@ export function DesktopLanOptions({ form, setForm, id, provider, section }: Desk
       learned={wakeMac({ ...form, desktopWakeMac: undefined })} automatic={form.desktopAutoWake === true}
       onAutomatic={desktopAutoWake => setForm(old => ({ ...old, desktopAutoWake }))}
       onMac={desktopWakeMac => setForm(old => ({ ...old, desktopWakeMac: desktopWakeMac || undefined }))}
-      onChoose={item => setForm(old => withNativeDesktop({ ...old, hostname: item.address,
-        label: old.label?.trim() && old.label !== old.hostname ? old.label :
-          item.deviceName || (item.discoveryId ? 'TernDock · ' + item.discoveryId.slice(-6) : old.label),
-        desktopAutoWake: old.hostname === item.address ? old.desktopAutoWake : undefined,
-        desktopWakeMac: old.hostname === item.address ? old.desktopWakeMac : undefined }, id, item.port))} />;
+      onChoose={item => {
+        // Re-selecting a different computer should replace our previous
+        // suggestion, without overwriting a saved name or a manual edit.
+        const previous = suggested.current;
+        const name = item.deviceName || (item.discoveryId ? 'TernDock · ' + item.discoveryId.slice(-6) : '');
+        const replace = !form.label?.trim() || form.label === form.hostname || form.label === previous;
+        suggested.current = replace ? name : undefined;
+        setForm(old => withNativeDesktop({ ...old, hostname: item.address,
+          label: replace && old.label === form.label ? name : old.label,
+          desktopAutoWake: old.hostname === item.address ? old.desktopAutoWake : undefined,
+          desktopWakeMac: old.hostname === item.address ? old.desktopWakeMac : undefined }, id, item.port));
+      }} />;
 }
 
 export function NativeDesktopHost({ form, setForm, id, provider, separateDiscovery }: DesktopForm & { separateDiscovery?: boolean }) {
