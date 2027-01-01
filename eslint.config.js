@@ -36,6 +36,8 @@ export default [
         netcattyWindowsBuild: "readonly",
         netcattyDoubleClick: "readonly",
         netcattyPluginHostAvailable: "readonly",
+        netcattyFinderLinks: "readonly",
+        netcattyNativeAv1: "readonly",
       },
     },
   },

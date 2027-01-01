@@ -82,7 +82,9 @@ const iron = 'data:text/javascript,' + encodeURIComponent(`
   }
 `);
 
-test('RDP pointer transactions in the canvas', { timeout: 10000 }, async (t) => {
+// The parent budget includes all serial subtests. Windows timer granularity
+// alone can take over 10s across the paced Unicode and clipboard cases.
+test('RDP pointer transactions in the canvas', { timeout: 30000 }, async (t) => {
   const hooks = registerHooks({
     resolve(specifier, context, next) {
       if (specifier === '@netcatty/ironrdp-wasm') return { url: iron, shortCircuit: true };
