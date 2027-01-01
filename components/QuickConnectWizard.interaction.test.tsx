@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
 import { parseQuickConnectInputWithWarnings } from "../domain/quickConnect";
+import { initialRemoteDesktopAction, isInteractiveRdpQuickConnect, resolveRemoteDesktopConnectionSpec } from "../domain/remoteDesktop";
 import type { Identity, Host } from "../types";
 
 async function withWizard(
@@ -109,6 +110,24 @@ async function mountWizard(identities: Identity[], address: string) {
     },
   };
 }
+
+test("Windows sign-in can start directly from the RDP protocol step with no saved credentials", async () => {
+  await withWizard(async (f) => {
+    await f.click(f.button("Sign in on Windows"));
+    assert.equal(f.connected.length, 1);
+    assert.equal(f.saved.length, 0);
+    const host = f.connected[0];
+    const spec = resolveRemoteDesktopConnectionSpec(host, "rdp", []);
+    assert.equal(spec.port, 3390);
+    assert.equal(spec.username, "");
+    assert.ok(!spec.password);
+    const interactive = isInteractiveRdpQuickConnect(host, spec);
+    assert.equal(interactive, true);
+    assert.equal(initialRemoteDesktopAction(spec, false, interactive), "connect");
+    assert.equal(initialRemoteDesktopAction(spec, true, interactive), "wait");
+    assert.equal(isInteractiveRdpQuickConnect({ ephemeral: false }, spec), false);
+  }, [], "rdp://alice@example.com:3390");
+});
 
 test("background clicks preserve each Quick Connect step and typed connection details", async () => {
   await withWizard(async (f) => {

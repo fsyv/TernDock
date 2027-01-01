@@ -43,6 +43,7 @@ import {
   resolveRemoteDesktopConnectionSpec,
   resolveRemoteDesktopDisconnectHint,
   windowsSignInSpec,
+  isInteractiveRdpQuickConnect,
   type MonitorLayoutSpec,
   type RdpAutoFallbackStage,
   type RdpDisplayControlCaps,
@@ -260,7 +261,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     [host, identities, protocol],
   );
   const interactiveSpec = useMemo(() => windowsSignInSpec(configuredSpec), [configuredSpec]);
-  const [windowsSignIn, setWindowsSignIn] = useState(false);
+  const [windowsSignIn, setWindowsSignIn] = useState(() => isInteractiveRdpQuickConnect(host, configuredSpec));
   const spec = windowsSignIn && interactiveSpec ? interactiveSpec : configuredSpec;
   const [desktopOpened, setDesktopOpened] = useState(false);
 
@@ -288,7 +289,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
 
   const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
   const isWindows = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
-  const initialAction = initialRemoteDesktopAction(spec, restoredDisconnected);
+  const initialAction = initialRemoteDesktopAction(spec, restoredDisconnected, windowsSignIn);
   const [needsAuthPrompt, setNeedsAuthPrompt] = useState(initialAction === 'prompt');
   // Explicit connection intent prevents dismissing the credential prompt from auto-connecting.
   const [connectionIntent, setConnectionIntent] = useState<'active' | 'idle'>(

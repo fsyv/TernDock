@@ -815,14 +815,21 @@ export function windowsSignInSpec(spec: RemoteDesktopConnectionSpec): RemoteDesk
   };
 }
 
+export function isInteractiveRdpQuickConnect(host: Pick<Host, 'ephemeral'>, spec: RemoteDesktopConnectionSpec): boolean {
+  return host.ephemeral === true && spec.rdpConfig?.securityMode === 'tls'
+    && !spec.username && !spec.password && !spec.identityId && !!windowsSignInSpec(spec);
+}
+
 export function initialRemoteDesktopAction(
   spec: Pick<RemoteDesktopConnectionSpec, 'protocol' | 'needsPasswordPrompt' | 'username'>,
   restoredDisconnected: boolean,
+  interactive = false,
 ): 'connect' | 'prompt' | 'wait' {
   // Any RDP client can displace a Windows console or another RDP user.
   // Restoring the layout alone must never start that login.
   if (spec.protocol !== 'rdp') return 'connect';
   if (restoredDisconnected) return 'wait';
+  if (interactive) return 'connect';
   return spec.needsPasswordPrompt || !spec.username ? 'prompt' : 'connect';
 }
 
