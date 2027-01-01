@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { wakeAddress, type NearbyDesktop } from '../../domain/nativeLan';
 import { isPrivateLanAddress } from '../../domain/nativeDesktop';
+import { resolveSettingsPlatform } from '../../domain/settingsSearchCatalog';
 import { nativeLan } from '../../application/state/nativeDesktops';
 import { wakeAdapterChanged } from '../../application/state/nativeWake';
 import { Button } from '../ui/button';
@@ -20,6 +21,10 @@ export function NativeLanTools({ pluginId, capabilities, mac, learned, automatic
 }) {
   const zh = useI18n().resolvedLocale.startsWith('zh');
   const t = (cn: string, en: string) => zh ? cn : en;
+  const macNetworkHelp = resolveSettingsPlatform() === 'mac'
+    ? t('请检查「系统设置 → 隐私与安全性 → 本地网络」中是否已允许 TernDock 访问。',
+      'Check that TernDock is allowed in System Settings → Privacy & Security → Local Network.')
+    : '';
   const target = wakeAddress(mac || learned);
   const [advanced, setAdvanced] = useState(() => !!mac && !target);
   const [pending, setPending] = useState<'search' | 'wake'>();
@@ -39,7 +44,7 @@ export function NativeLanTools({ pluginId, capabilities, mac, learned, automatic
     } catch (error) {
       setMessage(wakeAdapterChanged(error)
         ? t('此地址的网卡已变更。请核对主机地址并重新连接。', 'The adapter at this address changed. Check the address and reconnect.')
-        : t('请确认两台电脑已连接同一网络，并已开启共享。', 'Check that both computers are on the same network and sharing is on.'));
+        : [t('请确认两台电脑在同一局域网内。', 'Check that both computers are on the same local network.'), macNetworkHelp].filter(Boolean).join(' '));
     } finally {
       setPending(undefined);
     }
@@ -51,13 +56,14 @@ export function NativeLanTools({ pluginId, capabilities, mac, learned, automatic
       {nearby && <p role="status">{nearby.length
         ? t('选择要连接的电脑。', 'Choose a computer.')
         : t('没有找到电脑。请在对方的「被控端」开启共享和「让附近的电脑找到我」，也可手动输入地址。', 'No computers found. Enable discovery on the host or enter its address manually.')}</p>}
+      {nearby?.length === 0 && macNetworkHelp && <p>{macNetworkHelp}</p>}
       {nearby?.length ? <div className="max-h-36 overflow-y-auto">
         {nearby.map((item, index) => <button key={item.address + ':' + item.port} type="button"
-          className="flex w-full justify-between rounded-md px-2 py-1.5 font-mono text-foreground hover:bg-foreground/5"
+          className="flex w-full justify-between gap-2 rounded-md px-2 py-1.5 font-mono text-foreground hover:bg-foreground/5"
           onClick={() => { onChoose(item); setNearby(undefined); }}>
           <bdi className="min-w-0 truncate font-sans">{item.deviceName || (item.discoveryId ? 'TernDock · ' + item.discoveryId.slice(-6) : t(`电脑 ${index + 1}`, `Computer ${index + 1}`))}
             {item.deviceName && nearby.some(other => other !== item && other.deviceName === item.deviceName) && ' · ' + (item.discoveryId?.slice(-6) || String(index + 1))}
-          </bdi><span>{item.latencyMs} ms</span>
+          </bdi><span className="shrink-0">{item.latencyMs} ms</span>
         </button>)}
       </div> : null}
     </>}
@@ -70,7 +76,7 @@ export function NativeLanTools({ pluginId, capabilities, mac, learned, automatic
         </Button>}
       </div>
       {!mac && <p>{learned ? t('已保存唤醒信息。', 'Wake information saved.')
-        : t('首次连接后自动获取唤醒信息，无需手动填写。', 'Wake information is detected automatically after you connect.')}</p>}
+        : t('首次连接后尝试自动识别。', 'TernDock will try to detect the adapter when you connect.')}</p>}
       <label className="flex items-center gap-2 text-foreground">
         <input type="checkbox" className="size-4 accent-primary" checked={!!automatic}
           onChange={event => onAutomatic?.(event.target.checked)} />

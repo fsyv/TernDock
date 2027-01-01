@@ -1,6 +1,7 @@
 import type { Messages } from '../types';
 
 export const esVaultMessages: Messages = {
+  'vault.loading.macKeychain': 'Cargando equipos… Si macOS solicita acceso al llavero, responde en el diálogo del sistema.',
   // Notes
   'notes.search.placeholder': 'Buscar notas, hosts, etiquetas...',
   'notes.action.newNote': 'Nueva nota',
@@ -1338,6 +1339,7 @@ export const esVaultMessages: Messages = {
   'remoteDesktop.clipboard.readFailed': 'No se pudo leer el portapapeles',
   'remoteDesktop.clipboard.pushFailed': 'No se envió el portapapeles. Comprueba la conexión y vuelve a intentarlo.',
   'remoteDesktop.clipboard.pushed': 'Portapapeles local sincronizado con el remoto',
+  'remoteDesktop.disconnected.restored': 'Pestaña restaurada. Volver a conectar puede interrumpir otra sesión de Windows.',
   'remoteDesktop.disconnected.title': 'Sesión desconectada',
   'remoteDesktop.disconnected.macLocalNetwork': 'Comprueba la dirección y el puerto del equipo. Si está en la red local, revisa el permiso de TernDock en Ajustes del Sistema → Privacidad y seguridad → Red local.',
   'remoteDesktop.disconnected.otherUser': 'El equipo cambió de sesión y desconectó RDP. Al volver a conectar podrías interrumpir el escritorio activo.',

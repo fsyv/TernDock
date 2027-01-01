@@ -51,12 +51,49 @@ export interface HostAccessPolicy {
   permissions: HostGrant;
 }
 
+export interface HostDisplay {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  primary: boolean;
+}
+
+function validHostDisplays(event: HostSnapshot): boolean {
+  if (event.displays === undefined) return event.displayId == null;
+  const ids = new Set<string>();
+  if (!Array.isArray(event.displays) || event.displays.length > 32) return false;
+  for (const screen of event.displays) {
+    if (!screen || typeof screen.id !== 'string' || ids.has(screen.id)
+      || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(screen.id)
+      || typeof screen.name !== 'string' || !screen.name.trim() || screen.name.length > 160
+      || typeof screen.primary !== 'boolean' || !Number.isSafeInteger(screen.width) || screen.width <= 0
+      || !Number.isSafeInteger(screen.height) || screen.height <= 0) return false;
+    ids.add(screen.id);
+  }
+  return event.virtualScreen || !event.listening ? event.displayId == null
+    : typeof event.displayId === 'string' && ids.has(event.displayId);
+}
+
 export interface HostSnapshot {
   accessPolicy?: HostAccessPolicy;
   type: 'state';
   listening: boolean;
   restore?: boolean;
   startAtLogin?: boolean;
+  virtualScreen?: boolean;
+  displays?: HostDisplay[];
+  displayId?: string | null;
+  localStop?: boolean;
+  networkInterrupted?: boolean;
+  networkConflict?: boolean;
+  networkWatchUnavailable?: boolean;
+  networkGeneration?: string;
+  retryAddress?: string | null;
+  shareWindows?: boolean;
+  allowTrustedDevices?: boolean;
+  inputAvailable?: boolean;
+  screenRecordingGranted?: boolean;
   discovery?: boolean;
   restorePending?: boolean;
   restoreFailed?: boolean;
@@ -83,6 +120,7 @@ export interface HostSnapshot {
 
 export interface HostApproval {
   type: 'approval';
+  remainingMs?: number;
   hostDecides?: boolean;
   unattendedAvailable?: boolean;
   identityChanged?: boolean;
@@ -97,7 +135,8 @@ export interface HostApproval {
 
 export type HostSharing = { type: 'sharing'; peerId?: string | null; address: string; permissions: HostGrant; paused?: boolean; devices?: HostDevice[]; audit?: HostAuditEntry[] };
 export type HostEvent = PowerEvent | HostSnapshot | HostApproval | HostSharing | Transfer | HostApplications | MicrophoneOutput
-  | { type: 'discovery'; enabled: boolean }
+  | { type: 'discovery'; enabled: boolean; discoveryId?: string | null }
+  | { type: 'openSettings' }
   | { type: 'pause'; paused: boolean }
   | { type: 'error'; message: string; code?: string };
 
@@ -130,8 +169,11 @@ export function validHostEvent(value: unknown): value is HostEvent {
   const event = value as HostEvent;
   switch (event.type) {
     case 'power': return validPowerEvent(event);
+    case 'openSettings': return true;
     case 'approval':
-      return validPeer(event.peerId) && validAddress(event.address) && typeof event.known === 'boolean'
+      return (event.remainingMs === undefined || (typeof event.remainingMs === 'number'
+          && Number.isInteger(event.remainingMs) && event.remainingMs >= 0 && event.remainingMs <= 88_000))
+        && validPeer(event.peerId) && validAddress(event.address) && typeof event.known === 'boolean'
         && (event.unattendedAvailable === undefined || typeof event.unattendedAvailable === 'boolean')
         && (event.identityChanged === undefined || typeof event.identityChanged === 'boolean')
         && (event.needsRepair === undefined || typeof event.needsRepair === 'boolean')
@@ -145,6 +187,13 @@ export function validHostEvent(value: unknown): value is HostEvent {
           && validGrant(event.accessPolicy.permissions)))
         && (event.discovery === undefined || typeof event.discovery === 'boolean')
         && (event.restore == null || typeof event.restore === 'boolean')
+        && validHostDisplays(event)
+        && (event.localStop === undefined || typeof event.localStop === 'boolean')
+        && (event.shareWindows === undefined || typeof event.shareWindows === 'boolean')
+        && (event.virtualScreen === undefined || typeof event.virtualScreen === 'boolean')
+        && (event.allowTrustedDevices === undefined || typeof event.allowTrustedDevices === 'boolean')
+        && (event.screenRecordingGranted === undefined || typeof event.screenRecordingGranted === 'boolean')
+        && (event.inputAvailable === undefined || typeof event.inputAvailable === 'boolean')
         && (event.startAtLogin === undefined || typeof event.startAtLogin === 'boolean')
         && (event.restoreFailed === undefined || event.restoreFailed === false
           || (event.restoreFailed === true && !event.restore && !event.restorePending && !event.listening && !event.connected))
@@ -158,6 +207,16 @@ export function validHostEvent(value: unknown): value is HostEvent {
         && (event.standbyUpdate === undefined || typeof event.standbyUpdate === 'boolean')
         && (event.paused == null || typeof event.paused === 'boolean') && standbyStates.has(event.standby)
         && Array.isArray(event.addresses) && event.addresses.every(validAddress)
+        && (event.networkGeneration === undefined || (typeof event.networkGeneration === 'string'
+          && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(event.networkGeneration)))
+        && (event.networkWatchUnavailable === undefined || event.networkWatchUnavailable === false ||
+          (event.networkWatchUnavailable === true && !event.listening && !event.connected && event.addresses.length === 0))
+        && (event.networkConflict === undefined || event.networkConflict === false ||
+          (event.networkConflict === true && !event.listening && !event.connected && event.addresses.length === 0))
+        && (event.networkInterrupted === undefined || event.networkInterrupted === false ||
+          (event.networkInterrupted === true && !event.listening && !event.connected && !event.allowTrustedDevices &&
+            !event.discovery && !event.shareWindows && !event.restorePending))
+        && (event.retryAddress == null || (event.networkInterrupted === true && event.addresses.includes(event.retryAddress)))
         && [event.automaticAddresses, event.listeningAddresses].every(list => list === undefined ||
           (Array.isArray(list) && list.every(ip => event.addresses.includes(ip)) && new Set(list).size === list.length))
         && (event.deviceName == null || (typeof event.deviceName === 'string' && /^[\p{L}\p{N}_-]{1,60}$/u.test(event.deviceName)))
@@ -173,7 +232,8 @@ export function validHostEvent(value: unknown): value is HostEvent {
     case 'pause':
       return typeof event.paused === 'boolean';
     case 'discovery':
-      return typeof event.enabled === 'boolean';
+      return typeof event.enabled === 'boolean' && (event.discoveryId == null ||
+        (typeof event.discoveryId === 'string' && /^[A-F0-9]{12}$/.test(event.discoveryId)));
     case 'applications':
     case 'micOutput':
     case 'transfer':
@@ -191,8 +251,8 @@ export type HostCommand =
   | { type: 'power'; action: 'cancel'; requestId: number }
   | TransferRequest | HostApplicationsRequest
   | { type: 'micOutput'; endpoint: string }
-  | { type: 'status' | 'stopSharing' | 'disconnect' | 'deny' }
-  | { type: 'listen'; address: string; port: number; restore: boolean; startAtLogin?: true; automaticAddresses?: string[] }
+  | { type: 'status' | 'requestInputAccess' | 'stopSharing' | 'disconnect' | 'deny' }
+  | { type: 'listen'; address: string; port: number; restore: boolean; shareWindows?: true; virtualScreen?: true; displayId?: string; allowTrustedDevices?: true; startAtLogin?: true; automaticAddresses?: string[]; networkGeneration?: string }
   | { type: 'pause'; paused: boolean }
   | { type: 'revoke'; peerId: string }
   | { type: 'standby'; enabled: boolean }
@@ -228,6 +288,7 @@ export function hostEvent(state: HostView, event: HostEvent): HostView {
         peerCancelled: state.peerCancelled && event.listening && !event.connected,
       };
     case 'error':
+      if (event.code === 'hostExited') return { error: event.message };
       if (event.code === 'peerCancelled' && state.snapshot?.listening && !state.snapshot.connected && !state.sharing) {
         return { ...state, approval: undefined, error: undefined, peerCancelled: true };
       }
@@ -253,7 +314,10 @@ export function hostEvent(state: HostView, event: HostEvent): HostView {
     case 'pause':
       return { ...state, power: undefined, paused: event.paused };
     case 'discovery':
-      return { ...state, discovery: event.enabled };
+      return { ...state, discovery: event.enabled, snapshot: state.snapshot && {
+        ...state.snapshot, discovery: event.enabled,
+        discoveryId: event.enabled ? (event.discoveryId === undefined ? state.snapshot.discoveryId : event.discoveryId) : null,
+      } };
     case 'applications':
       return { ...state, applications: event };
     case 'micOutput':

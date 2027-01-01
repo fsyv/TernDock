@@ -10,7 +10,7 @@ export function validTransferResult(raw: unknown): raw is TransferResult {
 }
 export type TransferAction = 'send' | 'sendFolder' | 'sendImage' | 'sendClipboardFiles' | 'accept' | 'acceptCopy' | 'acceptKeepBoth' | 'pause' | 'resume' | 'acceptImage' | 'reject' | 'retry' | 'cancel';
 export type DropEntry = { parts: string[]; size: number; directory?: boolean };
-export type TransferRequest = { type: 'transfer'; action: TransferAction; id?: number }
+export type TransferRequest = { type: 'transfer'; action: TransferAction; id?: number; pasteStamp?: string }
   | { type: 'transfer'; action: 'dropBegin'; dropId: string; entries: DropEntry[] }
   | { type: 'transfer'; action: 'dropChunk'; dropId: string; index: number; offset: number; data: string }
   | { type: 'transfer'; action: 'dropCommit' | 'dropCancel'; dropId: string };
@@ -18,6 +18,8 @@ export type Transfer = {
   result?: TransferResult;
   reviewId?: string;
   canKeepBoth?: boolean;
+  remaining?: number;
+  copied?: boolean;
   type: 'transfer'; id: number; kind: 'file' | 'image'; state: TransferState;
   name: string; size: number; done: number; incoming: boolean; error?: string;
   folder?: boolean; entries?: number; localHold?: boolean; peerHold?: boolean;
@@ -40,7 +42,7 @@ export type HostApplicationsRequest =
   | { type: 'applications'; action: 'allow' | 'removeMany'; ids: string[] }
   | { type: 'applications'; action: 'steamGames'; id: string; enabled: boolean };
 export type WindowAction = 'activate' | 'resize' | 'minimize' | 'maximize' | 'restore' | 'close';
-export type NativeShortcut = 'showDesktop' | 'switchWindow' | 'taskManager' | 'explorer'
+export type NativeShortcut = 'startMenu' | 'showDesktop' | 'switchWindow' | 'taskManager' | 'explorer'
   | 'copy' | 'paste' | 'selectAll' | 'escape' | 'release';
 export type Screen = {
   id: string; width: number; height: number; x: number; y: number;
@@ -94,6 +96,9 @@ export function validWorkspaceEvent(raw: unknown): raw is WorkspaceEvent {
     case 'transfer':
       return (e.result === undefined || done.has(e.state) && validTransferResult(e.result))
         && (e.canKeepBoth === undefined || typeof e.canKeepBoth === 'boolean')
+        && (e.remaining === undefined || !e.incoming && e.kind === 'file' && e.state !== 'complete' && integer(e.remaining, 1, 2048))
+        && (e.copied === undefined || e.copied === true && e.incoming && e.kind === 'file'
+          && e.state === 'complete' && e.result === 'received' && e.error === undefined)
         && (e.reviewId === undefined || text(e.reviewId, 64)) && (busy.has(e.state) || done.has(e.state)) && typeof e.incoming === 'boolean'
         && (e.state !== 'paused' || (typeof e.localHold === 'boolean' && typeof e.peerHold === 'boolean'))
         && (e.folder === undefined || (typeof e.folder === 'boolean' && (!e.folder || e.kind === 'file')))

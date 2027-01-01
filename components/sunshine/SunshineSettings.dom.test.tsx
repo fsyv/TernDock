@@ -236,7 +236,48 @@ test('native picture settings separate the requested codec and color from the la
   assert.equal(edits.mock.callCount(), 0);
 });
 
-test('macOS native desktop exposes HEVC and keeps incompatible HDR, 4:4:4 and AV1 unavailable', async t => {
+test('macOS Sunshine exposes vibration only with actuator support and respects view only', async t => {
+  const render = mount(t);
+  Object.defineProperty(window, 'netcatty', { value: { sunshineWebInput: true }, configurable: true });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'Gamepad');
+  t.after(() => {
+    Reflect.deleteProperty(window, 'netcatty');
+    if (previous) Object.defineProperty(globalThis, 'Gamepad', previous);
+    else Reflect.deleteProperty(globalThis, 'Gamepad');
+  });
+  class Controller {}
+  Object.defineProperty(globalThis, 'Gamepad', { value: Controller, configurable: true });
+  const changes: SunshineConfig[] = [];
+  const show = (viewOnly: boolean) => render(<SunshineSettings inSession section="advanced" group="input"
+    config={{ gamepad: true, viewOnly }} onChange={patch => changes.push(patch)} />);
+  const vibration = () => document.querySelector<HTMLElement>('[aria-label="Vibration"]');
+  await show(false);
+  assert.equal(vibration(), null);
+  assert.match(document.body.textContent!, /vibration is unavailable/);
+  Object.defineProperty(Controller.prototype, 'vibrationActuator', { value: null });
+  await show(false);
+  await click(vibration()!);
+  assert.deepEqual(changes, [{ rumble: false }]);
+  await show(true);
+  assert.equal(vibration()?.getAttribute('aria-disabled'), 'true');
+});
+
+test('macOS offers AV1 only for a hardware-capable native player', async t => {
+  const render = mount(t);
+  Object.defineProperty(window, 'netcatty', { value: { sunshineWebInput: true, nativeAv1: true }, configurable: true });
+  t.after(() => { Reflect.deleteProperty(window, 'netcatty'); });
+  const edits: SunshineConfig[] = [];
+  const show = (hardware: boolean) => render(<SunshineSettings inSession section="advanced" group="video"
+    config={{ codec: 'auto', hardware }} native={{ input: true, sound: true, assistant: false, gamepad: false }}
+    onChange={patch => edits.push(patch)} />);
+  await show(true);
+  await choose('Codec', 'AV1');
+  assert.deepEqual(edits, [{ codec: 'av1' }]);
+  await show(false);
+  assert.doesNotMatch((await openPicker('Codec')).textContent!, /AV1/);
+});
+
+test('macOS without hardware AV1 exposes HEVC and keeps incompatible formats unavailable', async t => {
   const render = mount(t);
   Object.defineProperty(window, 'netcatty', { value: { sunshineWebInput: true }, configurable: true });
   t.after(() => { Reflect.deleteProperty(window, 'netcatty'); });
@@ -252,6 +293,24 @@ test('macOS native desktop exposes HEVC and keeps incompatible HDR, 4:4:4 and AV
   await tick();
   assert.deepEqual(edits, [{ codec: 'hevc' }]);
   assert.equal(document.querySelector('[aria-label="HDR"], [aria-label="4:4:4 color"]'), null);
+});
+
+test('Mac Sunshine offers hardware codecs and reports the actual host format after fallback', async t => {
+  const render = mount(t);
+  Object.defineProperty(window, 'netcatty', { value: { sunshineWebInput: true, nativeAv1: true }, configurable: true });
+  t.after(() => { Reflect.deleteProperty(window, 'netcatty'); });
+  const edits: SunshineConfig[] = [];
+  const show = (hardware: boolean) => render(<SunshineSettings inSession section="advanced" group="video"
+    config={{ hardware, codec: 'av1', hdr: true }} activeFormat={{ codec: 'H.264', hdr: false, decoderFallback: true }}
+    onChange={patch => edits.push(patch)} />);
+  await show(true);
+  assert.match(document.body.textContent!, /Current H.264.*compatible format/);
+  await choose('Codec', 'HEVC');
+  assert.deepEqual(edits, [{ codec: 'hevc' }]);
+  await show(false);
+  assert.match(document.body.textContent!, /AV1 preference is saved/);
+  assert.doesNotMatch((await openPicker('Codec')).textContent!, /AV1/);
+  assert.equal(edits.length, 1);
 });
 
 test('host display selection preserves an inactive saved screen but cannot newly select it', async t => {
@@ -360,7 +419,7 @@ test('TD Remote offers only saved matching RDP endpoints, and the user chooses b
   assert.equal(spec.username, '');
   assert.equal(spec.password, undefined);
   assert.equal(resolved.identityId, undefined);
-  assert.equal(initialRemoteDesktopAction(spec, false, false), 'prompt');
+  assert.equal(initialRemoteDesktopAction(spec, false), 'prompt');
   await act(async () => { activeTabStore.setActiveTabId('rdp'); sessions({ ...live, hostId: 'unsaved' }); });
   assert.equal(actions().length, 0);
   assert.equal(byText('Back to TD Remote'), undefined);
@@ -501,7 +560,7 @@ test('a native desktop requests only the selected permissions and attaches video
   assert.match(document.body.textContent!, /View only/);
   await click(toolbarButton('View only details'));
   assert.match(document.body.textContent!, /Keyboard, mouse and audio access not granted/);
-  assert.match(document.body.textContent!, /Connection preferences/);
+  assert.match(document.body.textContent!, /Ask the host to allow keyboard, mouse and audio/);
   assert.match(document.body.textContent!, /Paired devices/);
   assert.equal(calls.filter(c => c.action === 'nativeDecision').length, 1);
   await click(toolbarButton('View only details'));
@@ -530,6 +589,150 @@ test('a native desktop requests only the selected permissions and attaches video
   await emit({ type: 'approval', ...peer, address: '   ', permissions });
   assert.equal(checkboxes().length, 0);
   assert.match(document.body.textContent!, /无法核对远程设备信息/);
+});
+
+test('a detached app explains how to reopen a closed parent without starting a desktop', async t => {
+  const { default: SunshinePane } = await import('./SunshinePane');
+  const render = mount(t);
+  const host = withNativeDesktop({
+    id: 'pc', label: 'PC', hostname: '192.168.0.20', username: '', port: 22, protocol: 'ssh', os: 'windows', tags: [],
+  }, 'terndock.remote', 45970);
+  const target = { nativeParentSessionId: 'closed', nativeSurfaceId: 'app:editor' };
+  t.mock.method(sunshine, 'subscribe', () => () => {});
+  t.mock.method(sunshine, 'layout', async () => {});
+  const start = t.mock.method(sunshine, 'start', async () => { throw new Error('Original view expired'); });
+  const close = t.mock.fn();
+  await render(<SunshinePane host={host} sessionId="child" nativeTarget={target}
+    isVisible isFocused detached onCloseSession={close} />);
+  assert.match(document.querySelector('[role="alert"]')?.textContent ?? '', /Original view expired/);
+  assert.match(document.body.textContent ?? '', /Remote apps/);
+  await click(byText('Reconnect'));
+  assert.deepEqual(start.mock.calls.map(call => call.arguments[2]), [target, target]);
+  await click(byText('Close'));
+  assert.deepEqual(close.mock.calls.map(call => call.arguments), [['child']]);
+});
+
+test('a reconnected minimized app restores through focused layout without enabling input or MCP before a fresh frame', async t => {
+  const { default: SunshinePane } = await import('./SunshinePane');
+  const { getRemoteDesktopControllerState } = await import('../../infrastructure/remoteDesktop/remoteDesktopControlRegistry');
+  const render = mount(t);
+  const host = withNativeDesktop({
+    id: 'pc', label: 'PC', hostname: '192.168.0.20', username: '', port: 22, protocol: 'ssh', os: 'windows', tags: [],
+  }, 'terndock.remote', 45970);
+  const extra = extraGrant({ applications: true });
+  host.sunshineConfig = { extra, remoteKeys: true, gamepad: false, windowToolbarPinned: false };
+  const nativeTarget = { nativeParentSessionId: 'parent', nativeSurfaceId: 'app:editor' };
+  const id = 'minimized-app';
+  const status: string[] = [];
+  const listeners = new Set<(event: SunshineEvent) => void>();
+  t.mock.method(sunshine, 'subscribe', (_: string, cb: (event: SunshineEvent) => void) => {
+    listeners.add(cb);
+    return () => { listeners.delete(cb); };
+  });
+  const emit = (type: SunshineEvent['type'], data: Partial<SunshineEvent> = {}) => act(async () => {
+    for (const cb of [...listeners]) cb({ type, sessionId: id, hostId: host.id, ...data });
+  });
+  Object.defineProperty(window, 'netcatty', { value: { sunshineWebInput: true }, configurable: true });
+  t.after(() => { Reflect.deleteProperty(window, 'netcatty'); });
+  t.mock.method(HTMLElement.prototype, 'getBoundingClientRect', () => new window.DOMRect(0, 0, 960, 540));
+  t.mock.method(sunshine, 'start', async () => {});
+  t.mock.method(sunshine, 'manualInput', async () => {});
+  t.mock.method(sunshine, 'desktopRequest', async () => ({ ok: true }));
+  const operation = t.mock.method(sunshine, 'nativeWindow', async () => {});
+  const screen = t.mock.method(sunshine, 'fullscreen', async () => {});
+  const close = t.mock.fn();
+  let hold: Promise<void> | undefined;
+  const layout = t.mock.method(sunshine, 'layout', async (_: string, box: { visible: boolean; focused: boolean }) => {
+    if (box.focused) await hold;
+  });
+  const assertWaiting = () => {
+    assert.equal(status.at(-1), 'connecting');
+    assert.equal(document.querySelector('[data-remote-desktop-capture]'), null);
+    assert.equal(document.querySelector('[aria-label="Remote input"]'), null);
+    assert.equal(getRemoteDesktopControllerState(id), null);
+  };
+  const permissions = { input: true, sound: false, assistant: true, gamepad: false, extra };
+  const surfaces = [{ id: nativeTarget.nativeSurfaceId, kind: 'app' as const, title: 'Editor' }];
+  const windowState = { display: 'display:1', x: 0, y: 0, width: 960, height: 540, dpi: 96,
+    foreground: false, minimized: true, maximized: false, popup: false };
+  const open = (detached: boolean) => render(<SunshinePane host={host} sessionId={id} nativeTarget={nativeTarget}
+    isVisible isFocused detached={detached} onStatusChange={state => status.push(state)} onCloseSession={close} />);
+  await open(false);
+  await emit('windowState', { windowState });
+  await emit('grant', { permissions });
+  await emit('surfaces', { surfaces, capabilities: ['window'] });
+  await emit('ready', { width: 960, height: 540 });
+  assert.equal(byText('Restore window'), undefined);
+  assertWaiting();
+  await emit('video', { width: 960, height: 540 });
+  await emit('ready');
+  await open(true);
+  assert.ok(getRemoteDesktopControllerState(id));
+  assert.ok(document.querySelector('[aria-label="Remote input"]'));
+  await emit('windowState', { windowState });
+  assert.ok(byText('Restore window'));
+  const bar = () => document.querySelector<HTMLElement>('[data-section="sunshine-toolbar"]');
+  assert.notEqual(bar()?.style.display, 'none', 'a minimized app has no Mac pointer hotspot to reveal the toolbar');
+  toolbarButton('Close window and disconnect');
+  assert.equal(document.querySelector('[aria-label="Remote input"]'), null);
+  await click(toolbarButton('More'));
+  assert.equal(byText('Send shortcut'), undefined);
+  assert.equal(byText('Screenshot').disabled, true, 'the minimized app has no current frame');
+  await click(toolbarButton('More'));
+  await emit('patch', { patch: { viewOnly: true } });
+  assert.equal(byText('Restore window'), undefined);
+  assert.match(document.body.textContent ?? '', /Restore the window on Windows/);
+  await click(toolbarButton('Fullscreen'));
+  assert.deepEqual(screen.mock.calls.at(-1)?.arguments, [id, true]);
+  await emit('pause', { paused: true, recovering: true });
+  await emit('surfaces', { surfaces, capabilities: ['window'] });
+  await emit('pause', { paused: false });
+  await emit('ready', { width: 960, height: 540 });
+  assert.equal(byText('Restore window'), undefined);
+  assertWaiting();
+  await emit('pause', { paused: true, recovering: true });
+  await emit('windowState', { windowState });
+  assert.equal(byText('Restore window'), undefined);
+  await emit('pause', { paused: false });
+  assertWaiting();
+  await emit('surfaces', { surfaces: [], capabilities: ['window'] });
+  assert.equal(byText('Restore window'), undefined);
+  await emit('surfaces', { surfaces, capabilities: ['window'] });
+  await emit('patch', { patch: { viewOnly: true } });
+  assert.equal(byText('Restore window'), undefined);
+  await click(byText('Exit fullscreen'));
+  assert.deepEqual(screen.mock.calls.at(-1)?.arguments, [id, false]);
+  assert.equal(operation.mock.callCount(), 0, 'leaving fullscreen should not restore a remote window');
+  assertWaiting();
+  await emit('patch', { patch: { viewOnly: false } });
+  operation.mock.mockImplementationOnce(async () => { throw new Error('Restore unavailable'); });
+  await click(byText('Restore window'));
+  assert.match(document.querySelector('[data-section="sunshine-video"] [role="status"]')?.textContent ?? '', /Restore unavailable/);
+  assertWaiting();
+  let resume!: () => void;
+  hold = new Promise<void>(resolve => { resume = resolve; });
+  await click(byText('Restore window'));
+  const focused = layout.mock.calls.at(-1)?.arguments[1];
+  assert.ok(focused?.visible && focused.focused);
+  assert.equal(operation.mock.callCount(), 1, 'retry waits for focused layout');
+  await act(async () => { resume(); });
+  assert.deepEqual(operation.mock.calls.map(call => call.arguments), [[id, { action: 'restore' }], [id, { action: 'restore' }]]);
+  assertWaiting();
+  await emit('video', { width: 1280, height: 736 });
+  await emit('windowState', { windowState: { ...windowState, minimized: false } });
+  assertWaiting();
+  await emit('ready', { width: 1280, height: 720 });
+  assert.equal(status.at(-1), 'connected');
+  assert.equal(getRemoteDesktopControllerState(id)?.desktopHeight, 720);
+  assert.ok(document.querySelector('[aria-label="Remote input"]'));
+  await emit('grant', { permissions: { ...permissions, input: false, assistant: false } });
+  await emit('windowState', { windowState });
+  assert.equal(byText('Restore window'), undefined);
+  assert.equal(document.querySelector('[aria-label="Remote input"]'), null);
+  assert.notEqual(bar()?.style.display, 'none');
+  await click(toolbarButton('Close window and disconnect'));
+  assert.deepEqual(close.mock.calls.map(call => call.arguments), [[id]]);
+  assert.equal(operation.mock.callCount(), 2, 'only the explicit authorized restore attempts should reach Windows');
 });
 
 test('a clipboard-only desktop offers two independent directions, initially off', async t => {
@@ -651,6 +854,151 @@ test('disabled desktop preferences can be restored for the next connection witho
   assert.equal(decision.mock.callCount(), 0);
 });
 
+test('a Mac host describes native keyboard forwarding without promising a Windows key', async t => {
+  const render = mount(t);
+  Object.defineProperty(window, 'netcatty', { value: { sunshineWebInput: true }, configurable: true });
+  t.after(() => { Reflect.deleteProperty(window, 'netcatty'); });
+  const show = (macHost: boolean, application: boolean) => render(
+    <SunshineSettings inSession section="advanced" group="input" config={{}} application={application}
+      macHost={macHost} native={{ input: true, sound: false, gamepad: false, assistant: false }} onChange={() => {}} />);
+  for (const app of [false, true]) {
+    await show(false, app);
+    assert.match(document.body.textContent!, /Windows/);
+    await show(true, app);
+    assert.doesNotMatch(document.body.textContent!, /Windows/);
+    assert.match(document.body.textContent!, app ? /physical keys including ⌘/ : /Forward ⌘ shortcuts directly/);
+  }
+});
+
+test('the remote shortcut menu follows the granted host OS and keeps app switching on desktops', async t => {
+  const render = mount(t);
+  const noop = () => {};
+  const grant = { input: true, sound: false, assistant: false, gamepad: false };
+  const shortcut = t.mock.fn();
+  const show = (macHost: boolean, id?: string) => render(<SunshineToolbar
+    sessionId="keys" desktop={{ blocked: false, viewing: false, controlling: false, stop: () => false, toggle: noop }}
+    native={grant} macHost={macHost} nativeCapabilities={['input']} currentSurfaceId={id} onShortcut={shortcut}
+    config={normalizeStreamPreferences({}, true)} onAudit={noop} configure={noop} displays={[]} playing
+    reconfiguring={false} fullscreen={false} detached revealed notice="" panel="shortcuts"
+    setPanel={noop} onHover={noop} onFullscreen={noop} onMove={noop} onClose={noop}
+    onReconnect={noop} onCommand={noop} />);
+  await show(false);
+  assert.match(document.body.textContent!, /Ctrl\+C/);
+  assert.match(document.body.textContent!, /Task Manager/);
+  await show(true);
+  assert.doesNotMatch(document.body.textContent!, /Ctrl\+|Task Manager|Explorer|Win\+/);
+  assert.match(document.body.textContent!, /⌘\+Tab/);
+  assert.match(document.body.textContent!, /⌘\+C/);
+  await show(true, 'window:editor');
+  assert.doesNotMatch(document.body.textContent!, /⌘\+Tab/);
+  await click([...document.querySelectorAll('button')].find(b => b.textContent?.includes('⌘+V'))!);
+  assert.deepEqual(shortcut.mock.calls.at(-1)?.arguments, ['paste']);
+});
+
+test('native games expose a direct mouse lock independently of editing shortcuts', async t => {
+  const render = mount(t);
+  const noop = () => {};
+  const configure = t.mock.fn();
+  const grant = { input: true, sound: false, assistant: false, gamepad: false };
+  const show = (id: string) => render(<SunshineToolbar
+    sessionId="game" desktop={{ blocked: false, viewing: false, controlling: false, stop: () => false, toggle: noop }}
+    native={grant} application nativeCapabilities={['input']} currentSurfaceId={id}
+    config={normalizeStreamPreferences({}, true)} onAudit={noop} configure={configure} displays={[]} playing
+    reconfiguring={false} fullscreen detached revealed notice="" panel={null}
+    setPanel={noop} onHover={noop} onFullscreen={noop} onMove={noop} onClose={noop}
+    onReconnect={noop} onCommand={noop} />);
+  await show('window:g-test');
+  const lock = document.querySelector<HTMLButtonElement>('button[aria-label="Lock mouse"]')!;
+  assert.ok(lock);
+  assert.equal(lock.getAttribute('aria-pressed'), 'false');
+  await click(lock);
+  assert.deepEqual(configure.mock.calls[0].arguments, [{ lockMouse: true }]);
+  assert.ok(!document.querySelector('button[aria-label="Game controls"]'));
+  await show('window:editor');
+  assert.ok(!document.querySelector('button[aria-label="Lock mouse"]'));
+  await render(<SunshineSettings section="advanced" group="input" inSession native={grant}
+    config={{}} onChange={noop} />);
+  assert.doesNotMatch(document.body.textContent!, /Game controls/);
+  assert.match(document.body.textContent!, /Lock mouse/);
+});
+
+test('the access notice describes only missing permissions and available controls', async t => {
+  const render = mount(t);
+  const noop = () => {};
+  const show = async (input: boolean, sound: boolean, prefs: SunshineConfig | null = {},
+    locale = 'en', capabilities = ['input', 'audio']) => {
+    await render(<I18nProvider locale={locale}><SunshineToolbar
+      sessionId="access" desktop={{ blocked: false, viewing: false, controlling: false, stop: () => false, toggle: noop }}
+      native={{ input, sound, assistant: false, gamepad: false }} nativeCapabilities={capabilities}
+      nativePreferences={prefs ? normalizeStreamPreferences(prefs, true) : undefined}
+      config={normalizeSunshineConfig({ audio: false, viewOnly: true })} configure={noop} displays={[]} playing
+      fullscreen={false} detached={false} revealed notice="" panel="settings" onAudit={noop}
+      setPanel={noop} onHover={noop} onFullscreen={noop} onMove={noop} onClose={noop}
+      onReconnect={noop} onCommand={noop} /></I18nProvider>);
+    return [...document.querySelectorAll('p')].find(node =>
+      /access not granted|本次未授权/.test(node.textContent ?? ''))?.parentElement?.textContent ?? '';
+  };
+  const audio = await show(true, false, {}, 'zh-CN');
+  assert.match(audio, /本次未授权声音.*请对方允许声音/);
+  assert.doesNotMatch(audio, /键鼠|仅观看|下次连接/);
+  const input = await show(false, true);
+  assert.match(input, /Keyboard and mouse access not granted.*allow keyboard and mouse/);
+  assert.doesNotMatch(input, /audio|Next connection/i);
+  assert.match(await show(true, false, { audio: false }), /Allow remote audio.*Next connection/);
+  assert.match(await show(false, true, { viewOnly: true }), /Allow keyboard and mouse.*Next connection/);
+  assert.match(await show(false, false, { viewOnly: true, audio: false }, 'zh-CN'), /下次连接.*键鼠控制和远端声音/);
+  assert.match(await show(false, false, { viewOnly: true }), /Allow keyboard and mouse.*Next connection.*also allow audio/);
+  assert.match(await show(false, false, { audio: false }, 'zh-CN'), /开启「允许播放远端声音」.*同时允许键鼠/);
+  assert.match(await show(true, false, null), /Check audio in Connection preferences/);
+  assert.equal(await show(true, true), '');
+  assert.equal(await show(true, false, {}, 'en', ['input']), '');
+});
+
+test('app access guidance distinguishes disabled viewer preferences from a missing host grant', async t => {
+  const render = mount(t);
+  const noop = () => {};
+  const config = normalizeStreamPreferences({}, true);
+  const show = (requested: boolean, granted: boolean) => render(<SunshineToolbar
+    sessionId="apps" desktop={{ blocked: false, viewing: false, controlling: false, stop: () => false, toggle: noop }}
+    native={{ input: true, sound: false, assistant: false, gamepad: false, extra: extraGrant({ applications: granted }) }}
+    nativeCapabilities={['applications']} nativePreferences={requested ? { ...config, extra: extraGrant({ applications: true }) } : config}
+    surfaces={[{ kind: 'window', id: 'window:editor', title: 'Document' }]} surfaceFeatures={['window']}
+    onRefreshSurfaces={async () => {}} onOpenSurface={async () => {}} onAudit={noop}
+    config={config} configure={() => assert.fail('opening the picker must not change permissions')} displays={[]} playing
+    fullscreen={false} detached={false} revealed notice="" panel="surfaces"
+    setPanel={noop} onHover={noop} onFullscreen={noop} onMove={noop} onClose={noop}
+    onReconnect={noop} onCommand={noop} />);
+  await show(false, false);
+  assert.match(document.body.textContent!, /List and open app windows.*More → Next connection.*host/);
+  assert.doesNotMatch(document.body.textContent!, /Document/);
+  await show(true, false);
+  assert.match(document.body.textContent!, /Reconnect.*host.*List and open app windows/);
+  assert.doesNotMatch(document.body.textContent!, /Next connection|Document/);
+  await show(false, true);
+  assert.match(document.body.textContent!, /Document/);
+  assert.doesNotMatch(document.body.textContent!, /Next connection|not granted/);
+});
+
+test('Remote apps reusing a desktop without app access explains how to make a fresh request', async t => {
+  const render = mount(t);
+  const { ApplicationPickerDialog } = await import('../host/ApplicationPickerDialog');
+  const { browseApplications, forgetQuickLaunch, updateQuickLaunch } = await import('../../application/state/nativeQuickLaunch');
+  const { createHostTerminalSession } = await import('../../application/state/sessionFactories');
+  const plugin = 'terndock.remote';
+  const host = withNativeDesktop({
+    id: 'pc', label: 'PC', hostname: '192.168.0.20', username: '', os: 'windows', tags: [],
+  }, plugin, 45970);
+  const session = createHostTerminalSession('live-desktop', host);
+  t.after(() => forgetQuickLaunch(session.id));
+  const target = { sessionId: session.id, hostId: host.id };
+  updateQuickLaunch(session, { ...target, type: 'grant', permissions: { input: true, sound: false, assistant: false, gamepad: false } });
+  updateQuickLaunch(session, { ...target, type: 'ready' });
+  await browseApplications(host, plugin, 45970);
+  await render(<ApplicationPickerDialog hosts={[host]} initialized={false} />);
+  assert.match(document.querySelector('[role=dialog]')?.textContent ?? '', /Disconnect.*Remote apps.*host.*List and open app windows/);
+  assert.doesNotMatch(document.body.textContent!, /Next connection|No apps are shared/);
+});
+
 test('clipboard controls distinguish sync directions from the permission to type text once', async t => {
   const render = mount(t);
   const noop = () => {};
@@ -679,6 +1027,47 @@ test('clipboard controls distinguish sync directions from the permission to type
   assert.equal(sync()?.getAttribute('aria-checked'), 'true');
   assert.match(document.body.textContent!, /Remote to local only/);
   assert.ok(byText('Type clipboard text'));
+});
+
+test('a transfer from a sibling window cannot clear the local paste confirmation', async t => {
+  const { default: SunshinePane } = await import('./SunshinePane');
+  const render = mount(t);
+  const host = withNativeDesktop({
+    id: 'pc', label: 'PC', hostname: '192.168.0.20', username: '', port: 22, protocol: 'ssh', os: 'windows', tags: [],
+  }, 'td.client', 45970);
+  const extra = extraGrant({ files: { toHost: true }, images: { toHost: true } });
+  host.sunshineConfig = { extra };
+  let listener: (event: SunshineEvent) => void;
+  t.mock.method(sunshine, 'subscribe', (_: string, cb: typeof listener) => { listener = cb; return () => {}; });
+  t.mock.method(sunshine, 'start', async () => {});
+  t.mock.method(sunshine, 'layout', async () => {});
+  t.mock.method(HTMLElement.prototype, 'getBoundingClientRect', () => new window.DOMRect(0, 0, 960, 540));
+  const transfer = t.mock.method(sunshine, 'nativeTransfer', async () => { throw new Error('剪贴板已变化，请重新粘贴。'); });
+  const emit = (event: Pick<SunshineEvent, 'type'> & Record<string, unknown>) => act(async () => {
+    listener({ sessionId: 'native', hostId: 'pc', ...event });
+  });
+  await render(<SunshinePane host={host} sessionId="native" isVisible isFocused resumeExisting onCloseSession={() => {}} />);
+  await emit({ type: 'grant', permissions: { input: true, assistant: false, sound: false, gamepad: false, extra } });
+  await emit({ type: 'surfaces', surfaces: [], capabilities: ['transfers'] });
+  await emit({ type: 'video' });
+  await emit({ type: 'ready' });
+  const offer = { type: 'pasteOffer', pasteKind: 'file', pasteStamp: 'original' } as const;
+  await emit(offer);
+  assert.match(document.body.textContent!, /Send the files on your clipboard/);
+  assert.ok(byText('Send clipboard image')?.matches(':disabled'));
+  const other = { type: 'transfer', incoming: false, id: 7, kind: 'file', name: 'sample', size: 1, done: 1 } as const;
+  await emit({ ...other, state: 'sending' });
+  await emit({ ...other, state: 'complete' });
+  await click(byText('Send clipboard files'));
+  assert.deepEqual(transfer.mock.calls[0]?.arguments, [
+    'native', { type: 'transfer', action: 'sendClipboardFiles', id: undefined, pasteStamp: 'original' },
+  ]);
+  await click(byText('Return to session to paste again'));
+  assert.equal(byText('Send clipboard files'), undefined);
+  await emit({ ...offer, pasteStamp: 'new', pasteKind: 'image' });
+  assert.match(document.body.textContent!, /Send the image on your clipboard/);
+  assert.ok(byText('Send clipboard files')?.matches(':disabled'));
+  assert.equal(byText('Return to session to paste again'), undefined);
 });
 
 test('typing local text requires both permissions and the restored foreground surface', async t => {
@@ -839,6 +1228,86 @@ test('Windows player clicks return input to the video after closing a session pa
   assert.deepEqual(fullscreen.mock.calls.map(c => c.arguments[1]), [true]);
   await click(toolbarButton('Exit fullscreen'));
   assert.deepEqual(fullscreen.mock.calls.map(c => c.arguments[1]), [true, false]);
+});
+
+test('Mac game button captures on the original click and re-arms only a still-owned lock', async t => {
+  const { default: SunshinePane } = await import('./SunshinePane');
+  Object.defineProperty(window, 'netcatty', { value: { sunshineWebInput: true }, configurable: true });
+  let locked: Element | null = null;
+  Object.defineProperties(document, {
+    pointerLockElement: { get: () => locked, configurable: true },
+    exitPointerLock: { value: () => { locked = null; }, configurable: true },
+  });
+  t.after(() => {
+    Reflect.deleteProperty(window, 'netcatty');
+    Reflect.deleteProperty(document, 'pointerLockElement');
+    Reflect.deleteProperty(document, 'exitPointerLock');
+  });
+  const render = mount(t);
+  const listeners = new Set<(event: SunshineEvent) => void>();
+  const emit = (event: Partial<SunshineEvent>) => {
+    for (const cb of listeners) cb({ sessionId: 'play', hostId: 'pc', type: 'ready', ...event });
+  };
+  t.mock.method(sunshine, 'subscribe', (_id: string, cb: (event: SunshineEvent) => void) => {
+    listeners.add(cb);
+    return () => listeners.delete(cb);
+  });
+  t.mock.method(sunshine, 'start', async () => {});
+  t.mock.method(sunshine, 'displays', async () => ({ displays: [] }));
+  t.mock.method(sunshine, 'layout', async () => {});
+  t.mock.method(sunshine, 'configure', async () => {});
+  t.mock.method(sunshine, 'command', async () => {});
+  t.mock.method(HTMLElement.prototype, 'getBoundingClientRect', () => new window.DOMRect(0, 0, 960, 540));
+  const input = t.mock.method(sunshine, 'manualInput', async () => {});
+  await render(<SunshinePane sessionId="play" isVisible isFocused resumeExisting onCloseSession={() => {}}
+    host={{ id: 'pc', label: 'PC', hostname: 'pc.invalid', username: '', protocol: 'sunshine', os: 'windows', tags: [] }} />);
+  await act(async () => emit({}));
+  const surface = document.querySelector<HTMLElement>('[data-section="sunshine-video"]')!;
+  let requests = 0;
+  surface.requestPointerLock = async () => {
+    requests++;
+    locked = surface;
+    document.dispatchEvent(new Event('pointerlockchange'));
+  };
+  await act(async () => {
+    toolbarButton('Game controls').click();
+    assert.equal(requests, 1, 'must not wait for another video click or an IPC reply');
+  });
+  const editor = surface.querySelector('textarea')!;
+  assert.equal(document.activeElement, editor);
+  assert.equal(editor.readOnly, true);
+  assert.equal(locked, surface);
+  assert.equal(toolbarButton('Game controls').getAttribute('aria-pressed'), 'true');
+  const configured = () => emit({ type: 'config', config: { gameMode: true, lockMouse: true, remoteKeys: true }, patch: { lockMouse: true } });
+  await act(async () => configured());
+  const events = () => input.mock.calls.map(call => call.arguments[1].type);
+  assert.deepEqual(events(), ['focus', 'focus']);
+  await act(async () => {
+    for (const type of ['keydown', 'keyup']) editor.dispatchEvent(new KeyboardEvent(type, {
+      code: 'KeyS', key: 'Process', keyCode: 229, bubbles: true, cancelable: true,
+    }));
+  });
+  assert.deepEqual(events().slice(-2), ['key', 'key']);
+  await act(async () => {
+    editor.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', ctrlKey: true, altKey: true, bubbles: true }));
+  });
+  assert.equal(locked, null);
+  assert.ok(!document.querySelector('button[aria-label="Game controls"]'));
+  assert.ok(byText('Desktop controls'));
+  await act(async () => configured());
+  assert.equal(events().at(-1), 'blur');
+  await click(byText('Resume control'));
+  assert.equal(locked, surface);
+  assert.equal(requests, 2);
+  assert.ok(!events().includes('button'));
+  await act(async () => {
+    editor.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', ctrlKey: true, altKey: true, bubbles: true }));
+  });
+  await click(byText('Desktop controls'));
+  assert.equal(locked, null);
+  assert.equal(requests, 2);
+  assert.equal(toolbarButton('Game controls').getAttribute('aria-pressed'), 'false');
+  assert.equal(surface.querySelector('textarea')!.readOnly, false);
 });
 
 test('macOS cannot refocus the remote desktop behind a rebuild confirmation', async t => {
@@ -1297,7 +1766,7 @@ test('More routes each action once without invoking real clipboard, secure deskt
   await render(toolbar());
   assert.doesNotMatch(document.body.textContent!, /USB devices/);
   assert.match(document.body.textContent!, /Folder mapping/);
-  assert.match(document.body.textContent!, /Ctrl\+Option\+Shift/);
+  assert.match(document.body.textContent!, /Ctrl\+Option\+G/);
 });
 
 test('TD Remote waits without a second consent form and requests only a transient password', async t => {

@@ -16,6 +16,8 @@ export const useClipboardBackend = () => {
   // Native reads are not subject to the WebView's focused-document guard.
   const readClipboardTextForSync = useCallback(async (): Promise<string> => {
     if (typeof document !== "undefined" && (document.hidden || !document.hasFocus())) return "";
+    const bridge = netcattyBridge.get();
+    if (bridge?.readClipboardForSync) return (await bridge.readClipboardForSync(false)).text;
     return readTerminalClipboardText();
   }, []);
 
@@ -34,5 +36,23 @@ export const useClipboardBackend = () => {
     return null;
   }, []);
 
-  return { readClipboardText, writeClipboardText, readClipboardImagePng, readClipboardTextForSync };
+  const readClipboardForSync = useCallback(async () => {
+    if (typeof document !== "undefined" && (document.hidden || !document.hasFocus())) {
+      return { text: "", pngBytes: null, failed: false };
+    }
+    // A Mac pasteboard may expose several representations of one private
+    // item. The native reader classifies it once. Never retry a refusal.
+    const bridge = netcattyBridge.get();
+    if (bridge?.readClipboardForSync) {
+      return { ...await bridge.readClipboardForSync(true), failed: false };
+    }
+    const [text, image] = await Promise.allSettled([readClipboardTextForSync(), readClipboardImagePng()]);
+    return {
+      text: text.status === "fulfilled" ? text.value : null,
+      pngBytes: image.status === "fulfilled" ? image.value : null,
+      failed: text.status === "rejected" || image.status === "rejected",
+    };
+  }, [readClipboardTextForSync, readClipboardImagePng]);
+
+  return { readClipboardText, writeClipboardText, readClipboardImagePng, readClipboardTextForSync, readClipboardForSync };
 };

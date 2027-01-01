@@ -265,10 +265,22 @@ impl Profile {
         if self.fallback {
             out["codec"] = json!("h264");
         }
-        if cfg!(target_os = "macos") {
+        #[cfg(target_os = "macos")]
+        {
+            use deskferry_stream::macos::{supports_av1, supports_hevc};
             out["channels"] = json!(2);
-            if out["codec"] == "av1" {
-                out["codec"] = json!("auto");
+            // The adapter mixes visible app windows before playback. Muting
+            // only the local player cannot remove a companion from that mix.
+            // Keep the root request unchanged: it sets the grant ceiling.
+            if out["volume"] == 0 && self.surface.as_deref().is_some_and(|id|
+                id.starts_with("app:") || id.starts_with("window:"))
+            {
+                out["audio"] = json!(false);
+            }
+            let hardware = out["hardware"] != false;
+            // Resolve locally. Never change the persisted preference synced with other devices.
+            if out["codec"] == "auto" || (out["codec"] == "av1" && !(hardware && supports_av1())) {
+                out["codec"] = json!(if hardware && supports_hevc() { "hevc" } else { "h264" });
             }
         }
         if cfg!(target_os = "macos") || out["hardware"] == false || out["codec"] == "h264"
@@ -305,6 +317,25 @@ mod tests {
             local: None, candidate: None, next: Instant::now(), remote: None,
             surface: None, changed: false, fallback: false, window_reported: false,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_zero_volume_removes_only_the_local_app_from_the_mix() {
+        let mut p = profile();
+        let mut config = json!({"audio":true, "volume":0});
+        assert_eq!(p.resolve(&config)["audio"], true);
+        for id in ["app:editor", "window:browser"] {
+            p.surface = Some(id.into());
+            assert_eq!(p.resolve(&config)["audio"], false);
+            assert_eq!(config["audio"], true);
+            config["volume"] = json!(15);
+            assert_eq!(p.resolve(&config)["audio"], true);
+            config["volume"] = json!(0);
+        }
+        config["volume"] = json!(90);
+        config["audio"] = json!(false);
+        assert_eq!(p.resolve(&config)["audio"], false);
     }
 
     #[test]

@@ -32,6 +32,14 @@ function loadBridge(userAgent: string) {
   return { api: webview.netcatty as NetcattyBridge, calls, listeners };
 }
 
+test('only the Mac desktop bridge delegates short input delays to the native clock', async () => {
+  const { api, calls } = loadBridge('Macintosh');
+  await api.remoteDesktop!.delayInput!(5);
+  assert.equal(calls.at(-1)?.cmd, 'remote_input_delay');
+  assert.equal(calls.at(-1)?.args.ms, 5);
+  assert.equal(loadBridge('Windows NT 10.0').api.remoteDesktop?.delayInput, undefined);
+});
+
 test('plugin changes keep one global listener across a restart and only notify current subscribers', async () => {
   const { api, listeners } = loadBridge('Windows NT 10.0');
   const event = 'netcatty:plugins:contributions-changed';

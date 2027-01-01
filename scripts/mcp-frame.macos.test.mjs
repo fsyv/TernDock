@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { frameTarget, measureFrame } from "./macos-mcp-frame.mjs";
+import { frameSelector, frameTarget, isDesktopView, measureFrame, statsSelector, streamSampler } from "./macos-mcp-frame.mjs";
 
 const target = { sessionId: "test-session", connected: true, protocol: "sunshine", hostname: "host.invalid" };
 const frame = {
@@ -17,6 +17,59 @@ test("live frame read requires one exact connected host and protocol", () => {
   assert.throws(() => choose(others), /exactly one/);
   assert.throws(() => choose([target, { ...target, sessionId: "another" }]), /exactly one/);
   assert.throws(() => choose([{ ...target, sessionId: "" }]), /exactly one/);
+});
+
+test("macOS live probe selects a TD Remote view without guessing between windows", () => {
+  const protocol = "plugin:terndock.remote.nativeDesktop";
+  const main = { ...target, protocol, view: { kind: "desktop" } };
+  const app = { ...main, sessionId: "editor", view: { kind: "application" } };
+  const args = ["--frame", "td-remote", target.hostname];
+  const selector = frameSelector([...args, "application"]);
+  assert.deepEqual(selector, { protocol, hostname: target.hostname, kind: "application" });
+  assert.equal(frameTarget([target, main, app], selector.protocol, selector.hostname, selector.kind), app);
+  assert.throws(() => frameTarget([main, app], protocol, target.hostname), /exactly one/);
+  assert.throws(() => frameTarget([app, { ...app, sessionId: "another" }], protocol, target.hostname, "application"), /exactly one/);
+  for (const kind of ["desktop", "application", "window", "display"]) {
+    assert.equal(isDesktopView({ ...main, view: { kind } }), true);
+  }
+  for (const change of [{ view: null }, { connected: false }, { protocol: "plugin:terndock.remote.terminal" }]) {
+    assert.equal(isDesktopView({ ...app, ...change }), false);
+  }
+  for (const invalid of [[...args, "guess"], [...args, "window", "extra"], ["--frame", "vnc", "host", "application"]]) {
+    assert.equal(frameSelector(invalid), null);
+  }
+});
+
+test("stream samples never substitute submissions for presentation or print personal metadata", () => {
+  const selection = statsSelector(["--stats", "30", "td-remote", target.hostname, "window"]);
+  const app = { ...target, protocol: selection.protocol, view: { kind: "window" } };
+  const sample = streamSampler([app], selection);
+  const rows = (stats, visible = true) => [{ ...app, view: { ...app.view, stats, clientVisible: visible } }];
+  const stats = { ageMs: 25, width: 1920, receivedFps: 60, decodedFps: 59, submittedFps: 58,
+    displayedFps: 58, renderedFps: null, decodeMs: -2, host: "private", sessionId: 1, rttMs: Infinity };
+  assert.deepEqual(sample(rows(stats), 0), { elapsedMs: 0, clientVisible: true, status: "sample",
+    ageMs: 25, width: 1920, receivedFps: 60, decodedFps: 59, submittedFps: 58 });
+  assert.equal(sample(rows({ ...stats, ageMs: 1021 }), 1000).status, "unchanged");
+  assert.equal(sample(rows({ ...stats, ageMs: 2021 }), 2000).status, "stale");
+  assert.equal(sample(rows(null), 3000).status, "missing");
+  assert.equal(sample(rows({ ageMs: 10, width: 1920 }), 4000).status, "missing");
+  assert.deepEqual(sample(rows({ ageMs: 0, renderedFps: 0 }, false), 5000),
+    { elapsedMs: 5000, status: "sample", ageMs: 0, clientVisible: false, renderedFps: 0 });
+  assert.throws(() => sample([], 6000), /exactly one/);
+  assert.throws(() => sample([{ ...app, sessionId: "new" }], 6000), /changed/);
+  assert.throws(() => sample([app, app], 6000), /exactly one/);
+});
+
+test("sampling requires a bounded number of requests and a supported stream protocol", () => {
+  const args = ["sunshine", target.hostname];
+  assert.deepEqual(statsSelector(["--stats", "300", ...args]),
+    { protocol: "sunshine", hostname: target.hostname, kind: undefined, count: 300 });
+  for (const n of ["0", "1.1", "-2", "301", "1e2", ""]) {
+    assert.equal(statsSelector(["--stats", n, ...args]), null);
+  }
+  for (const rest of [["rdp", target.hostname], ["td-remote"], [...args, "window"], [...args, "", "x"]]) {
+    assert.equal(statsSelector(["--stats", "1", ...rest]), null);
+  }
 });
 
 test("failed, cropped, truncated or mismatched replies are rejected before decoding", () => {

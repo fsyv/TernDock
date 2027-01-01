@@ -7,6 +7,7 @@ import { nativeLan } from '../../infrastructure/services/nativeLan';
 import { extraGrant } from '../../domain/nativeGrants';
 import type { PowerEvent } from '../../domain/nativePower';
 import { VIRTUAL_SECONDARY_ID } from '../../domain/sunshine';
+import { sunshinePoint } from '../../domain/sunshineWebInput';
 import { withNativeDesktop } from '../../domain/nativeDesktop';
 import { sunshine, type SunshineEvent } from '../../infrastructure/sunshine/bridge';
 import { useSunshineSession } from './useSunshineSession';
@@ -62,6 +63,64 @@ function setup(t: TestContext) {
       listener?.({ type, hostId: host.id, sessionId: 'desktop', ...data });
     }),
   };
+}
+
+test('discard obsolete input hints without clearing another notice on blur or recapture', async t => {
+  const s = setup(t);
+  await s.render({ resumeExisting: true });
+  await act(async () => s.current.notify('Pointer locked', 'locked'));
+  await act(async () => s.current.dismissInputHint('locked'));
+  assert.equal(s.current.notice, '');
+  await act(async () => {
+    s.current.notify('Click to resume', 'released');
+    s.current.dismissInputHint('locked');
+  });
+  assert.equal(s.current.notice, 'Click to resume');
+  await act(async () => s.current.dismissInputHint('released'));
+  assert.equal(s.current.notice, '');
+  await act(async () => {
+    s.current.notify('Connection interrupted');
+    s.current.dismissInputHint('released');
+    s.current.dismissInputHint('locked');
+  });
+  assert.equal(s.current.notice, 'Connection interrupted');
+});
+
+test('macOS Sunshine displays only a live mic grant and never persists it across reconnects', async t => {
+  const s = setup(t);
+  Object.defineProperty(window, 'netcatty', { value: { sunshineWebInput: true }, configurable: true });
+  s.paired();
+  await s.render({ host: { ...host, sunshineConfig: { ...host.sunshineConfig, microphone: true } } });
+  await s.emit('ready', { desktopGeneration: 1 });
+  assert.equal(s.current.config.microphone, false);
+  await s.emit('microphone', { enabled: true });
+  assert.equal(s.current.config.microphone, true);
+  await s.emit('microphone', { enabled: false, error: 'Input changed' });
+  assert.equal(s.current.notice, 'Input changed');
+  assert.equal(s.current.config.microphone, false);
+  await s.emit('microphone', { enabled: true });
+  await s.emit('reconnecting');
+  await s.emit('ready', { desktopGeneration: 2 });
+  assert.equal(s.current.config.microphone, false);
+  assert.equal(s.configure.mock.callCount(), 0);
+});
+
+for (const nativeTarget of [undefined, { nativeParentSessionId: 'parent', nativeSurfaceId: 'app:editor' }]) {
+  test(`TD Remote ${nativeTarget ? 'child' : 'desktop'} uses the host platform of this grant only`, async t => {
+    const s = setup(t);
+    const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'terndock.remote', 45970);
+    await s.render({ host: desktop, nativeTarget });
+    const permissions = { input: true, sound: false, assistant: false, gamepad: false };
+    await s.emit('grant', { hostPlatform: 'macos', permissions });
+    assert.equal(s.current.native?.hostPlatform, 'macos');
+    assert.equal(s.current.macHostHint, true);
+    await s.emit('reconnecting');
+    assert.equal(s.current.native?.hostPlatform, undefined, 'a previous grant cannot capture input');
+    assert.equal(s.current.macHostHint, true, 'login guidance stays relevant while reconnecting');
+    await s.emit('grant', { permissions });
+    assert.equal(s.current.native?.hostPlatform, undefined);
+    assert.equal(s.current.macHostHint, false);
+  });
 }
 
 test('the app browser requests only the additional application capability, without a video or a persistent change', async t => {
@@ -138,6 +197,194 @@ test('a missing native grant cannot open a desktop or re-enable input on a late 
   assert.equal(s.current.config.viewOnly, true);
   assert.equal(s.current.config.clipboard, false);
   assert.notEqual(s.status.at(-1), 'connected');
+});
+
+test('native pointer mapping follows each video header before stats and discards the previous app dimensions', async t => {
+  const s = setup(t);
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'terndock.remote', 45970);
+  const preferred = { width: 1920, height: 1080 };
+  const first = { width: 1024, height: 768 };
+  const next = { width: 1600, height: 900 };
+  desktop.sunshineConfig = { ...preferred, scaling: 'fit' };
+  await s.render({ host: desktop });
+  await s.emit('grant', { permissions: { input: true, sound: false, assistant: true, gamepad: false } });
+  await s.emit('video', first);
+  assert.deepEqual(s.current.videoSize, first);
+  assert.equal(s.current.stats, undefined);
+  await s.emit('ready');
+  const pointer = () => sunshinePoint({ left: 0, top: 0, width: 800, height: 600 },
+    s.current.videoSize, s.current.config.scaling, 2, 400, 60);
+  assert.deepEqual(pointer(), { type: 'move', x: 500, y: 100 });
+  await s.emit('stats', first);
+  assert.equal(s.current.stats?.width, first.width);
+  await s.emit('video', next);
+  assert.deepEqual(s.current.videoSize, next);
+  assert.equal(pointer(), undefined); // The same point now falls in the top letterbox.
+  assert.equal(s.current.stats, undefined);
+  await s.emit('stats', first);
+  await s.emit('video', { width: 1280 });
+  await s.emit('video', { width: 8192, height: 8192 });
+  assert.equal(s.current.stats, undefined);
+  assert.deepEqual(s.current.videoSize, next);
+  assert.equal(s.current.config.width, preferred.width);
+  assert.equal(s.current.config.height, preferred.height);
+  await s.emit('stats', next);
+  assert.equal(s.current.stats?.width, next.width);
+  await s.emit('pause', { paused: true, recovering: true });
+  await s.emit('stats', next);
+  assert.equal(s.current.stats, undefined);
+  assert.deepEqual(s.current.videoSize, preferred);
+  await s.emit('video', first);
+  await s.emit('pause', { paused: false });
+  assert.deepEqual(s.current.videoSize, first);
+  await s.emit('reconnecting');
+  await s.emit('video', next);
+  await s.emit('stats', first);
+  assert.equal(s.current.stats, undefined);
+  assert.deepEqual(s.current.videoSize, preferred);
+  assert.ok(!s.current.native?.video);
+});
+
+test('Sunshine still maps input from the received frame size and resets it on reconnect', async t => {
+  const s = setup(t);
+  s.paired();
+  await s.render({});
+  await s.emit('ready');
+  const preferred = { width: s.current.config.width, height: s.current.config.height };
+  assert.deepEqual(s.current.videoSize, preferred);
+  await s.emit('stats', { width: 1366, height: 768 });
+  await s.emit('video', { width: 1024, height: 768 });
+  assert.deepEqual(s.current.videoSize, { width: 1366, height: 768 });
+  await s.emit('reconnecting');
+  assert.deepEqual(s.current.videoSize, preferred);
+});
+
+test('app mix follows the current output without losing mute or rewriting saved volume', async t => {
+  const s = setup(t);
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'terndock.remote', 45970);
+  desktop.sunshineConfig = { audio: true, volume: 80 };
+  await s.render({ host: desktop, nativeTarget: { nativeParentSessionId: 'parent', nativeSurfaceId: 'app:test' } });
+  await s.emit('grant', { permissions: { input: true, sound: true, assistant: false, gamepad: false } });
+  await s.emit('video', { width: 1280, height: 720 });
+  await s.emit('ready');
+  const sample = { appMix: { volume: 5, viewVolume: 80 } };
+  await s.emit('stats', sample);
+  assert.equal(s.current.config.volume, 5);
+  assert.equal(s.current.nativePreferences?.volume, 80);
+  await act(async () => { s.current.configure({ volume: 30 }); });
+  await s.emit('stats', sample);
+  assert.equal(s.current.config.volume, 30);
+  await act(async () => { s.current.configure({ volume: 0 }); });
+  await s.emit('stats', { appMix: { volume: 5, viewVolume: 0 } });
+  assert.equal(s.current.config.volume, 0);
+  await s.emit('video', { width: 1440, height: 900 });
+  await act(async () => { s.current.configure({ audio: true, volume: 30 }, 'mute'); });
+  assert.deepEqual(s.configure.mock.calls.map(call => call.arguments[4]), [true, undefined, undefined]);
+  await s.emit('ready');
+  await s.emit('stats', { appMix: { volume: 5, viewVolume: 30 } });
+  assert.equal(s.current.config.volume, 5);
+  assert.equal(s.current.nativePreferences?.volume, 30);
+});
+
+test('a granted native decoder crop replaces the preview dimensions while stale telemetry stays hidden', async t => {
+  const s = setup(t);
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'terndock.remote', 45970);
+  const preferred = { width: 1920, height: 1080 };
+  const header = { width: 1280, height: 736 };
+  const crop = { width: 1280, height: 720 };
+  desktop.sunshineConfig = preferred;
+  await s.render({ host: desktop });
+  await s.emit('video', header);
+  await s.emit('ready', crop);
+  assert.deepEqual(s.current.videoSize, preferred);
+  await s.emit('grant', { permissions: { input: true, sound: false, assistant: true, gamepad: false } });
+  await s.emit('ready', crop);
+  assert.deepEqual(s.current.videoSize, preferred);
+  await s.emit('video', header);
+  await s.emit('stats', header);
+  assert.deepEqual(s.current.videoSize, header);
+  await s.emit('ready', crop);
+  assert.deepEqual(s.current.videoSize, crop);
+  assert.equal(s.current.stats, undefined);
+  await s.emit('stats', header);
+  assert.equal(s.current.stats, undefined);
+  await s.emit('ready', { width: 800 });
+  await s.emit('stats', crop);
+  assert.deepEqual(s.current.videoSize, crop);
+  assert.equal(s.current.stats?.height, crop.height);
+  await s.emit('video', header);
+  await s.emit('ready');
+  assert.deepEqual(s.current.videoSize, header);
+});
+
+test('Mac TD holds input and old statistics through host pause until a new frame is ready', async t => {
+  const s = setup(t);
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'terndock.remote', 45970);
+  Object.assign(window, { netcatty: { sunshineWebInput: true } });
+  await s.render({ host: desktop });
+  await s.emit('grant', { permissions: { input: true, sound: true, assistant: false, gamepad: false } });
+  await s.emit('video', { width: 1280, height: 720 });
+  await s.emit('ready', { desktopGeneration: 1 });
+  await s.emit('stats', { fps: 60 });
+  assert.equal(s.current.playing, true);
+  assert.equal(s.current.stats?.fps, 60);
+  await s.emit('pause', { paused: true });
+  await s.emit('ready', { desktopGeneration: 1 });
+  await s.emit('stats', { fps: 50 });
+  await s.emit('pause', { paused: false });
+  await s.emit('ready', { desktopGeneration: 1 });
+  await s.emit('stats', { fps: 49 });
+  assert.equal(s.current.playing, false);
+  assert.equal(s.current.stats, undefined);
+  assert.equal(s.current.native?.video, true);
+  assert.equal(s.current.reconfiguring, true);
+  await s.emit('ready', { desktopGeneration: 2 });
+  assert.equal(s.current.playing, true);
+  await s.emit('pause', { paused: true, recovering: true });
+  await s.emit('pause', { paused: false });
+  await s.emit('ready', { desktopGeneration: 2 });
+  assert.equal(s.current.playing, false, 'a recovered transport needs a new format first');
+  await s.emit('video', { width: 1920, height: 1080 });
+  await s.emit('ready', { desktopGeneration: 3 });
+  assert.equal(s.current.playing, true);
+  assert.equal(s.start.mock.callCount(), 1);
+});
+
+test('a reattached Mac app can receive its replacement format before sharing resumes', async t => {
+  const s = setup(t);
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'terndock.remote', 45970);
+  Object.assign(window, { netcatty: { sunshineWebInput: true } });
+  const nativeTarget = { nativeParentSessionId: 'parent', nativeSurfaceId: 'app:editor' };
+  await s.render({ host: desktop, nativeTarget, resumeExisting: true });
+  await s.emit('grant', { permissions: { input: true, sound: false, assistant: true, gamepad: false } });
+  await s.emit('pause', { paused: true, recovering: true });
+  await s.emit('video', { width: 1536, height: 960 });
+  await s.emit('ready', { desktopGeneration: 1 });
+  assert.equal(s.current.playing, false);
+  await s.emit('pause', { paused: false });
+  assert.equal(s.current.playing, false);
+  await s.emit('ready', { desktopGeneration: 2 });
+  assert.equal(s.current.playing, true);
+  assert.deepEqual(s.current.videoSize, { width: 1536, height: 960 });
+  assert.equal(s.start.mock.callCount(), 1);
+});
+
+test('the native macOS session reflects hardware AV1 support without changing stored preferences', async t => {
+  const s = setup(t);
+  const desktop = withNativeDesktop({ ...host, hostname: '192.168.1.9' }, 'terndock.remote', 45970);
+  const bridge = { sunshineWebInput: true, nativeAv1: true };
+  Object.assign(window, { netcatty: bridge });
+  desktop.sunshineConfig = { hardware: true, codec: 'av1' };
+  await s.render({ host: desktop });
+  assert.equal(s.current.config.codec, 'av1');
+  bridge.nativeAv1 = false;
+  await s.render({ host: desktop });
+  assert.equal(s.current.config.codec, 'auto');
+  assert.equal(s.current.nativePreferences?.codec, 'av1');
+  bridge.nativeAv1 = true;
+  await s.render({ host: { ...desktop, sunshineConfig: { hardware: false, codec: 'av1' } } });
+  assert.equal(s.current.config.codec, 'auto');
+  assert.equal(s.current.nativePreferences?.codec, 'av1');
 });
 
 test('changing the saved clipboard direction can narrow a live grant but cannot reverse it', async t => {

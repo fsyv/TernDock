@@ -3,8 +3,9 @@ import { editNativeEndpoint } from '../../application/state/nativeEndpoint';
 import type { NativeStage } from '../../application/state/useSunshineSession';
 import { isUnanswered } from '../../domain/nativeBoot';
 import type { Host } from '../../domain/models';
-import { desktopPluginId, desktopPort, isLanAddress } from '../../domain/nativeDesktop';
+import { desktopPluginId, desktopPort, isLanAddress, isPrivateLanAddress } from '../../domain/nativeDesktop';
 import { isValidPort } from '../../domain/protocols/builtins';
+import { resolveSettingsPlatform } from '../../domain/settingsSearchCatalog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { isImeKey } from '../ui/imeKey';
@@ -42,9 +43,15 @@ export function NativeConnectionFailure({ host, sessionId, failedAt, failureCode
     'Enter the other computer’s LAN address, such as 192.168.1.10.');
   const portHint = t('请输入 1 到 65535 之间的端口。', 'Enter a port from 1 to 65535.');
   const power = failureCode === 'sleep_sent' || failureCode === 'shutdown_sent';
+  const localDenied = failureCode === 'local_network_denied';
   const unanswered = isUnanswered(failureCode);
+  const checkMacPermission = unanswered && failedAt === 'connecting' && isPrivateLanAddress(host.hostname)
+    && resolveSettingsPlatform() === 'mac';
   const wake = power || (failedAt === 'connecting' && unanswered) ? onWake : undefined;
-  const summary = failureCode === 'sleep_sent' ? t('已发送睡眠请求，连接已断开。', 'Sleep requested. Connection closed.')
+  const summary = localDenied
+    ? t('macOS 已阻止访问本地网络。请在「系统设置 → 隐私与安全性 → 本地网络」中允许 TernDock 访问。若列表中没有当前版本，可点「+」添加，再重新连接。',
+      'macOS blocked local network access. Allow TernDock in System Settings → Privacy & Security → Local Network. If this version is missing, use “+” to add it, then reconnect.')
+    : failureCode === 'sleep_sent' ? t('已发送睡眠请求，连接已断开。', 'Sleep requested. Connection closed.')
     : failureCode === 'shutdown_sent' ? t('已发送关机请求，连接已断开。', 'Shutdown requested. Connection closed.')
     : failureCode === 'boot_timeout' ? t('仍未收到响应，已停止重连。请确认电脑已开机并开启共享后再试。',
       'No response. Automatic retries have stopped. Check that the computer is on and sharing, then try again.')
@@ -110,7 +117,11 @@ export function NativeConnectionFailure({ host, sessionId, failedAt, failureCode
       </>}
     </p>
     <p role={power ? 'status' : 'alert'} className="max-w-full break-words text-sm text-muted-foreground">{message}</p>
-    {summary && !power && detail && <details className="max-w-full text-left text-xs text-muted-foreground">
+    {checkMacPermission && <p className="text-xs text-muted-foreground">
+      {t('也请检查此 Mac 的「系统设置 → 隐私与安全性 → 本地网络」是否已允许 TernDock 访问。',
+        'Also check that TernDock is allowed in System Settings → Privacy & Security → Local Network on this Mac.')}
+    </p>}
+    {summary && !power && !localDenied && detail && <details className="max-w-full text-left text-xs text-muted-foreground">
       <summary className="cursor-pointer">{t('连接详情', 'Connection details')}</summary>
       <p className="select-text break-words pt-2">{detail}</p>
     </details>}
@@ -126,7 +137,7 @@ export function NativeConnectionFailure({ host, sessionId, failedAt, failureCode
         setEditor(next);
       }}>{onReattach ? t('返回标签页编辑', 'Return to tab to edit') : t('编辑主机', 'Edit host')}</Button>}
       {wake && <Button type="button" variant={power ? "default" : "outline"} size="sm" onClick={wake}>{t('唤醒并连接', 'Wake and connect')}</Button>}
-      {onWait && <Button type="button" variant="outline" size="sm" onClick={onWait}>{t('等待主机就绪', 'Wait for host')}</Button>}
+      {onWait && !localDenied && <Button type="button" variant="outline" size="sm" onClick={onWait}>{t('等待主机就绪', 'Wait for host')}</Button>}
       {failedAt !== 'endpoint' && <Button type="button" variant={power && wake ? 'outline' : 'default'} size="sm" onClick={onRetry}>{t('重新连接', 'Reconnect')}</Button>}
     </div>
   </>;

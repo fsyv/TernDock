@@ -160,6 +160,63 @@ test("native desktop protocols share the host editor, never export credentials, 
   assert.equal(saved[3].hostname, "192.168.1.9");
 });
 
+test("Mac viewer discovery is manual, fills the endpoint and preserves only deliberate labels", async t => {
+  const dom = installEditorDom();
+  Object.defineProperty(dom.window.navigator, "platform", { value: "MacIntel", configurable: true });
+  const choice = { id: "terndock.remote", name: "TD Remote", defaultPort: 45970, enabled: true };
+  const native = { api: 2, kind: "desktop", platform: "macos-aarch64", defaultPort: choice.defaultPort,
+    capabilities: ["lan", "discovery", "wake"] };
+  const candidates = [
+    { deviceName: "Studio", address: "192.168.1.10", port: 45970, discoveryId: "AABBCCDDEEFF", latencyMs: 4 },
+    { deviceName: "Laptop", address: "192.168.1.11", port: 45971, discoveryId: "112233445566", latencyMs: 7 },
+  ];
+  let requests = 0;
+  Object.assign(dom.window, {
+    netcatty: {
+      nativeDesktop: () => assert.fail("selecting a hint must not connect"),
+      listPlugins: async () => [{ ...choice, manifest: { name: choice.name, main: { native } } }],
+    },
+    __TAURI__: { core: { invoke: async (name: string, value: unknown) => {
+      assert.equal(name, "native_lan");
+      assert.deepEqual(value, { pluginId: choice.id, command: { type: "discover" } });
+      return ++requests === 1 ? [] : candidates;
+    } } },
+  });
+  let renderer: ReactTestRenderer | undefined;
+  t.after(async () => { if (renderer) await act(() => renderer!.unmount()); dom.cleanup(); });
+  await act(async () => {
+    renderer = create(<I18nProvider locale="en"><TooltipProvider>
+      <HostDetailsPanel initialProtocol={choice} availableKeys={[]} identities={[]} groups={[]}
+        terminalThemeId="default" terminalFontSize={14} layout="inline"
+        onSave={() => assert.fail("discovery must not save")} onCancel={() => {}} />
+    </TooltipProvider></I18nProvider>);
+  });
+  const root = renderer!.root;
+  const form = () => root.findByType(HostDetailsConnectionSections).props.form as Host;
+  const discover = () => act(async () => {
+    root.findAllByType(Button).find(b => b.props.children === "Find nearby computers")!.props.onClick();
+  });
+  const pick = async (name: string) => {
+    await discover();
+    await act(() => root.findAllByType("bdi").find(el => el.children[0] === name)!.parent!.props.onClick());
+  };
+  assert.equal(requests, 0);
+  await discover();
+  assert.match(JSON.stringify(renderer!.toJSON()), /Privacy & Security → Local Network/);
+  await pick("Studio");
+  assert.equal(form().label, "Studio");
+  await pick("Laptop");
+  assert.equal(form().label, "Laptop");
+  assert.equal(form().hostname, candidates[1].address);
+  assert.equal(desktopPort(form()), candidates[1].port);
+  await act(() => root.findAllByType(Input).find(el => el.props.placeholder === "Computer name (optional)")!
+    .props.onChange({ target: { value: "My PC" } }));
+  await pick("Studio");
+  assert.equal(form().label, "My PC");
+  assert.equal(form().hostname, candidates[0].address);
+  assert.equal(requests, 4);
+});
+
 test("a new host only prompts for real edits or a pending pairing when browsing protocols", async t => {
   const dom = installEditorDom();
   Object.assign(dom.window, { netcatty: {

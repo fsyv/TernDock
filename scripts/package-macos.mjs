@@ -4,6 +4,7 @@ import { accessSync, chmodSync, constants, mkdirSync, mkdtempSync, realpathSync,
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { packageVersion } from "./release-version.mjs";
 import { prepareMacosResources } from "./prepare-rust-macos-resources.mjs";
@@ -19,12 +20,13 @@ const targets = new Map([
 const clients = ["mosh/mosh-client", "et/et"];
 
 export function macBuildPlan(args, hostArch = process.arch) {
-  let tag, arch, smoke = false;
+  let tag, arch, smoke = false, qa = false;
   for (const arg of args) {
-    if (arg === "--smoke" && !smoke) smoke = true;
+    if (arg === "--smoke" && !smoke && !qa) smoke = true;
+    else if (arg === "--qa" && !qa && !smoke) qa = true;
     else if (arg.startsWith("--arch=") && arch === undefined) arch = arg.slice(7);
     else if (arg.startsWith("v") && tag === undefined) tag = arg;
-    else throw new Error("Usage: npm run pack:rust:macos -- vX.Y.Z.R [--arch=universal|arm64|x64]");
+    else throw new Error("Usage: npm run pack:rust:macos -- vX.Y.Z.R [--qa] [--arch=universal|arm64|x64]");
   }
   if (smoke && arch !== undefined) throw new Error("The smoke test always runs on the native architecture.");
   arch ??= smoke ? hostArch : "universal";
@@ -40,9 +42,10 @@ export function macBuildPlan(args, hostArch = process.arch) {
   const buildVersion = [major, minor, patch * 65536 + revision].join(".");
   return {
     target, arch, smoke, version, tauriVersion, shortVersion, buildVersion,
-    identifier: smoke ? "app.terndock.smoke" : "app.terndock.desktop",
+    productName: qa ? "TernDock QA" : "TernDock",
+    identifier: smoke ? "app.terndock.smoke" : qa ? "app.terndock.qa" : "app.terndock.desktop",
     architectures: arch === "universal" ? ["arm64", "x86_64"] : [arch === "arm64" ? "arm64" : "x86_64"],
-    image: smoke ? null : "TernDock_" + version + "_" + arch + ".dmg",
+    image: smoke ? null : (qa ? "TernDock_QA_" : "TernDock_") + version + "_" + arch + ".dmg",
   };
 }
 
@@ -51,7 +54,8 @@ export function verifyMacBundle(app, plan, output = readCommand, checkAccess = a
   const plist = join(contents, "Info.plist");
   const expected = {
     CFBundleIdentifier: plan.identifier,
-    CFBundleName: "TernDock",
+    CFBundleName: plan.productName,
+    CFBundleDisplayName: plan.productName,
     CFBundleIconFile: "icon.icns",
     CFBundleShortVersionString: plan.shortVersion,
     CFBundleVersion: plan.buildVersion,
@@ -118,7 +122,20 @@ export function smokeCheck(executable, env, run = spawnSync) {
   }
 }
 
-function buildImage(app, plan) {
+// DiskImages can still hold a newly created file for a moment after
+// hdiutil create exits. A busy image is never treated as a verified one.
+export async function verifyMacImage(image, run = readCommand, wait = delay) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return run("/usr/bin/hdiutil", ["verify", image]);
+    } catch (error) {
+      if (attempt >= 3 || !/resource (?:temporarily unavailable|busy)|资源暂时不可用|资源忙/i.test(error?.stderr ?? "")) throw error;
+      await wait(250 * 2 ** attempt);
+    }
+  }
+}
+
+export async function buildImage(app, plan) {
   const directory = join(root, "release/macos");
   mkdirSync(directory, { recursive: true });
   const temp = mkdtempSync(join(directory, ".package-"));
@@ -130,13 +147,13 @@ function buildImage(app, plan) {
   try {
     mkdirSync(payload);
     mkdirSync(mount);
-    readCommand("/usr/bin/ditto", [app, join(payload, "TernDock.app")]);
+    readCommand("/usr/bin/ditto", [app, join(payload, plan.productName + ".app")]);
     symlinkSync("/Applications", join(payload, "Applications"));
-    readCommand("/usr/bin/hdiutil", ["create", "-volname", "TernDock", "-format", "UDZO", "-srcfolder", payload, image]);
-    readCommand("/usr/bin/hdiutil", ["verify", image]);
+    readCommand("/usr/bin/hdiutil", ["create", "-volname", plan.productName, "-format", "UDZO", "-srcfolder", payload, image]);
+    await verifyMacImage(image);
     readCommand("/usr/bin/hdiutil", ["attach", "-readonly", "-nobrowse", "-mountpoint", mount, image]);
     mounted = true;
-    verifyMacBundle(join(mount, "TernDock.app"), plan);
+    verifyMacBundle(join(mount, plan.productName + ".app"), plan);
     readCommand("/usr/bin/hdiutil", ["detach", mount]);
     mounted = false;
     renameSync(image, destination);
@@ -165,6 +182,18 @@ export async function smokeObserverInit() {
   return result.outputFiles[0].text.trim();
 }
 
+// Keep Finder shortcuts bound to the profile that owns their opaque IDs.
+// A QA install alongside the production app must not take over its documents.
+export function finderAssociations(plan) {
+  if (plan.smoke) return [];
+  const identifier = plan.identifier + ".remote-app";
+  return [{
+    ext: [plan.identifier === "app.terndock.qa" ? "tdremoteqa" : "tdremote"],
+    name: plan.productName + " Remote App", rank: "Owner", role: "Viewer",
+    contentTypes: [identifier], exportedType: { identifier, conformsTo: ["public.data"] },
+  }];
+}
+
 async function main() {
   if (process.platform !== "darwin") throw new Error("Use npm run check:rust:macos on this host. AppKit and the Apple SDK are required to build the app.");
   const plan = macBuildPlan(process.argv.slice(2));
@@ -184,14 +213,14 @@ async function main() {
   if (plan.smoke) env.TERNDOCK_MACOS_OBSERVER_INIT = await smokeObserverInit();
   const tauri = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
   const overlay = JSON.stringify({
-    version: plan.tauriVersion, identifier: plan.identifier,
-    bundle: { macOS: { bundleVersion: plan.buildVersion } },
+    version: plan.tauriVersion, identifier: plan.identifier, productName: plan.productName,
+    bundle: { macOS: { bundleVersion: plan.buildVersion }, fileAssociations: finderAssociations(plan) },
   });
   execFileSync(process.execPath, [
     tauri, "build", ...(plan.smoke ? ["--debug"] : []), "--target", plan.target,
     "--config", overlay, "--bundles", "app", "--", "--locked",
   ], { cwd: appRoot, env, stdio: "inherit" });
-  const app = join(env.CARGO_TARGET_DIR, plan.target, plan.smoke ? "debug" : "release", "bundle/macos/TernDock.app");
+  const app = join(env.CARGO_TARGET_DIR, plan.target, plan.smoke ? "debug" : "release", "bundle/macos", plan.productName + ".app");
   // Tauri 2.13 maps the full SemVer (including +revision) to the short
   // version and only exposes a configuration key for CFBundleVersion.
   const plist = join(app, "Contents/Info.plist");
@@ -206,7 +235,7 @@ async function main() {
     smokeCheck(executable, env);
     console.log("TernDock main WebView mounted in a separate macOS test profile and exited cleanly.");
   } else {
-    buildImage(app, plan);
+    await buildImage(app, plan);
   }
 }
 

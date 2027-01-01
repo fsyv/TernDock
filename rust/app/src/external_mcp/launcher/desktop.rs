@@ -18,6 +18,7 @@ use uuid::Uuid;
 const ENVIRONMENT: &str = "get_environment";
 const READ: &str = "remote_desktop_read_screen";
 const ACT: &str = "remote_desktop_act";
+const TEXT_FOCUS: &str = "A full desktop can switch windows between actions. Verify the focused field before typing. Send text without a trailing newline. If Enter or a click can submit or execute it, inspect the resulting window, field and text first, then submit in a separate call. Stop if focus changes or the image is stale.";
 
 const FRAME_LIFETIME: Duration = Duration::from_secs(120);
 const MAX_IN_FLIGHT: usize = 8;
@@ -198,6 +199,12 @@ impl Desktop {
         {
             return Err("No confirmed frame. Read the screen again. Do not replay input.".into());
         }
+        // A successful action may return the pre-input frame when a hidden
+        // stream is throttled. Keep its receipt and image for diagnosis but
+        // require another read before that session accepts further input.
+        if !meta["captureWarning"].is_null() || !frame["captureWarning"].is_null() {
+            return Ok(());
+        }
         if self.observed.len() >= crate::external_mcp::MAX_SCOPE_SESSIONS {
             self.observed
                 .retain(|_, f| f.received.elapsed() < FRAME_LIFETIME);
@@ -312,7 +319,7 @@ pub(super) async fn serve(path: &Path, client: &reqwest::Client) -> Result<(), S
                     &crate::desktop_context().package_info().version.to_string(),
                 );
                 info["instructions"] = json!(
-                    "Use TernDock for the user's remote test machine. Start with get_environment. Inspect the requested session with remote_desktop_read_screen before remote_desktop_act. Check the resulting image. Sessions are independent. Wait for each batch on the same session. After a timeout, cancellation or reconnect, read the screen again. Never replay uncertain input. Do not switch focus to the local desktop."
+                    format!("Use TernDock for the user's remote test machine. Start with get_environment. Inspect the requested session with remote_desktop_read_screen before remote_desktop_act. Check the resulting image. {TEXT_FOCUS} Sessions are independent. Wait for each batch on the same session. After a timeout, cancellation or reconnect, read the screen again. Never replay uncertain input. Do not switch focus to the local desktop.")
                 );
                 info
             }
@@ -407,6 +414,19 @@ mod tests {
         assert!(desktop.prepare(&mut call(READ, "")).is_err());
     }
     #[test]
+    fn desktop_action_describes_verifying_text_before_submission() {
+        let catalog = tools();
+        let action = catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == ACT)
+            .unwrap();
+        let description = action["description"].as_str().unwrap();
+        assert!(description.contains("submit in a separate call"));
+        assert!(!description.contains("type text, and press Enter"));
+    }
+    #[test]
     fn desktop_requires_an_observed_frame_on_the_same_transport() {
         let mut desktop = Desktop::default();
         let connection = Uuid::new_v4();
@@ -468,6 +488,30 @@ mod tests {
         assert!(desktop.prepare(&mut call(ACT, "disconnected")).is_err());
         desktop.prepare(&mut call(ACT, "live")).unwrap();
         desktop.prepare(&mut call(ACT, "newer")).unwrap();
+    }
+
+    #[test]
+    fn uncertain_capture_preserves_the_receipt_but_requires_another_read() {
+        let mut desktop = Desktop::default();
+        let connection = Uuid::new_v4();
+        let frame = json!({"ok":true,"sessionId":"a","connectionId":connection,"captureId":"a-1"});
+        let reply = |meta: &Value| json!({"result":{"content":[
+            {"type":"text","text":meta.to_string()}, {"type":"image","data":"AA=="}
+        ]}});
+        let read = call(READ, "a");
+        let mut action = call(ACT, "a");
+        desktop.observe(1, &read, &reply(&frame)).unwrap();
+        desktop.prepare(&mut action).unwrap();
+        let mut receipt = json!({"ok":true, "sessionId":"a","capture":frame,
+            "captureWarning":"The only new frame may predate the input."});
+        desktop.observe(2, &action, &reply(&receipt)).unwrap();
+        assert_eq!(desktop.prepare(&mut call(ACT, "a")).unwrap_err(), NEED_FRAME);
+
+        desktop.observe(3, &read, &reply(&frame)).unwrap();
+        desktop.prepare(&mut action).unwrap();
+        receipt.as_object_mut().unwrap().remove("captureWarning");
+        desktop.observe(4, &action, &reply(&receipt)).unwrap();
+        assert!(desktop.prepare(&mut call(ACT, "a")).is_ok());
     }
 
     #[test]

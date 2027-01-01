@@ -394,6 +394,16 @@ test("enabled native Host tabs win over proxy Host and disappear with the extens
   assert.ok(!search("TD Host").some(hit => hit.entry.tab.startsWith("host:")));
 });
 
+test("Mac Host search opens share options without advertising a Windows app launcher", () => {
+  const host = { id: "terndock.host", enabled: true, manifest: { name: "TD Host",
+    main: { native: { kind: "host", api: 2, platform: "macos-aarch64", capabilities: ["applications", "discovery"] } } } } as unknown as NetcattyInstalledPlugin;
+  const search = (query: string) => filterSettingsSearchCatalog(query, key => key, { hosts: [host], zh: true });
+  for (const q of ["应用窗口", "虚拟屏", "局域网发现", "辅助功能"]) {
+    assert.ok(search(q).some(hit => hit.entry.id === "host:terndock.host-root"));
+  }
+  assert.ok(!search("允许启动的应用").some(hit => hit.entry.id === "host:terndock.host-applications"));
+});
+
 test("Host sharing and app windows outrank unrelated Chinese matches and honor plugin state", () => {
   const capabilities = ["applications"];
   const host = { id: "terndock.host", enabled: true, manifest: { name: "TernDock Host",

@@ -17,6 +17,8 @@ mod gamepad;
 pub mod macos;
 #[cfg(any(target_os = "macos", test))]
 mod macos_audio;
+#[cfg(target_os = "macos")]
+pub mod macos_meter;
 mod microphone;
 pub use clipboard_agent::{AGENT_CLIPBOARD_OUTGOING_LIMIT, AgentClipboard, AgentClipboardKind};
 pub use microphone::MicrophoneInfo;

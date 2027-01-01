@@ -10,8 +10,29 @@
 | --- | --- | --- | --- |
 | desktop | 新建主机、主机菜单、会话标签 | Windows x64、macOS Intel 或 Apple Silicon | Windows 使用 `client.exe`，macOS 使用 `client` |
 | host | 设置中的被控端页面 | Windows x64 | `client.exe`、`broker.exe` 与 `broker.ed25519` |
+| host | 设置中的被控端页面 | macOS Intel 或 Apple Silicon | `client`，不包含 Windows 服务 |
 
-包必须匹配当前系统和架构。清单与握手仅支持原生桌面接口 `api: 2`，清单格式版本 `manifestVersion` 保持不变。两个入口都需要 `lan`，只有被控端声明 `standby`。在 TernDock 设置中管理待命服务，服务操作需在本机确认。扩展包不能包含独立安装程序或额外 DLL。
+包必须匹配当前系统和架构。清单与握手仅支持原生桌面接口 `api: 2`，清单格式版本 `manifestVersion` 保持不变。两个入口都需要 `lan`，仅 Windows 被控端要求并允许 `standby`。在 TernDock 设置中管理待命服务，服务操作需在本机确认。扩展包不能包含独立安装程序或额外 DLL。
+
+macOS 上只有设置窗口能管理已启用的 TD Host。安装检查走 `probe`，打开设置走 `manage`。两者都不应自行开始共享。首次共享需要本机用户明确点击「开启共享」。发送 `listen` 时需要 `restore: false`。主屏会预选并在按钮上方显示，用户可改选。虚拟屏、独立窗口共享、设备发现和免确认访问默认关闭。
+
+支持自动选择网络时，`state.automaticAddresses` 按顺序列出全部合格的本地地址。非空时 Mac 端同时提供本机临时 UUID `networkGeneration`。开启共享时原样传回地址列表和代号，`address` 为列表第一项。只允许完整开启，`state.listeningAddresses` 为实际监听的地址。控制端无法指定被控端在哪些网卡上共享。空列表时不能开启，`networkConflict` 标记地址冲突，`networkWatchUnavailable` 标记暂时无法监测网络。均不得回退到任意地址。旧版单地址扩展不提供自动列表。
+
+- 支持选择显示器的被控端在 `state.displays` 中提供最多 32 个本地选项。每项包含 `id`、`name`、`width`、`height`、`primary`。尺寸为像素，`id` 为本进程和当前布局内有效的临时 UUID，禁止持久化或发给控制端。列表为空时不能开始实体屏共享。旧版只有主屏的扩展不提供该列表。
+- 在 `listen.displayId` 中传入所选项的 `id`，监听期间由 `state.displayId` 回显。显示器拔插或布局变化时停止共享，必须在本机重新选择。控制端无权切到其他屏幕。
+- `virtualScreen` 指向临时虚拟屏，与 `displayId` 互斥。选屏仅限制画面来源，键鼠和系统声音授权仍覆盖整台 Mac。
+- `shareWindows` 允许设备单独查看完整位于所选屏幕内的已授权应用窗口。它与虚拟屏互斥，不能代替接收方的应用授权。
+- `allowTrustedDevices` 允许已获无人值守授权的设备直接重连。新设备仍需手动确认。
+
+网络配置变化时，被控端停止监听并撤下发现、窗口共享和本次免确认授权。新版设置页不要求用户重新选网络。旧版单地址设置只在 `state.networkInterrupted` 为真且没有活动共享时接受 `state.retryAddress` 作为重选建议，需用户重新确认。相同的地址和网卡不足以证明仍连接同一可信网络。不得据此自动启动共享。
+
+对可核实归属的弹窗使用原有窗口绑定与新的画面序号，`WindowState.popup` 为真。弹窗关闭后恢复原窗口。控制端不得将旧窗口的按键、指针、粘贴或调整大小操作送给新画面。系统进程提供的文件选择器可能要求用户在被控 Mac 处理。
+
+当 `state.localStop` 为真时，菜单栏支持暂停或恢复当前连接。在被控 Mac 上按住 Control + Option + Shift 约 2 秒可结束本次共享。登录启动只启动本体，不能代替本机开启共享或解锁。
+
+`state.screenRecordingGranted` 和 `state.inputAvailable` 分别表示当前录屏与辅助功能授权。缺少辅助功能权限时可在开始共享前通过 `requestInputAccess` 主动申请。用户从菜单栏打开共享设置时，本体在设置窗口处理 `openSettings`。重新进入时，待审批事件的 `remainingMs` 只反映剩余时间，不能延长审批。收到 `discovery` 事件时同步更新 `discoveryId`，停止后清除。
+
+控制端的 `grant` 事件可在权限对象之外携带 `hostPlatform`。值为 `macos` 时，使用 Mac 的编辑键和窗口文案。独立窗口沿用同一连接的主机平台。该字段只影响交互，不能扩充权限。
 
 ## 与本体通信
 
@@ -19,7 +40,7 @@
 2. `probe` 完成检查后退出。`connect` 连接指定局域网地址，`manage` 等待本机设置命令。首次打开设置只读状态。只有用户明确选择过自动恢复的被控端可以在启动时尝试恢复监听。
 3. 握手后，每个包以大端 u32 表示长度，长度包含一个字节的类型标记。0 为 UTF-8 JSON 控制消息，最多 64 KiB。1 为视频，依次携带一个关键帧标记、两个大端 u32（序号及毫秒时间戳）和最多 8 MiB 码流。H.264 和 HEVC 使用 Annex B，AV1 使用带长度的 OBU。2 为 48 kHz、10 ms 的 Opus 包，最多 1275 字节。3 和 4 分别为子视图的视频与音频，在原包体前增加一个非零的大端 u32 视图编号。实现见[包读写](../../rust/app/src/native_bridge.rs)。
 4. 控制端先接收 `configure`。需要人工确认时发送 `approval`，等待 `approve` 或 `deny`。双方授权后发送 `grant`，再用 `video` 声明编码、分辨率、帧率和可选目标码率，首帧必须可独立解码。显示器变化、分辨率切换和重连后应重新确认解码参数。`network` 报告网络测量结果，解码和呈现由本体统计。
-5. 被控端发送 `state`，响应 `listen`、`stopSharing`、`status`、`standby`、`revoke`。会话期间发送 `sharing`，响应暂停、继续和断开。设置界面的状态与事件字段见[被控端模型](../../domain/nativeHost.ts)。恢复监听前须重新检查本机登录状态、服务、设备身份、网卡及用户选择。
+5. 被控端发送 `state`，响应 `listen`、`stopSharing`、`status`、`revoke`。`standby` 仅供声明待命服务的扩展使用。会话期间发送 `sharing`，响应暂停、继续和断开。设置界面的状态与事件字段见[被控端模型](../../domain/nativeHost.ts)。恢复监听前须重新检查本机登录状态、服务、设备身份、网卡及用户选择。
 6. 标准输入结束、撤销授权或锁定应用后必须释放采集与输入，并结束相应访问。不可在新会话重放确认前或失焦期间的按键、剪贴板与手柄状态。
 
 ## 一个连接中的多个窗口
@@ -42,7 +63,7 @@
 - `power` 需要双方单独授权、允许键鼠控制且当前主视图可用。仅支持 `sleep`、`restart`、`shutdown` 和携带原 `requestId` 的 `cancel`。倒计时期间两端均可取消。控制端的 `confirming` 表示最终确认已发出，`requested` 表示操作系统已收到请求。任一状态都不证明电脑已关机或重启。插件不得接受远端传入的命令行或强制关闭参数。
 - `state.restoreReason` 仅在 `restorePending` 时有效，用于区分登录、网络、端口和待命服务等待状态。
 - `state.networkCategories` 可按被控端的本地 IPv4 地址提供 `private`、`domain`、`public` 或 `null`。网络标识符留在本机。自动恢复要校验原网络和网卡，同一个地址可能属于不同网络。
-- `approval.permissions` 仅包含双方支持且请求的权限。`approval.unattendedAvailable` 仅在被控端待命服务与可信网络均就绪时为真，缺省时禁用无人值守。对端取消确认时发送错误码 `peerCancelled`，等待超时发送 `approval_timeout`。确认过程中任一方退出应及时关闭另一方的提示，双方授权完成前禁止传输媒体或输入。
+- `approval.permissions` 仅包含双方支持且请求的权限。`approval.unattendedAvailable` 在 Windows 上要求待命服务和可信网络均就绪。Mac 需要本机明确允许本次可信共享。缺省时禁用无人值守。对端取消确认时发送错误码 `peerCancelled`，等待超时发送 `approval_timeout`。确认过程中任一方退出应及时关闭另一方的提示，双方授权完成前禁止传输媒体或输入。
 - `focus` 中的 `visible` 与 `active` 分别表示画面可见和允许前台交互。切换标签、最小化或失焦时降低资源消耗，停止双向剪贴板同步。恢复时只以当前值建立基线。不可见或暂停时停止音频采集与转发。播放器重建或从静音恢复后，在第一包 Opus 前重新通知本体音频状态。
 - 用户暂停共享与网络暂时中断需要不同提示。网络恢复期间使用 `pause` 的 `recovering: true`。两种状态下都禁止输入。用户主动停止后不得继续尝试自动连接。
 - 被控端可通过 `state.standbyUpdate` 提示本机服务需要更新。必须由用户在本机发起，等待系统管理员确认。服务不会代用户登录或解锁。扩展更新可使用[签名增量包](../../rust/app/src/plugins/package/delta.rs)，只接受精确匹配且已启用的原生基包，还原完整包后仍需经过正常校验与权限复核。

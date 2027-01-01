@@ -39,15 +39,14 @@ import {
   splitWindowsUserDomain,
 } from './remoteDesktop';
 
-test('Mac RDP restores a disconnected tab without taking over the console or prompting', () => {
+test('RDP restores a disconnected tab on every client without taking over the console or prompting', () => {
   const saved = { protocol: 'rdp' as const, username: 'user', needsPasswordPrompt: false };
   const missing = { ...saved, needsPasswordPrompt: true };
-  for (const spec of [saved, missing]) {
-    assert.equal(initialRemoteDesktopAction(spec, true, true), 'wait');
-    assert.equal(initialRemoteDesktopAction(spec, false, true), spec === saved ? 'connect' : 'prompt');
-    assert.equal(initialRemoteDesktopAction(spec, true, false), spec === saved ? 'connect' : 'prompt');
+  for (const spec of [saved, missing, { ...saved, username: '' }]) {
+    assert.equal(initialRemoteDesktopAction(spec, true), 'wait');
+    assert.equal(initialRemoteDesktopAction(spec, false), spec === saved ? 'connect' : 'prompt');
   }
-  assert.equal(initialRemoteDesktopAction({ ...missing, protocol: 'vnc' }, true, true), 'connect');
+  assert.equal(initialRemoteDesktopAction({ ...missing, protocol: 'vnc' }, true), 'connect');
 });
 
 test('RDP explains an empty socket close without hiding explicit reasons or changing VNC', () => {

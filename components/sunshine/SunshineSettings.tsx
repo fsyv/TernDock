@@ -2,7 +2,7 @@ import React, { useRef, useState } from "react";
 import { ChevronDown, RotateCcw } from "lucide-react";
 import { estimateSunshineBitrate, NATIVE_MAX_FPS, NATIVE_MAX_PIXELS, normalizeStreamPreferences, normalizeSunshineConfig, type SunshineConfig, VIRTUAL_SECONDARY_ID } from "../../domain/sunshine";
 import { clipboardSyncDirections } from "../../domain/nativeGrants";
-import { usesSunshineWebInput } from "../../infrastructure/sunshine/availability";
+import { hasNativeAv1Decoder, usesSunshineWebInput } from "../../infrastructure/sunshine/availability";
 import type { NativePermissions, SunshineDisplay, SunshineEvent } from "../../infrastructure/sunshine/bridge";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -15,6 +15,7 @@ import { releaseShortcut, useSunshineText } from "./useSunshineText";
 export type SessionOptionsGroup = "input" | "video" | "audio" | "options";
 
 interface SettingsProps {
+  macHost?: boolean;
   application?: boolean;
   child?: boolean;
   native?: NativePermissions;
@@ -233,11 +234,13 @@ function ActiveVideoFormat({ prefs, sample }: { prefs: Preferences; sample?: Set
   </div>;
 }
 
-function AdvancedSettings({ application, child, native, config, onChange, displays = [], inSession, vddState, fixedOutput, group: page, requestedBitrate, hostMaxBitrate, activeFormat }: SettingsProps) {
+function AdvancedSettings({ application, child, native, macHost, config, onChange, displays = [], inSession, vddState, fixedOutput, group: page, requestedBitrate, hostMaxBitrate, activeFormat }: SettingsProps) {
   const text = useSunshineText();
   const mac = usesSunshineWebInput();
   const prefs = normalizeStreamPreferences(config, !!native);
-  if (native && mac && prefs.codec === "av1") prefs.codec = "auto";
+  const macAv1 = mac && prefs.hardware && hasNativeAv1Decoder();
+  const savedAv1 = mac && !macAv1 && prefs.codec === "av1";
+  if (savedAv1) prefs.codec = native ? "auto" : "h264";
   const suggestedRate = requestedBitrate || estimateSunshineBitrate(prefs);
   const toggle = (key: ToggleKey, label: string, disabled = false) => (
     <label className="flex min-h-8 items-center justify-between gap-2 text-sm">
@@ -336,20 +339,23 @@ function AdvancedSettings({ application, child, native, config, onChange, displa
         {!!hostMaxBitrate && hostMaxBitrate < (prefs.bitrate || suggestedRate) && (
           <p className="text-xs text-amber-500">{text("主机报告的码率上限", "Host bitrate limit")} {hostMaxBitrate} Mbps</p>
         )}
-        {native && mac
+        {mac
           ? <>
-            {choice("codec", text("视频编码", "Codec"), [["auto", auto], ["h264", "H.264"], ["hevc", "HEVC"]])}
+            {choice("codec", text("视频编码", "Codec"), macAv1
+              ? [["auto", auto], ["h264", "H.264"], ["hevc", "HEVC"], ["av1", "AV1"]]
+              : [["auto", auto], ["h264", "H.264"], ["hevc", "HEVC"]])}
             <p className="text-xs text-muted-foreground">
-              {text("macOS 使用 SDR 4:2:0。自动模式默认 H.264，选择 HEVC 后若不可用会回退到 H.264。",
-                "macOS uses SDR 4:2:0. Auto defaults to H.264. If HEVC is unavailable, the stream falls back to H.264.")}
+              {savedAv1
+                ? text("当前无法硬解 AV1，使用兼容编码。已保留 AV1 偏好。", "AV1 hardware decoding is unavailable. Your AV1 preference is saved.")
+                : text("自动选择 HEVC 或 H.264。当前使用 SDR 4:2:0。", "Auto selects HEVC or H.264. Video uses SDR 4:2:0.")}
+              {!native && (config.hdr || config.chroma444) && text(" 已为其他平台保留色彩设置。", " Color settings are saved for other platforms.")}
             </p>
           </>
           : choice("codec", text("视频编码", "Codec"),
             [["auto", auto], ["h264", "H.264"], ["hevc", "HEVC"], ["av1", "AV1"]])}
-        {native && inSession && <ActiveVideoFormat prefs={prefs} sample={activeFormat} />}
-        {!native && mac && <p className="text-xs text-muted-foreground">{text("macOS 当前支持自动或 H.264，SDR 4:2:0。其他编码设置可保留给 Windows 使用。", "On macOS choose Auto or H.264 with SDR 4:2:0. Other codec settings can be saved for Windows.")}</p>}
+        {(native || mac) && inSession && <ActiveVideoFormat prefs={prefs} sample={activeFormat} />}
         {toggle("hardware", text("硬件解码", "Hardware decoding"))}
-        {(!native || !mac) && <>
+        {!mac && <>
         {toggle("hdr", "HDR", hdrUnavailable && !prefs.hdr)}
         {hdrUnavailable && !mac && <p className="text-xs text-muted-foreground">{native && application
           ? text("应用窗口使用 SDR 采集。", "Application windows use SDR capture.")
@@ -369,18 +375,26 @@ function AdvancedSettings({ application, child, native, config, onChange, displa
           {native ? text("仅观看时暂停键鼠控制。", "Keyboard and mouse control is paused.") : text("仅观看时暂停键鼠、手柄和剪贴板同步。关闭后恢复原有设置。",
             "Keyboard, mouse, gamepad and clipboard sync are paused. Turn off view only to resume.")}
         </p>}
-        {toggle("gameMode", text("游戏操控", "Game controls"), prefs.viewOnly)}
+        {!native && toggle("gameMode", text("游戏操控", "Game controls"), prefs.viewOnly)}
         {toggle("lockMouse", text("锁定鼠标", "Lock mouse"), prefs.viewOnly)}
-        {toggle("remoteKeys", text("转发系统快捷键", "Forward system shortcuts"), prefs.viewOnly)}
+        {toggle("remoteKeys", native && mac && macHost
+          ? application ? text("原样发送按键（含 ⌘）", "Send physical keys including ⌘")
+            : text("原样转发 ⌘ 快捷键", "Forward ⌘ shortcuts directly")
+          : native && mac && application ? text("原样发送按键（⌘ 为 Windows 键）", "Send physical keys (⌘ as Windows)")
+          : native && mac ? text("将 ⌘ 作为 Windows 键", "Use ⌘ as the Windows key")
+          : text("转发系统快捷键", "Forward system shortcuts"), prefs.viewOnly)}
         {!prefs.viewOnly && (prefs.remoteKeys || prefs.lockMouse) && <p className="text-xs text-muted-foreground">{text(`按 ${releaseShortcut()} 释放键鼠`, `Press ${releaseShortcut()} to release input`)}</p>}
         {(!native || native.gamepad) && toggle("gamepad", text("手柄转发", "Gamepad"), prefs.viewOnly)}
         {native?.input && !native.gamepad && <p className="text-xs text-muted-foreground">
           {text("请在连接偏好中开启手柄转发，在被控电脑上检查驱动和手柄权限后重连。",
             "Gamepad input is not enabled for this connection. Enable forwarding in Connection preferences, check the host driver and access, then reconnect.")}
         </p>}
-        {prefs.gamepad && (!native || (native.gamepad && (!mac ||
-          (typeof Gamepad !== 'undefined' && 'vibrationActuator' in Gamepad.prototype)))) &&
-          toggle("rumble", text("手柄振动", "Vibration"), prefs.viewOnly || (mac && !native))}
+        {prefs.gamepad && (!native || native.gamepad) && (!mac ||
+          (typeof Gamepad !== 'undefined' && 'vibrationActuator' in Gamepad.prototype)
+          ? toggle("rumble", text("手柄振动", "Vibration"), prefs.viewOnly)
+          : <p className="text-xs text-muted-foreground">
+            {text("当前系统不支持手柄振动。", "Gamepad vibration is unavailable on this system.")}
+          </p>)}
         {(!native || clipboardSyncDirections(prefs.extra, native.extra)) &&
           toggle("clipboard", text("剪贴板同步", "Sync clipboard"), !native && prefs.viewOnly)}
       </section>}
@@ -388,7 +402,7 @@ function AdvancedSettings({ application, child, native, config, onChange, displa
         {!page && <h4 className={heading}>{text("声音", "Sound")}</h4>}
         {toggle("audio", text("播放远端声音", "Play remote audio"))}
         {prefs.audio && <label className="flex items-center justify-between gap-2 text-sm">
-          {text("音量", "Volume")}
+          {native && mac && application && inSession ? text("应用共享音量", "Shared app volume") : text("音量", "Volume")}
           <input className="min-w-0 flex-1 accent-primary" type="range" min={0} max={100} value={prefs.volume} onChange={(event) => onChange({ volume: event.target.valueAsNumber })} />
           <span className="w-10 text-right text-xs tabular-nums">{prefs.volume}%</span>
         </label>}
@@ -399,10 +413,10 @@ function AdvancedSettings({ application, child, native, config, onChange, displa
             onChange={value => onChange({ channels: value === "6" ? 6 : value === "8" ? 8 : 2 })} />
         </div>}
         {!native && <>
-        {mac && <p className="text-xs text-muted-foreground">{text("macOS 支持立体声播放，暂不支持麦克风转发。", "macOS supports stereo playback. Microphone forwarding is unavailable.")}</p>}
+        {mac && <p className="text-xs text-muted-foreground">{text("麦克风请在连接后从「更多」中手动开启。", "To use your microphone, open More after connecting.")}</p>}
         {toggle("hostAudio", text("主机同时播放声音", "Also play on host"))}
-        {toggle("microphone", text("麦克风", "Microphone"), mac ? !prefs.microphone : prefs.viewOnly)}
-        {prefs.viewOnly && <p className="text-xs text-muted-foreground">
+        {!mac && toggle("microphone", text("麦克风", "Microphone"), prefs.viewOnly)}
+        {!mac && prefs.viewOnly && <p className="text-xs text-muted-foreground">
           {text("仅观看时暂停麦克风。", "Microphone is paused in view only mode.")}
         </p>}
         </>}

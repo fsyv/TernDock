@@ -1,4 +1,4 @@
-import type { TransferResult } from '../../domain/nativeWorkspace';
+import type { Transfer, TransferResult } from '../../domain/nativeWorkspace';
 
 // Labels are relative to the device showing the receipt, including its local sharing history.
 const labels = {
@@ -41,4 +41,27 @@ export function transferLabel(result: TransferResult, zh: boolean) {
 
 export function transferHint(result: TransferResult, zh: boolean) {
   return guidance[result]?.[zh ? 0 : 1];
+}
+
+// A peer receipt confirms a local save or clipboard write on that device.
+// It cannot confirm that a particular editor opened or pasted the content.
+export function deliveryHint(item: Transfer, zh: boolean) {
+  if (item.state !== 'complete') return undefined;
+  const text = (cn: string, en: string) => zh ? cn : en;
+  if (item.error === '文件已保存。剪贴板已变化，未覆盖新内容。') {
+    return text(item.error, 'File saved. Your newer clipboard contents were kept.');
+  }
+  if (item.error === '已保存文件，但无法写入剪贴板。请从所选目录复制。') {
+    return text(item.error, 'File saved. Copy it from the folder you chose. The clipboard could not be updated.');
+  }
+  if (item.error) return item.error;
+  if (!item.incoming && item.result === 'sent') {
+    return item.kind === 'image'
+      ? text('图片已复制到对方剪贴板，请在目标应用中粘贴。', 'Image copied to the other device’s clipboard. Paste it in the target app.')
+      : text('文件已保存到对方设备，请在目标应用中打开。', 'Saved on the other device. Open the file in the target app.');
+  }
+  if (item.incoming && item.result === 'received' && (item.kind === 'image' || item.copied)) {
+    return text('已复制到本机剪贴板，可在目标应用中粘贴。', 'Copied to your clipboard. Paste in the target app.');
+  }
+  return undefined;
 }

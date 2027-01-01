@@ -18,7 +18,7 @@ fn main() {
     ] {
         println!("cargo:rerun-if-env-changed={name}");
     }
-    for path in ["bridge.c", "macos.m", "CMakeLists.txt"]
+    for path in ["bridge.c", "macos.m", "macos_meter.m", "CMakeLists.txt"]
         .into_iter()
         .chain(NATIVE_PATCHES)
     {

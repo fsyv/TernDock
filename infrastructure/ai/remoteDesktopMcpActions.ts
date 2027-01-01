@@ -1,3 +1,4 @@
+import { rdpTextFitsDeadline } from '../../domain/rdpText';
 import {
   findHighRiskRemoteDesktopActions,
   summarizeRemoteDesktopActions,
@@ -64,6 +65,12 @@ export async function handleRemoteDesktopActionRequest(
     const index = parsed.error.match(/^Action #\d+/)?.[0];
     return failure('INVALID_ACTIONS', index ? `${index} is invalid.` : 'Expected a JSON array of 1-12 valid desktop actions.');
   }
+  const availableMs = op === 'remoteDesktop.act' && typeof expiresAt === 'number'
+    ? expiresAt - Date.now() : undefined;
+  if (state.protocol === 'rdp' && (availableMs === undefined || availableMs > 0)
+      && !rdpTextFitsDeadline(parsed.actions, availableMs)) {
+    return failure('INVALID_ACTIONS', 'This RDP batch would exceed the input time budget. Split it into smaller batches.');
+  }
   const highRiskChords = findHighRiskRemoteDesktopActions(parsed.actions).map(({ chord }) => chord);
   const highRisk = highRiskChords.length > 0;
   const auditActions = parsed.actions.map(action => action.type === 'type'
@@ -89,9 +96,11 @@ export async function handleRemoteDesktopActionRequest(
     });
     const { ok, protocol, completedActions, totalActions, durationMs } = result;
     const code = result.ok === false ? result.code : undefined;
-    // Controller exceptions can contain the original typed text.
+    // A key-down can dismiss a dialog before the corresponding key-up is
+    // acknowledged. Never include controller exceptions (they can quote typed text)
+    // or imply that an unconfirmed action is safe to replay.
     const error = result.ok === false
-      ? code === 'ACTION_FAILED' ? 'Remote desktop action failed.' : result.error
+      ? code === 'ACTION_FAILED' ? 'The action may have taken effect. Read the screen again before deciding whether to retry.' : result.error
       : undefined;
     appendRemoteDesktopAuditEntry({
       sessionId, chatSessionId: EXTERNAL_MCP_CHAT, protocol, completedActions,

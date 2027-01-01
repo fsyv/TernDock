@@ -5,7 +5,7 @@ import { canTransfer, type Transfer, type TransferRequest } from '../../domain/n
 import { useNativeTransferControls, type NativeTransferControls, type TransferIssue } from '../../application/state/useNativeTransfers';
 import { formatFileSize } from '../../application/state/sftp/utils';
 import { Button } from '../ui/button';
-import { transferHint, transferLabel } from './transferResult';
+import { deliveryHint, transferHint, transferLabel } from './transferResult';
 
 const states = {
   preparing: ['准备中', 'Preparing'], offered: ['等待接收', 'Waiting for acceptance'],
@@ -15,13 +15,19 @@ const states = {
 };
 
 const issues: Record<Exclude<TransferIssue, 'tooMany'>, [string, string]> = {
+  clipboardChanged: ['剪贴板已变化，请重新粘贴。', 'The clipboard changed. Paste again to confirm the new contents.'],
+  clipboardFiles: ['无法读取剪贴板文件，请重新复制或用按钮选择。', 'Copy the files again or choose them with the file picker.'],
+  clipboardMany: ['剪贴板文件过多或路径过长，请分批发送。', 'Too many files or long paths. Send smaller batches.'],
+  clipboardPrivate: ['剪贴板内容已标记为私密，未发送。', 'Nothing sent. The clipboard contents are marked as private.'],
+  dropRead: ['无法读取本机文件。请检查文件是否可用，或用按钮选择。', 'Check local file access or choose the files with the file picker.'],
   dropSize: ['拖放上限为 256 MiB。请改用「发送文件」或「发送文件夹」。', 'Drops are limited to 256 MiB. Use Send files or Send folder.'],
   dropCount: ['拖放最多 256 项，含子文件夹。请分批拖放或用按钮选择。', 'Drop up to 256 items including subfolders. Split the drop or use a picker.'],
   dropDepth: ['文件夹超过 12 层，请分开选择子文件夹。', 'Drops support up to 12 levels. Select subfolders separately.'],
   dropDuplicate: ['有同名项目，请改名或分开发送。', 'Rename duplicate items or send them separately.'],
   dropInvalid: ['无法读取拖放内容。请检查文件名和路径，或用按钮选择。', 'Check the file names and paths or use a picker.'],
   drop: ['拖放失败。请检查连接，或用按钮选择文件。', 'Drop failed. Check the connection or use a picker.'],
-  focus: ['文件尚未发出。请重新拖入，准备期间保持窗口在前台。', 'Nothing sent. Drop again and keep this window active during preparation.'],
+  staging: ['无法暂存文件。请检查临时目录和可用空间，或直接用按钮选择文件。', 'Unable to stage files. Check your temporary folder and free space, or use a file picker.'],
+  focus: ['请切回当前连接窗口再试。拖入文件时请保持窗口在前台。', 'Return to this session and try again. Keep it active while preparing a drop.'],
   busy: ['已有文件正在准备或发送。请完成或取消当前传输。', 'Finish or cancel the current transfer first.'],
   request: ['操作失败，请检查连接和传输权限。', 'Check access and connection and try again.'],
 };
@@ -35,6 +41,7 @@ type TransferProps = {
   disabled?: boolean;
   controls?: NativeTransferControls;
   pasteKind?: Transfer['kind'];
+  onReturnToSession?: () => void;
 };
 
 export function NativeTransfers(props: TransferProps) {
@@ -46,7 +53,7 @@ function HostTransfers(props: TransferProps) {
   return <TransferPanel {...props} controls={controls} />;
 }
 
-function TransferPanel({ host = false, grant, transfers = [], controls, disabled, reviewRef, pasteKind }:
+function TransferPanel({ host = false, grant, transfers = [], controls, disabled, reviewRef, pasteKind, onReturnToSession }:
   TransferProps & { controls: NativeTransferControls }) {
   const zh = useI18n().resolvedLocale.startsWith('zh');
   const t = (cn: string, en: string) => zh ? cn : en;
@@ -56,8 +63,9 @@ function TransferPanel({ host = false, grant, transfers = [], controls, disabled
   const sendImage = canTransfer(grant, host, false, 'image');
   const incoming = canTransfer(grant, host, true, 'file') || canTransfer(grant, host, true, 'image');
   if (!incoming && !sendFiles && !sendImage) return null;
-  const pasteFiles = !sending && sendFiles && pasteKind === 'file';
-  const pasteImage = !sending && sendImage && pasteKind === 'image';
+  const stale = error === 'clipboardChanged' && !!pasteKind;
+  const pasteFiles = !stale && !sending && sendFiles && pasteKind === 'file';
+  const pasteImage = !stale && !sending && sendImage && pasteKind === 'image';
   return <div className="min-w-0 space-y-2 p-3 text-xs">
     {(pasteFiles || pasteImage) && <p role="status" className="font-medium">
       {pasteFiles ? t('要发送剪贴板里的文件吗？', 'Send the files on your clipboard?')
@@ -79,7 +87,7 @@ function TransferPanel({ host = false, grant, transfers = [], controls, disabled
         event.preventDefault();
         event.stopPropagation();
         setDragging(false);
-        if (event.dataTransfer.types.includes('Files')) void drop(event.dataTransfer);
+        if (event.dataTransfer.types.includes('Files')) void drop(event.dataTransfer, event.isTrusted);
       }}>
       {!task || task.phase === 'request' ? (sending
         ? t('当前传输结束后可继续发送', 'Wait for this transfer before sending more.')
@@ -103,11 +111,11 @@ function TransferPanel({ host = false, grant, transfers = [], controls, disabled
         <Button size="sm" type="button" variant="outline" onClick={() => void request('sendFolder')}>
           {t('发送文件夹', 'Send folder')}
         </Button>
-        <Button size="sm" type="button" variant={pasteFiles ? 'default' : 'outline'} onClick={() => void request('sendClipboardFiles')}>
+        <Button size="sm" type="button" disabled={stale || (controls.boundPaste && pasteKind === 'image')} variant={pasteFiles ? 'default' : 'outline'} onClick={() => void request('sendClipboardFiles')}>
           {t('发送剪贴板中的文件', 'Send clipboard files')}
         </Button>
       </>}
-      {sendImage && <Button size="sm" type="button" variant={pasteImage ? 'default' : 'outline'} onClick={() => void request('sendImage')}>
+      {sendImage && <Button size="sm" type="button" disabled={stale || (controls.boundPaste && pasteKind === 'file')} variant={pasteImage ? 'default' : 'outline'} onClick={() => void request('sendImage')}>
         {t('发送剪贴板图片', 'Send clipboard image')}
       </Button>}
     </fieldset>
@@ -118,14 +126,26 @@ function TransferPanel({ host = false, grant, transfers = [], controls, disabled
     {error && <p role="alert" className="text-destructive">{error === 'tooMany'
       ? transferHint('tooMany', zh)
       : issues[error][zh ? 0 : 1]}</p>}
+    {stale && onReturnToSession && <Button size="sm" type="button" onClick={onReturnToSession}>
+      {t('返回画面重新粘贴', 'Return to session to paste again')}
+    </Button>}
     {transfers.map(item => {
       const { state, kind, incoming, id } = item;
       if (!canTransfer(grant, host, incoming, kind)) return null;
+      const allBytes = item.size > 0 && item.done === item.size;
+      const progressLabel = allBytes && state === 'sending' ? t('等待对方确认接收', 'Waiting for receipt')
+        : allBytes && state === 'receiving' ? t('正在校验', 'Verifying')
+        : states[state][zh ? 0 : 1];
       const failedImage = state === 'failed' && kind === 'image';
       const keepBoth = incoming && kind === 'file' && state === 'failed' && item.result === 'nameConflict' && item.canKeepBoth === true;
-      const hint = keepBoth ? t('已有同名项目。保留两份会为新文件或文件夹自动编号。', 'A name is already in use. Keep both adds a number to the new file or folder.')
+      const changedClipboard = state === 'cancelled' && item.result === 'changed' &&
+        (incoming ? kind === 'image' : item.error === issues.clipboardChanged[0]);
+      const clipboardHint = incoming
+        ? t('剪贴板已变化，未写入图片。请让对方重新发送。', 'Your clipboard changed. The image was not copied. Ask the sender to send it again.')
+        : issues.clipboardChanged[zh ? 0 : 1];
+      const hint = changedClipboard ? clipboardHint : keepBoth ? t('已有同名项目。保留两份会为新文件或文件夹自动编号。', 'A name is already in use. Keep both adds a number to the new file or folder.')
         : item.result && transferHint(item.result, zh);
-      const detail = !failedImage ? hint ?? item.error : incoming
+      const detail = !failedImage ? deliveryHint(item, zh) ?? hint ?? item.error : incoming
         ? t('图片接收失败，请让对方重新发送。', 'Could not receive the image. Ask the sender to send it again.')
         : t('图片发送失败，请重新复制图片并点击「发送剪贴板图片」。', 'Copy the image again, then click “Send clipboard image”.');
       const review = host && incoming && state === 'offered' && item.reviewId ? reviewRef : undefined;
@@ -141,7 +161,7 @@ function TransferPanel({ host = false, grant, transfers = [], controls, disabled
           <bdi className="min-w-0 flex-1 truncate font-medium" title={item.name}>
             {item.name || (kind === 'image' ? t('剪贴板图片', 'Clipboard image') : t('文件', 'File'))}
           </bdi>
-          <span role="status">{item.result ? transferLabel(item.result, zh) : states[state][zh ? 0 : 1]}</span>
+          <span role="status">{changedClipboard ? t('剪贴板已变化', 'Clipboard changed') : item.result ? transferLabel(item.result, zh) : progressLabel}</span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="mr-auto tabular-nums" title={item.size.toLocaleString() + ' B'}>
@@ -179,6 +199,12 @@ function TransferPanel({ host = false, grant, transfers = [], controls, disabled
         {item.size > 0 && ['preparing', 'sending', 'receiving', 'paused', 'resuming'].includes(state) &&
           <progress className="h-1.5 w-full accent-primary" aria-label={item.name || t('传输进度', 'Transfer progress')}
             max={item.size} value={item.done} />}
+        {!!item.remaining && <p className="text-muted-foreground">
+          {state === 'cancelled'
+            ? t(`余下 ${item.remaining} 项未发送。`, `${item.remaining} left unsent in this batch.`)
+            : t(`另有 ${item.remaining} 项排队。取消或撤回会停止整批发送。`,
+              `${item.remaining} more queued. Cancelling or withdrawing stops the batch.`)}
+        </p>}
         {detail && (item.result === 'interrupted' || state === 'complete'
           ? <p className="break-words text-muted-foreground">{detail}</p>
           : <p role="alert" className="break-words text-destructive">{detail}</p>)}

@@ -1,6 +1,7 @@
 import type { Messages } from '../types';
 
 export const ruVaultMessages: Messages = {
+  'vault.loading.macKeychain': 'Загрузка хостов… Если macOS запросит доступ к связке ключей, ответьте в системном окне.',
   // Notes
   'notes.search.placeholder': 'Поиск заметок, хостов, тегов...',
   'notes.action.newNote': 'Новая заметка',
@@ -1364,6 +1365,7 @@ export const ruVaultMessages: Messages = {
   'remoteDesktop.clipboard.readFailed': 'Не удалось прочитать буфер обмена',
   'remoteDesktop.clipboard.pushFailed': 'Не удалось отправить содержимое буфера обмена. Проверьте соединение и повторите попытку.',
   'remoteDesktop.clipboard.pushed': 'Локальный буфер обмена синхронизирован с удалённым',
+  'remoteDesktop.disconnected.restored': 'Вкладка восстановлена. Повторное подключение может прервать другой сеанс Windows.',
   'remoteDesktop.disconnected.title': 'Сессия отключена',
   'remoteDesktop.disconnected.macLocalNetwork': 'Проверьте адрес и порт сервера. Если сервер находится в локальной сети, проверьте разрешение для TernDock в разделе «Системные настройки → Конфиденциальность и безопасность → Локальная сеть».',
   'remoteDesktop.disconnected.otherUser': 'Компьютер переключился на другой сеанс и отключил RDP. Повторное подключение может прервать работу с активным рабочим столом.',

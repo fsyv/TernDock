@@ -15,6 +15,50 @@ mod drag;
 
 const LIMIT: usize = 16;
 const CONTROL_RESERVE: usize = 12;
+const MEDIA_DEPTH: usize = 4;
+const KEYFRAME_DEPTH: usize = 12;
+// macOS needs space for deltas while opening a new VideoToolbox session.
+// Keep all control slots free even during that burst. The steady-state
+// limit and the Windows channel capacity do not change.
+const LANE_CAPACITY: usize = CONTROL_RESERVE
+    + if cfg!(target_os = "macos") { KEYFRAME_DEPTH } else { MEDIA_DEPTH };
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+enum DecoderStartup {
+    #[default]
+    Idle,
+    WaitingForKey,
+    Opening { until: Instant, remaining: usize },
+}
+
+#[cfg(target_os = "macos")]
+impl DecoderStartup {
+    const EXTRA_BYTES: usize = 2 * 1024 * 1024;
+
+    fn allow(&mut self, key: bool, queued: usize, bytes: usize, now: Instant) -> bool {
+        if key {
+            if matches!(self, Self::WaitingForKey) && queued < KEYFRAME_DEPTH {
+                *self = Self::Opening {
+                    until: now + Duration::from_millis(100),
+                    remaining: Self::EXTRA_BYTES,
+                };
+            }
+            return false;
+        }
+        let Self::Opening { until, remaining } = self else { return false };
+        // Once the extra backlog has drained, do not build it a second time.
+        if now >= *until || (queued < MEDIA_DEPTH && *remaining < Self::EXTRA_BYTES) {
+            *self = Self::Idle;
+            return false;
+        }
+        if queued < MEDIA_DEPTH || queued >= KEYFRAME_DEPTH || bytes > *remaining {
+            return false;
+        }
+        *remaining -= bytes;
+        true
+    }
+}
 const BUSY: &str = "桌面连接繁忙，请稍后重试";
 const DISCONNECTED: &str = "桌面连接已结束，请重新连接";
 
@@ -22,7 +66,16 @@ const DISCONNECTED: &str = "桌面连接已结束，请重新连接";
 pub(in crate::sunshine) struct Link {
     view: u32,
     tx: mpsc::Sender<Request>,
-    pub(super) drops: Drops,
+    pub(in crate::sunshine) drops: Drops,
+    #[cfg(target_os = "macos")]
+    pub(in crate::sunshine) app_mix: crate::sunshine::native_mac::AppMix,
+}
+
+#[cfg(target_os = "macos")]
+impl Link {
+    pub(in crate::sunshine) fn shares_connection(&self, other: &Self) -> bool {
+        self.tx.same_channel(&other.tx)
+    }
 }
 
 enum Request {
@@ -64,6 +117,8 @@ struct Lane {
     granted: bool,
     epoch: u64,
     lost: Option<Instant>,
+    #[cfg(target_os = "macos")]
+    startup: DecoderStartup,
     capture: drag::Capture,
 }
 
@@ -83,7 +138,7 @@ impl Drop for Endpoint {
 
 impl Endpoint {
     pub(super) async fn connect(s: &Arc<Session>, input: &Value) -> Result<Self, String> {
-        let (tx, rx) = mpsc::channel(CONTROL_RESERVE + 4);
+        let (tx, rx) = mpsc::channel(LANE_CAPACITY);
         let exit = Exit::default();
         let lane = Lane {
             session: Arc::downgrade(s),
@@ -93,6 +148,8 @@ impl Endpoint {
             granted: false,
             epoch: 0,
             lost: None,
+            #[cfg(target_os = "macos")]
+            startup: DecoderStartup::default(),
             capture: Default::default(),
         };
         let parent = s.view.lock().unwrap().adapter_link.clone();
@@ -127,6 +184,7 @@ impl Endpoint {
             let drops = Drops::default();
             let mut hub = Hub {
                 child,
+                mac_host: (id == "terndock.remote").then_some(false),
                 drops: drops.clone(),
                 lanes: HashMap::from([(0, lane)]),
                 next_id: 1,
@@ -142,7 +200,11 @@ impl Endpoint {
                 finish_adapter(&mut hub.child).await;
                 hub.drops.clear();
             });
-            Link { view: 0, tx, drops }
+            Link {
+                view: 0, tx, drops,
+                #[cfg(target_os = "macos")]
+                app_mix: Default::default(),
+            }
         };
         s.view.lock().unwrap().adapter_link = Some(link.clone());
         Ok(Self { link, rx, exit, epoch: 0 })
@@ -154,6 +216,11 @@ impl Endpoint {
 
     pub(super) fn reason(&self) -> String {
         self.exit.reason.lock().unwrap().clone().unwrap_or_else(|| DISCONNECTED.into())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn epoch(&self) -> u64 {
+        self.epoch
     }
 
     pub(super) async fn recv(&mut self) -> Option<Packet> {
@@ -176,6 +243,8 @@ impl Endpoint {
 
 struct Hub {
     child: Child,
+    // Scoped to the connection, even after the desktop window closes.
+    mac_host: Option<bool>,
     drops: Drops,
     lanes: HashMap<u32, Lane>,
     next_id: u32,
@@ -248,14 +317,15 @@ impl Hub {
                                     self.captured_motion(view,&mut message);
                                     // A chord is a single turn on the adapter. Another view's
                                     // focus or input can never interleave its down/up pairs.
-                                    for mut event in super::shortcuts::events(field(&message, "chord")?)? {
+                                    for mut event in super::shortcuts::events(field(&message, "chord")?, self.mac_host == Some(true))? {
                                         if view != 0 { event["view"] = json!(view); }
                                         self.child.send(&event).await?;
                                     }
                                     let _ = done.send(());
                                     continue;
                                 }
-                                if view != 0 && !matches!(kind, "discover" | "microphone" | "displayLayout" | "transfer") {
+                                if (kind == "microphone" && cfg!(target_os = "macos"))
+                                    || (view != 0 && !matches!(kind, "discover" | "microphone" | "displayLayout" | "transfer")) {
                                     message["view"] = json!(view);
                                 } else if let Some(object) = message.as_object_mut() {
                                     object.remove("view");
@@ -320,6 +390,14 @@ impl Hub {
         let route = event.as_object_mut().and_then(|o| o.remove("view"))
             .map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok())
                 .ok_or("无效的画面编号")).transpose()?;
+        if event["type"] == "grant" && route.unwrap_or(0) != 0 {
+            // A detached view shares its parent's adapter and host.
+            if self.mac_host == Some(true) {
+                event["hostPlatform"] = json!("macos");
+            } else if let Some(fields) = event.as_object_mut() {
+                fields.remove("hostPlatform");
+            }
+        }
         let kind = event["type"].as_str().ok_or("无效的扩展事件")?;
         if matches!(kind, "error" | "closed") {
             // Never infer a network timeout from translated error text. A
@@ -328,8 +406,10 @@ impl Hub {
                 && let Some(root) = self.lanes.get(&0)
                 && let Some(session) = root.session.upgrade()
             {
-                session.view.lock().unwrap().adapter_network_error =
-                    root_disconnect_code(root.granted, kind, event["code"].as_str());
+                let code = root_disconnect_code(root.granted, kind, event["code"].as_str());
+                #[cfg(target_os = "macos")]
+                let code = diagnose_lan_failure(&session, code).await;
+                session.view.lock().unwrap().adapter_network_error = code;
             }
             let reason = event["message"].as_str().unwrap_or("对方已结束共享");
             if let Some(id) = route {
@@ -403,6 +483,9 @@ impl Hub {
                 return self.remove(id, "扩展请求超出授权范围", true).await;
             }
             lane.granted = kind == "grant";
+            if lane.granted && id == 0 && self.mac_host.is_some() {
+                self.mac_host = Some(event["hostPlatform"] == "macos");
+            }
         }
         if !lane.control(&event)
             || (kind == "grant" && self.catalog.as_ref().is_some_and(|list| !lane.control(list)))
@@ -440,6 +523,37 @@ fn root_disconnect_code(granted: bool, kind: &str, code: Option<&str>) -> Option
     }
 }
 
+#[cfg(target_os = "macos")]
+fn failed_lan_target(input: &Value, code: Option<&str>) -> Option<std::net::SocketAddrV4> {
+    if !matches!(code, Some("network_timeout" | "network_unreachable")) { return None; }
+    // The original connection owns this address. Do not accept a substitute
+    // address or a permission decision from the extension's error event.
+    let ip = crate::native_bridge::desktop_address(input["address"].as_str()?).ok()?;
+    let port = u16::try_from(input["port"].as_u64()?).ok()?;
+    (ip.is_private() && port != 0).then_some(std::net::SocketAddrV4::new(ip, port))
+}
+
+#[cfg(target_os = "macos")]
+async fn diagnose_lan_failure(session: &Session, code: Option<&'static str>) -> Option<&'static str> {
+    let target = {
+        let view = session.view.lock().unwrap();
+        if view.stopped || !matches!(view.adapter_approval, approval::Approval::Initial) { return code; }
+        failed_lan_target(&view.input, code)
+    };
+    let Some(target) = target else { return code; };
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let diagnosis = tokio::task::spawn_blocking(move || {
+        if Instant::now() >= deadline { return None; }
+        netcatty_macos_login::local_network::denied(target)
+    });
+    // No view or session locks while Network.framework evaluates the route.
+    // A distinct local error prevents the ordinary network-timeout wake path.
+    match tokio::time::timeout_at(deadline.into(), diagnosis).await {
+        Ok(Ok(Some(true))) => Some("local_network_denied"),
+        _ => code,
+    }
+}
+
 fn ended_app(id: u32, event: &Value, input: &Value) -> bool {
     id != 0 && event["type"] == "closed" && event["code"] == "window_closed"
         && input["nativePluginId"] == "terndock.remote"
@@ -461,7 +575,7 @@ fn split_media(mut packet: Packet) -> Result<(u32, Packet), String> {
 impl Lane {
     fn control(&mut self, event: &Value) -> bool {
         if matches!(event["type"].as_str(), Some("hostTiming" | "network"))
-            && self.tx.capacity() <= CONTROL_RESERVE
+            && self.tx.max_capacity() - self.tx.capacity() >= MEDIA_DEPTH
         {
             // Reports are periodic. Keep the last slots for pause, resume and
             // format changes even when a slow player is waiting for a refresh.
@@ -473,19 +587,26 @@ impl Lane {
             self.epoch = self.epoch.wrapping_add(1);
             self.lost = None;
             self.capture = Default::default();
+            #[cfg(target_os = "macos")]
+            {
+                self.startup = if event["type"] == "video" || event["paused"] == false {
+                    DecoderStartup::WaitingForKey
+                } else {
+                    DecoderStartup::Idle
+                };
+            }
             if let Some(s) = self.session.upgrade() {
                 let mut view = s.view.lock().unwrap();
+                #[cfg(target_os = "macos")]
+                if event["type"] == "video" || (event["paused"] == true && event["recovering"] == true) {
+                    view.adapter_video_epoch = self.epoch;
+                }
                 if event["type"] == "pause" && event["paused"] == true {
-                    if event["recovering"] == true {
-                        view.adapter_window = None;
-                        view.adapter_layout = None;
-                        view.ready = false;
-                    }
                     s.desktop.pause(&mut view, event);
                 } else if event["type"] == "video" {
                     view.ready = false;
                     view.adapter_window = None;
-                    view.connection_id = uuid::Uuid::new_v4();
+                    view.renew_connection();
                     s.desktop.cancel();
                 }
             }
@@ -498,10 +619,16 @@ impl Lane {
     fn media(&mut self, packet: Packet) -> bool {
         // A burst of startup metadata can fill the normal media allowance.
         // Never lose the only keyframe solely because setup is still queued.
-        let reserve = if packet.0 == 1 && packet.1.first() == Some(&1) { 4 } else { CONTROL_RESERVE };
-        let saturated = self.tx.capacity() <= reserve;
+        let key = packet.0 == 1 && packet.1.first() == Some(&1);
+        let queued = self.tx.max_capacity() - self.tx.capacity();
+        #[cfg(target_os = "macos")]
+        let startup = packet.0 == 1 && (key || self.lost.is_none())
+            && self.startup.allow(key, queued, packet.1.len(), Instant::now());
+        #[cfg(not(target_os = "macos"))]
+        let startup = false;
+        let saturated = queued >= if key || startup { KEYFRAME_DEPTH } else { MEDIA_DEPTH };
         if packet.0 == 1 {
-            if saturated || (self.lost.is_some() && packet.1.first() != Some(&1)) {
+            if saturated || (self.lost.is_some() && !key) {
                 let now = Instant::now();
                 if self.lost.is_none_or(|last| now.duration_since(last) >= Duration::from_millis(500)) {
                     self.lost = Some(now);
@@ -531,6 +658,27 @@ mod tests {
         assert_eq!(root_disconnect_code(true, "closed", None), None);
         assert_eq!(root_disconnect_code(true, "error", Some("network_timeout")), None);
         assert_eq!(root_disconnect_code(false, "error", Some("network_timeout")), Some("network_timeout"));
+        assert_eq!(root_disconnect_code(false, "error", Some("local_network_denied")), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_only_diagnoses_initial_lan_transport_failures_on_the_selected_endpoint() {
+        let input = json!({"address":"192.168.1.7","port":45970});
+        for code in ["network_timeout", "network_unreachable"] {
+            let initial = root_disconnect_code(false, "error", Some(code));
+            assert_eq!(failed_lan_target(&input, initial), "192.168.1.7:45970".parse().ok());
+            assert_eq!(failed_lan_target(&input, root_disconnect_code(true, "error", Some(code))), None);
+        }
+        for code in ["connection_refused", "host_busy", "approval_timeout", "local_network_denied"] {
+            assert_eq!(failed_lan_target(&input, Some(code)), None);
+        }
+        for address in ["127.0.0.1", "localhost", "169.254.0.2", "203.0.113.1"] {
+            assert_eq!(failed_lan_target(&json!({"address":address,"port":45970}), Some("network_timeout")), None);
+        }
+        for port in [0, 65536] {
+            assert_eq!(failed_lan_target(&json!({"address":"192.168.1.7","port":port}), Some("network_timeout")), None);
+        }
     }
 
     #[test]
@@ -559,9 +707,11 @@ mod tests {
 
     #[test]
     fn restore_telemetry_cannot_evict_pause_or_resume() {
-        let (tx, mut rx) = mpsc::channel(CONTROL_RESERVE + 4);
+        let (tx, mut rx) = mpsc::channel(LANE_CAPACITY);
         let mut lane = Lane {
             tx, session: Weak::new(), epoch: 0, lost: None, ceiling: None, granted: true,
+            #[cfg(target_os = "macos")]
+            startup: DecoderStartup::default(),
             capture: Default::default(), exit: Exit::default(),
         };
         // No reader during restore. Fill the normal media allowance, then
@@ -589,11 +739,78 @@ mod tests {
         assert!(!lane.control(&json!({"type":"network"})));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn congested_player_reserves_controls_then_recovers_only_on_keyframe() {
-        let (tx, mut rx) = mpsc::channel(CONTROL_RESERVE + 4);
+    fn macos_decoder_startup_is_time_byte_and_depth_bounded() {
+        let mut opening = DecoderStartup::WaitingForKey;
+        let now = Instant::now();
+        assert!(!opening.allow(false, MEDIA_DEPTH, 1, now));
+        opening.allow(true, 0, 1, now);
+        assert!(!opening.allow(false, KEYFRAME_DEPTH, 100, now));
+        assert!(opening.allow(false, MEDIA_DEPTH, 2 * 1024 * 1024, now));
+        assert!(!opening.allow(false, MEDIA_DEPTH, 1, now));
+        opening.allow(true, 0, 1, now);
+        assert!(!opening.allow(false, MEDIA_DEPTH, 1, now));
+        opening = DecoderStartup::WaitingForKey;
+        opening.allow(true, 0, 1, now);
+        assert!(opening.allow(false, MEDIA_DEPTH, 100, now + Duration::from_millis(90)));
+        assert!(!opening.allow(false, MEDIA_DEPTH, 100, now + Duration::from_millis(100)));
+        opening.allow(true, 0, 1, now + Duration::from_millis(110));
+        assert!(!opening.allow(false, MEDIA_DEPTH, 100, now + Duration::from_millis(111)));
+        opening = DecoderStartup::WaitingForKey;
+        opening.allow(true, KEYFRAME_DEPTH, 1, now);
+        assert!(!opening.allow(false, MEDIA_DEPTH, 1, now));
+        opening.allow(true, 0, 1, now);
+        assert!(!opening.allow(false, 0, 1, now));
+        assert!(opening.allow(false, MEDIA_DEPTH, 1, now));
+        assert!(!opening.allow(false, MEDIA_DEPTH - 1, 1, now));
+        assert!(!opening.allow(false, MEDIA_DEPTH, 1, now));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_cold_decoder_keeps_the_first_prediction_chain_and_reserves_pause_capacity() {
+        let (tx, mut rx) = mpsc::channel(LANE_CAPACITY);
         let mut lane = Lane {
             tx, session: Weak::new(), epoch: 0, lost: None, ceiling: None, granted: true,
+            #[cfg(target_os = "macos")]
+            startup: DecoderStartup::default(),
+            capture: Default::default(), exit: Exit::default(),
+        };
+        assert!(lane.control(&json!({"type":"video"})));
+        assert!(!lane.media(Packet(1, vec![1])));
+        // The player has taken the format and first frame. VideoToolbox can
+        // spend ~70 ms opening the decoder, or nine frames at 120 Hz.
+        rx.try_recv().unwrap();
+        rx.try_recv().unwrap();
+        for i in 1..=9 {
+            if i % 2 == 0 { lane.media(Packet(2, vec![2; 128])); }
+            let mut delta = vec![0; 120_000];
+            delta[1] = i;
+            assert!(!lane.media(Packet(1, delta)), "unneeded refresh at frame {i}");
+        }
+        assert!(lane.tx.capacity() >= CONTROL_RESERVE);
+        assert!(lane.control(&json!({"type":"pause","paused":true})));
+        let mut frames = Vec::new();
+        let mut paused = false;
+        while let Ok((epoch, packet)) = rx.try_recv() {
+            if packet.0 == 1 { frames.push(packet.1[1]); }
+            if packet.0 == 0 { paused = epoch == 2 && packet.value().unwrap()["paused"] == true; }
+        }
+        assert!(paused);
+        assert_eq!(frames, (1..=9).collect::<Vec<_>>());
+        // Pause revokes the startup allowance even before its timeout.
+        for _ in 0..4 { assert!(!lane.media(Packet(1,vec![0]))); }
+        assert!(lane.media(Packet(1,vec![0])));
+    }
+
+    #[test]
+    fn congested_player_reserves_controls_then_recovers_only_on_keyframe() {
+        let (tx, mut rx) = mpsc::channel(LANE_CAPACITY);
+        let mut lane = Lane {
+            tx, session: Weak::new(), epoch: 0, lost: None, ceiling: None, granted: true,
+            #[cfg(target_os = "macos")]
+            startup: DecoderStartup::default(),
             capture: Default::default(),
             exit: Exit::default(),
         };

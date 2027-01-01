@@ -4,14 +4,14 @@ import type { SunshineDesktopInput } from './sunshineDesktopInput';
 export type SunshineWebInput = Exclude<SunshineDesktopInput, { type: 'button' }>
   | { type: 'button'; button: 1 | 2 | 3 | 4 | 5; down: boolean }
   | { type: 'keyRepeat'; vk: number; modifiers: number }
-  | { type: 'focus' | 'blur' }
+  | { type: 'focus'; editOnly?: true; capture?: number }
+  | { type: 'blur' }
   | { type: 'relative'; delta: [number, number] }
   | { type: 'gamepad'; slot?: number; pad: ReturnType<typeof sunshinePad> | null };
 
-// DOM uses zero-based left, middle, right, back and forward. Only the
-// native transport accepts side buttons from this WebKit input surface.
-export function sunshineMouseButton(button: number, native = false) {
-  if (!Number.isInteger(button) || button < 0 || button > (native ? 4 : 2)) return;
+// Both Mac manual input transports accept left, middle, right, back and forward.
+export function sunshineMouseButton(button: number) {
+  if (!Number.isInteger(button) || button < 0 || button > 4) return;
   return ([1, 2, 3, 4, 5] as const)[button];
 }
 
@@ -37,19 +37,30 @@ export function controllerSlots(previous: readonly (number | undefined)[], devic
 
 // The CALayer displays the remote pixels in backing-store units. Map CSS
 // coordinates through the exact same centering and letterboxing rules.
-export function sunshinePoint(
+export function sunshineVideoRect(
   rect: Pick<DOMRect, 'width' | 'height' | 'left' | 'top'>,
   source: { width: number; height: number },
   scaling: SunshineConfig['scaling'], pixelRatio: number,
-  x: number, y: number, dragging = false,
 ) {
   if (!(rect.width > 0 && rect.height > 0 && source.width > 0 && source.height > 0)) return;
   const scale = scaling === 'original' ? 1 / (pixelRatio || 1)
     : Math.min(rect.width / source.width, rect.height / source.height);
   const width = scaling === 'stretch' ? rect.width : source.width * scale;
   const height = scaling === 'stretch' ? rect.height : source.height * scale;
-  x -= rect.left + (rect.width - width) / 2;
-  y -= rect.top + (rect.height - height) / 2;
+  return { width, height, left: rect.left + (rect.width - width) / 2, top: rect.top + (rect.height - height) / 2 };
+}
+
+export function sunshinePoint(
+  rect: Pick<DOMRect, 'width' | 'height' | 'left' | 'top'>,
+  source: { width: number; height: number },
+  scaling: SunshineConfig['scaling'], pixelRatio: number,
+  x: number, y: number, dragging = false,
+) {
+  const video = sunshineVideoRect(rect, source, scaling, pixelRatio);
+  if (!video) return;
+  const { width, height } = video;
+  x -= video.left;
+  y -= video.top;
   if (!dragging && (x < 0 || y < 0 || x > width || y > height)) return;
   const axis = (value: number, extent: number) => Math.min(1000, Math.max(0, value / extent * 1000));
   return { type: 'move' as const, x: axis(x, width), y: axis(y, height) };
@@ -77,6 +88,57 @@ export function sunshineKey(event: Pick<KeyboardEvent, 'code' | 'shiftKey' | 'ct
   return { type: 'key' as const, vk, down, modifiers };
 }
 
+// The Mac reserves Command+Q/W/H/M, switching apps, input sources and
+// fullscreen. Translate editing shortcuts only, never Command by itself.
+// WebKit may omit keyup for a letter while Command is down. Send a complete
+// stroke, releasing only the modifiers that this stroke introduced.
+export function nativeCommandStroke(
+  event: Pick<KeyboardEvent, 'code' | 'shiftKey' | 'ctrlKey' | 'altKey'>,
+  held: ReadonlySet<string>,
+  macHost = false,
+) {
+  if ((!macHost && event.altKey) || event.ctrlKey) return;
+  let code = event.code;
+  let control = !macHost;
+  if (macHost) {
+    // Keep native navigation, selection, and Option-modified editing
+    // shortcuts. Command+Q/W/H/M and system gestures stay on this Mac.
+    if (!/^(Key[ABCDEFGIJKLNOPRSTUVXYZ]|Digit\d|Slash|Backslash|Equal|Minus|Enter|Backspace|BracketLeft|BracketRight|Arrow(Left|Right|Up|Down))$/.test(code)) return;
+  } else if (code === 'ArrowLeft' || code === 'ArrowRight' || code === 'ArrowUp' || code === 'ArrowDown') {
+    control = code === 'ArrowUp' || code === 'ArrowDown';
+    code = code === 'ArrowLeft' || code === 'ArrowUp' ? 'Home' : 'End';
+  } else if (!/^(Key[ABCDEFGIKLNOPRSUVXYZ]|Digit\d|Slash|Backslash|Equal|Minus|Enter)$/.test(code)) {
+    return;
+  }
+  const actions: NonNullable<ReturnType<typeof sunshineKey>>[] = [];
+  if (held.has(code)) return actions;
+  const flags = {
+    shiftKey: held.has('ShiftLeft') || held.has('ShiftRight'),
+    ctrlKey: held.has('ControlLeft') || held.has('ControlRight'),
+    altKey: held.has('AltLeft') || held.has('AltRight'),
+    metaKey: held.has('MetaLeft') || held.has('MetaRight'),
+  };
+  const send = (code: string, down: boolean) => {
+    const action = sunshineKey({ code, ...flags }, down);
+    if (action) actions.push(action);
+  };
+  const addShift = event.shiftKey && !flags.shiftKey;
+  const addControl = control && !flags.ctrlKey;
+  const addCommand = macHost && !flags.metaKey;
+  const addOption = macHost && event.altKey && !flags.altKey;
+  if (addControl) { flags.ctrlKey = true; send('ControlLeft', true); }
+  if (addCommand) { flags.metaKey = true; send('MetaLeft', true); }
+  if (addOption) { flags.altKey = true; send('AltLeft', true); }
+  if (addShift) { flags.shiftKey = true; send('ShiftLeft', true); }
+  send(code, true);
+  send(code, false);
+  if (addShift) { flags.shiftKey = false; send('ShiftLeft', false); }
+  if (addOption) { flags.altKey = false; send('AltLeft', false); }
+  if (addCommand) { flags.metaKey = false; send('MetaLeft', false); }
+  if (addControl) { flags.ctrlKey = false; send('ControlLeft', false); }
+  return actions;
+}
+
 export function signedDelta(value: number) {
   return Math.max(-32768, Math.min(32767, Math.round(value)));
 }
@@ -96,4 +158,11 @@ export function sunshinePad(gamepad: Pick<Gamepad, 'buttons' | 'axes'>) {
     leftTrigger: trigger(6), rightTrigger: trigger(7),
     leftX: axis(0, 1), leftY: axis(1, -1), rightX: axis(2, 1), rightY: axis(3, -1),
   };
+}
+
+// Match the native player's manual-input thresholds. Small resting stick
+// or trigger offsets must not prevent a controller from becoming available.
+export function padEngaged(pad: ReturnType<typeof sunshinePad>) {
+  return !!pad.buttons || pad.leftTrigger > 30 || pad.rightTrigger > 30
+    || [pad.leftX, pad.leftY, pad.rightX, pad.rightY].some(axis => Math.abs(axis) > 7800);
 }

@@ -1,6 +1,6 @@
 import { LoaderCircle, Monitor, MonitorOff, Pause, Sun } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { useSunshineSession, type SunshineSessionStatus } from '../../application/state/useSunshineSession';
 import { PowerCountdown } from '../host/DesktopPower';
 import { wakeMac } from '../../application/state/nativeWake';
@@ -14,7 +14,7 @@ import { subscribeWindowFullscreenChanged, watchPaneTopEdge } from '../../applic
 import { useSunshineDesktop } from '../../application/state/useSunshineDesktop';
 import type { Host } from '../../domain/models';
 import { desktopDisplayName, desktopPluginId, desktopProtocol } from '../../domain/nativeDesktop';
-import type { NativeSurfaceTarget } from '../../domain/desktopSurfaces';
+import { isGameWindow, type NativeSurfaceTarget } from '../../domain/desktopSurfaces';
 import { sunshine, type SunshineEvent } from '../../infrastructure/sunshine/bridge';
 import { isSunshineAvailable, usesSunshineWebInput } from '../../infrastructure/sunshine/availability';
 import { cn } from '../../lib/utils';
@@ -77,40 +77,56 @@ function StreamingPane(props: SunshinePaneProps) {
   const nativeFullscreen = useRef(false);
   const session = useSunshineSession({ ...props, onAction: handleNativeAction });
   const [audit, setAudit] = useState(false);
-  const { phase, playing, reconfiguring, config, configure, detail, displays, notify, notice, reconnect, stats, native } = session;
+  const { phase, playing, config, configure, detail, displays, notify, notice, reconnect, stats, native } = session;
   const paused = !!native?.paused;
   const minimized = native?.windowState?.minimized && !!props.nativeTarget;
-  // A restored or detached minimized application has no frame to present
-  // yet. Only explicit Restore may request focus before playback resumes.
-  const canRestore = !!minimized && !!native?.video && !!native.granted && (playing || phase === 'starting');
+  const target = native?.surfaces?.find(s => s.id === props.nativeTarget?.nativeSurfaceId);
+  // The host cannot capture a minimized window until Restore is requested.
+  // Match the active catalog entry and grant even if there is no video yet.
+  const showMinimized = !!minimized && !!native?.granted && !paused && (playing || phase === 'starting');
+  const reconfiguring = session.reconfiguring && !showMinimized;
+  const manageWindow = !!(props.nativeTarget && !paused && !config.viewOnly && native?.granted
+    && native.permissions.input && native.permissions.extra?.applications && native.features?.includes('window')
+    && (target?.kind === 'app' || target?.kind === 'window') && (playing || showMinimized));
+  const canRestore = showMinimized && manageWindow;
   const [restoring, setRestoring] = useState(false);
   useEffect(() => {
     if (!restoring) return;
-    if (!minimized || paused) { setRestoring(false); return; }
+    if (!canRestore) { setRestoring(false); return; }
     const timeout = window.setTimeout(() => setRestoring(false), 2000);
     return () => window.clearTimeout(timeout);
-  }, [restoring, minimized, paused]);
-  const [pasteKind, setPasteKind] = useState<SunshineEvent['pasteKind']>();
+  }, [restoring, canRestore]);
+  const [pasteOffer, setPasteOffer] = useState<Pick<SunshineEvent, 'pasteKind' | 'pasteStamp'>>();
   const transferControls = useNativeTransferControls({
     scope: JSON.stringify([sessionId, native?.peerId]),
+    pasteStamp: pasteOffer?.pasteStamp ?? undefined,
     disabled: !playing || paused || !native?.granted || !!props.nativeCatalog || !native.features?.includes('transfers'),
     grant: native?.permissions, transfers: native?.transfers,
-    onRequest: request => sunshine.nativeTransfer(sessionId, request),
+    onRequest: async request => {
+      await sunshine.nativeTransfer(sessionId, request);
+      // Progress is shared by all windows. Only a successful dispatch in
+      // this panel can consume its confirmation, never another window's.
+      if (request.action === 'sendClipboardFiles' || request.action === 'sendImage' || request.action === 'dropCommit') {
+        setPasteOffer(current => current === pasteOffer ? undefined : current);
+      }
+    },
   });
   useEffect(() => {
-    if (panel !== 'transfers' || transferControls.task || transferControls.sending) setPasteKind(undefined);
-  }, [panel, transferControls.task, transferControls.sending]);
-  useEffect(() => { setPasteKind(undefined); }, [sessionId, native?.peerId]);
+    if (panel !== 'transfers' || !playing || paused) setPasteOffer(undefined);
+  }, [panel, playing, paused]);
+  useEffect(() => { setPasteOffer(undefined); }, [sessionId, native?.peerId]);
   const adapter = desktopPluginId(host);
   const capabilities = useNativeDesktopCapabilities(adapter);
   const assistant = !adapter || (!!native?.permissions.input && native.permissions.assistant && !paused && !minimized && !config.viewOnly);
   const autoHide = fullscreen ? !config.toolbarPinned : !!detached && !config.windowToolbarPinned;
-  const target = native?.surfaces?.find(s => s.id === props.nativeTarget?.nativeSurfaceId);
-  const sourceKey = JSON.stringify([props.nativeTarget?.nativeSurfaceId, target?.kind, target?.parentId,
-    target?.width, target?.height, native?.selected ?? config.displayId,
+  // A resize invalidates an MCP screenshot but does not transfer ownership
+  // of the keyboard or pointer. Keep the WebKit editor on the same target.
+  const inputIdentity = [native?.peerId, props.nativeTarget?.nativeParentSessionId,
+    props.nativeTarget?.nativeSurfaceId, target?.kind, target?.parentId, native?.selected ?? config.displayId];
+  const sourceKey = JSON.stringify([...inputIdentity, target?.width, target?.height,
     native?.layout?.screens.map(s => [s.id, s.x, s.y, s.rotation, s.width, s.height, s.dpi])]);
   const desktop = useSunshineDesktop(sessionId, playing && assistant, host.label || host.hostname, host.hostname,
-    stats?.width || config.width, stats?.height || config.height, Boolean(detached || props.resumeExisting), config.viewOnly,
+    session.videoSize.width, session.videoSize.height, Boolean(detached || props.resumeExisting), config.viewOnly,
     adapter ? desktopProtocol(adapter) : 'sunshine', sourceKey);
   const black = !native && playing && !!stats?.blackDesktop && !host.sunshineApp && !config.viewOnly;
   const [dismissed, setDismissed] = useState(false);
@@ -135,18 +151,20 @@ function StreamingPane(props: SunshinePaneProps) {
   const stopControl = desktop.stop;
   const inputBlocked = panel !== null || audit || confirmRepair || !!minimized || !!native?.approval;
   const afterFocus = useRef<(() => void) | null>(null);
+  const releaseInput = useRef<(() => void) | null>(null);
+  const captureInput = useRef<(() => void) | null>(null);
+  const [pointerLocked, setPointerLocked] = useState(false);
   const surface = useSunshineLayout({
+    releaseInput,
     sessionId,
     afterFocus,
-    visible: isVisible && !paused && !native?.approval && (playing || !!native?.video),
+    visible: isVisible && !paused && !native?.approval && (playing || !!native?.video || (canRestore && restoring)),
     focused: isFocused && !paused && ((playing && !inputBlocked) ||
       (canRestore && restoring && !panel && !audit)),
     fullscreen,
     onError: notify,
   });
 
-  const manageWindow = !!(native?.permissions.input && native.permissions.extra?.applications && !config.viewOnly
-    && !paused && (playing || canRestore) && props.nativeTarget);
   const placement = useRemoteWindow({
     sessionId, surface, notify, detached, defaultFollow: native?.followWindow, state: native?.windowState, surfaces: native?.surfaces, layout: native?.layout,
     enabled: manageWindow && !!native?.features?.includes('windowPlacement'),
@@ -155,7 +173,8 @@ function StreamingPane(props: SunshinePaneProps) {
   });
 
   const restoreWindow = () => {
-    if (!manageWindow || restoring) return;
+    if (!canRestore || restoring) return;
+    if (!isFocused) onFocus?.();
     afterFocus.current = () => void sunshine.nativeWindow(sessionId, { action: 'restore' })
       .catch(reason => { setRestoring(false); notify(String(reason)); });
     setPanel(null);
@@ -167,6 +186,21 @@ function StreamingPane(props: SunshinePaneProps) {
     setRevealed(true);
     hideTimer.current = window.setTimeout(() => setRevealed(false), 2200);
   }, []);
+
+  const hideFloatingBar = useCallback(() => {
+    setHovering(false);
+    if (autoHide) {
+      window.clearTimeout(hideTimer.current);
+      setRevealed(false);
+    }
+  }, [autoHide]);
+
+  useEffect(() => {
+    if (!autoHide || !isVisible) return;
+    // App switching and a system menu can swallow the bar's mouseleave.
+    window.addEventListener('blur', hideFloatingBar);
+    return () => window.removeEventListener('blur', hideFloatingBar);
+  }, [autoHide, isVisible, hideFloatingBar]);
 
   // Windows renders above the WebView, so the final pointer move may
   // never reach the page. Reuse the native edge check used by RDP.
@@ -190,20 +224,54 @@ function StreamingPane(props: SunshinePaneProps) {
   }, [receipt, isVisible, playing, panel, reveal]);
 
   useSunshineWebInput({
-    sessionId, sourceKey, native: !!native, surface, enabled: isVisible && playing && !paused && !inputBlocked,
-    fullscreen, config, detached,
-    size: { width: stats?.width || config.width, height: stats?.height || config.height },
-    notify, reveal, onFocus,
+    sessionId, sourceKey: native ? JSON.stringify(inputIdentity) : sourceKey,
+    native: !!native, macHost: native?.hostPlatform === 'macos', surface, enabled: isVisible && playing && !paused && !inputBlocked,
+    applicationWindow: adapter === 'terndock.remote' && /^(?:app|window):/.test(props.nativeTarget?.nativeSurfaceId ?? ''),
+    gameWindow: adapter === 'terndock.remote' && isGameWindow(props.nativeTarget?.nativeSurfaceId),
+    fullscreen, config, detached, releaseInput, captureInput,
+    onLockChange: locked => {
+      setPointerLocked(locked);
+      if (locked) notify(text(`已锁定鼠标 · ${releaseShortcut()} 释放并显示工具栏`,
+        `Pointer locked · ${releaseShortcut()} releases input and shows the toolbar`), 'locked');
+      else session.dismissInputHint('locked');
+    },
+    size: session.videoSize,
+    notify, reveal, onFocus, onCapture: () => {
+      session.dismissInputHint('released');
+      hideFloatingBar();
+    },
   });
+
+  const toolbarConfigure: typeof configure = (patch, intent) => {
+    if (!usesSunshineWebInput() || patch.lockMouse !== true || !playing || config.viewOnly ||
+        paused || audit || (native && !native.permissions.input)) {
+      configure(patch, intent);
+      return;
+    }
+    // Replace the IME editor and install the new input handlers synchronously.
+    // An effect after the server reply no longer has the click's user activation.
+    flushSync(() => {
+      onFocus?.();
+      setPanel(null);
+      configure(patch, intent);
+    });
+    captureInput.current?.();
+  };
 
   const changeFullscreen = useCallback(async (enabled: boolean, fromWindow = false) => {
     if (nativeFullscreen.current === enabled) return;
+    releaseInput.current?.();
     nativeFullscreen.current = enabled;
     setPanel(null);
     setHovering(false);
     setFullscreen(enabled);
-    if (enabled) reveal();
-    else if (playing && !config.viewOnly && (config.lockMouse || config.remoteKeys)) {
+    if (enabled) {
+      reveal();
+      if (usesSunshineWebInput() && playing && !config.viewOnly && config.lockMouse) {
+        notify(text(`点击画面锁定鼠标，${releaseShortcut()} 释放并显示工具栏`,
+          `Click to lock the pointer. ${releaseShortcut()} releases it and shows the toolbar.`), 'released');
+      }
+    } else if (playing && !config.viewOnly && (config.lockMouse || config.remoteKeys)) {
       // The native video child can retain mouse confinement after the WebView
       // switches back to tab layout. Release it before returning to the tab.
       void sunshine.command(sessionId, 'release').catch(error => notify(String(error)));
@@ -218,7 +286,7 @@ function StreamingPane(props: SunshinePaneProps) {
         notify(String(error));
       }
     }
-  }, [sessionId, notify, reveal, playing, config.viewOnly, config.lockMouse, config.remoteKeys]);
+  }, [sessionId, notify, reveal, text, playing, config.viewOnly, config.lockMouse, config.remoteKeys]);
 
   const syncFullscreen = useRef(changeFullscreen);
   syncFullscreen.current = changeFullscreen;
@@ -242,14 +310,18 @@ function StreamingPane(props: SunshinePaneProps) {
         onFocus?.();
         break;
       case 'pasteOffer':
-        if (native?.granted && playing && !paused && props.nativeTarget && native.features?.includes('transfers')) {
+        if (native?.granted && playing && !paused && !props.nativeCatalog && native.features?.includes('transfers')) {
+          if (transferControls.sending || transferControls.task) {
+            notify(text('正在传输，请完成后再粘贴。', 'A transfer is in progress. Paste again when it finishes.'));
+            break;
+          }
           reveal();
-          setPasteKind(event.pasteKind);
+          setPasteOffer({ pasteKind: event.pasteKind, pasteStamp: event.pasteStamp });
           setPanel('transfers');
         }
         break;
       case 'release':
-        notify(text('键鼠已释放，点击画面继续控制', 'Input released. Click the desktop to resume control.'));
+        notify(text('键鼠已释放，点击画面继续控制', 'Input released. Click the desktop to resume control.'), 'released');
         reveal();
         break;
     }
@@ -264,7 +336,7 @@ function StreamingPane(props: SunshinePaneProps) {
     } else if (playing && !initialModeApplied.current) {
       initialModeApplied.current = true;
       if (config.openMode === 'fullscreen' && !detached) void changeFullscreen(true);
-      if (!config.viewOnly && (config.lockMouse || config.remoteKeys)) {
+      if (!(usesSunshineWebInput() && config.lockMouse && nativeFullscreen.current) && !config.viewOnly && (config.lockMouse || config.remoteKeys)) {
         notify(text(`${releaseShortcut()} 释放键鼠，移至顶部中央显示工具栏`, `${releaseShortcut()} releases input. Hover at the top center for the toolbar.`));
       }
     }
@@ -280,15 +352,22 @@ function StreamingPane(props: SunshinePaneProps) {
 
   const command = useCallback((action: 'screenshot' | 'ctrlAltDel' | 'paste' | 'release') => {
     const send = () => void sunshine.command(sessionId, action).catch(error => notify(String(error)));
+    if (action === 'release') {
+      releaseInput.current?.();
+      reveal();
+    }
     if (action === 'paste' && native && panel) afterFocus.current = send;
     else send();
     setPanel(null);
-  }, [sessionId, notify, native, panel]);
+  }, [sessionId, notify, native, panel, reveal]);
 
   useEffect(() => {
     if (!isVisible || (!isFocused && !fullscreen)) return;
     const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || isFilteringSurfaces(event)
+      const release = isRemoteDesktopGrabReleaseChord(event) || (usesSunshineWebInput() &&
+        (fullscreen || detached || config.lockMouse) && event.ctrlKey && event.altKey && !event.metaKey &&
+        !event.shiftKey && event.code === 'KeyG');
+      if (event.defaultPrevented || event.repeat || (!release && (event.isComposing || event.keyCode === 229)) || isFilteringSurfaces(event)
         || document.querySelector('[data-app-lock-overlay], [role="dialog"][data-state="open"], [role="alertdialog"], [data-sunshine-select][role="listbox"], [data-sunshine-display-menu][data-state="open"]')) return;
       if (event.key === 'Escape' && confirmRepair) {
         setConfirmRepair(false);
@@ -296,8 +375,10 @@ function StreamingPane(props: SunshinePaneProps) {
         reveal();
       } else if (event.key === 'Escape' && panel) {
         setPanel(null);
-      } else if (playing && !config.viewOnly && isRemoteDesktopGrabReleaseChord(event)) {
-        command('release');
+      } else if (playing && release) {
+        if (!config.viewOnly) command('release');
+        else if (fullscreen || detached) reveal();
+        else return;
       } else {
         return;
       }
@@ -306,7 +387,7 @@ function StreamingPane(props: SunshinePaneProps) {
     };
     window.addEventListener('keydown', keydown, true);
     return () => window.removeEventListener('keydown', keydown, true);
-  }, [isFocused, isVisible, playing, config.viewOnly, command, stopControl, fullscreen, panel, reveal, confirmRepair]);
+  }, [isFocused, isVisible, playing, config.viewOnly, config.lockMouse, command, stopControl, fullscreen, panel, reveal, confirmRepair, detached]);
 
   const move = async () => {
     setPanel(null);
@@ -326,7 +407,7 @@ function StreamingPane(props: SunshinePaneProps) {
   const pairingRejected = failed && !native && session.failureCode === 'pairing_rejected';
   const nativeFailure = failed && !!native && !props.nativeTarget;
   const waiting = phase === 'idle';
-  const login = useRdpLogin(adapter === 'terndock.remote' && !detached && !props.nativeTarget
+  const login = useRdpLogin(adapter === 'terndock.remote' && !session.macHostHint && !detached && !props.nativeTarget
     ? sessionId : undefined, host.hostname, failed || waiting ? session.afterLogin : undefined);
   const offerLogin = waiting || (nativeFailure && (session.failureCode === 'boot_timeout'
     || isUnanswered(session.failureCode) || session.failureCode === 'connection_refused'
@@ -349,10 +430,9 @@ function StreamingPane(props: SunshinePaneProps) {
         e.preventDefault();
         e.stopPropagation();
         if (!transferControls.canDrop) return;
-        setPasteKind(undefined);
         reveal();
         setPanel('transfers');
-        void transferControls.drop(e.dataTransfer);
+        void transferControls.drop(e.dataTransfer, e.isTrusted);
       } : undefined}
       onPointerDownCapture={event => {
         if (!(event.target as Element).closest('[data-sunshine-stop-ai]')) stopControl();
@@ -365,6 +445,7 @@ function StreamingPane(props: SunshinePaneProps) {
     >
       {!props.nativeCatalog && <SunshineToolbar application={native ? !!target && target.kind !== 'display' : !!host.sunshineApp}
         native={native?.permissions}
+        macHost={native?.hostPlatform === 'macos'}
         nativePreferences={props.nativeTarget ? undefined : session.nativePreferences}
         nativeCapabilities={capabilities}
         selectedDisplay={props.nativeTarget ? undefined : native?.selected}
@@ -378,7 +459,7 @@ function StreamingPane(props: SunshinePaneProps) {
         nativeLayoutKey={desktopScope(adapter, host.id, config.port)}
         nativeTransfers={native?.transfers}
         transferControls={transferControls}
-        pasteKind={pasteKind}
+        pasteKind={pasteOffer?.pasteKind}
         onNativeLayout={request => sunshine.nativeDisplayLayout(sessionId, request)}
         onNativeTransfer={request => sunshine.nativeTransfer(sessionId, request)}
         onNativeMicrophone={enabled => {
@@ -393,13 +474,16 @@ function StreamingPane(props: SunshinePaneProps) {
         windowMinimized={!!minimized}
         onOpenSurface={(id, newInstance) => sunshine.openNativeSurface(sessionId, id, newInstance ? { newInstance } : undefined)}
         onShortcut={chord => {
-          if (!playing || config.viewOnly || !native?.permissions.input) return;
+          if (!playing || config.viewOnly || (native ? !native.permissions.input : !usesSunshineWebInput())) return;
           afterFocus.current = () => void sunshine.nativeShortcut(sessionId, chord).catch(error => notify(String(error)));
           setPanel(null);
         }}
         onWindowAction={action => {
           if (!manageWindow) return;
-          if (minimized) { restoreWindow(); return; }
+          if (minimized) {
+            if (action === 'restore') restoreWindow();
+            return;
+          }
           afterFocus.current = () => {
             const rect = surface.current?.getBoundingClientRect();
             if (!rect?.width || !rect.height) return;
@@ -416,9 +500,12 @@ function StreamingPane(props: SunshinePaneProps) {
         hostLabel={title}
         desktop={desktop}
         onAudit={() => { setPanel(null); setAudit(true); }}
-        config={config} displays={displays} configure={configure} stats={stats} playing={playing && !paused} reconfiguring={reconfiguring}
+        config={config} displays={displays} configure={toolbarConfigure} stats={stats} playing={playing && !paused} reconfiguring={reconfiguring}
+        pointerLocked={usesSunshineWebInput() ? pointerLocked : undefined}
         reconnectSeconds={reconfiguring ? reconnectSeconds : undefined} onCancelReconnect={() => void close()}
-        fullscreen={fullscreen} detached={!!detached} revealed={revealed || hovering} notice={notice}
+        fullscreen={fullscreen} detached={!!detached} revealed={((revealed || hovering) && !pointerLocked) ||
+          (usesSunshineWebInput() && config.lockMouse && !pointerLocked && !config.viewOnly && (!native || !!native.permissions.input))}
+        notice={showMinimized && !panel && !audit ? '' : notice}
         panel={panel} setPanel={setPanel}
         onHover={active => {
           setHovering(active);
@@ -446,13 +533,19 @@ function StreamingPane(props: SunshinePaneProps) {
         data-section="sunshine-video"
         className={cn('relative min-h-0 min-w-0 flex-1 overflow-hidden', playing || reconfiguring ? 'bg-black' : 'bg-muted/20')}
       >
-        {isVisible && canRestore && !paused && !panel && !audit && (
-          <div data-sunshine-overlay className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-background text-sm">
+        {isVisible && showMinimized && !panel && !audit && (
+          <div data-sunshine-overlay className="absolute inset-0 z-10 flex flex-col items-center gap-3 overflow-auto bg-background px-3 py-12 text-center text-sm [&>*]:shrink-0 [&>:first-child]:mt-auto [&>:last-child]:mb-auto">
             <MonitorOff size={24} className="text-muted-foreground" />
-            {text('远端应用已最小化', 'Remote application minimized')}
-            {manageWindow && <Button size="sm" disabled={restoring} onClick={restoreWindow}>
+            <span>{text('远端应用已最小化', 'Remote application minimized')}</span>
+            {!canRestore && usesSunshineWebInput() && <p className="text-xs text-muted-foreground">
+              {session.macHostHint
+                ? text('请在远端 Mac 上还原窗口后继续。', 'Restore the window on the remote Mac to continue.')
+                : text('请在 Windows 上还原窗口后继续。', 'Restore the window on Windows to continue.')}
+            </p>}
+            {canRestore && <Button size="sm" disabled={restoring} onClick={restoreWindow}>
               {text('还原窗口', 'Restore window')}
             </Button>}
+            {notice && <p role="status" className="max-w-sm break-words text-xs text-muted-foreground">{notice}</p>}
           </div>
         )}
         {isVisible && black && !dismissed && !panel && !audit && (
@@ -493,13 +586,16 @@ function StreamingPane(props: SunshinePaneProps) {
               ? <LoaderCircle size={22} className="animate-spin text-muted-foreground" />
               : <Pause size={22} className="text-muted-foreground" />}
             <h2 className="text-base font-medium">{native?.waitingDesktop
-              ? text('正在等待 Windows 桌面恢复', 'Waiting for the Windows desktop')
+              ? session.macHostHint ? text('正在等待 Mac 桌面恢复', 'Waiting for the Mac desktop')
+                : text('正在等待 Windows 桌面恢复', 'Waiting for the Windows desktop')
               : native?.recovering
               ? text('连接中断，正在重新连接…', 'Connection interrupted. Reconnecting…')
               : text('远端已暂停共享', 'Sharing paused by the host')}</h2>
             <p className="max-w-md text-sm text-muted-foreground">{native?.waitingDesktop
-              ? text('请解锁原来的 Windows 桌面。3 分钟内恢复会自动重连。',
-                'The desktop or network changed. Unlock the original Windows session. Remote will wait up to 3 minutes without sending any input.')
+              ? session.macHostHint
+                ? text('请在远端解锁 Mac。桌面恢复后将自动重连。', 'Unlock the remote Mac. TD will reconnect when the desktop is available.')
+                : text('请解锁原来的 Windows 桌面。3 分钟内恢复会自动重连。',
+                  'The desktop or network changed. Unlock the original Windows session. Remote will wait up to 3 minutes without sending any input.')
               : native?.recovering
               ? text('已暂停键盘和鼠标输入。', 'Keyboard and mouse input are on hold until the connection resumes.')
               : text('对方继续共享后，画面将自动恢复。', 'Video will resume when the host continues sharing.')}</p>
@@ -524,7 +620,7 @@ function StreamingPane(props: SunshinePaneProps) {
                 onClose={() => {}} />
             </section>
           </div>
-        ) : canRestore ? null : reconfiguring ? (
+        ) : showMinimized ? null : reconfiguring ? (
           <div className="absolute inset-0 grid place-items-center overflow-auto bg-neutral-950 p-4 text-neutral-200">
             <div className="flex max-w-sm flex-col items-center gap-3 text-center">
               <div role="status" className="flex items-center gap-2 text-sm">
@@ -532,8 +628,9 @@ function StreamingPane(props: SunshinePaneProps) {
                 {text('正在恢复画面…', 'Restoring video…')}
               </div>
               {reconnectSeconds >= 6 && <p className="text-xs text-neutral-400">
-                {text('解锁或切换 Windows 会话可能需要几秒钟，无需再次输入 PIN。',
-                  'Windows may take a moment to switch desktops. No need to enter your PIN again.')}
+                {native ? text('画面恢复后即可继续操作。', 'You can continue when the picture returns.')
+                  : text('解锁或切换 Windows 会话可能需要几秒钟，无需再次输入 PIN。',
+                    'Windows may take a moment to switch desktops. No need to enter your PIN again.')}
               </p>}
               {reconnectSeconds >= 15 && detail && <p className="text-xs text-neutral-400">{detail}</p>}
               <Button type="button" variant="ghost" size="sm" onClick={() => void close()}>
@@ -580,6 +677,12 @@ function StreamingPane(props: SunshinePaneProps) {
                         : detail || text('连接中断', 'Connection interrupted')}
                     </p>
                   )}
+                  {failed && props.nativeTarget && !props.nativeTarget.nativeSurfaceId.startsWith('display:') && (
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      {text('若原连接已关闭，请回到主机列表，从「远程应用」重新打开此应用。',
+                        'If the original connection closed, reopen this app from Remote apps in the host list.')}
+                    </p>
+                  )}
                   {offerLogin && <RdpLoginAction targets={login} />}
                   {session.offerVirtual && (
                     <p className="text-xs leading-relaxed text-muted-foreground">
@@ -603,7 +706,7 @@ function StreamingPane(props: SunshinePaneProps) {
                 </>
               ) : (
                 <>
-                  {session.bootProgress ? <NativeBootStatus progress={session.bootProgress} visible={isVisible} /> :
+                  {session.bootProgress ? <NativeBootStatus progress={session.bootProgress} visible={isVisible} macHost={session.macHostHint} /> :
                   <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
                     <LoaderCircle className="shrink-0 animate-spin" size={15} />
                     {detail || (phase === 'probing'

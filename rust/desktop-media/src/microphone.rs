@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{MIC_BITRATE, MIC_CHANNELS, MIC_FRAME_SAMPLES, MIC_OPUS_MAX_BYTES, MIC_SAMPLE_RATE};
+use crate::{MIC_BITRATE, MIC_FRAME_SAMPLES, MIC_OPUS_MAX_BYTES, MIC_SAMPLE_RATE};
 use cpal::{
     FromSample, I24, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
@@ -46,6 +46,8 @@ impl MicrophonePacket {
 }
 
 pub struct Microphone {
+    #[cfg(target_os = "macos")]
+    endpoint: cpal::DeviceId,
     capture: Option<Stream>,
     encoder: Option<JoinHandle<()>>,
     state: Arc<CaptureState>,
@@ -58,12 +60,17 @@ impl Microphone {
     pub fn start() -> Result<Self, MicrophoneError> {
         let device = cpal::default_host()
             .default_input_device()
-            .ok_or_else(|| MicrophoneError("Windows has no default microphone.".to_owned()))?;
+            .ok_or_else(|| MicrophoneError("No default microphone.".to_owned()))?;
+        #[cfg(target_os = "macos")]
+        let endpoint = device.id().map_err(|e| MicrophoneError(e.to_string()))?;
         let default = device.default_input_config().map_err(|error| {
-            MicrophoneError(format!(
-                "Could not read the Windows microphone format: {error}"
-            ))
+            MicrophoneError(format!("Could not read the microphone format: {error}"))
         })?;
+        // Core Audio shares the device format with other apps. Keep its
+        // native rate and let MonoConverter resample for the wire.
+        #[cfg(target_os = "macos")]
+        let preferred = None;
+        #[cfg(windows)]
         let preferred = device.supported_input_configs().ok().and_then(|configs| {
             configs
                 .filter(|config| config.channels() > 0 && config.channels() <= 32)
@@ -71,7 +78,7 @@ impl Microphone {
                 .filter_map(|config| config.try_with_sample_rate(MIC_SAMPLE_RATE))
                 .max_by_key(|config| {
                     (
-                        config.channels() == MIC_CHANNELS,
+                        config.channels() == crate::MIC_CHANNELS,
                         config.channels() == default.channels(),
                         config.sample_format() == SampleFormat::F32,
                     )
@@ -82,9 +89,7 @@ impl Microphone {
 
         if !(1..=32).contains(&config.channels) || !(8_000..=768_000).contains(&config.sample_rate)
         {
-            return Err(MicrophoneError(
-                "Unsupported Windows microphone format.".to_owned(),
-            ));
+            return Err(MicrophoneError("Unsupported microphone format.".to_owned()));
         }
 
         let state = Arc::new(CaptureState::default());
@@ -102,14 +107,14 @@ impl Microphone {
             SampleFormat::U8 => open_capture::<u8>(&device, &config, pcm, state.clone()),
             SampleFormat::U16 => open_capture::<u16>(&device, &config, pcm, state.clone()),
             format => Err(MicrophoneError(format!(
-                "Unsupported Windows microphone sample format: {format}"
+                "Unsupported microphone sample format: {format}"
             ))),
         }?;
         let (publisher, packets) = mpsc::sync_channel(PACKET_QUEUE_FRAMES);
         state.running.store(true, Ordering::Release);
-        capture.play().map_err(|error| {
-            MicrophoneError(format!("Could not start the Windows microphone: {error}"))
-        })?;
+        capture
+            .play()
+            .map_err(|error| MicrophoneError(format!("Could not start the microphone: {error}")))?;
         let capture_state = state.clone();
         let encoder = thread::Builder::new()
             .name(String::from("terndock-microphone"))
@@ -120,6 +125,8 @@ impl Microphone {
                 ))
             })?;
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            endpoint,
             capture: Some(capture),
             encoder: Some(encoder),
             state,
@@ -129,6 +136,14 @@ impl Microphone {
 
     pub fn is_running(&self) -> bool {
         self.state.running.load(Ordering::Acquire)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn is_default_device(&self) -> bool {
+        cpal::default_host()
+            .default_input_device()
+            .and_then(|device| device.id().ok())
+            .is_some_and(|id| id == self.endpoint)
     }
 
     /// Consume only fresh packets from this explicit capture run. Call on the connection
@@ -180,6 +195,7 @@ impl CaptureState {
     }
 }
 
+#[cfg(windows)]
 fn supported(format: SampleFormat) -> bool {
     matches!(
         format,
@@ -234,10 +250,10 @@ where
                     let _ = producer.push_entire_slice(&scratch[..used]);
                 }
             },
-            move |error| failure.fail(format!("Windows microphone: {error}")),
+            move |error| failure.fail(format!("Microphone: {error}")),
             Some(Duration::from_secs(2)),
         )
-        .map_err(|error| MicrophoneError(format!("Could not open the Windows microphone: {error}")))
+        .map_err(|error| MicrophoneError(format!("Could not open the microphone: {error}")))
 }
 
 struct MonoConverter {

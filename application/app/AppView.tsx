@@ -651,7 +651,13 @@ function AppViewInner({ domains }: AppViewProps) {
         />
 
         <AppVaultThemeSurface VaultViewContainer={VaultViewContainer}>
-          <VaultView
+          {/* Keychain can keep the initial read pending after an app update.
+              Do not offer to create a new host from an empty snapshot. */}
+          {isMacClient && !isVaultInitialized ? (
+            <div role="status" className="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
+              {t('vault.loading.macKeychain')}
+            </div>
+          ) : <VaultView
             hosts={hosts}
             keys={keys}
             identities={identities}
@@ -708,7 +714,7 @@ function AppViewInner({ domains }: AppViewProps) {
             vaultFocusRequest={vaultFocusRequest}
             onVaultFocusRequestHandled={() => setVaultFocusRequest(null)}
             terminalSettings={terminalSettings}
-          />
+          />}
         </AppVaultThemeSurface>
 
         <SftpViewMount

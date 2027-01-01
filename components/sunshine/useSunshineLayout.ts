@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import { sunshine } from '../../infrastructure/sunshine/bridge';
+import { usesSunshineWebInput } from '../../infrastructure/sunshine/availability';
 import { watchWindowDpr } from '../terminal/runtime/rendererDprWatch';
 
 const overlaySelector = [
@@ -39,10 +40,11 @@ interface LayoutOptions {
   focused: boolean;
   fullscreen: boolean;
   onError: (message: string) => void;
+  releaseInput?: { current: (() => void) | null };
   afterFocus?: { current: (() => void) | null };
 }
 
-export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onError, afterFocus }: LayoutOptions) {
+export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onError, afterFocus, releaseInput }: LayoutOptions) {
   const surface = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -51,6 +53,11 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
     // on the very next layout, never after returning from another tab.
     let action = afterFocus?.current;
     if (afterFocus) afterFocus.current = null;
+    const webInput = usesSunshineWebInput();
+    const cancelAction = () => {
+      action = null;
+      if (afterFocus) afterFocus.current = null;
+    };
     if (!target) return;
     let frame = 0;
     let previous = '';
@@ -91,7 +98,12 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
       };
       // Resize can replace a pending layout. Losing focus cancels any
       // deferred shortcut or paste, even if focus returns before the reply.
-      if (!layout.focused) action = null;
+      if (!layout.focused) {
+        action = null;
+        // The player releases controls even for menus that don't move DOM focus.
+        // Clear the WebKit owner's cursor and held inputs in the same update.
+        releaseInput?.current?.();
+      }
       const next = JSON.stringify(layout);
       if (next !== previous) {
         previous = next;
@@ -100,7 +112,8 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
           if (disposed || request !== revision || !action) return;
           const run = action;
           action = null;
-          if (target?.isConnected && !document.hidden && !target.closest('[inert]')) run();
+          if (target?.isConnected && !document.hidden && !target.closest('[inert]')
+            && (!webInput || document.hasFocus())) run();
         }).catch(reason => {
           if (disposed || request !== revision) return;
           action = null;
@@ -135,6 +148,14 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
       if (frame) cancelAnimationFrame(frame);
       update();
     };
+    // WebKit can reactivate a window before delivering the next resize or
+    // animation frame. Remeasure now, still respecting every occlusion guard.
+    // Do not reissue an unchanged layout or a cancelled focus action.
+    window.addEventListener('focus', visibilityChanged);
+    // Switching apps can leave the window visible. A pending menu action
+    // belongs to this focus interval, even if focus returns before the reply.
+    if (webInput) window.addEventListener('blur', cancelAction);
+    window.addEventListener('pageshow', visibilityChanged);
     // Moving the same logical window between screens can leave the CSS box
     // untouched. Recompute the video, input and menu masks in one IPC update.
     const stopWatchingScale = watchWindowDpr(window, visibilityChanged);
@@ -154,8 +175,11 @@ export function useSunshineLayout({ sessionId, visible, focused, fullscreen, onE
       document.removeEventListener('transitionend', schedule, true);
       document.removeEventListener('animationend', schedule, true);
       window.removeEventListener('resize', schedule);
+      window.removeEventListener('focus', visibilityChanged);
+      if (webInput) window.removeEventListener('blur', cancelAction);
+      window.removeEventListener('pageshow', visibilityChanged);
     };
-  }, [sessionId, visible, focused, fullscreen, onError, afterFocus]);
+  }, [sessionId, visible, focused, fullscreen, onError, afterFocus, releaseInput]);
 
   useLayoutEffect(() => () => {
     void sunshine.layout(sessionId, {

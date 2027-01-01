@@ -95,14 +95,32 @@ test('minimizing without an animation frame releases Sunshine focus and keeps on
   const layout = t.mock.method(sunshine, 'layout', async () => {});
   const request = t.mock.method(sunshine, 'desktopRequest', async () => ({ ok: true }));
   const onError = (message: string) => assert.fail(message);
+  const releaseInput = { current: t.mock.fn() };
   function Probe({ visible, playing, viewOnly = false }: { visible: boolean; playing: boolean; viewOnly?: boolean }) {
-    const surface = useSunshineLayout({ sessionId: id, visible, focused: visible, fullscreen: false, onError });
+    const surface = useSunshineLayout({ sessionId: id, visible, focused: visible, fullscreen: false, onError, releaseInput });
     useSunshineDesktop(id, playing, 'PC', 'test.invalid', 1920, 1080, false, viewOnly);
     return <div ref={surface} />;
   }
   const focus = () => layout.mock.calls.at(-1)?.arguments[1].focused;
   await renderer.render(<Probe visible playing />);
   assert.equal(focus(), true);
+  // A backgrounded WebView may still have a suspended resize callback
+  // when the native host has finished authorizing its first frame.
+  const restore = (event: 'focus' | 'pageshow') => dispatchDomEvent(env.window, new env.window.Event(event));
+  hidden = true;
+  await dispatchDomEvent(env.document, new env.window.Event('visibilitychange'));
+  await restore('focus');
+  assert.equal(layout.mock.calls.at(-1)?.arguments[1].visible, false);
+  hidden = false;
+  env.document.body.setAttribute('inert', '');
+  await restore('pageshow');
+  assert.equal(layout.mock.calls.at(-1)?.arguments[1].visible, false);
+  env.document.body.removeAttribute('inert');
+  await restore('focus');
+  assert.equal(focus(), true);
+  const first = layout.mock.callCount();
+  await restore('pageshow');
+  assert.equal(layout.mock.callCount(), first);
   // A portalled list owns keyboard input even before it has a measured area.
   const wrapper = env.document.createElement('div');
   wrapper.setAttribute('data-radix-popper-content-wrapper', '');
@@ -111,10 +129,12 @@ test('minimizing without an animation frame releases Sunshine focus and keeps on
   list.getBoundingClientRect = () => new env.window.DOMRect(0, 0, 0, 0);
   wrapper.getBoundingClientRect = () => new env.window.DOMRect(0, 0, 0, 0);
   Object.defineProperty(env.window, 'devicePixelRatio', { configurable: true, value: 1.5 });
+  const releases = releaseInput.current.mock.callCount();
   env.document.body.append(wrapper);
   const measure = () => dispatchDomEvent(env.document, new env.window.Event('visibilitychange'));
   await measure();
   assert.equal(focus(), false);
+  assert.ok(releaseInput.current.mock.callCount() > releases);
   // Use the actual painted border, not the differently positioned wrapper.
   wrapper.getBoundingClientRect = () => new env.window.DOMRect(20, 30, 120, 160);
   list.getBoundingClientRect = () => new env.window.DOMRect(20, 34, 120, 160);
@@ -178,4 +198,24 @@ test('minimizing without an animation frame releases Sunshine focus and keeps on
   assert.equal(focus(), true);
   await renderer.render(<Probe visible={false} playing={false} />);
   assert.equal(getRemoteDesktopControllerState(id), null);
+
+  Object.defineProperty(env.window, 'netcatty', { configurable: true, value: { sunshineWebInput: true } });
+  t.mock.method(env.document, 'hasFocus', () => true);
+  let finishLayout!: () => void;
+  const delayed = new Promise<void>(resolve => { finishLayout = resolve; });
+  layout.mock.mockImplementation(async () => delayed);
+  const action = t.mock.fn();
+  const afterFocus: { current: (() => void) | null } = { current: action };
+  function ToolbarProbe() {
+    const surface = useSunshineLayout({ sessionId: id, visible: true, focused: true, fullscreen: false, onError, afterFocus });
+    return <div ref={surface} />;
+  }
+  await renderer.render(<ToolbarProbe />);
+  assert.equal(afterFocus.current, null);
+  afterFocus.current = action;
+  await dispatchDomEvent(env.window, new env.window.Event('blur'));
+  await restore('focus');
+  assert.equal(afterFocus.current, null);
+  await runWithAct(async () => finishLayout());
+  assert.equal(action.mock.callCount(), 0);
 });

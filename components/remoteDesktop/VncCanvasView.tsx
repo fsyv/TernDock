@@ -1,4 +1,4 @@
-import { pendingCommandKeys } from './commandChord';
+import { isLocalAppSwitch, pendingCommandKeys } from './commandChord';
 import { useCanvasGesture } from './canvasGesture';
 import React, {
   forwardRef,
@@ -17,6 +17,7 @@ import {
   type RemoteDesktopAction,
 } from '../../domain/remoteDesktopActionCodec';
 import type { VncScreen, VncViewport } from '../../domain/vncDisplays';
+import { waitForRemoteInput } from '../../infrastructure/remoteDesktop/remoteInputTiming';
 import { isRemoteDesktopAiControlling } from '../../infrastructure/remoteDesktop/remoteDesktopControlRegistry';
 import {
   captureFrameFromCanvas,
@@ -283,6 +284,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     }, [sessionId, wsUrl, isVisible, isFocused, viewOnly, clipboardSyncEnabled]);
     const lastRemoteClipboardRef = useRef('');
     const automatedInput = useRef(false);
+    const cancelAiAction = useRef<(() => void) | null>(null);
     const lastAltRightUpRef = useRef(0);
     const paintChainRef = useRef<Promise<void>>(Promise.resolve());
     const frameCountRef = useRef(0);
@@ -372,15 +374,21 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       }
     }, [visibleRect, displayMode]);
 
-    const releaseAllInputs = useCallback(() => {
-      resetRemoteIme(imeInputRef.current);
-      clipboardRevision.current++;
+    const discardPointerMove = useCallback(() => {
       if (pointerRafRef.current !== null) {
         window.cancelAnimationFrame(pointerRafRef.current);
         pointerRafRef.current = null;
       }
       pendingPointerRef.current = null;
       lastSentPointerRef.current = null;
+    }, []);
+
+    // A tab switch or window blur releases physical input, but a background
+    // action still owns its own keys and pointer until the controller stops it.
+    const releaseLocalInputs = useCallback(() => {
+      resetRemoteIme(imeInputRef.current);
+      clipboardRevision.current++;
+      discardPointerMove();
       wheelAccumRef.current = { x: 0, y: 0 };
       for (const entry of pressedKeysRef.current.values()) {
         // Always bypass viewOnly when releasing keys that were already pressed.
@@ -392,13 +400,21 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         const { x, y } = lastPointerPosRef.current;
         sendBinary(buildPointerFrame(x, y, 0));
       }
-    }, [sendBinary, sendKeyRaw]);
+    }, [discardPointerMove, sendBinary, sendKeyRaw]);
+
+    const releaseAllInputs = useCallback(() => {
+      cancelAiAction.current?.();
+      releaseLocalInputs();
+    }, [releaseLocalInputs]);
+
+    useLayoutEffect(() => releaseAllInputs, [sessionId, wsUrl, releaseAllInputs]);
 
     const sendSpecialKey = useCallback(
       (id: RemoteDesktopSpecialKeyId) => {
         if (propsRef.current.viewOnly) return;
         const chord = VNC_SPECIAL_CHORDS[id];
         if (!chord || chord.length === 0) return;
+        cancelAiAction.current?.();
         for (const sym of chord) {
           sendBinary(buildKeyFrame(sym, true));
         }
@@ -412,6 +428,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     const typeText = useCallback(
       (text: string) => {
         if (propsRef.current.viewOnly || !text) return;
+        cancelAiAction.current?.();
         const keysyms = textToVncKeysymSequence(text);
         for (const sym of keysyms) {
           sendBinary(buildKeyFrame(sym, true));
@@ -600,39 +617,52 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         if (!ws || ws.readyState !== WebSocket.OPEN) {
           throw new Error('VNC session is not connected.');
         }
-        // The final key/button release can run after an await. Bind the
-        // entire gesture to this socket, even when a reconnect replaces it.
-        const sendActionFrame = (frame: Uint8Array) => {
-          if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) ws.send(frame);
-        };
+        if (buttonsMaskRef.current || pressedKeysRef.current.size) {
+          throw new Error('Local input is active on this VNC session.');
+        }
+        cancelAiAction.current?.();
+        discardPointerMove();
         if (action.type !== 'wait') {
           clipboardRevision.current++;
           automatedInput.current = true;
         }
         const area = framebufferRef.current?.viewport;
+        const clock = new AbortController();
+        const heldKeys: number[] = [];
+        let heldPointer: { x: number; y: number } | null = null;
+
+        // Takeover is synchronous. The next owner may press the same key on
+        // this socket before the old gesture's timer or finally runs.
+        const release = () => {
+          if (cancelAiAction.current !== release) return;
+          cancelAiAction.current = null;
+          signal?.removeEventListener('abort', release);
+          clock.abort();
+          if (ws.readyState !== WebSocket.OPEN) return;
+          if (heldPointer) ws.send(buildPointerFrame(heldPointer.x, heldPointer.y, 0));
+          for (let i = heldKeys.length - 1; i >= 0; i--) ws.send(buildKeyFrame(heldKeys[i], false));
+        };
+        cancelAiAction.current = release;
+        signal?.addEventListener('abort', release, { once: true });
         const isCancelled = () => Boolean(
-          signal?.aborted
+          clock.signal.aborted
           || framebufferRef.current?.viewport !== area
           || propsRef.current.viewOnly
           || wsRef.current !== ws
           || ws.readyState !== WebSocket.OPEN,
         );
-        const sleep = (ms: number) => new Promise<void>((resolve) => {
-          if (ms <= 0 || isCancelled()) {
-            resolve();
-            return;
-          }
-          let done = false;
-          const finish = () => {
-            if (done) return;
-            done = true;
-            window.clearTimeout(timer);
-            signal?.removeEventListener('abort', finish);
-            resolve();
-          };
-          const timer = window.setTimeout(finish, ms);
-          signal?.addEventListener('abort', finish, { once: true });
-        });
+        const sleep = (ms: number) => isCancelled() ? Promise.resolve() : waitForRemoteInput(ms, clock.signal);
+        const press = (sym: number) => {
+          if (isCancelled()) return;
+          heldKeys.push(sym);
+          ws.send(buildKeyFrame(sym, true));
+        };
+        const pointer = (x: number, y: number, mask: number) => {
+          if (isCancelled()) return;
+          lastPointerPosRef.current = { x, y };
+          heldPointer = mask ? { x, y } : null;
+          ws.send(buildPointerFrame(x, y, mask));
+        };
         const toX = (x: number) => (area?.x ?? 0) + permilleToFramebufferCoord(x, area?.width ?? remoteSizeRef.current.width);
         const toY = (y: number) => (area?.y ?? 0) + permilleToFramebufferCoord(y, area?.height ?? remoteSizeRef.current.height);
 
@@ -646,8 +676,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           const dy = targetY - prev.y;
           const dist = Math.hypot(dx, dy);
           if (dist < 6) {
-            lastPointerPosRef.current = { x: targetX, y: targetY };
-            sendActionFrame(buildPointerFrame(targetX, targetY, 0));
+            pointer(targetX, targetY, 0);
             return;
           }
           const steps = Math.max(6, Math.min(14, Math.round(dist / 85) + 5));
@@ -658,178 +687,133 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
             const eased = 1 - Math.pow(1 - t, 3);
             const ix = Math.round(prev.x + dx * eased);
             const iy = Math.round(prev.y + dy * eased);
-            lastPointerPosRef.current = { x: ix, y: iy };
-            sendActionFrame(buildPointerFrame(ix, iy, 0));
+            pointer(ix, iy, 0);
             if (step < steps) {
               await sleep(stepDelay);
             }
           }
         };
 
-        switch (action.type) {
-          case 'wait':
-            await sleep(action.ms);
-            return;
+        try {
+          switch (action.type) {
+            case 'wait':
+              await sleep(action.ms);
+              return;
 
-          case 'move': {
-            const x = toX(action.x);
-            const y = toY(action.y);
-            await glidePointerTo(x, y);
-            return;
-          }
-
-          case 'click': {
-            const x = toX(action.x);
-            const y = toY(action.y);
-            const btnBit = action.button === 'right' ? 4 : action.button === 'middle' ? 2 : 1;
-            const clickCount = action.clickCount ?? 1;
-            await glidePointerTo(x, y);
-            if (isCancelled()) return;
-            const modSyms: number[] = [];
-            for (const mod of action.modifiers ?? []) {
-              const sym = resolveKeyToVncKeysym(mod);
-              if (sym !== null) modSyms.push(sym);
+            case 'move': {
+              const x = toX(action.x);
+              const y = toY(action.y);
+              await glidePointerTo(x, y);
+              return;
             }
-            let buttonHeld = false;
-            let modsHeld = false;
-            try {
-              for (const sym of modSyms) {
-                sendActionFrame(buildKeyFrame(sym, true));
+
+            case 'click': {
+              const x = toX(action.x);
+              const y = toY(action.y);
+              const btnBit = action.button === 'right' ? 4 : action.button === 'middle' ? 2 : 1;
+              const clickCount = action.clickCount ?? 1;
+              await glidePointerTo(x, y);
+              if (isCancelled()) return;
+              for (const mod of action.modifiers ?? []) {
+                const sym = resolveKeyToVncKeysym(mod);
+                if (sym !== null) press(sym);
               }
-              modsHeld = modSyms.length > 0;
               for (let i = 0; i < clickCount; i += 1) {
-                if (isCancelled()) break;
-                if (i > 0) {
-                  await sleep(45);
-                  if (isCancelled()) break;
-                }
-                sendActionFrame(buildPointerFrame(x, y, btnBit));
-                buttonHeld = true;
+                if (i > 0) await sleep(45);
+                if (isCancelled()) return;
+                pointer(x, y, btnBit);
                 await sleep(24);
-                sendActionFrame(buildPointerFrame(x, y, 0));
-                buttonHeld = false;
+                pointer(x, y, 0);
               }
-            } finally {
-              if (buttonHeld) {
-                const pos = lastPointerPosRef.current;
-                sendActionFrame(buildPointerFrame(pos.x, pos.y, 0));
-              }
-              if (modsHeld) {
-                for (let i = modSyms.length - 1; i >= 0; i -= 1) {
-                  sendActionFrame(buildKeyFrame(modSyms[i], false));
-                }
-              }
+              return;
             }
-            return;
-          }
 
-          case 'drag': {
-            const startX = toX(action.fromX);
-            const startY = toY(action.fromY);
-            const endX = toX(action.toX);
-            const endY = toY(action.toY);
-            const btnBit = action.button === 'right' ? 4 : 1;
-            const steps = Math.max(6, Math.min(40, Math.round(action.steps ?? 12)));
-            await glidePointerTo(startX, startY);
-            if (isCancelled()) return;
-            await sleep(20);
-            if (isCancelled()) return;
-            let buttonHeld = false;
-            try {
-              sendActionFrame(buildPointerFrame(startX, startY, btnBit));
-              buttonHeld = true;
+            case 'drag': {
+              const startX = toX(action.fromX);
+              const startY = toY(action.fromY);
+              const endX = toX(action.toX);
+              const endY = toY(action.toY);
+              const btnBit = action.button === 'right' ? 4 : 1;
+              const steps = Math.max(6, Math.min(40, Math.round(action.steps ?? 12)));
+              await glidePointerTo(startX, startY);
+              if (isCancelled()) return;
+              await sleep(20);
+              if (isCancelled()) return;
+              pointer(startX, startY, btnBit);
               for (let step = 1; step <= steps; step += 1) {
-                if (isCancelled()) break;
                 await sleep(16);
-                if (isCancelled()) break;
+                if (isCancelled()) return;
                 const t = step / steps;
                 const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
                 const ix = Math.round(startX + (endX - startX) * eased);
                 const iy = Math.round(startY + (endY - startY) * eased);
-                lastPointerPosRef.current = { x: ix, y: iy };
-                sendActionFrame(buildPointerFrame(ix, iy, btnBit));
+                pointer(ix, iy, btnBit);
               }
-              if (!isCancelled()) {
-                await sleep(18);
-              }
-              if (!isCancelled()) {
-                lastPointerPosRef.current = { x: endX, y: endY };
-                sendActionFrame(buildPointerFrame(endX, endY, 0));
-                buttonHeld = false;
-              }
-            } finally {
-              if (buttonHeld) {
-                const pos = lastPointerPosRef.current;
-                sendActionFrame(buildPointerFrame(pos.x, pos.y, 0));
-              }
+              await sleep(18);
+              return;
             }
-            return;
-          }
 
-          case 'scroll': {
-            const x = toX(action.x);
-            const y = toY(action.y);
-            await glidePointerTo(x, y);
-            if (isCancelled()) return;
-            const dy = action.deltaY ?? 0;
-            const dx = action.deltaX ?? 0;
-            if (dy !== 0) {
-              const bit = dy < 0 ? 8 : 16;
-              const ticks = Math.max(1, Math.min(20, Math.round(Math.abs(dy) / 100) || 1));
-              for (let i = 0; i < ticks; i += 1) {
-                if (isCancelled()) break;
-                if (i > 0) await sleep(18);
-                if (isCancelled()) break;
-                sendActionFrame(buildPointerFrame(x, y, bit));
-                sendActionFrame(buildPointerFrame(x, y, 0));
+            case 'scroll': {
+              const x = toX(action.x);
+              const y = toY(action.y);
+              await glidePointerTo(x, y);
+              if (isCancelled()) return;
+              const dy = action.deltaY ?? 0;
+              const dx = action.deltaX ?? 0;
+              if (dy !== 0) {
+                const bit = dy < 0 ? 8 : 16;
+                const ticks = Math.max(1, Math.min(20, Math.round(Math.abs(dy) / 100) || 1));
+                for (let i = 0; i < ticks; i += 1) {
+                  if (isCancelled()) break;
+                  if (i > 0) await sleep(18);
+                  if (isCancelled()) break;
+                  pointer(x, y, bit);
+                  pointer(x, y, 0);
+                }
               }
-            }
-            if (dx !== 0) {
-              const bit = dx < 0 ? 32 : 64;
-              const ticks = Math.max(1, Math.min(20, Math.round(Math.abs(dx) / 100) || 1));
-              for (let i = 0; i < ticks; i += 1) {
-                if (isCancelled()) break;
-                if (i > 0) await sleep(18);
-                if (isCancelled()) break;
-                sendActionFrame(buildPointerFrame(x, y, bit));
-                sendActionFrame(buildPointerFrame(x, y, 0));
+              if (dx !== 0) {
+                const bit = dx < 0 ? 32 : 64;
+                const ticks = Math.max(1, Math.min(20, Math.round(Math.abs(dx) / 100) || 1));
+                for (let i = 0; i < ticks; i += 1) {
+                  if (isCancelled()) break;
+                  if (i > 0) await sleep(18);
+                  if (isCancelled()) break;
+                  pointer(x, y, bit);
+                  pointer(x, y, 0);
+                }
               }
+              return;
             }
-            return;
-          }
 
-          case 'type': {
-            if (isCancelled()) return;
-            const keysyms = textToVncKeysymSequence(action.text);
-            for (const sym of keysyms) {
-              if (isCancelled()) break;
-              sendActionFrame(buildKeyFrame(sym, true));
-              sendActionFrame(buildKeyFrame(sym, false));
+            case 'type': {
+              if (isCancelled()) return;
+              const keysyms = textToVncKeysymSequence(action.text);
+              for (const sym of keysyms) {
+                if (isCancelled()) break;
+                press(sym);
+                if (isCancelled()) return;
+                heldKeys.pop();
+                ws.send(buildKeyFrame(sym, false));
+              }
+              return;
             }
-            return;
-          }
 
-          case 'key': {
-            if (isCancelled()) return;
-            const chord = resolveChordToVncKeysyms(action.key);
-            if (!chord || chord.length === 0) {
-              throw new Error(`Unsupported VNC key chord: ${action.key}`);
-            }
-            for (const sym of chord) {
-              sendActionFrame(buildKeyFrame(sym, true));
-            }
-            try {
+            case 'key': {
+              if (isCancelled()) return;
+              const chord = resolveChordToVncKeysyms(action.key);
+              if (!chord || chord.length === 0) {
+                throw new Error(`Unsupported VNC key chord: ${action.key}`);
+              }
+              for (const sym of chord) press(sym);
               await sleep(20);
-            } finally {
-              for (let i = chord.length - 1; i >= 0; i -= 1) {
-                sendActionFrame(buildKeyFrame(chord[i], false));
-              }
+              return;
             }
-            return;
           }
+        } finally {
+          release();
         }
       },
-      [],
+      [discardPointerMove],
     );
 
     useImperativeHandle(
@@ -889,10 +873,12 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     // Pause / resume server updates when tab visibility toggles
     useEffect(() => {
       sendBinary(buildPauseFrame(!isVisible));
-      if (!isVisible) {
-        releaseAllInputs();
-      }
-    }, [isVisible, releaseAllInputs, sendBinary]);
+    }, [isVisible, sendBinary]);
+
+    useLayoutEffect(() => {
+      // A split can remain visible after another view takes the keyboard.
+      if (!isVisible || !isFocused) releaseLocalInputs();
+    }, [isVisible, isFocused, releaseLocalInputs]);
 
     // Sync viewOnly live to backend and release any held inputs when entering view-only mode
     useEffect(() => {
@@ -1311,7 +1297,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       };
 
       ws.onclose = (ev) => {
-        if (disposed) return;
+        if (disposed || wsRef.current !== ws) return;
+        releaseAllInputs();
         refreshRef.current?.finish(false);
         wsRef.current = null;
         callbacksRef.current.onDisconnected(ev.reason || undefined);
@@ -1339,7 +1326,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           } catch { /* ignore */ }
         }
       };
-    }, [resizeBackingCanvas, wsUrl, writeClipboardText]);
+    }, [releaseAllInputs, resizeBackingCanvas, wsUrl, writeClipboardText]);
 
     useEffect(() => () => {
       if (pointerRafRef.current !== null) {
@@ -1400,7 +1387,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         pointerRafRef.current = null;
       }
       const move = pendingPointerRef.current;
-      if (!move) return;
+      if (!move || cancelAiAction.current) return;
       const pending = 'clientX' in move ? mapPointerCoords(move.clientX, move.clientY) : move;
       lastPointerPosRef.current = pending;
       pendingPointerRef.current = null;
@@ -1429,6 +1416,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
     const handleMouseMove = useCallback(
       (e: React.MouseEvent<HTMLCanvasElement>) => {
         if (propsRef.current.viewOnly) return;
+        // A passive local hover with mask zero must not end a remote drag.
+        if (cancelAiAction.current) return;
         // Reconcile button mask against actual DOM `e.buttons` in case release occurred outside canvas
         const domMask =
           ((e.buttons & 1) ? 1 : 0)
@@ -1472,16 +1461,20 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         sendButtonChange(buttonsMaskRef.current & ~bit, pos);
       };
       window.addEventListener('mouseup', onWindowMouseUp, true);
-      window.addEventListener('blur', releaseAllInputs);
+      const onVisibility = () => { if (document.hidden) releaseLocalInputs(); };
+      document.addEventListener('visibilitychange', onVisibility);
+      window.addEventListener('blur', releaseLocalInputs);
       return () => {
         window.removeEventListener('mouseup', onWindowMouseUp, true);
-        window.removeEventListener('blur', releaseAllInputs);
+        document.removeEventListener('visibilitychange', onVisibility);
+        window.removeEventListener('blur', releaseLocalInputs);
       };
-    }, [mapPointerCoords, releaseAllInputs, sendButtonChange]);
+    }, [mapPointerCoords, releaseLocalInputs, sendButtonChange]);
 
     const canvasGesture = useCanvasGesture();
     const handleMouseDown = useCallback(
       (e: React.MouseEvent<HTMLCanvasElement>) => {
+        cancelAiAction.current?.();
         automatedInput.current = false;
         anchorRemoteIme(e, containerRef.current, imeInputRef.current, imeAnchor);
         focusInput();
@@ -1497,6 +1490,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
       (e: WheelEvent) => {
         if (propsRef.current.viewOnly) return;
         e.preventDefault();
+        cancelAiAction.current?.();
         flushPendingPointerMove();
         const pos = mapPointerCoords(e.clientX, e.clientY);
         lastPointerPosRef.current = pos;
@@ -1543,6 +1537,11 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
 
     const handleKeyDown = useCallback(
       (e: React.KeyboardEvent) => {
+        if (!propsRef.current.isVisible || !propsRef.current.isFocused) return;
+        if (isLocalAppSwitch(e)) {
+          releaseLocalInputs();
+          return;
+        }
         if (propsRef.current.keyboardGrabActive && isRemoteDesktopGrabReleaseChord(e.nativeEvent)) {
           e.preventDefault();
           e.stopPropagation();
@@ -1551,6 +1550,8 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
           return;
         }
         if (propsRef.current.viewOnly) return;
+        if (e.repeat && !pressedKeysRef.current.has(e.code || e.key)) return;
+        cancelAiAction.current?.();
         automatedInput.current = false;
         if (shouldSkipImeKeyDown({
           keyboardGrabActive: propsRef.current.keyboardGrabActive,
@@ -1606,7 +1607,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
         pressedKeysRef.current.set(e.code || e.key, { keysym, keycode });
         sendKeyRaw(keysym, keycode, true);
       },
-      [officeKeys, releaseAllInputs, sendKeyRaw],
+      [officeKeys, releaseAllInputs, releaseLocalInputs, sendKeyRaw],
     );
 
     const handleKeyUp = useCallback(
@@ -1702,7 +1703,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
             }
             syncLocalClipboardToServer(false);
           }}
-          onBlur={releaseAllInputs}
+          onBlur={releaseLocalInputs}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
         />
@@ -1725,7 +1726,7 @@ export const VncCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Vn
             }
             syncLocalClipboardToServer(false);
           }}
-          onBlur={releaseAllInputs}
+          onBlur={releaseLocalInputs}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
           onContextMenu={(e) => e.preventDefault()}

@@ -1,4 +1,4 @@
-import { pendingCommandKeys } from './commandChord';
+import { isLocalAppSwitch, pendingCommandKeys } from './commandChord';
 import { useCanvasGesture } from './canvasGesture';
 import React, {
   forwardRef,
@@ -36,6 +36,7 @@ import {
   type RemoteDesktopAction,
 } from '../../domain/remoteDesktopActionCodec';
 import { buildRdpFileContentsRequest, buildRdpFileContentsResponse } from '../../infrastructure/remoteDesktop/rdpFileContents';
+import { scheduleRemoteInput, waitForRemoteInput } from '../../infrastructure/remoteDesktop/remoteInputTiming';
 import { isRemoteDesktopAiControlling } from '../../infrastructure/remoteDesktop/remoteDesktopControlRegistry';
 import type { RemoteDesktopSharedFolder } from '../../infrastructure/remoteDesktop/remoteDesktopSharedFolders';
 import {
@@ -45,6 +46,7 @@ import {
 } from '../../infrastructure/remoteDesktop/remoteDesktopSnapshotRegistry';
 import { cn } from '../../lib/utils';
 import { toast } from '../ui/toast';
+import { RDP_TEXT_PAUSE_MS, rdpTextUnits } from '../../domain/rdpText';
 import { RdpAudioPlayer, type RdpAudioMessage } from './rdpAudioPlayer';
 import { observeRdpDisplay, rdpDisplayScale, rdpInitialSize, rdpNativeCanvasSize } from './rdpDisplay';
 import { createRdpCursorStyleHandler } from './rdpCursor';
@@ -103,24 +105,31 @@ function submitDeviceEvents(session: IronSession, mod: IronRdpModule, build: Bui
   session.applyInputs(tx);
 }
 
-function sendRdpText(text: string, send: (build: BuildDeviceEvents) => void) {
-  // Each character needs a press and a release. Keep the event count within
-  // the RDP fast-path one-byte length, including UTF-16 surrogate pairs.
-  const chars = Array.from(text.replace(/\r\n?/g, '\n'));
-  for (let offset = 0; offset < chars.length; offset += 60) {
-    send((mod) => {
-      const events: IronDeviceEvent[] = [];
-      for (const ch of chars.slice(offset, offset + 60)) {
-        if (ch === '\n' || ch === '\t') {
-          const code = ch === '\n' ? 0x001c : 0x000f;
-          events.push(mod.DeviceEvent.keyPressed(code), mod.DeviceEvent.keyReleased(code));
-        } else {
-          events.push(mod.DeviceEvent.unicodePressed(ch), mod.DeviceEvent.unicodeReleased(ch));
-        }
-      }
-      return events;
-    });
-  }
+// Windows Terminal can still reorder text in 24-character transactions.
+// Pace complete Unicode scalars, keeping press/release in the same transaction.
+type DeferredKey = { code: string; scan: number; down: boolean };
+type LocalText = {
+  queue: (string | DeferredKey)[];
+  next: number;
+  held: Map<string, number>;
+  releaseSentKeys: () => void;
+  cancelStep?: () => void;
+};
+
+function deferKey(job: LocalText, code: string, scan: number, down: boolean) {
+  job.queue.push({ code, scan, down });
+  if (down) job.held.set(code, scan);
+  else job.held.delete(code);
+}
+
+function rdpTextEvents(ch: string): BuildDeviceEvents {
+  return ({ DeviceEvent }) => {
+    if (ch === '\n' || ch === '\t') {
+      const code = ch === '\n' ? 0x001c : 0x000f;
+      return [DeviceEvent.keyPressed(code), DeviceEvent.keyReleased(code)];
+    }
+    return [DeviceEvent.unicodePressed(ch), DeviceEvent.unicodeReleased(ch)];
+  };
 }
 
 let ironRdpInitPromise: Promise<IronRdpModule> | null = null;
@@ -315,7 +324,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     ref,
   ) {
     const { t } = useI18n();
-    const { readClipboardImagePng, readClipboardTextForSync, writeClipboardText } = useClipboardBackend();
+    const { readClipboardForSync, writeClipboardText } = useClipboardBackend();
     const containerRef = useRef<HTMLDivElement | null>(null);
     const viewportRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -330,13 +339,21 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     const pressedButtons = useRef(new Set<number>());
     const pressedScancodes = useRef(new Map<string, number>());
     const inputGeneration = useRef(0);
+    const localText = useRef<LocalText | null>(null);
+    const cancelLocalText = useCallback(() => {
+      const job = localText.current;
+      localText.current = null;
+      job?.cancelStep?.();
+      job?.releaseSentKeys();
+    }, []);
     const capturedPointer = useRef<number | null>(null);
     const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
     const imeAnchor = useRef<{ x: number; y: number } | null>(null);
     const resetIme = useCallback(() => resetRemoteIme(imeInputRef.current), []);
     useLayoutEffect(() => {
       resetIme();
-    }, [resetIme, sessionId, wsUrl, keyboardGrabActive, isVisible, isFocused, viewOnly, activeMonitorIndex]);
+      return cancelLocalText;
+    }, [cancelLocalText, resetIme, sessionId, wsUrl, keyboardGrabActive, isVisible, isFocused, viewOnly, activeMonitorIndex]);
     const sessionRef = useRef<IronSession | null>(null);
     const displayRef = useRef<ReturnType<typeof observeRdpDisplay> | null>(null);
     // A clipboard read may finish after a newer copy, or after the user
@@ -351,7 +368,8 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     // local clipboard isolated until the user resumes input on this desktop.
     const automatedInput = useRef(false);
     const modRef = useRef<IronRdpModule | null>(null);
-    const isLocalInputHeld = useCallback(() => pressedButtons.current.size > 0 || pressedScancodes.current.size > 0, []);
+    const isLocalInputHeld = useCallback(() => localText.current !== null
+      || pressedButtons.current.size > 0 || pressedScancodes.current.size > 0, []);
     const [lockKeySync] = useState(() => createRdpLockKeySynchronizer({ isInputHeld: isLocalInputHeld }));
     const audioPlayerRef = useRef<RdpAudioPlayer | null>(null);
     const lastAltRightUpRef = useRef(0);
@@ -520,13 +538,14 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
 
     const resetInputState = useCallback(() => {
       inputGeneration.current += 1;
+      cancelLocalText();
       discardPointerMove();
       pressedButtons.current.clear();
       pressedScancodes.current.clear();
       lastAltRightUpRef.current = 0;
       releaseCapture();
       lastSentPointerRef.current = null;
-    }, [discardPointerMove, releaseCapture]);
+    }, [cancelLocalText, discardPointerMove, releaseCapture]);
 
     const releaseAllInputs = useCallback(() => {
       resetInputState();
@@ -539,6 +558,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     // Only the physical keyboard/pointer lose focus on a tab switch. Sending
     // releaseAllInputs for an unrelated blur breaks in-flight MCP drags/chords.
     const releaseLocalInputs = useCallback(() => {
+      cancelLocalText();
       resetIme();
       clipboardRevision.current++;
       if (isLocalInputHeld()) {
@@ -548,7 +568,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       discardPointerMove();
       releaseCapture();
       lockKeySync.markNeedsSync();
-    }, [discardPointerMove, isLocalInputHeld, lockKeySync, releaseAllInputs, releaseCapture, resetIme]);
+    }, [cancelLocalText, discardPointerMove, isLocalInputHeld, lockKeySync, releaseAllInputs, releaseCapture, resetIme]);
 
     // Stop an in-flight drag or AI gesture before its coordinates can land
     // on another monitor, even if both displays have identical dimensions.
@@ -562,20 +582,79 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         if (propsRef.current.viewOnly) return;
         const chord = RDP_SPECIAL_CHORDS[id];
         if (!chord || chord.length === 0) return;
+        cancelLocalText();
         applyDeviceEvents((mod) => [
           ...chord.map((sc) => mod.DeviceEvent.keyPressed(sc)),
           ...[...chord].reverse().map((sc) => mod.DeviceEvent.keyReleased(sc)),
         ]);
       },
-      [applyDeviceEvents],
+      [applyDeviceEvents, cancelLocalText],
     );
 
     const typeText = useCallback(
       (text: string) => {
-        if (propsRef.current.viewOnly || !text) return;
-        sendRdpText(text, applyDeviceEvents);
+        const session = sessionRef.current;
+        const mod = modRef.current;
+        const current = propsRef.current;
+        if (!session || !mod || !text || current.viewOnly || !current.isVisible || !current.isFocused) return;
+        const units = rdpTextUnits(text);
+        if (localText.current) {
+          for (const ch of units) localText.current.queue.push(ch);
+          return;
+        }
+        // Keep short IME commits immediate. Enter and Tab in a paste always
+        // get a cancellation point before they can submit or move focus.
+        if (units.length === 1 || (units.length <= 4 && !/[\r\n\t]/.test(text))) {
+          return applyDeviceEvents(m => units.flatMap(ch => rdpTextEvents(ch)(m)));
+        }
+        const sent = new Map<string, number>();
+        const job: LocalText = {
+          queue: units,
+          next: 0,
+          held: new Map(),
+          releaseSentKeys() {
+            // A queued chord can be interrupted. If interrupted, only
+            // release keys that this paste actually pressed in this session.
+            if (!sent.size || sessionRef.current !== session) return;
+            for (const key of sent.keys()) pressedScancodes.current.delete(key);
+            applyDeviceEvents(m => Array.from(sent.values(), scan => m.DeviceEvent.keyReleased(scan)));
+          },
+        };
+        localText.current = job;
+        const step = () => {
+          if (localText.current !== job) return;
+          const live = propsRef.current;
+          if (sessionRef.current !== session || live.viewOnly || !live.isVisible || !live.isFocused
+            || !canvasRef.current?.ownerDocument.hasFocus()
+            || isRemoteDesktopAiControlling(live.sessionId)) return cancelLocalText();
+          try {
+            const item = job.queue[job.next++];
+            if (typeof item === 'string') {
+              submitDeviceEvents(session, mod, rdpTextEvents(item));
+            } else {
+              const { code, scan, down } = item;
+              submitDeviceEvents(session, mod, m => [
+                down ? m.DeviceEvent.keyPressed(scan) : m.DeviceEvent.keyReleased(scan),
+              ]);
+              if (down) {
+                pressedScancodes.current.set(code, scan);
+                sent.set(code, scan);
+              } else {
+                pressedScancodes.current.delete(code);
+                sent.delete(code);
+              }
+            }
+          } catch {
+            // Never send the suffix (especially Enter) after a failed transaction.
+            return cancelLocalText();
+          }
+          if (localText.current !== job) return;
+          if (job.next === job.queue.length) localText.current = null;
+          else job.cancelStep = scheduleRemoteInput(step, RDP_TEXT_PAUSE_MS);
+        };
+        step();
       },
-      [applyDeviceEvents],
+      [applyDeviceEvents, cancelLocalText],
     );
 
     const captureScreenshot = useCallback(async (): Promise<Blob | null> => {
@@ -814,11 +893,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       if (!session || !mod) return 'cancelled';
       const revision = ++clipboardRevision.current;
       try {
-        // A denied or unsupported read of one format must not block the other.
-        const [textResult, pngResult] = await Promise.allSettled([
-          readClipboardTextForSync(),
-          readClipboardImagePng(),
-        ]);
+        const snapshot = await readClipboardForSync();
         // A file drop or session change can happen while clipboard reads are pending.
         if (revision !== clipboardRevision.current || sessionRef.current !== session || !ownsClipboard(force) || !shouldPushLocalClipboardToRdp({
           ...propsRef.current,
@@ -826,13 +901,13 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           stagedLocalFileCount: uploadedFilesRef.current.length,
         })) return 'cancelled';
         const { text, pngBytes } = selectRdpClipboardData({
-          text: textResult.status === 'fulfilled' ? textResult.value : null,
-          pngBytes: pngResult.status === 'fulfilled' ? pngResult.value : null,
+          text: snapshot.text,
+          pngBytes: snapshot.pngBytes,
           ...lastClipboardGuardStateRef.current,
           force,
         });
         if (!text && !pngBytes) {
-          return textResult.status === 'rejected' || pngResult.status === 'rejected' ? 'failed' : 'empty';
+          return snapshot.failed ? 'failed' : 'empty';
         }
         const data = new mod.ClipboardData();
         try {
@@ -850,7 +925,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
       } catch {
         return 'failed';
       }
-    }, [clearLocalClipboardFiles, ownsClipboard, readClipboardImagePng, readClipboardTextForSync]);
+    }, [clearLocalClipboardFiles, ownsClipboard, readClipboardForSync]);
 
     const syncClipboardNow = useCallback(() => syncLocalClipboardToRdp(true), [syncLocalClipboardToRdp]);
 
@@ -938,22 +1013,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
             throw new Error('RDP input transaction failed.');
           }
         };
-        const sleep = (ms: number) => new Promise<void>((resolve) => {
-          if (ms <= 0 || isCancelled()) {
-            resolve();
-            return;
-          }
-          let done = false;
-          const finish = () => {
-            if (done) return;
-            done = true;
-            window.clearTimeout(timer);
-            signal?.removeEventListener('abort', finish);
-            resolve();
-          };
-          const timer = window.setTimeout(finish, ms);
-          signal?.addEventListener('abort', finish, { once: true });
-        });
+        const sleep = (ms: number) => isCancelled() ? Promise.resolve() : waitForRemoteInput(ms, signal);
         const viewport = readViewport();
         if (!viewport) throw new Error('The selected RDP monitor is unavailable.');
         const pixelX = (value: number) => viewport.left + permilleToFramebufferCoord(value, viewport.width);
@@ -1132,14 +1192,14 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           }
 
           case 'type': {
-            // A fast-path batch fitting on the wire can still overwhelm the
-            // receiving editor. Yield between small bursts and before a
-            // following Enter, and allow local takeover to stop the suffix.
-            const chars = Array.from(action.text.replace(/\r\n?/g, '\n'));
-            for (let index = 0; index < chars.length; index += 24) {
-              if (isCancelled()) return;
-              sendRdpText(chars.slice(index, index + 24).join(''), applyAiEvents);
-              if (chars.length > 24) await sleep(50);
+            const units = rdpTextUnits(action.text);
+            for (const ch of units) {
+              applyAiEvents(rdpTextEvents(ch));
+              if (units.length > 1) {
+                await sleep(RDP_TEXT_PAUSE_MS);
+                // A reset during the last pause must also stop a following key.
+                if (isCancelled()) return;
+              }
             }
             return;
           }
@@ -2071,6 +2131,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
     const handleMouseDown = useCallback(
       (e: React.MouseEvent<HTMLCanvasElement>) => {
         automatedInput.current = false;
+        cancelLocalText();
         anchorRemoteIme(e, containerRef.current, imeInputRef.current, imeAnchor);
         focusInput();
         audioPlayerRef.current?.resume();
@@ -2089,7 +2150,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
           mod.DeviceEvent.mouseButtonPressed(e.button),
         ]);
       },
-      [applyDeviceEvents, discardPointerMove, focusInput, lockKeySync, mapPointerCoords],
+      [applyDeviceEvents, cancelLocalText, discardPointerMove, focusInput, lockKeySync, mapPointerCoords],
     );
 
     const handleContainerMouseDown = useCallback(
@@ -2122,9 +2183,12 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         lockKeySync.syncIfPendingFromEvent(sessionRef.current, e, { viewOnly: propsRef.current.viewOnly });
       };
       window.addEventListener('mouseup', handleMouseUp, true);
+      const onVisibility = () => { if (document.hidden) releaseLocalInputs(); };
+      document.addEventListener('visibilitychange', onVisibility);
       window.addEventListener('blur', releaseLocalInputs);
       return () => {
         window.removeEventListener('mouseup', handleMouseUp, true);
+        document.removeEventListener('visibilitychange', onVisibility);
         window.removeEventListener('blur', releaseLocalInputs);
       };
     }, [applyDeviceEvents, discardPointerMove, lockKeySync, mapPointerCoords, releaseAllInputs, releaseLocalInputs, releaseCapture]);
@@ -2174,7 +2238,11 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
 
     const handleKeyDown = useCallback(
       (e: React.KeyboardEvent) => {
-        if (!propsRef.current.isVisible) return;
+        if (!propsRef.current.isVisible || !propsRef.current.isFocused) return;
+        if (isLocalAppSwitch(e)) {
+          releaseLocalInputs();
+          return;
+        }
         automatedInput.current = false;
         if (propsRef.current.keyboardGrabActive && isRemoteDesktopGrabReleaseChord(e.nativeEvent)) {
           e.preventDefault();
@@ -2201,6 +2269,13 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         }
 
         const code = rdpKeyboardCode(e.nativeEvent);
+        if (e.repeat && !isLockKey && !pressedScancodes.current.has(code)) return;
+        if (localText.current && code === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          releaseAllInputs();
+          return;
+        }
         const mapCmd = propsRef.current.mapCmdToCtrl;
         const isCmdMappedKey = mapCmd && (code === 'MetaLeft' || code === 'MetaRight' || e.metaKey);
 
@@ -2223,6 +2298,12 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         if (propsRef.current.keyboardGrabActive) {
           e.stopPropagation();
         }
+        const job = localText.current;
+        if (job && scancode !== null && !isLockKey && !pressedScancodes.current.has(code)) {
+          e.stopPropagation();
+          if (!e.repeat) deferKey(job, code, scancode, true);
+          return;
+        }
         const result = dispatchRdpKeyboardInput(lockKeySync, sessionRef.current, e, {
           phase: 'keydown',
           viewOnly: propsRef.current.viewOnly,
@@ -2234,7 +2315,7 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         });
         if (result.sentScancode && scancode !== null && sessionRef.current) pressedScancodes.current.set(code, scancode);
       },
-      [applyDeviceEvents, lockKeySync, releaseAllInputs],
+      [applyDeviceEvents, lockKeySync, releaseAllInputs, releaseLocalInputs],
     );
 
     const handleKeyUp = useCallback(
@@ -2253,6 +2334,15 @@ export const RdpCanvasView = React.memo(forwardRef<RemoteDesktopCanvasHandle, Rd
         }
         if (propsRef.current.viewOnly) return;
         const isLockKey = isRdpLockKeyEvent(e);
+        const job = localText.current;
+        if (job?.held.has(code)) {
+          e.preventDefault();
+          for (const key of pendingCommandKeys(code, job.held.keys())) {
+            deferKey(job, key, job.held.get(key)!, false);
+          }
+          deferKey(job, code, job.held.get(code)!, false);
+          return;
+        }
         // Never release an input owned by another session or an MCP action.
         // Local shortcuts and IME events can suppress only the keydown, and
         // Cmd mapping can change while a physical key remains pressed.

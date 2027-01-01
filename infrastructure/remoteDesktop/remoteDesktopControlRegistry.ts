@@ -1,3 +1,4 @@
+import { waitForRemoteInput } from './remoteInputTiming';
 import type { DesktopControlProtocol, RemoteDesktopAction } from '../../domain/remoteDesktopActionCodec';
 import {
   isRemoteDesktopAiReadBlocked, onRemoteDesktopViewportChange, subscribeRemoteDesktopAiReadBlocked,
@@ -12,7 +13,16 @@ export type RemoteDesktopControlErrorCode =
   | 'USER_PREEMPTED'
   | 'ABORTED'
   | 'INVALID_ACTIONS'
+  | 'TARGET_NOT_FOREGROUND'
+  | 'OUTSIDE_TARGET'
   | 'ACTION_FAILED';
+
+// Do not forward host-provided text into MCP replies or activity logs.
+export class RemoteDesktopInputRejection extends Error {
+  constructor(readonly reason: 'background' | 'outside' | 'inactive') {
+    super('The host rejected input for the requested view.');
+  }
+}
 
 export interface RemoteDesktopControllerState {
   connected: boolean;
@@ -164,19 +174,6 @@ function safeReleaseAllInputs(controller: RemoteDesktopController | undefined): 
   } catch {
     // Best-effort input release; never throw during abort/preempt cleanup.
   }
-}
-
-function interruptibleSleep(ms: number, signal: AbortSignal): Promise<void> {
-  if (ms <= 0 || signal.aborted) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    const finish = () => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', finish);
-      resolve();
-    };
-    const timer = setTimeout(finish, ms);
-    signal.addEventListener('abort', finish, { once: true });
-  });
 }
 
 /**
@@ -443,12 +440,26 @@ export async function executeRemoteDesktopActions(
       if (!signal.aborted) {
         try {
           if (action.type === 'wait') {
-            await interruptibleSleep(action.ms, signal);
+            await waitForRemoteInput(action.ms, signal);
           } else {
             await controller.performAction(action, { signal });
           }
         } catch (err) {
-          run.stop('ACTION_FAILED', err instanceof Error ? err.message : 'Failed to execute remote desktop action.');
+          if (err instanceof RemoteDesktopInputRejection) {
+            const caution = 'Some input may have taken effect. Read the screen and verify the target before continuing. Do not replay automatically.';
+            switch (err.reason) {
+              case 'background':
+                run.stop('TARGET_NOT_FOREGROUND', 'The target app is not in the foreground on the host. ' + caution);
+                break;
+              case 'outside':
+                run.stop('OUTSIDE_TARGET', 'The pointer is outside the target window. ' + caution);
+                break;
+              default:
+                run.stop('SCREEN_CHANGED', 'The target view or its permissions changed. ' + caution);
+            }
+          } else {
+            run.stop('ACTION_FAILED', err instanceof Error ? err.message : 'Failed to execute remote desktop action.');
+          }
         }
       }
       if (failure) {
@@ -458,7 +469,7 @@ export async function executeRemoteDesktopActions(
       completedActions += 1;
       publish('end');
       if (i < actions.length - 1 && interActionDelayMs > 0) {
-        await interruptibleSleep(interActionDelayMs, signal);
+        await waitForRemoteInput(interActionDelayMs, signal);
       }
     }
 

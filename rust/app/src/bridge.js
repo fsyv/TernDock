@@ -636,7 +636,10 @@
     };
   }
   const desktopEvent = name => sharedEvent(name, () => ownWindowEvent());
+  const isWindows = navigator.userAgent.includes("Windows");
+  const isMac = /Macintosh|Mac OS X/.test(navigator.userAgent) || /^Mac/.test(navigator.platform);
   const remoteDesktop = Object.freeze({
+    ...(isMac ? { delayInput: (ms) => invoke("remote_input_delay", { ms }) } : {}),
     start: (config) => desktopInvoke("start_remote_desktop", config),
     stop: (sessionId) => invoke("stop_remote_desktop", { sessionId }),
     testConnection: (config) => desktopInvoke("test_remote_desktop", config),
@@ -709,8 +712,6 @@
       },
     };
   })();
-  const isWindows = navigator.userAgent.includes("Windows");
-  const isMac = /Macintosh|Mac OS X/.test(navigator.userAgent) || /^Mac/.test(navigator.platform);
   let windowSetPaneFullscreen;
   if (isWindows) {
     // WebView2 can consume Escape before the page gets a keydown, including
@@ -859,7 +860,9 @@
     ...(typeof netcattyDoubleClick !== "undefined" && netcattyDoubleClick
       ? { doubleClickMetrics: Object.freeze(netcattyDoubleClick) } : {}),
     sunshineAvailable: isWindows || isMac,
-    ...(isMac ? { sunshineWebInput: true } : {}),
+    ...(isMac ? { sunshineWebInput: true, sunshineMouseCapture: true,
+      finderAppLinks: typeof netcattyFinderLinks !== "undefined" && netcattyFinderLinks === true,
+      nativeAv1: typeof netcattyNativeAv1 !== "undefined" && netcattyNativeAv1 === true } : {}),
     ...(isMac ? { updateSource: "manual" } : {}),
     ...(isMac || isWindows ? {
       // Only the native desktop manager is shared. On macOS the runtime
@@ -1853,6 +1856,15 @@
       return data.byteLength ? data : null;
     },
     readClipboardText: () => invoke("clipboard_text", { text: null }),
+    ...(isMac ? {
+      async readClipboardForSync(includeImage) {
+        const bytes = new Uint8Array(await invoke("clipboard_for_sync", { includeImage }));
+        if (!bytes.length) return { text: "", pngBytes: null };
+        if (bytes[0] === 1) return { text: new TextDecoder().decode(bytes.subarray(1)), pngBytes: null };
+        if (bytes[0] === 2 && includeImage) return { text: "", pngBytes: bytes.subarray(1) };
+        throw new Error("Unexpected clipboard format");
+      },
+    } : {}),
     previewTotp: (payload) => invoke("preview_totp", { payload: payload ?? null }),
     readClipboardFiles: () => invoke("clipboard_data", { operation: "files" }),
     readClipboardImage: () => invoke("clipboard_data", { operation: "image" }),

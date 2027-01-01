@@ -14,8 +14,12 @@ export interface DesktopSurface {
 
 /** A launched game inherits the launcher's permission, not its app identity.
  * Keep the wire parent in the catalog for validation and source labels. */
+export function isGameWindow(id?: string) {
+  return id?.startsWith('window:g-') === true;
+}
+
 export function windowOwnerId(surface: DesktopSurface) {
-  return surface.id.startsWith('window:g-') ? undefined : surface.parentId;
+  return isGameWindow(surface.id) ? undefined : surface.parentId;
 }
 
 export interface NativeSurfaceTarget {

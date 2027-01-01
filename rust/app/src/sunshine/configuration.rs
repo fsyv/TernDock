@@ -106,6 +106,13 @@ fn accept(view: &mut View, event: &Value) -> Option<(Reply, Result<Value, String
     }
     view.input["config"] = input["config"].take();
     view.input["preferences"] = input["preferences"].take();
+    #[cfg(target_os = "macos")]
+    if save && input["adjustMix"] == true
+        && let Some(mix) = super::native_mac::AppMix::for_view(view)
+        && view.adapter_grant.as_ref().is_some_and(|g| g["permissions"]["sound"] == true)
+    {
+        mix.accept(&view.input["config"], &input["patch"]);
+    }
     let notification = json!({
         "type":"config", "save":save,
         "config":view.input["preferences"], "patch":input["patch"],

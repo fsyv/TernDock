@@ -5,9 +5,17 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 // The main window may still be mounting or waiting for a vault unlock.
 static PENDING: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
+#[cfg(target_os = "macos")]
+pub(crate) mod finder;
+
+#[cfg(windows)]
 pub(crate) fn receive(app: &AppHandle, args: &[String]) {
     let Some(key) = args.get(1).and_then(|s| s.strip_prefix("--td-application="))
         .filter(|k| k.len() == 32 && k.bytes().all(|b| b.is_ascii_hexdigit())) else {return};
+    enqueue(app, key);
+}
+
+fn enqueue(app: &AppHandle, key: &str) {
     let mut queue = PENDING.lock().unwrap();
     if !queue.iter().any(|item| item == key) && queue.len() < 64 {
         queue.push_back(key.to_owned());
@@ -60,8 +68,13 @@ pub(super) async fn create(window: &WebviewWindow, input: &Value) -> Result<Valu
     };
     let key = field(input, "key")?.to_owned();
     let desktop = window.app_handle().path().desktop_dir().map_err(super::error)?;
+    #[cfg(target_os = "macos")]
+    let extension = finder::extension(window.app_handle()).ok_or("当前安装包未注册快捷方式。")?;
     let created = tauri::async_runtime::spawn_blocking(move || {
-        netcatty_windows_webview::application_link::ensure(&desktop, &name, &key)
+        #[cfg(windows)]
+        return netcatty_windows_webview::application_link::ensure(&desktop, &name, &key);
+        #[cfg(target_os = "macos")]
+        finder::ensure(&desktop, &name, &key, extension)
     }).await.map_err(super::error)?.map_err(super::error)?;
     Ok(json!({ "created": created }))
 }

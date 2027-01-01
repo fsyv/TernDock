@@ -220,6 +220,24 @@ test('a launched game stays open and does not take over the launcher session', a
   assert.deepEqual(stopped, []);
 });
 
+test('closing the selected game returns to its launcher, without changing an unrelated active tab', async t => {
+  const { get, host, emit } = await mountRemoteShell(t);
+  let catalog = '';
+  await act(async () => { catalog = get().connectToHost(host, { catalog: true }); });
+  await act(async () => { get().openNativeSurface(catalog, { kind: 'app', id: 'app:library', title: 'Library' }); });
+  const launcher = activeTabStore.getActiveTabId();
+  for (const foreground of [true, false]) {
+    const game = { id: 'window:g-' + 'a'.repeat(32), kind: 'window', parentId: 'app:library', title: 'Game' } as const;
+    await act(async () => { get().openNativeSurface(launcher, game); });
+    const sessionId = activeTabStore.getActiveTabId();
+    assert.notEqual(sessionId, launcher);
+    await act(async () => { activeTabStore.setActiveTabId(catalog); });
+    if (foreground) await act(async () => { activeTabStore.setActiveTabId(sessionId); });
+    await act(async () => { emit({ type: 'closed', sessionId, hostId: host.id }); });
+    assert.equal(activeTabStore.getActiveTabId(), foreground ? launcher : catalog);
+  }
+});
+
 test('detaching a game from a popped-out launcher returns to its own catalog without stealing a later tab choice', async t => {
   const { get, host, emit, stopped } = await mountRemoteShell(t);
   const other = { ...host, id: 'other', hostname: '192.168.1.11' };

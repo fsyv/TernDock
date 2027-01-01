@@ -13,6 +13,13 @@ pub(super) const STALE: &str = "串流画面已变化，请重新截图后操作
 pub(super) const MANUAL: &str = "用户正在操作远程桌面，已停止自动输入。";
 pub(super) const INVALID: &str = "无效的远程桌面操作。";
 
+// Both macOS stream backends report manual takeover to the same renderer.
+// A stale view or a missing ACK must not be classified as user input.
+#[cfg(target_os = "macos")]
+pub(super) fn desktop_failure(reason: String) -> Value {
+    serde_json::json!({"ok": false, "manualInput": reason == MANUAL, "error": reason})
+}
+
 #[derive(Deserialize, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Action {
@@ -175,6 +182,17 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_only_manual_interruption_reports_takeover() {
+        for reason in [MANUAL, STALE, INVALID] {
+            let reply = desktop_failure(reason.to_string());
+            assert_eq!(reply["ok"], false);
+            assert_eq!(reply["manualInput"], reason == MANUAL);
+            assert_eq!(reply["error"], reason);
+        }
+    }
 
     #[test]
     fn desktop_text_respects_utf8_and_host_line_endings() {

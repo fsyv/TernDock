@@ -40,6 +40,18 @@ const TOKEN_TTL: Duration = Duration::from_secs(60);
 const CERT_TIMEOUT: Duration = Duration::from_secs(120);
 type Socket = WebSocketStream<TcpStream>;
 
+// A single bounded pacing delay, never a queued input. WebKit can throttle
+// JS timers in a hidden session even when the web view is not suspended.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn remote_input_delay(window: WebviewWindow, ms: u16) -> Result<(), String> {
+    if !crate::desktop_tray::is_session_window(window.label()) || !(1..=250).contains(&ms) {
+        return Err("Invalid remote input delay".into());
+    }
+    tokio::time::sleep(Duration::from_millis(ms.into())).await;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {

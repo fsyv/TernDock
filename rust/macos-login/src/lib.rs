@@ -1,4 +1,5 @@
 #![cfg(target_os = "macos")]
+pub mod local_network;
 pub mod pasteboard;
 
 use objc2::MainThreadMarker;

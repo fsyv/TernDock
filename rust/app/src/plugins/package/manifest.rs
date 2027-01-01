@@ -515,13 +515,13 @@ pub(crate) fn runtime_kind(manifest: &Value) -> Result<&'static str, String> {
             _ => return Err("当前系统不支持此桌面扩展".into()),
         };
         let host = native["kind"] == "host";
-        if native["platform"] != target || (host && !cfg!(windows)) {
+        if native["platform"] != target {
             return Err(format!("当前系统需要 {target} 版本的扩展"));
         }
         if main.as_object().is_none_or(|v| v.len() != 1)
             || (!host && native["kind"] != "desktop")
             || native["api"] != 2
-            || strings(&native["capabilities"]).any(|f| f == "standby") != host
+            || strings(&native["capabilities"]).any(|f| f == "standby") != (host && cfg!(windows))
             || (host && strings(&native["capabilities"]).any(|f| f == "wake"))
             || !no_companions
             || !permissions.is_null()
@@ -615,4 +615,29 @@ fn text(v: &Value) -> &str {
 
 fn permission(v: &Value) -> &str {
     v.as_str().unwrap_or_else(|| text(&v["permission"]))
+}
+
+#[cfg(all(test, any(target_os = "macos", all(windows, target_arch = "x86_64"))))]
+mod host_platform_tests {
+    use super::runtime_kind;
+    use serde_json::json;
+
+    #[test]
+    fn host_has_a_platform_specific_service_contract() {
+        let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        let mut package = json!({
+            "features": {"required":["desktop.native"]},
+            "main":{"native":{"platform":platform,"api":2,"kind":"host","capabilities":["lan","input"]}}
+        });
+        let capabilities = &["lan", "input", "standby"];
+        assert_eq!(runtime_kind(&package).is_ok(), cfg!(target_os = "macos"));
+        package["main"]["native"]["capabilities"] = json!(capabilities);
+        assert_eq!(runtime_kind(&package).is_ok(), cfg!(windows));
+        package["main"]["native"]["kind"] = json!("desktop");
+        assert!(runtime_kind(&package).is_err());
+        package["main"]["native"]["capabilities"] = json!(["lan"]);
+        assert_eq!(runtime_kind(&package).unwrap(), "native");
+        package["main"]["native"]["platform"] = json!("other-platform");
+        assert!(runtime_kind(&package).is_err());
+    }
 }

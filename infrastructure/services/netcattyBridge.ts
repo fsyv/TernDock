@@ -412,6 +412,7 @@ export interface RemoteDesktopRecordingsBridgeApi {
 }
 
 export interface RemoteDesktopBridgeApi {
+  delayInput?(ms: number): Promise<void>;
   start(options: RemoteDesktopStartOptions): Promise<RemoteDesktopStartResult>;
   stop(sessionId: string): Promise<{ success: boolean }>;
   testConnection(options: RemoteDesktopTestConnectionOptions): Promise<RemoteDesktopProbeResult>;

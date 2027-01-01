@@ -3,12 +3,12 @@ import type { Host } from '../../domain/models';
 import { clipboardSyncDirections, extraGrant, validGrant } from '../../domain/nativeGrants';
 import { viewOnly } from '../../domain/nativeHost';
 import { mergeTransfers, validWorkspaceEvent, type DisplayLayout, type Transfer } from '../../domain/nativeWorkspace';
-import { usesSunshineWebInput } from '../../infrastructure/sunshine/availability';
+import { hasNativeAv1Decoder, usesSunshineWebInput } from '../../infrastructure/sunshine/availability';
 import { desktopPluginId, desktopPort, isLanAddress } from '../../domain/nativeDesktop';
 import { isValidPort } from '../../domain/protocols/builtins';
 import { parseWindowState, type RemoteWindowState } from '../../domain/desktopSurfaces';
 import { parseSurfaceCatalog, parseSurfaceFeatures, validSurfaceTarget, type DesktopSurface, type NativeSurfaceTarget } from '../../domain/desktopSurfaces';
-import { getSunshinePort, normalizeStreamPreferences, VIRTUAL_SECONDARY_ID, type SunshineConfig } from '../../domain/sunshine';
+import { getSunshinePort, nativeVideoSize, normalizeStreamPreferences, VIRTUAL_SECONDARY_ID, type SunshineConfig } from '../../domain/sunshine';
 import { sunshine, type NativeApproval, type NativePermissions, type SunshineEvent } from '../../infrastructure/sunshine/bridge';
 import { validPowerEvent, type PowerEvent } from '../../domain/nativePower';
 import { BOOT_WINDOW_MS, bootDelay, isUnanswered, mayAutoWake, type BootProgress, type BootReason } from '../../domain/nativeBoot';
@@ -22,6 +22,7 @@ export type NativeStage = 'endpoint' | 'connecting' | 'approval' | 'firstFrame' 
 
 type NativeState = {
   peerId?: string;
+  hostPlatform?: 'macos';
   windowState?: RemoteWindowState;
   transfers?: Transfer[];
   microphone?: boolean;
@@ -34,6 +35,7 @@ type NativeState = {
   approval?: NativeApproval;
   permissions: NativePermissions;
   video?: boolean;
+  videoSize?: { width: number; height: number };
   followWindow?: boolean;
   paused?: boolean;
   recovering?: boolean;
@@ -64,9 +66,15 @@ export function useSunshineSession(options: Options) {
   const [phase, setPhase] = useState<Phase>('idle');
   // The player can reply before a pending IPC call settles or React renders.
   // Each transition owns its replies, even across two consecutive starts.
-  const stage = useRef<{ phase: Phase }>({ phase: 'idle' });
-  const transition = useCallback((phase: Phase) => {
-    stage.current = { phase };
+  type NativeMedia = 'granted' | 'video';
+  const stage = useRef<{
+    phase: Phase;
+    media?: NativeMedia;
+    resume?: 'paused' | 'awaitingFrame';
+    generation?: number;
+  }>({ phase: 'idle' });
+  const transition = useCallback((phase: Phase, media?: NativeMedia) => {
+    stage.current = { phase, media };
     setPhase(phase);
     return stage.current;
   }, []);
@@ -89,13 +97,18 @@ export function useSunshineSession(options: Options) {
   // milestone so that users know which step to check.
   const nativeProgress = useRef<NativeStage>('connecting');
   const [failedAt, setFailedAt] = useState<NativeStage>('connecting');
-  const [stats, setStats] = useState<SunshineEvent>();
+  const [sample, setSample] = useState<SunshineEvent>();
   const [displays, setDisplays] = useState<{ id: string; name: string }[]>([]);
   const [startCode, setStartCode] = useState<SunshineEvent['startCode']>();
   const [virtualAvailable, setVirtualAvailable] = useState(false);
   const virtualRetry = useRef(false);
   const nativePluginId = desktopPluginId(host);
+  const sharedApplicationAudio = nativePluginId === 'terndock.remote'
+    && /^(app|window):/.test(options.nativeTarget?.nativeSurfaceId ?? '');
   const [nativeState, setNativeState] = useState<NativeState>(initialNative);
+  // Retry and wake screens have no active grant. Keep a session-only
+  // display hint for those screens, never for mapping keys or permissions.
+  const [lastMacHost, setLastMacHost] = useState<boolean>();
   const native = nativePluginId ? nativeState : undefined;
   const port = nativePluginId ? desktopPort(host) : getSunshinePort(host);
   const normalize = useCallback((source: SunshineConfig) => normalizeStreamPreferences(source, !!nativePluginId), [nativePluginId]);
@@ -103,27 +116,34 @@ export function useSunshineSession(options: Options) {
   // A detached window receives a one-time host snapshot. Keep its confirmed
   // preferences separate from optimistic edits until the native event arrives.
   const confirmedConfig = useRef(config);
-  const edits = useRef<{ sending?: SunshineConfig; queued?: SunshineConfig }>({});
+  const edits = useRef<{ sending?: SunshineConfig; queued?: SunshineConfig; adjustMix?: boolean }>({});
   const confirmConfig = useCallback((next: Required<SunshineConfig>) => {
     confirmedConfig.current = next;
     const { sending, queued } = edits.current;
     setConfig(sending || queued ? normalize({ ...next, ...sending, ...queued }) : next);
   }, [normalize]);
-  const [notice, setNotice] = useState('');
+  type InputHint = 'locked' | 'released';
+  const [notice, setNotice] = useState<{ message: string; hint?: InputHint }>();
   const noticeTimer = useRef<number | undefined>(undefined);
   const playing = phase === 'playing';
   const [hasFrame, setHasFrame] = useState(false);
 
-  const notify = useCallback((message: string) => {
+  const notify = useCallback((message: string, hint?: InputHint) => {
     window.clearTimeout(noticeTimer.current);
-    setNotice(message);
-    noticeTimer.current = window.setTimeout(() => setNotice(''), 3400);
+    setNotice({ message, hint });
+    noticeTimer.current = window.setTimeout(() => setNotice(undefined), 3400);
+  }, []);
+  // A local blur can precede the player's release or an unrelated warning.
+  // Retire only the instruction that no longer reflects the current input.
+  const dismissInputHint = useCallback((hint: InputHint) => {
+    setNotice(current => current?.hint === hint ? undefined : current);
   }, []);
 
   useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
   useEffect(() => {
     edits.current = {};
     triedWake.current = false;
+    setLastMacHost(undefined);
     stopBoot();
     setHasFrame(false);
     setNativeState(initialNative);
@@ -138,8 +158,14 @@ export function useSunshineSession(options: Options) {
     confirmConfig(normalize({ ...host.sunshineConfig, port }));
   }, [sessionId, host.id, host.hostname, host.sunshineConfig, port, confirmConfig, normalize]);
 
-  const configure = useCallback((patch: SunshineConfig) => {
+  const configure = useCallback((patch: SunshineConfig, intent?: 'mute') => {
     const batch = edits.current;
+    if (sharedApplicationAudio && patch.volume !== undefined) {
+      // Mute restores this window's previous level. It must not replace
+      // another application's gain, even between two telemetry reports.
+      batch.adjustMix = intent !== 'mute' && patch.volume > 0;
+      if (batch.adjustMix) setSample(previous => previous?.appMix ? { ...previous, appMix: undefined } : previous);
+    }
     batch.queued = { ...batch.queued, ...patch };
     confirmConfig(confirmedConfig.current);
     if (batch.sending) return;
@@ -149,9 +175,12 @@ export function useSunshineSession(options: Options) {
       while (batch.queued && batch === edits.current) {
         batch.sending = batch.queued;
         batch.queued = undefined;
+        const adjustMix = batch.adjustMix;
+        batch.adjustMix = undefined;
         const next = normalize({ ...confirmedConfig.current, ...batch.sending });
         try {
-          await sunshine.configure(sessionId, host.id, batch.sending, next);
+          if (adjustMix) await sunshine.configure(sessionId, host.id, batch.sending, next, true);
+          else await sunshine.configure(sessionId, host.id, batch.sending, next);
           if (batch !== edits.current) return;
           confirmedConfig.current = next;
         } catch (reason) {
@@ -163,7 +192,7 @@ export function useSunshineSession(options: Options) {
       }
     };
     void flush();
-  }, [sessionId, host.id, notify, confirmConfig, normalize]);
+  }, [sessionId, host.id, notify, confirmConfig, normalize, sharedApplicationAudio]);
 
   useEffect(() => {
     virtualRetry.current = false;
@@ -280,7 +309,10 @@ export function useSunshineSession(options: Options) {
             break;
           }
           nativeProgress.current = 'firstFrame';
+          stage.current.media ??= 'granted';
+          setLastMacHost(event.hostPlatform === 'macos');
           setNativeState(state => ({ ...state, approval: undefined, granted: true,
+            hostPlatform: nativePluginId === 'terndock.remote' && event.hostPlatform === 'macos' ? 'macos' : undefined,
             peerId: typeof event.peerId === 'string' && /^[a-f0-9]{64}$/.test(event.peerId) ? event.peerId : undefined,
             permissions: grant }));
         }
@@ -295,7 +327,7 @@ export function useSunshineSession(options: Options) {
       case 'windowState': {
         const windowState = parseWindowState(event.windowState);
         if (nativePluginId && latest.current.nativeTarget && windowState && stage.current.phase !== 'failed') {
-          setNativeState(state => ({ ...state, windowState }));
+          setNativeState(state => state.granted && state.permissions.extra?.applications ? { ...state, windowState } : state);
         }
         break;
       }
@@ -312,7 +344,10 @@ export function useSunshineSession(options: Options) {
       case 'transfer':
       case 'microphone':
       case 'displayLayout': {
-        if (!nativePluginId || stage.current.phase === 'failed' || !validWorkspaceEvent(event)) break;
+        // Built-in macOS microphone status is transient, just like a native
+        // adapter grant. Never route a capture toggle through host settings.
+        if ((!nativePluginId && !(event.type === 'microphone' && usesSunshineWebInput()))
+          || stage.current.phase === 'failed' || !validWorkspaceEvent(event)) break;
         if (event.type === 'transfer') setNativeState(state => ({ ...state, transfers: mergeTransfers(state.transfers, event) }));
         if (event.type === 'displayLayout') setNativeState(state => ({ ...state, layout: event }));
         if (event.type === 'microphone') {
@@ -321,24 +356,47 @@ export function useSunshineSession(options: Options) {
         }
         break;
       }
-      case 'video':
+      case 'video': {
         // The native surface must be attached before the player can present a frame.
-        if (nativePluginId && stage.current.phase !== 'failed') setNativeState(state => ({ ...state, video: true,
-          followWindow: event.followWindow === true && latest.current.nativeTarget?.nativeSurfaceId.startsWith('app:') }));
+        if (!nativePluginId || !stage.current.media || stage.current.phase === 'failed') break;
+        stage.current.media = 'video';
+        const videoSize = nativeVideoSize(event);
+        const followWindow = event.followWindow === true && latest.current.nativeTarget?.nativeSurfaceId.startsWith('app:');
+        setSample(undefined);
+        setNativeState(state => state.granted ? {
+          ...state, video: true, videoSize: videoSize ?? state.videoSize, followWindow,
+        } : state);
         break;
+      }
       case 'pause':
         if (nativePluginId && stage.current.phase !== 'failed') {
           const paused = event.paused === true;
           const recovering = paused && event.recovering === true;
+          const macVideo = nativePluginId === 'terndock.remote' && usesSunshineWebInput() && !latest.current.nativeCatalog;
+          if (paused && macVideo) {
+            // A sharing pause keeps the format for reattaching the surface.
+            // A new transport must announce its own format before ready.
+            const { media, generation } = stage.current;
+            const suspended = transition('starting', recovering && media ? 'granted' : media);
+            suspended.resume = 'paused';
+            suspended.generation = generation;
+            setSample(undefined);
+          } else if (!paused && stage.current.resume === 'paused') {
+            stage.current.resume = 'awaitingFrame';
+          }
           if (recovering) {
             nativeProgress.current = 'recovering';
-            setStats(undefined);
+            // An application may reconnect while minimized. Its new binding
+            // can be restored, but only a fresh frame enables ordinary input.
+            if (!macVideo && latest.current.nativeTarget) transition('starting', stage.current.media ? 'granted' : undefined);
+            setSample(undefined);
             setDisplays([]);
           }
           setNativeState(state => ({
             ...state, paused, recovering, waitingDesktop: recovering && event.waitingDesktop === true,
             ...(paused && { microphone: false, power: undefined }),
-            ...(recovering && { surfaces: undefined, features: undefined, selected: undefined, layout: undefined }),
+            ...(recovering && { surfaces: undefined, features: undefined, selected: undefined, layout: undefined,
+              windowState: undefined, video: undefined, videoSize: undefined }),
           }));
         }
         break;
@@ -346,13 +404,27 @@ export function useSunshineSession(options: Options) {
         if (stage.current.phase === 'failed') break;
         if (stage.current.phase !== 'starting') setDetail('');
         transition('starting');
-        setStats(undefined);
+        setSample(undefined);
         setNativeState(initialNative);
         break;
-      case 'ready':
+      case 'ready': {
         if (stage.current.phase === 'failed') break;
+        // A detached or recovering app may have a valid grant and a bound
+        // window, but no new format. Ignore late frames from its last stream.
+        if (stage.current.resume === 'paused') break;
+        if (stage.current.resume && stage.current.generation != null &&
+          (event.desktopGeneration ?? 0) <= stage.current.generation) break;
+        if (nativePluginId && (!stage.current.media ||
+          ((latest.current.nativeTarget || stage.current.resume) && stage.current.media !== 'video'))) break;
         if (boot.current) stopBoot();
-        if (nativePluginId) nativeProgress.current = 'playing';
+        if (nativePluginId) {
+          nativeProgress.current = 'playing';
+          // The decoder can crop padding from the advertised format. A
+          // legacy ready event without dimensions keeps the video header.
+          const videoSize = nativeVideoSize(event);
+          if (videoSize) setNativeState(state => state.granted && state.video && !state.paused
+            ? { ...state, videoSize } : state);
+        }
         setHasFrame(true);
         if (virtualRetry.current) {
           // Native ready requires a verified capture and a decoded first frame.
@@ -360,9 +432,10 @@ export function useSunshineSession(options: Options) {
           virtualRetry.current = false;
           configure({ displayId: VIRTUAL_SECONDARY_ID });
         }
-        transition('playing');
+        transition('playing', stage.current.media).generation = event.desktopGeneration;
         setDetail('');
         break;
+      }
       case 'error': {
         if (nativePluginId && stage.current.phase === 'failed') break;
         if (nativePluginId && !latest.current.nativeTarget) {
@@ -395,7 +468,7 @@ export function useSunshineSession(options: Options) {
         else if (stage.current.phase === 'starting' || stage.current.phase === 'probing') setDetail(event.message);
         break;
       case 'stats':
-        setStats(event);
+        if (stage.current.phase !== 'failed' && !stage.current.resume) setSample(event);
         break;
       case 'displays':
         if (nativePluginId) {
@@ -436,7 +509,7 @@ export function useSunshineSession(options: Options) {
       setDetail('');
       setStartCode(undefined);
       setFailureCode(undefined);
-      setStats(undefined);
+      setSample(undefined);
       const { nativeTarget } = latest.current;
       nativeProgress.current = 'connecting';
       if (nativePluginId && (!isLanAddress(host.hostname) || !isValidPort(port))) {
@@ -496,7 +569,7 @@ export function useSunshineSession(options: Options) {
       if (nativePluginId) return;
       const request = transition('starting');
       setDetail('');
-      setStats(undefined);
+      setSample(undefined);
       setNativeState(initialNative);
       void sunshine.command(sessionId, 'reconnect').catch(reason => {
         if (request === stage.current) fail(reason);
@@ -541,21 +614,40 @@ export function useSunshineSession(options: Options) {
     || startCode === 'NO_FIRST_FRAME' || startCode === 'DISPLAY_UNAVAILABLE';
   const offerVirtual = !native && phase === 'failed' && displayIssue && virtualAvailable && config.displayId !== VIRTUAL_SECONDARY_ID;
 
+  // The native video header precedes presentation. A queued sample can still
+  // describe the previous app or monitor. Sunshine has no such header.
+  const size = native?.videoSize;
+  const stale = size && ((sample?.width != null && sample.width !== size.width)
+    || (sample?.height != null && sample.height !== size.height));
+  const stats = native && (!native.video || native.recovering || stale) ? undefined : sample;
+  // The application stream is mixed before it reaches the Mac. Show the
+  // gain in use, without overwriting per-view preferences or undoing mute.
+  const mix = sharedApplicationAudio ? stats?.appMix : undefined;
+  const volume = mix && mix.viewVolume === config.volume && config.volume !== 0
+    && Number.isInteger(mix.volume) && mix.volume > 0 && mix.volume <= 100 ? mix.volume : config.volume;
+  const received = native ? size ?? (stats && nativeVideoSize(stats)) : stats;
+  const videoSize = { width: received?.width || config.width, height: received?.height || config.height };
+
   return {
     phase, playing, reconfiguring: hasFrame && phase === 'starting', detail, native, failedAt, failureCode,
+    macHostHint: nativePluginId === 'terndock.remote' && (lastMacHost ?? host.os === 'macos'),
+    videoSize,
     nativePreferences: native ? config : undefined,
     // Per-connection grants never become saved preferences or implicit consent on reconnect.
     config: native ? {
-      ...config, viewOnly: config.viewOnly || !native.permissions.input || !!native.paused,
+      ...config, volume, viewOnly: config.viewOnly || !native.permissions.input || !!native.paused,
       audio: config.audio && native.permissions.sound && !native.paused,
       clipboard: config.clipboard && !native.paused && !!clipboardSyncDirections(config.extra, native.permissions.extra),
       gamepad: config.gamepad && native.permissions.gamepad && !native.paused,
       rumble: config.rumble && native.permissions.gamepad && !native.paused,
       microphone: native.microphone === true && !!native.permissions.extra?.microphone && !native.paused,
-      ...(usesSunshineWebInput() && { codec: config.codec === 'av1' ? 'auto' as const : config.codec,
+      ...(usesSunshineWebInput() && {
+        codec: config.codec === 'av1' && !(config.hardware && hasNativeAv1Decoder()) ? 'auto' as const : config.codec,
         channels: 2 as const, hdr: false, chroma444: false }),
+    } : usesSunshineWebInput() ? {
+      ...config, microphone: nativeState.microphone === true && !config.viewOnly && playing,
     } : config,
-    configure, stats, displays, notify, notice, reconnect, booting: bootProgress?.reason, bootProgress,
+    configure, stats, displays, notify, notice: notice?.message ?? '', dismissInputHint, reconnect, booting: bootProgress?.reason, bootProgress,
     wakeAndConnect: () => {
       if (stage.current.phase === 'failed' && !latest.current.detached && wakeMac(latest.current.host)) {
         scheduleBoot('wake', true);

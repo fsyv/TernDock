@@ -60,3 +60,63 @@ test('checks are opt-in, vibrate only the selected slot and discard late levels 
   assert.equal(controls.length, 3);
   runs[1].finish();
 });
+
+test('Mac exercises the live controller mapping, stops rumble on lock and explains denied microphone access', async t => {
+  const env = installDomEnvironment();
+  const renderer = await createDomRenderer(env.document);
+  t.after(async () => { await renderer.unmount(); env.cleanup(); });
+  const { I18nProvider } = await import('../../application/i18n/I18nProvider');
+  const { NativeDeviceChecks } = await import('./NativeDeviceChecks');
+  let plays = 0;
+  let resets = 0;
+  let reads = 0;
+  let requests = 0;
+  let lock: ((state: { locked: boolean }) => void) | undefined;
+  const buttons = Array.from({ length: 17 }, (_, i) => ({ value: i === 7 ? 1 : 0, pressed: i === 0 }));
+  const pad = { id: 'first', index: 2, mapping: 'standard', connected: true, buttons, axes: [-1, 0, 0, 1],
+    vibrationActuator: {
+      playEffect: async (type: string, effect: { duration: number }) => {
+        assert.equal(type, 'dual-rumble');
+        assert.equal(effect.duration, 250);
+        plays++;
+      },
+      reset: async () => { resets++; },
+    },
+  };
+  Object.defineProperties(env.window.navigator, {
+    platform: { value: 'MacIntel' },
+    getGamepads: { value: () => {
+      reads++;
+      return [null, null, pad, { ...pad, id: 'second', index: 3, vibrationActuator: undefined }];
+    } },
+  });
+  Object.defineProperty(env.document, 'hidden', { value: false });
+  Object.assign(env.window, {
+    netcatty: { onAppLockRuntimeStateChanged(cb: typeof lock) { lock = cb; return () => { lock = undefined; }; } },
+    __TAURI__: { core: { Channel: class {}, invoke: async (command: string, args: { device: string }) => {
+      assert.equal(command, 'check_local_device');
+      assert.equal(args.device, 'microphone');
+      requests++;
+      return Promise.reject('mic-permission');
+    } } },
+  });
+  const button = (label: string) => [...renderer.container.querySelectorAll('button')].find(b => b.textContent === label)!;
+  await renderer.render(<I18nProvider locale="en"><NativeDeviceChecks capabilities={['microphone', 'gamepad']} /></I18nProvider>);
+  await runWithAct(() => renderer.container.querySelector('summary')!.click());
+  assert.equal(reads, 0);
+  assert.equal(requests, 0);
+  await runWithAct(() => button('Test gamepad').click());
+  assert.match(renderer.container.textContent!, /RT 100%/);
+  assert.match(renderer.container.textContent!, /L \(-100, 0\)/);
+  assert.match(renderer.container.textContent!, /Vibration unavailable/);
+  await runWithAct(() => button('Test vibration').click());
+  assert.equal(plays, 1);
+  await runWithAct(() => lock!({ locked: true }));
+  assert.equal(resets, 1);
+  assert.equal(lock, undefined);
+  assert.doesNotMatch(renderer.container.textContent!, /RT 100%/);
+  await runWithAct(() => button('Test mic').click());
+  assert.equal(requests, 1);
+  assert.match(renderer.container.querySelector('[role=alert]')!.textContent!, /Privacy & Security → Microphone/);
+  assert.equal(renderer.container.querySelector('meter'), null);
+});

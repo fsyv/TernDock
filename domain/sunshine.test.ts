@@ -32,6 +32,16 @@ test('adapter limits apply to saved settings without lowering the Sunshine ceili
   assert.equal(normalizeStreamPreferences({ width: 7680, height: 4320 }, true).width, 7680);
 });
 
+test('a native lock controls latency without silently changing forwarded system keys', () => {
+  const old = normalizeStreamPreferences({ gameMode: true }, true);
+  assert.ok(old.lockMouse && old.remoteKeys);
+  const unlocked = normalizeStreamPreferences({ ...old, lockMouse: false }, true);
+  assert.ok(!unlocked.gameMode && !unlocked.lockMouse && unlocked.remoteKeys);
+  const locked = normalizeStreamPreferences({ lockMouse: true }, true);
+  assert.ok(locked.gameMode && locked.lockMouse && !locked.remoteKeys);
+  assert.equal(normalizeStreamPreferences({ gameMode: true, lockMouse: false }).gameMode, true);
+});
+
 test('Sunshine sanitizes only documented preferences, preserving independent desktop and SSH ports', () => {
   const clean = sanitizeHost(desktop);
   assert.deepEqual(getHostEnabledProtocols(clean), ['sunshine']);

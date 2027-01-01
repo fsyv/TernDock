@@ -805,12 +805,11 @@ export interface RemoteDesktopConnectionSpec {
 export function initialRemoteDesktopAction(
   spec: Pick<RemoteDesktopConnectionSpec, 'protocol' | 'needsPasswordPrompt' | 'username'>,
   restoredDisconnected: boolean,
-  isMac: boolean,
 ): 'connect' | 'prompt' | 'wait' {
-  // Opening a saved RDP session can displace the active Windows console.
-  // On Mac, restoring the tab alone is not an instruction to take it over.
+  // Any RDP client can displace a Windows console or another RDP user.
+  // Restoring the layout alone must never start that login.
   if (spec.protocol !== 'rdp') return 'connect';
-  if (restoredDisconnected && isMac) return 'wait';
+  if (restoredDisconnected) return 'wait';
   return spec.needsPasswordPrompt || !spec.username ? 'prompt' : 'connect';
 }
 

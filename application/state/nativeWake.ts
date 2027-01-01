@@ -48,7 +48,7 @@ export async function learnWake(target: Endpoint, sessionId: string, current: ()
   try {
     let mac = await nativeLan.learnWake(target.plugin, sessionId, target.address);
     if (!mac && current()) {
-      // A recently active Windows neighbour can still be waiting for reachability
+      // A recently active neighbour can still be waiting for reachability
       // confirmation. Recheck once without ever accepting a stale ARP entry.
       await new Promise<void>(resolve => window.setTimeout(resolve, 6000));
       if (!current()) return;
@@ -56,7 +56,7 @@ export async function learnWake(target: Endpoint, sessionId: string, current: ()
     }
     if (current() && mac) localStorageAdapter.writeString(target.key, mac);
   } catch {
-    // No unambiguous on-link neighbour, non-Windows client, or locked vault.
+    // No unambiguous on-link neighbour or locked vault.
     // Never interrupt media playback or guess from a discovery response.
   } finally {
     learning.delete(request);

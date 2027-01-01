@@ -102,7 +102,7 @@ export const CompanionRemoteDesktopMenuItems: React.FC<{
   const nativeAvailable = onConnect && !isPluginHostProtocol(host.protocol) && isLanAddress(host.hostname) && desktops.length > 0;
   const wakes = desktops.flatMap(p => {
     const entry = p.manifest?.main.native;
-    if (!entry || entry.api !== 2 || entry.platform !== 'windows-x86_64' || !entry.capabilities?.includes('wake')) return [];
+    if (!entry || entry.api !== 2 || !entry.capabilities?.includes('wake')) return [];
     const port = desktopPluginId(host) === p.id ? desktopPort(host) : nativeAvailable ? entry.defaultPort : 0;
     const target = wakeEndpoint(host, p.id, port);
     return target && readWake(target) ? [{ target, name: p.manifest?.name || p.id }] : [];

@@ -4,7 +4,7 @@ import type { BootProgress } from '../../domain/nativeBoot';
 import { Button } from '../ui/button';
 import { useSunshineText } from './useSunshineText';
 
-export function NativeBootStatus({ progress, visible }: { progress: BootProgress; visible: boolean }) {
+export function NativeBootStatus({ progress, visible, macHost }: { progress: BootProgress; visible: boolean; macHost?: boolean }) {
   const t = useSunshineText();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -32,7 +32,9 @@ export function NativeBootStatus({ progress, visible }: { progress: BootProgress
     </div>
     {progress.state === 'waiting' && <>
       {progress.reason === 'ready' && <p className="text-xs text-muted-foreground">
-        {t('如果电脑刚重启，请先登录 Windows。共享恢复后会自动连接。',
+        {macHost ? t('如果 Mac 刚重启，请先在远端登录。共享恢复后会自动连接。',
+          'If the remote Mac just restarted, sign in there first. TD will connect when sharing resumes.')
+          : t('如果电脑刚重启，请先登录 Windows。共享恢复后会自动连接。',
           'If the computer just restarted, sign in to Windows. TD will connect when sharing resumes.')}
       </p>}
       <p className="text-xs tabular-nums text-muted-foreground">

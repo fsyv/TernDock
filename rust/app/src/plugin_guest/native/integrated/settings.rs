@@ -295,6 +295,7 @@ fn application_picker_result(selected: Option<Value>) -> Value {
     selected.unwrap_or_else(|| json!({"type":"applications","action":"read"}))
 }
 
+#[cfg(windows)]
 pub(super) async fn dispatch(
     plugins: &Plugins, window: &WebviewWindow, id: &str, raw: &Value,
 ) -> Result<(),String> {
@@ -312,6 +313,18 @@ pub(super) async fn dispatch(
         let host = state.hosts.get(id).filter(|h| !h.tx.is_closed()).ok_or(CLOSED)?;
         (host.settings.clone(),host.tx.clone())
     };
+    dispatch_checked(settings, sender, window, raw).await
+}
+
+// Both desktop hosts share the same native picker, drop leases and
+// connection generation checks. No path comes from a renderer.
+pub(super) async fn dispatch_checked(
+    settings: Arc<Mutex<Settings>>,
+    sender: tokio::sync::mpsc::Sender<Value>,
+    window: &WebviewWindow,
+    raw: &Value,
+) -> Result<(), String> {
+    window.state::<AppLock>().require_unlocked()?;
     let (context, cmd, drops, peer) = {
         let state = settings.lock().unwrap();
         let (context,cmd) = state.command(raw)?;

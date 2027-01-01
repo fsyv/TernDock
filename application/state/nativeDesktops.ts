@@ -70,9 +70,7 @@ export function useNativeDesktopChoices(): NativeDesktopChoice[] {
   return useMemo(() => plugins.flatMap(({ id, manifest, enabled }) => {
     const entry = manifest?.main.native;
     if (!manifest || entry?.kind !== 'desktop') return [];
-    return [{ id, name: manifest.name, defaultPort: entry.defaultPort, enabled,
-      capabilities: entry.capabilities?.filter(capability =>
-        entry.platform === 'windows-x86_64' || (capability !== 'discovery' && capability !== 'wake')) }];
+    return [{ id, name: manifest.name, defaultPort: entry.defaultPort, enabled, capabilities: entry.capabilities }];
   }), [plugins]);
 }
 // Keep contributions warm while the vault is open. In particular, don't insert

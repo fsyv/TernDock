@@ -3,8 +3,10 @@
 use dispatch2::DispatchQueue;
 use objc2::{MainThreadMarker, rc::autoreleasepool};
 use objc2_app_kit::{
-    NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF,
+    NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeString,
+    NSPasteboardTypeTIFF,
 };
+use objc2_foundation::ns_string;
 
 /// Call without holding a session lock. Only copy the native value here.
 /// Decoding, filesystem work and protocol I/O must stay on the worker.
@@ -25,6 +27,69 @@ pub fn text() -> Result<String, String> {
 
 pub fn change_count() -> u64 {
     on_main(|| NSPasteboard::generalPasteboard().changeCount() as u64)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Content {
+    Files,
+    Image,
+    Text,
+    Private,
+    Other,
+}
+
+// Finder advertises a plain-text fallback alongside file URLs. Never sync
+// that fallback as text, even if the peer has not been granted file access.
+fn classify(private: bool, files: bool, text: bool, image: bool) -> Content {
+    if private {
+        Content::Private
+    } else if files {
+        Content::Files
+    } else if text {
+        Content::Text
+    } else if image {
+        Content::Image
+    } else {
+        Content::Other
+    }
+}
+
+/// Inspect available formats without reading any files, pixels or strings.
+pub fn content() -> (u64, Content) {
+    on_main(|| inspect(&NSPasteboard::generalPasteboard()))
+}
+
+fn inspect(board: &NSPasteboard) -> (u64, Content) {
+    let revision = board.changeCount() as u64;
+    let kind = board.types().map_or(Content::Other, |types| {
+        let private = types.containsObject(ns_string!("org.nspasteboard.ConcealedType"))
+            || types.containsObject(ns_string!("org.nspasteboard.TransientType"));
+        // SAFETY: all four type identifiers are immutable AppKit constants.
+        unsafe {
+            classify(
+                private,
+                types.containsObject(NSPasteboardTypeFileURL),
+                types.containsObject(NSPasteboardTypeString),
+                types.containsObject(NSPasteboardTypePNG)
+                    || types.containsObject(NSPasteboardTypeTIFF),
+            )
+        }
+    });
+    (revision, kind)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_remote_paste_uses_the_most_specific_permitted_representation() {
+        assert_eq!(classify(false, true, true, true), Content::Files);
+        assert_eq!(classify(false, false, true, true), Content::Text);
+        assert_eq!(classify(false, false, false, true), Content::Image);
+        assert_eq!(classify(true, true, true, true), Content::Private);
+        assert_eq!(classify(false, false, false, false), Content::Other);
+    }
 }
 
 fn read_text(board: &NSPasteboard) -> Result<String, String> {
@@ -89,8 +154,39 @@ pub fn smoke_test() -> bool {
     });
     on_main(|| {
         let board = NSPasteboard::pasteboardWithName(&NSString::from_str(&name));
+        let formats = smoke_formats(&board);
         // SAFETY: release only the private board allocated above, after all workers exit.
         let _: () = unsafe { objc2::msg_send![&*board, releaseGlobally] };
-    });
-    passed
+        passed && formats
+    })
+}
+
+// Empty representations are sufficient to exercise AppKit type selection
+// and changeCount without touching the general pasteboard or any real file.
+#[cfg(debug_assertions)]
+fn smoke_formats(board: &NSPasteboard) -> bool {
+    use objc2_foundation::NSData;
+    let data = NSData::new();
+    // SAFETY: these identifiers are immutable AppKit constants.
+    let (file, png, text) = unsafe {
+        (NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeString)
+    };
+    for (ty, kind) in [(file, Content::Files), (png, Content::Image)] {
+        let mut previous = None;
+        for _ in 0..2 {
+            board.clearContents();
+            if !board.setData_forType(Some(&data), ty) {
+                return false;
+            }
+            let (revision, observed) = inspect(board);
+            if observed != kind || previous == Some(revision) || inspect(board) != (revision, kind) {
+                return false;
+            }
+            previous = Some(revision);
+        }
+    }
+    board.clearContents();
+    board.setString_forType(ns_string!("Example"), text)
+        && board.setData_forType(Some(&data), ns_string!("org.nspasteboard.ConcealedType"))
+        && inspect(board).1 == Content::Private
 }

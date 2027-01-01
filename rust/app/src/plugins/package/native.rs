@@ -15,12 +15,12 @@ pub(super) fn verify(
     let mac = manifest["main"]["native"]["platform"]
         .as_str()
         .is_some_and(|p| p.starts_with("macos-"));
-    let host = manifest["main"]["native"]["kind"] == "host";
+    let needs_broker = !mac && manifest["main"]["native"]["kind"] == "host";
     if manifest["main"]["native"]["api"] != 2
         || entries.contains_key("client.exe") == mac
         || entries.contains_key("client") != mac
-        || entries.contains_key("broker.exe") != host
-        || entries.contains_key("broker.ed25519") != host
+        || entries.contains_key("broker.exe") != needs_broker
+        || entries.contains_key("broker.ed25519") != needs_broker
     {
         return Err("Native package contents do not match the manifest".into());
     }
@@ -169,5 +169,26 @@ mod tests {
             assert!(check(&files).contains("Unexpected"));
             files.remove(asset);
         }
+
+        // A well-shaped but unsigned package must still fail publisher verification.
+        let host = |platform: &str| json!({"main":{"native":{
+            "api":2,"platform":platform,"kind":"host"
+        }}});
+        let windows = host("windows-x86_64");
+        let mac = host("macos-aarch64");
+        let error = |manifest: &Value, entries: &BTreeMap<String, Entry>| {
+            verify(manifest, entries, &[0; 64]).unwrap_err()
+        };
+        assert!(error(&windows, &files).contains("contents"));
+        files.insert("broker.exe".into(), entry());
+        files.insert("broker.ed25519".into(), entry());
+        assert!(error(&windows, &files).contains("signature"));
+        files.remove("client.exe");
+        files.insert("client".into(), entry());
+        assert!(error(&mac, &files).contains("contents"));
+        files.remove("broker.exe");
+        assert!(error(&mac, &files).contains("contents"));
+        files.remove("broker.ed25519");
+        assert!(error(&mac, &files).contains("signature"));
     }
 }

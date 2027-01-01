@@ -16,7 +16,7 @@ mod chat_files;
 mod clipboard;
 mod crash_logs;
 mod desktop_settings;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod device_checks;
 mod app_lock;
 #[cfg(windows)]
@@ -242,6 +242,14 @@ fn desktop_window<'a>(
         .state::<remote_desktop::recordings::Recordings>()
         .origin();
     let links = app.clone();
+    #[cfg(target_os = "macos")]
+    let native_av1 = deskferry_stream::macos::supports_av1();
+    #[cfg(not(target_os = "macos"))]
+    let native_av1 = false;
+    #[cfg(target_os = "macos")]
+    let finder_links = sunshine::launch::finder::extension(app).is_some();
+    #[cfg(not(target_os = "macos"))]
+    let finder_links = false;
     #[cfg(windows)]
     let plugin_host_available = app.try_state::<plugin_guest::Plugins>().is_some();
     #[cfg(not(windows))]
@@ -319,7 +327,7 @@ fn desktop_window<'a>(
             }
         })
         .initialization_script(format!(
-            "const netcattyPluginHostAvailable = {plugin_host_available};\nconst netcattyWindowsBuild = {windows_build};\nconst netcattyDoubleClick = {double_click};\nconst netcattyCattyNativeReviews = {catty_native_reviews};\n{}",
+            "const netcattyFinderLinks = {finder_links};\nconst netcattyNativeAv1 = {native_av1};\nconst netcattyPluginHostAvailable = {plugin_host_available};\nconst netcattyWindowsBuild = {windows_build};\nconst netcattyDoubleClick = {double_click};\nconst netcattyCattyNativeReviews = {catty_native_reviews};\n{}",
             include_str!("bridge.js")
         ))
 }
@@ -683,6 +691,8 @@ fn main() {
                 fonts::terminal_ligature_font,
                 clipboard::clipboard_data,
                 clipboard::clipboard_image_png,
+                #[cfg(target_os = "macos")]
+                clipboard::clipboard_for_sync,
                 ssh::auth::totp::preview_totp,
                 #[cfg(windows)]
                 ssh::auth::totp::scan_totp_screen,
@@ -728,6 +738,8 @@ fn main() {
                 remote_desktop::stop_remote_desktop,
                 remote_desktop::remote_desktop_certificate,
                 remote_desktop::remote_desktop_displays,
+                #[cfg(target_os = "macos")]
+                remote_desktop::remote_input_delay,
                 #[cfg(windows)]
                 remote_desktop::keyboard::set_remote_desktop_keyboard_grab,
                 remote_desktop::clipboard_files::save_remote_clipboard_file,
@@ -799,17 +811,21 @@ fn main() {
                 plugin_guest::plugins_request,
                 #[cfg(target_os = "macos")]
                 mac_native_plugins::plugins_request,
+                #[cfg(target_os = "macos")]
+                mac_native_plugins::host::native_host,
                 #[cfg(windows)]
                 plugin_guest::native::integrated::native_host,
                 #[cfg(windows)]
                 plugin_guest::native::integrated::consent::native_host_consent,
                 #[cfg(windows)]
                 plugin_guest::native::lan::native_lan,
+                #[cfg(target_os = "macos")]
+                mac_native_plugins::lan::native_lan,
                 #[cfg(windows)]
                 plugin_guest::native::driver::stage_display_driver,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 device_checks::check_local_device,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 device_checks::control_local_check,
                 #[cfg(windows)]
                 plugin_guest::commit_plugin_host_stream,
@@ -1050,6 +1066,10 @@ fn main() {
             if let tauri::RunEvent::ExitRequested { code: None, ref api, .. } = event
                 && desktop_tray::main_deferred(app) {
                 api.prevent_exit();
+            }
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { ref urls } = event {
+                sunshine::launch::finder::receive(app, urls);
             }
             #[cfg(target_os = "macos")]
             if matches!(event, tauri::RunEvent::Reopen { .. }) {

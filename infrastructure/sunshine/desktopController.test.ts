@@ -22,14 +22,15 @@ const actions = (...list: unknown[]) => ({
   sessionId: id, actions: JSON.stringify(list), expiresAt: Date.now() + 10000, runId: 'fixture',
 });
 
-function fixture(t: TestContext, onInput?: (event: SunshineDesktopInput) => Promise<boolean>,
+function fixture(t: TestContext, onInput?: (event: SunshineDesktopInput) => Promise<boolean | { ok: false; manualInput?: true; inputRejection?: string; error?: string }>,
   protocol: StreamControlProtocol = 'sunshine') {
   let preempt!: () => void;
   const calls: (string | SunshineDesktopInput)[] = [];
   t.mock.method(sunshine, 'desktopRequest', async (sessionId: string, op: string, event?: SunshineDesktopInput) => {
     assert.equal(sessionId, id);
     calls.push(event ?? op);
-    return { ok: event && onInput ? await onInput(event) : true, png: 'YWJj' };
+    const outcome = event && onInput ? await onInput(event) : true;
+    return typeof outcome === 'boolean' ? { ok: outcome, png: 'YWJj' } : outcome;
   });
   t.mock.method(sunshine, 'subscribe', (sessionId: string, handler: (event: SunshineEvent) => void) => {
     preempt = () => handler({ type: 'desktopPreempt', sessionId, hostId: 'fixture' });
@@ -165,6 +166,55 @@ test('a companion desktop keeps its provider from session creation through MCP a
   assert.deepEqual(calls, [{ type: 'move', x: 123, y: 794 }]);
   dispose();
   assert.equal(getRemoteDesktopControllerState(id), null);
+});
+
+test('local input held before an MCP action reports takeover without replay or extra release', async t => {
+  const session = fixture(t, async () => ({ ok: false, manualInput: true } as const),
+    desktopProtocol('example.vendor.viewer'));
+  const result = await handle('remoteDesktop.act', actions(
+    { type: 'key', key: 'Enter' }, { type: 'type', text: 'never sent' },
+  ));
+  assert.equal(result.code, 'USER_PREEMPTED');
+  assert.equal(result.completedActions, 0);
+  assert.deepEqual(session.calls, [{ type: 'key', vk: 13, down: true, modifiers: 0 }]);
+  assert.equal(listRemoteDesktopAuditEntries(id)[0].outcome, 'preempted');
+});
+
+for (const [status, code] of [
+  ['background', 'TARGET_NOT_FOREGROUND'], ['outside', 'OUTSIDE_TARGET'],
+  ['inactive', 'SCREEN_CHANGED'], ['unexpected status', 'ACTION_FAILED'],
+]) {
+  test('view input rejection stops the batch and redacts host text for ' + status, async t => {
+    const session = fixture(t, async () => ({ ok: false, inputRejection: status, error: 'private title' } as const),
+      desktopProtocol('example.vendor.viewer'));
+    const result = await handle('remoteDesktop.act', actions(
+      { type: 'key', key: 'Enter' }, { type: 'type', text: 'not sent' },
+    ));
+    assert.equal(result.code, code);
+    assert.match(String(result.error), /Read the screen/);
+    assert.equal(result.completedActions, 0);
+    assert.deepEqual(session.calls, [{ type: 'key', vk: 13, down: true, modifiers: 0 }, 'release']);
+    assert.doesNotMatch(JSON.stringify([result, listRemoteDesktopAuditEntries(id)]), /private title|unexpected status|not sent/);
+  });
+}
+
+test('a dialog closing on Enter never authorizes a replay when key-up is refused', async t => {
+  const session = fixture(t, async event => event.type !== 'key' || event.down,
+    desktopProtocol('example.vendor.viewer'));
+  const result = await handle('remoteDesktop.act', actions(
+    { type: 'key', key: 'Enter' }, { type: 'type', text: 'must not reach the next window' },
+  ));
+  assert.equal(result.ok, false);
+  assert.equal(result.completedActions, 0);
+  assert.equal(result.code, 'ACTION_FAILED');
+  assert.match(String(result.error), /may have taken effect.*Read the screen/);
+  assert.deepEqual(session.calls, [
+    { type: 'key', vk: 13, down: true, modifiers: 0 },
+    { type: 'key', vk: 13, down: false, modifiers: 0 }, 'release',
+  ]);
+  const [audit] = listRemoteDesktopAuditEntries(id);
+  assert.equal(audit.error, result.error);
+  assert.doesNotMatch(JSON.stringify(audit), /must not reach/);
 });
 
 test('native input preempts a pending async drag and releases only automated inputs', async t => {

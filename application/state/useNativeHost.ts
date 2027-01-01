@@ -5,7 +5,9 @@ import type { TransferRequest } from '../../domain/nativeWorkspace';
 
 type PendingRequest = { type: HostCommand['type']; steamId?: string; reading: boolean };
 
-export function useNativeHost(pluginId: string) {
+export function useNativeHost(pluginId: string, onOpen?: () => void) {
+  const openHost = useRef(onOpen);
+  useEffect(() => { openHost.current = onOpen; }, [onOpen]);
   const [view, setView] = useState<HostView>({});
   const [pending, setPending] = useState<PendingRequest>();
   const [retry, setRetry] = useState(0);
@@ -94,6 +96,10 @@ export function useNativeHost(pluginId: string) {
     };
     void nativeHost.subscribe(pluginId, event => {
       if (disposed) return;
+      if (event.type === 'openSettings') {
+        openHost.current?.();
+        return;
+      }
       // Connection status and pause events never acknowledge a Steam permission change.
       const statusWhileSaving = waiting.current?.steamId
         && (event.type === 'state' || event.type === 'sharing' || event.type === 'pause');

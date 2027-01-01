@@ -24,6 +24,8 @@ pub(crate) mod external_edits;
 mod scp;
 mod sudo;
 pub mod transfers;
+#[cfg(all(test, target_os = "macos"))]
+mod openssh_tests;
 
 const READ_LIMIT: u64 = 10 * 1024 * 1024;
 
@@ -851,8 +853,16 @@ async fn operate_connection(
     if connection.is_scp() {
         return scp::operate(connection, operation, &encoding).await;
     }
-    let sftp = connection.sftp()?;
-    let mut gb18030 = encoding.use_gb18030(&connection.gb18030);
+    operate_subsystem(connection.sftp()?, &connection.gb18030, operation, encoding).await
+}
+
+async fn operate_subsystem(
+    sftp: &SftpSession,
+    previous_encoding: &AtomicBool,
+    operation: Operation,
+    encoding: FilenameEncoding,
+) -> Result<Value, String> {
+    let mut gb18030 = encoding.use_gb18030(previous_encoding);
     match operation {
         Operation::Home => {
             let result = sftp.canonicalize(".").await;
@@ -886,7 +896,7 @@ async fn operate_connection(
                 });
                 if invalid_utf8 || strong_utf8 {
                     gb18030 = invalid_utf8;
-                    connection.gb18030.store(gb18030, Ordering::Release);
+                    previous_encoding.store(gb18030, Ordering::Release);
                 }
             }
             let mut listing = Vec::with_capacity(entries.len());

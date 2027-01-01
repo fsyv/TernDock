@@ -2,13 +2,15 @@
 //! an exclusive lease. No native input event or capture targets the local desktop.
 mod capture;
 mod controls;
+pub(super) mod microphone;
 #[path = "../../../sunshine-player/src/desktop_input.rs"]
 mod input;
+pub(super) mod metrics;
 
 use super::{AppLock, Session, error, hosts};
 use deskferry_stream::{
     AgentClipboard, AgentClipboardKind, AudioConfig, Clipboard, ClipboardKind, Config, Connection,
-    Frame, Sink, Status, VIDEO_H264, VideoConfig, macos::Media,
+    Frame, Sink, Status, VIDEO_AV1, VIDEO_H264, VIDEO_HEVC, VideoConfig, macos::Media,
 };
 use deskferry_sunshine::{DisplayTarget, LaunchOptions};
 use serde_json::{Value, json};
@@ -22,24 +24,99 @@ use std::{
 };
 use tauri::Manager;
 
+use super::View;
+use uuid::Uuid;
+
 static PLAYER: Mutex<()> = Mutex::new(());
+
+fn eligible(view: &View, owner: &str, connection: Uuid) -> bool {
+    view.owner == owner
+        && view.connection_id == connection
+        && view.ready
+        && !view.stopped
+        && view.input["config"]["viewOnly"] == false
+        && view
+            .layout
+            .as_ref()
+            .is_some_and(|(_, layout)| layout.visible && layout.focused)
+}
+
+fn foreground(session: &Session, owner: &str, connection: Uuid) -> bool {
+    // No View lock while Tauri marshals the focus query onto AppKit.
+    session
+        .app
+        .get_webview_window(owner)
+        .is_some_and(|window| window.is_focused().unwrap_or(false))
+        && session.current()
+        && eligible(&session.view.lock().unwrap(), owner, connection)
+}
+
+pub(super) fn request_paste(session: &Session, owner: &str) -> Result<(), String> {
+    let id = session.view.lock().unwrap().connection_id;
+    if !foreground(session, owner, id) {
+        return Err("请在当前可控制的串流窗口中键入剪贴板。".into());
+    }
+    let revision = crate::native_bridge::mac_clipboard::text_revision(
+        netcatty_macos_login::pasteboard::content(),
+    )?;
+    session.send(json!({"type":"paste","owner":owner,"connection":id,"clipboardRevision":revision}))
+}
+
+// ServerCodecModeSupport and Moonlight's decoder bitmask use different AV1 bits.
+// Offer only 8-bit 4:2:0. Keep H.264 in every offer, as on Windows.
+fn formats(codec: &str, modes: u32, hevc: bool, av1: bool) -> i32 {
+    VIDEO_H264 | match codec {
+        "av1" if av1 && modes & 0x0001_0000 != 0 => VIDEO_AV1,
+        "auto" | "hevc" if hevc && modes & 0x0100 != 0 => VIDEO_HEVC,
+        _ => 0,
+    }
+}
 
 #[derive(Default, Clone, Copy)]
 struct Video {
+    format: i32,
+    failed_keys: u8,
     size: (u32, u32),
     hardware: bool,
-    count: u64,
-    decode_ms: f64,
+    frames: metrics::Frames,
+}
+
+impl Video {
+    fn label(&self) -> &'static str {
+        match self.format {
+            VIDEO_AV1 => "AV1",
+            VIDEO_HEVC => "HEVC",
+            _ => "H.264",
+        }
+    }
+
+    fn needs_compatibility(&self) -> bool {
+        matches!(self.format, VIDEO_AV1 | VIDEO_HEVC) && self.failed_keys >= 2
+    }
+
+    fn record(&mut self, result: Option<(u32, u32, bool)>, elapsed: Duration) -> bool {
+        self.frames.received += 1;
+        let Some((w, h, hardware)) = result else {
+            return false;
+        };
+        self.frames.decoded += 1;
+        self.frames.decode += elapsed;
+        self.size = (w, h);
+        self.hardware = hardware;
+        true
+    }
 }
 
 struct Output {
     surface: Arc<Media>,
     video: Mutex<Video>,
+    offered: i32,
     hardware: bool,
     verified: AtomicBool,
     ended: AtomicBool,
     volume: AtomicU8,
     clipboard: Mutex<Option<String>>,
+    motors: Mutex<controls::Motors>,
 }
 
 impl Output {
@@ -57,22 +134,33 @@ impl Output {
 
 impl Sink for Output {
     fn video_setup(&self, config: VideoConfig) -> bool {
-        config.format == VIDEO_H264
-            && (1..=8192).contains(&config.width)
-            && (1..=8192).contains(&config.height)
+        if !matches!(config.format, VIDEO_H264 | VIDEO_HEVC | VIDEO_AV1)
+            || config.format & self.offered == 0
+            || !(1..=8192).contains(&config.width)
+            || !(1..=8192).contains(&config.height)
+        {
+            return false;
+        }
+        self.video.lock().unwrap().format = config.format;
+        true
     }
 
     fn video(&self, frame: Frame<'_>) -> bool {
         let start = Instant::now();
-        let Some((w, h, hardware)) = self.surface.decode(frame.data, self.hardware) else {
-            return false;
+        let format = self.video.lock().unwrap().format;
+        let result = match format {
+            VIDEO_HEVC => self.surface.decode_annex_b(frame.data, self.hardware, true),
+            VIDEO_AV1 => self.surface.decode_av1(frame.data, frame.keyframe),
+            VIDEO_H264 => self.surface.decode(frame.data, self.hardware),
+            _ => return false,
         };
         let mut video = self.video.lock().unwrap();
-        video.count += 1;
-        video.size = (w, h);
-        video.hardware = hardware;
-        video.decode_ms = start.elapsed().as_secs_f64() * 1000.0;
-        true
+        if result.is_some() {
+            video.failed_keys = 0;
+        } else if frame.keyframe {
+            video.failed_keys = video.failed_keys.saturating_add(1);
+        }
+        video.record(result, start.elapsed())
     }
 
     fn status(&self, status: Status) {
@@ -103,6 +191,13 @@ impl Sink for Output {
     fn clipboard(&self, item: Clipboard<'_>) {
         if item.kind == ClipboardKind::Text {
             self.receive_text(item.data);
+        }
+    }
+
+    fn rumble(&self, effect: deskferry_stream::Rumble) {
+        // Never block the transport on a WebView callback.
+        if self.verified.load(Ordering::Acquire) && !self.ended.load(Ordering::Acquire) {
+            self.motors.lock().unwrap().receive(effect);
         }
     }
 
@@ -140,17 +235,15 @@ fn validate(config: &Value) -> Result<(), String> {
     ] {
         number(config, field, range)?;
     }
-    if !matches!(config["codec"].as_str(), Some("auto" | "h264"))
+    if !matches!(config["codec"].as_str(), Some("auto" | "h264" | "hevc" | "av1"))
         || config["hdr"] == true
         || config["chroma444"] == true
     {
         return Err(
-            "macOS 当前支持 H.264 SDR 4:2:0，请选择自动或 H.264，关闭 HDR 和 4:4:4。".into(),
+            "请选择受支持的视频编码和 SDR 4:2:0。".into(),
         );
     }
-    if config["microphone"] == true {
-        return Err("macOS 串流暂不支持麦克风，请在主机设置中关闭。".into());
-    }
+    // A saved Windows microphone preference never grants local capture.
     Ok(())
 }
 
@@ -165,6 +258,7 @@ fn needs_reopen(old: &Value, new: &Value) -> bool {
         "hostAudio",
         "audio",
         "hardware",
+        "codec",
         "bitrate",
         "autoBitrate",
         "quality",
@@ -177,7 +271,29 @@ fn needs_reopen(old: &Value, new: &Value) -> bool {
 enum Next {
     Closed,
     Restart,
+    Microphone(bool),
+    Compatibility,
     Interrupted,
+    // The live player already revoked input and notified the UI before
+    // dropping the transport, which can block during a desktop switch.
+    LostVideo,
+}
+
+#[derive(Default)]
+struct FrameWait {
+    requested: bool,
+}
+
+impl FrameWait {
+    // Ask once per gap, including when the first IDR was lost. A static
+    // desktop must not create a stream of keyframe requests.
+    fn request_due(&mut self, gap: Duration) -> bool {
+        if gap < Duration::from_secs(2) || self.requested {
+            return false;
+        }
+        self.requested = true;
+        true
+    }
 }
 
 // A launch GET has side effects. A malformed or lost response is not
@@ -209,6 +325,57 @@ impl super::View {
 }
 
 impl Session {
+    // AppKit must not lock the session. Use the same generation-bound input
+    // path as a WebView gesture on both Sunshine and native plugin streams.
+    pub(super) fn window_keys(self: &Arc<Self>, generation: u64, capture: Option<u64>) -> deskferry_stream::macos::WindowKeys {
+        use deskferry_stream::macos::WindowInput;
+        let session = Arc::downgrade(self);
+        Box::new(move |input| {
+            let Some(session) = session.upgrade() else { return false };
+            let release = matches!(input, WindowInput::Blur | WindowInput::Release | WindowInput::Escape { down: false, .. });
+            let event = match input {
+                WindowInput::CommandTap => json!({"type":"commandTap"}),
+                WindowInput::Capture(locked) => json!({"type":"captureResult","id":capture,"locked":locked}),
+                WindowInput::Motion(x, y) => json!({"type":"relative","delta":[x,y]}),
+                WindowInput::Blur => json!({"type":"blur"}),
+                WindowInput::Release => json!({"type":"releaseCapture"}),
+                WindowInput::Escape { down, modifiers } => {
+                    json!({"type":"key","vk":27,"down":down,"modifiers":modifiers})
+                }
+                WindowInput::EditChord { vk, shift } => json!({"type":"editChord","vk":vk,"shift":shift}),
+            };
+            let packet = json!({"type":"manualInput","desktopGeneration":generation,"event":event});
+            if session.send(packet).is_ok() {
+                return true;
+            }
+            if release {
+                // A saturated adapter queue must never leave pressed keys behind.
+                session.adapter_stop.cancel();
+            }
+            false
+        })
+    }
+
+    fn renderer_visible(&self) -> bool {
+        let owner = {
+            let view = self.view.lock().unwrap();
+            if view.stopped
+                || !view
+                    .layout
+                    .as_ref()
+                    .is_some_and(|(_, layout)| layout.visible)
+            {
+                return false;
+            }
+            view.owner.clone()
+        };
+        // A selected pane can still be minimized. Never hold the session
+        // mutex while asking AppKit about the native window.
+        self.app.get_webview_window(&owner).is_some_and(|window| {
+            window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true)
+        })
+    }
+
     fn current(&self) -> bool {
         !self.view.lock().unwrap().stopped && self.app.state::<AppLock>().require_unlocked().is_ok()
     }
@@ -229,6 +396,8 @@ impl Session {
         let mut retries = 0;
         let mut identity = None;
         let mut recovery = capture::Recovery::default();
+        let mut compatibility = false;
+        let mut mic_channel = None;
         while self.current() {
             generation += 1;
             let input = self.view.lock().unwrap().input.clone();
@@ -251,6 +420,10 @@ impl Session {
             if identity.get_or_insert_with(|| id.clone()) != &id {
                 return Err("Sunshine 主机、固定输出或应用入口已改变，请重新打开会话。".into());
             }
+            // Never launch a game again just to recover a decoder.
+            if (compatibility || mic_channel.is_some()) && prepared.info.current_app != Some(prepared.app_id) {
+                return Err("串流已结束，未重新启动应用。请确认主机后重新连接。".into());
+            }
             if retries > 0 && input.get("appId").is_some() && prepared.info.current_app.is_none() {
                 // Only an authenticated, identity-checked idle host can end an
                 // app window. A failed first launch must remain actionable.
@@ -267,6 +440,8 @@ impl Session {
                 input["config"].clone(),
                 generation,
                 &mut recovery,
+                compatibility,
+                mic_channel.take().unwrap_or(false),
             );
             if let Some(media) = self.view.lock().unwrap().surface.take() {
                 media.hide();
@@ -274,10 +449,19 @@ impl Session {
             if !self.current() {
                 break;
             }
-            match result? {
+            let next = result?;
+            match next {
                 Next::Closed => break,
-                Next::Restart => retries = 0,
-                Next::Interrupted => {
+                Next::Microphone(offer) => mic_channel = Some(offer),
+                Next::Restart => {
+                    retries = 0;
+                    compatibility = false;
+                }
+                Next::Compatibility => {
+                    compatibility = true;
+                    self.notify_player(json!({"type":"status","message":"解码失败，正在使用 H.264 恢复当前串流…"}));
+                }
+                Next::Interrupted | Next::LostVideo => {
                     if started.elapsed() >= Duration::from_secs(30) {
                         retries = 0;
                     }
@@ -289,9 +473,18 @@ impl Session {
                     retries += 1;
                 }
             }
-            self.notify_player(json!({"type":"reconnecting"}));
+            if next != Next::LostVideo {
+                self.notify_player(json!({"type":"reconnecting"}));
+            }
             if retries != 0 {
-                std::thread::sleep(Duration::from_secs(3));
+                // Give the previous stream a short settling interval. Keep
+                // the full backoff for failed starts and repeated failures.
+                let delay = if next == Next::LostVideo && retries == 1 {
+                    Duration::from_millis(500)
+                } else {
+                    Duration::from_secs(3)
+                };
+                std::thread::sleep(delay);
             }
         }
         Ok(())
@@ -304,6 +497,8 @@ impl Session {
         mut config: Value,
         generation: u64,
         recovery: &mut capture::Recovery,
+        compatibility: bool,
+        mic_channel: bool,
     ) -> Result<Next, String> {
         let mut options = LaunchOptions {
             app_id: host.app_id,
@@ -380,14 +575,27 @@ impl Session {
         if !self.current() {
             return Ok(Next::Closed);
         }
+        let hardware = config["hardware"] != false;
+        let offered = if compatibility {
+            VIDEO_H264
+        } else {
+            formats(
+                config["codec"].as_str().unwrap_or("auto"),
+                host.info.codec_modes,
+                hardware && deskferry_stream::macos::supports_hevc(),
+                hardware && deskferry_stream::macos::supports_av1(),
+            )
+        };
         let output = Arc::new(Output {
+            offered,
             surface: Arc::new(Media::new().ok_or("无法初始化 macOS 播放器。")?),
             video: Mutex::default(),
-            hardware: config["hardware"] != false,
+            hardware,
             verified: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             volume: AtomicU8::new(volume(&config)),
             clipboard: Mutex::default(),
+            motors: Mutex::default(),
         });
         let stream = Config {
             host: host.address,
@@ -403,8 +611,17 @@ impl Session {
             remote_input_iv: launch.input_iv,
             audio: config["audio"] == true,
         };
-        let mut link = match Connection::start(stream, output.clone()) {
+        let stream_options = deskferry_stream::StreamOptions {
+            video_formats: offered,
+            microphone: mic_channel,
+            ..Default::default()
+        };
+        let mut link = match Connection::start_with_options(stream, output.clone(), stream_options) {
             Ok(link) => link,
+            Err(_) if mic_channel => {
+                self.notify_player(json!({"type":"status","message":"无法建立麦克风通道，正在恢复原串流。"}));
+                return Ok(Next::Microphone(false));
+            }
             Err(reason) if generation > 1 && config["autoReconnect"] == true => {
                 self.notify_player(json!({"type":"status","message":error(reason)}));
                 return Ok(Next::Interrupted);
@@ -435,41 +652,81 @@ impl Session {
                 return Ok(Next::Closed);
             }
         };
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while output.video.lock().unwrap().count == 0 {
+        let waiting_since = Instant::now();
+        let mut wait = FrameWait::default();
+        loop {
+            let video = *output.video.lock().unwrap();
+            if video.frames.decoded > 0 {
+                break;
+            }
+            if video.needs_compatibility() {
+                return Ok(Next::Compatibility);
+            }
             if !self.current() {
                 return Ok(Next::Closed);
             }
             if output.ended.load(Ordering::Acquire) {
                 return Ok(Next::Interrupted);
             }
-            if Instant::now() > deadline {
+            if waiting_since.elapsed() > Duration::from_secs(15) {
+                // Some hosts send only one IDR on a static screen. A failed
+                // keyframe must still get the same bounded recovery as motion.
+                if video.failed_keys > 0 && matches!(video.format, VIDEO_HEVC | VIDEO_AV1) {
+                    return Ok(Next::Compatibility);
+                }
                 self.notify_player(json!({"type":"error","startCode":"NO_FIRST_FRAME",
-                    "message":"VideoToolbox 未收到可解码的 H.264 首帧。"}));
+                    "message":format!("VideoToolbox 未收到可解码的 {} 首帧。", video.label())}));
                 return Ok(Next::Closed);
+            }
+            if wait.request_due(waiting_since.elapsed()) {
+                let _ = link.request_keyframe();
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         recovery.verified(returning);
+        // WebKit hides the local pointer only over the controlled picture.
+        // This player does not render a separate cursor shape. On resume
+        // explicitly undo a previous client's request for cursor-free video.
+        if link.host_features().unwrap_or_default() & deskferry_stream::HOST_CURSOR_SHAPE != 0 {
+            let _ = link.set_local_cursor(false);
+        }
         self.view.lock().unwrap().surface = Some(output.surface.clone());
         output.verified.store(true, Ordering::Release);
         let mut desktop_generation = generation << 32;
         self.notify_player(json!({"type":"ready","desktopGeneration":desktop_generation}));
         self.place()?;
         let mut controls = controls::Controls::default();
+        let mut mic = microphone::Forwarding::default();
+        if mic_channel {
+            let message = if microphone::available(&link) {
+                "麦克风通道已就绪。请在「更多」中再次开启麦克风。"
+            } else {
+                "主机未接受麦克风通道，请检查 Sunshine 麦克风设置。"
+            };
+            self.notify_player(json!({"type":"status","message":message}));
+        }
         let mut stats = Instant::now();
         let mut previous_bytes = None;
         let initial = *output.video.lock().unwrap();
-        let mut count = initial.count;
+        let mut previous = initial.frames;
+        let mut renderer = metrics::Renderer::default();
         let mut submitted = output.surface.submitted_frames();
         let mut size = initial.size;
         let mut last_frame = Instant::now();
+        wait = FrameWait::default();
         while self.current() {
             if output.ended.load(Ordering::Acquire) {
-                return Ok(Next::Interrupted);
+                self.notify_player(json!({"type":"reconnecting"}));
+                return Ok(Next::LostVideo);
             }
             let video = *output.video.lock().unwrap();
+            if video.needs_compatibility() {
+                self.notify_player(json!({"type":"desktopPreempt"}));
+                controls.release(&mut link)?;
+                return Ok(Next::Compatibility);
+            }
             if video.size != size {
+                mic.stop(self, &mut link, None);
                 // The next approval must refer to the newly decoded desktop.
                 self.notify_player(json!({"type":"desktopPreempt"}));
                 controls.release(&mut link)?;
@@ -477,22 +734,36 @@ impl Session {
                 desktop_generation += 1;
                 self.notify_player(json!({"type":"ready","desktopGeneration":desktop_generation}));
                 size = video.size;
+                // The first frame in this size is the new baseline. A rate
+                // across the boundary would describe two different desktops.
+                previous = video.frames;
+                submitted = output.surface.submitted_frames();
+                previous_bytes = None;
+                stats = Instant::now();
+                last_frame = stats;
+                wait = FrameWait::default();
+                renderer.reset();
                 self.place()?;
             }
             if stats.elapsed() >= Duration::from_secs(1) {
                 let elapsed = stats.elapsed();
-                let decoded_fps = (video.count - count) as f64 / elapsed.as_secs_f64();
+                let frames = video.frames.since(previous);
+                previous = video.frames;
                 let enqueued = output.surface.submitted_frames();
-                let submitted_fps = (enqueued - submitted) as f64 / elapsed.as_secs_f64();
+                let submitted_frames = enqueued - submitted;
                 submitted = enqueued;
-                if video.count != count {
+                let new_frame = frames.decoded != 0;
+                if new_frame {
                     last_frame = Instant::now();
+                    wait = FrameWait::default();
                 }
                 if last_frame.elapsed() >= Duration::from_secs(12) {
-                    return Ok(Next::Interrupted);
+                    self.notify_player(json!({"type":"reconnecting"}));
+                    return Ok(Next::LostVideo);
                 }
-                let new_frame = video.count != count;
-                count = video.count;
+                if wait.request_due(last_frame.elapsed()) {
+                    let _ = link.request_keyframe();
+                }
                 stats = Instant::now();
                 let net = link.network_stats().map_err(error)?;
                 let bitrate = net.video_mbps(previous_bytes, elapsed);
@@ -508,13 +779,26 @@ impl Session {
                 }
                 let audio_output = (config["audio"] == true)
                     .then(|| json!({"state":output.surface.audio_status()}));
-                self.notify_player(json!({"type":"stats","width":size.0,"height":size.1,"codec":"H.264",
+                let presented = renderer.sample(
+                    config["statistics"] == true && self.renderer_visible(),
+                    || output.surface.renderer_metrics(),
+                );
+                let mut event = json!({"type":"stats","width":size.0,"height":size.1,"codec":video.label(),
+                    "hdr":false,"chroma444":false,"decoderFallback":compatibility,
                     "audioOutput":audio_output,"blackDesktop":black.confirmed(),
-                    "hardware":video.hardware,"decodedFps":decoded_fps,"submittedFps":submitted_fps,"decodeMs":video.decode_ms,
+                    "hardware":video.hardware,
                     "loss":net.video_frame_loss_percent,"latency":net.control_rtt_ms,"bitrate":bitrate,
-                    "targetBitrate":requested_mbps,"requestedBitrate":requested_mbps}));
+                    "targetBitrate":requested_mbps,"requestedBitrate":requested_mbps});
+                frames.report(
+                    &mut event,
+                    elapsed.as_secs_f64(),
+                    submitted_frames,
+                    presented,
+                );
+                self.notify_player(event);
             }
             controls.tick(self, &link, &output, &config)?;
+            mic.tick(self, &mut link);
             let mut msg = match rx.recv_timeout(Duration::from_millis(25)) {
                 Ok(msg) => msg,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -523,8 +807,24 @@ impl Session {
             if !self.current() {
                 break;
             }
+            if msg["type"] == "focus" && msg["visible"] == false {
+                renderer.reset();
+            }
+            if (msg["type"] == "focus" && msg["active"] != true)
+                || (msg["type"] == "configure" && msg["config"]["viewOnly"] != false)
+                || msg["type"] == "release"
+            {
+                mic.stop(self, &mut link, None);
+            }
             match msg["type"].as_str() {
                 Some("stop") => break,
+                Some("microphone") => {
+                    if mic.request(self, &mut link, &msg, mic_channel) {
+                        controls.release(&mut link)?;
+                        self.notify_player(json!({"type":"status","message":"正在重连以准备麦克风通道…"}));
+                        return Ok(Next::Microphone(true));
+                    }
+                }
                 Some("reconnect") => return Ok(Next::Restart),
                 Some("rebuildDesktop") => {
                     // Consent only covers the desktop and generation that showed the prompt.
@@ -590,6 +890,9 @@ impl Session {
                         if next["viewOnly"] != config["viewOnly"] {
                             black = Default::default();
                         }
+                        if next["statistics"] != config["statistics"] {
+                            renderer.reset();
+                        }
                         config = next;
                         if reopen {
                             return Ok(Next::Restart);
@@ -601,6 +904,7 @@ impl Session {
                     self,
                     &mut link,
                     &output,
+                    &mut black,
                     &config,
                     desktop_generation,
                     size,
@@ -615,6 +919,43 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn macos_requests_one_keyframe_per_video_gap() {
+        let mut wait = FrameWait::default();
+        assert!(!wait.request_due(Duration::from_millis(1999)));
+        assert!(wait.request_due(Duration::from_secs(2)));
+        assert!(!wait.request_due(Duration::from_secs(11)));
+        wait = FrameWait::default();
+        assert!(wait.request_due(Duration::from_millis(2100)));
+    }
+    #[test]
+    fn macos_video_counts_failed_payloads_but_averages_only_new_successful_decodes() {
+        let mut video = Video::default();
+        let decoded = Some((1280, 720, true));
+        assert!(video.record(decoded, Duration::from_millis(35)));
+        let initial = video.frames;
+        assert!(!video.record(None, Duration::from_millis(12)));
+        assert_eq!(video.size, (1280, 720));
+        let mut empty = json!({});
+        video.frames.since(initial).report(&mut empty, 1.0, 0, None);
+        assert_eq!(
+            empty,
+            json!({"receivedFps":1.0, "decodedFps":0.0, "submittedFps":0.0})
+        );
+        assert!(video.record(decoded, Duration::from_millis(1)));
+        assert!(video.record(decoded, Duration::from_millis(4)));
+        let mut event = json!({});
+        video
+            .frames
+            .since(initial)
+            .report(&mut event, 2.0, 1, Some((0., 1)));
+        assert_eq!(
+            event,
+            json!({"receivedFps":1.5,"decodedFps":1.0,"submittedFps":0.5,
+            "decodeMs":2.5,"renderedFps":0.0,"rendererDrops":1})
+        );
+    }
+
     #[test]
     fn macos_idle_host_only_finishes_a_previously_playing_remote_app() {
         let mut view = super::super::View {
@@ -677,7 +1018,30 @@ mod tests {
         assert!(!needs_reopen(&original, &cfg));
         cfg["fps"] = json!(120);
         assert!(needs_reopen(&original, &cfg));
-        cfg["codec"] = json!("av1");
+        for codec in ["hevc", "av1"] {
+            let mut changed = original.clone();
+            changed["codec"] = json!(codec);
+            assert!(validate(&changed).is_ok());
+            assert!(needs_reopen(&original, &changed));
+        }
+        cfg["codec"] = json!("other");
         assert!(validate(&cfg).is_err());
+    }
+
+    #[test]
+    fn macos_sunshine_sdr_formats_and_bounded_decoder_recovery() {
+        assert_eq!(formats("auto", 0x10101, true, true), VIDEO_H264 | VIDEO_HEVC);
+        assert_eq!(formats("av1", 0x10101, true, true), VIDEO_H264 | VIDEO_AV1);
+        assert_eq!(formats("av1", 0x1000, true, true), VIDEO_H264);
+        assert_eq!(formats("av1", 0x10101, true, false), VIDEO_H264);
+        assert_eq!(formats("hevc", 0x10101, false, true), VIDEO_H264);
+        assert_eq!(formats("auto", 0, true, true), VIDEO_H264);
+        assert_eq!(formats("h264", 0x10101, true, true), VIDEO_H264);
+        let mut video = Video { format: VIDEO_HEVC, failed_keys: 1, ..Video::default() };
+        assert!(!video.needs_compatibility());
+        video.failed_keys += 1;
+        assert!(video.needs_compatibility());
+        video.format = VIDEO_H264;
+        assert!(!video.needs_compatibility());
     }
 }

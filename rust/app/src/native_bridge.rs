@@ -10,6 +10,14 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 pub(crate) mod transfer;
+#[cfg(target_os = "macos")]
+pub(crate) mod mac_clipboard;
+
+// A UI confirmation refers to this connection and paste, not whichever
+// contents happen to be on the clipboard when the user returns to the app.
+pub(crate) fn paste_stamp(connection: uuid::Uuid, kind: &str, revision: u64) -> String {
+    format!("{connection}:{kind}:{revision}")
+}
 const INVALID_DESKTOP_ADDRESS: &str = "此地址无法连接。请使用被控端显示的局域网 IPv4 地址，例如 192.168.1.10。";
 
 pub(crate) fn desktop_address(address: &str) -> Result<std::net::Ipv4Addr, String> {
@@ -251,7 +259,7 @@ impl Child {
         }
         result
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub async fn close_host(&mut self) {
         // EOF releases the Host's control, audio and temporary display leases.
         // stopSharing would additionally revoke the user's saved standby

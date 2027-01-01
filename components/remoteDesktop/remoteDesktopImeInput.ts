@@ -105,6 +105,7 @@ export function positionRemoteImeInput(
   input: HTMLTextAreaElement,
   container: HTMLElement,
   point: { x: number; y: number } | null,
+  alignEndNearEdge = false,
 ) {
   const { clientWidth: width, clientHeight: height, scrollLeft, scrollTop } = container;
   const x = point ? point.x - scrollLeft : width / 2;
@@ -113,7 +114,16 @@ export function positionRemoteImeInput(
   // Reserve expansion room for longer preedit strings without shifting the
   // native candidate window with each keystroke.
   const reserve = Math.max(input.offsetWidth, 240);
-  input.style.left = Math.round(scrollLeft + Math.max(0, Math.min(x, width - reserve))) + 'px';
+  // A content-sized preedit can grow to the left near the right edge.
+  // Keep its insertion end by the click instead of offsetting a short
+  // word by the full 240px. Absolute offsets include actual-size scrolling.
+  if (alignEndNearEdge && point && x >= reserve && x + reserve > width) {
+    input.style.left = 'auto';
+    input.style.right = Math.round(Math.max(0, width - x - 8) - scrollLeft) + 'px';
+  } else {
+    if (alignEndNearEdge) input.style.right = '';
+    input.style.left = Math.round(scrollLeft + Math.max(0, Math.min(x, width - reserve))) + 'px';
+  }
   input.style.top = Math.round(scrollTop + Math.max(0, Math.min(top, height - input.offsetHeight))) + 'px';
 }
 

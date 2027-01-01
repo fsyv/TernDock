@@ -32,6 +32,7 @@ export interface UpdateState {
   downloadError: string | null;
   /** Manual check state — driven by user clicking "Check for Updates" */
   manualCheckStatus: ManualCheckStatus;
+  manualFailure?: UpdateCheckResult['manualFailure'];
 }
 
 export interface UseUpdateCheckResult {
@@ -372,19 +373,20 @@ export function useUpdateCheck(options?: { autoUpdateEnabled?: boolean; enabled?
     if (manual) {
       isCheckingRef.current = true;
       setUpdateState(prev => ({
-        ...prev, isChecking: true, manualCheckStatus: 'checking',
+        ...prev, isChecking: true, manualCheckStatus: 'checking', manualFailure: undefined,
         hasUpdate: false, latestRelease: null, error: null,
       }));
       let result: UpdateCheckResult;
       try {
         const info = await netcattyBridge.get()?.getAppInfo?.();
-        const arch = info?.arch === 'aarch64' ? 'arm64' : info?.arch === 'x86_64' ? 'x64' : null;
+        const arch = info?.arch === 'aarch64' || info?.arch === 'arm64' ? 'arm64'
+          : info?.arch === 'x86_64' || info?.arch === 'x64' ? 'x64' : null;
         if (!arch || !info?.version || info.version === '0.0.0') throw new Error('Unknown build');
         result = await checkForUpdates(info.version, arch);
       } catch (error) {
         result = {
           currentVersion: currentVersionRef.current, latestRelease: null, hasUpdate: false,
-          error: error instanceof Error ? error.message : 'Update check failed',
+          manualFailure: 'build', error: error instanceof Error ? error.message : 'Update check failed',
         };
       } finally {
         isCheckingRef.current = false;
