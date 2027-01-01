@@ -22,6 +22,16 @@ function makeIronError(kind: number, backtrace: string) {
   };
 }
 
+test('a closed transport while reading a frame never replays credentials', () => {
+  const message = '[read frame by hint] custom error: WebSocket Closed: code: 1005, reason:';
+  for (const kind of [IRON_ERROR_KIND.General, IRON_ERROR_KIND.NegotiationFailure]) {
+    const result = classifyRdpConnectFailure(makeIronError(kind, message + '\n  at connector'), IRON_ERROR_KIND, 'auto', 'none');
+    assert.equal(result.nextFallbackStage, null);
+    assert.equal(result.isAuthError, false);
+    assert.equal(result.message, message);
+  }
+});
+
 test('classifyRdpConnectFailure falls back straight to rdp on xrdp STANDARD_RDP_SECURITY General error in auto mode', () => {
   const err = makeIronError(
     IRON_ERROR_KIND.General,

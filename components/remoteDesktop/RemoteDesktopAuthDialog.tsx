@@ -31,6 +31,7 @@ export interface RemoteDesktopAuthDialogProps {
   errorMessage?: string | null;
   onSubmit: (credentials: { username: string; password: string; domain: string }) => void;
   onCancel: () => void;
+  onWindowsSignIn?: () => void;
 }
 
 export const RemoteDesktopAuthDialog: React.FC<RemoteDesktopAuthDialogProps> = ({
@@ -43,6 +44,7 @@ export const RemoteDesktopAuthDialog: React.FC<RemoteDesktopAuthDialogProps> = (
   errorMessage,
   onSubmit,
   onCancel,
+  onWindowsSignIn,
 }) => {
   const { t } = useI18n();
   const isRdp = protocol === 'rdp';
@@ -229,6 +231,12 @@ export const RemoteDesktopAuthDialog: React.FC<RemoteDesktopAuthDialogProps> = (
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t border-border/60 px-5 py-3">
+          {onWindowsSignIn && (
+            <Button type="button" variant="outline" size="sm" className="mr-auto"
+              onClick={onWindowsSignIn} title={t('remoteDesktop.auth.windowsHint')}>
+              {t('remoteDesktop.auth.windows')}
+            </Button>
+          )}
           <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
             {tr(t, 'common.cancel', 'Cancel')}
           </Button>

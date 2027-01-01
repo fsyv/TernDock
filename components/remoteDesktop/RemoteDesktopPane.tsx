@@ -42,6 +42,7 @@ import {
   resolveRdpViewport,
   resolveRemoteDesktopConnectionSpec,
   resolveRemoteDesktopDisconnectHint,
+  windowsSignInSpec,
   type MonitorLayoutSpec,
   type RdpAutoFallbackStage,
   type RdpDisplayControlCaps,
@@ -254,13 +255,17 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   const closeCaptureDoneRef = useRef(false);
   const closeCapturePromiseRef = useRef<Promise<void> | null>(null);
 
-  const spec = useMemo(
+  const configuredSpec = useMemo(
     () => resolveRemoteDesktopConnectionSpec(host, protocol, identities),
     [host, identities, protocol],
   );
+  const interactiveSpec = useMemo(() => windowsSignInSpec(configuredSpec), [configuredSpec]);
+  const [windowsSignIn, setWindowsSignIn] = useState(false);
+  const spec = windowsSignIn && interactiveSpec ? interactiveSpec : configuredSpec;
+  const [desktopOpened, setDesktopOpened] = useState(false);
 
   // Runtime credentials (may be updated via RemoteDesktopAuthDialog without mutating vault)
-  const [credentials, setCredentials] = useState<{
+  const [sessionCredentials, setCredentials] = useState<{
     username: string;
     password: string;
     domain: string;
@@ -269,6 +274,9 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     password: spec.password ?? '',
     domain: spec.domain,
   }));
+  const credentials = useMemo(() => windowsSignIn
+    ? { username: '', password: '', domain: '' }
+    : sessionCredentials, [windowsSignIn, sessionCredentials]);
   const credentialsRef = useRef(credentials);
   credentialsRef.current = credentials;
   // Ephemeral server redirection state (never persisted to vault or known-certs storage)
@@ -1130,6 +1138,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     const attemptSessionId = `${sessionId}:${connectAttempt}:${++attemptNonceRef.current}`;
     activeBackendSessionIdRef.current = attemptSessionId;
     const currentRedirection = activeRedirectionRef.current;
+    setDesktopOpened(false);
     setWsUrl(null);
     setDisconnectError(null);
     setPendingCert(null);
@@ -1254,9 +1263,10 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
   );
 
   const handleAuthSubmit = useCallback(
-    (nextCreds: { username: string; password: string; domain: string }) => {
+    (nextCreds: { username: string; password: string; domain: string } | null) => {
       clearActiveRedirection();
-      setCredentials(nextCreds);
+      setWindowsSignIn(nextCreds === null);
+      if (nextCreds) setCredentials(nextCreds);
       setAuthErrorMessage(null);
       setNeedsAuthPrompt(false);
       setConnectionIntent('active');
@@ -1280,7 +1290,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     clearActiveRedirection();
     setDisconnectError(null);
     setAutoFallbackStage('none');
-    if (isRdp && (!credentials.username || !credentials.password)) {
+    if (isRdp && !windowsSignIn && (!credentials.username || !credentials.password)) {
       setAuthErrorMessage(null);
       setNeedsAuthPrompt(true);
       setConnectionIntent('idle');
@@ -1288,7 +1298,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
     }
     setConnectionIntent('active');
     setConnectAttempt((n) => n + 1);
-  }, [clearActiveRedirection, isRdp, credentials]);
+  }, [clearActiveRedirection, isRdp, credentials, windowsSignIn]);
 
   const handleDisconnect = useCallback(() => {
     clearActiveRedirection();
@@ -1905,6 +1915,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       setResolution({ width: info.width, height: info.height });
       setEncrypted(Boolean(info.encrypted));
       setRdpSecurityInfo(info.securityInfo ?? null);
+      setDesktopOpened(true);
       const legacyBadge = formatStandardRdpSecurityBadge(info.securityInfo);
       if (autoFallbackStage === 'rdp') {
         toast.info(
@@ -1928,7 +1939,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
       hasConnectedOnceRef.current = true;
       lastLoggedResolutionRef.current = `${info.width}x${info.height}`;
       const securityLabel = info.encrypted
-        ? (autoFallbackStage === 'tls' ? 'TLS' : 'TLS / NLA')
+        ? (windowsSignIn || autoFallbackStage === 'tls' ? 'TLS' : 'TLS / NLA')
         : (legacyBadge || 'Standard RDP');
       const activeMonitors = Math.max(1, monitorLayout.length);
       appendSessionEvent(
@@ -1955,7 +1966,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
         }
       }, 1500);
     },
-    [appendSessionEvent, autoFallbackStage, captureUnrecordedSessionThumbnail, monitorLayout.length, t, tunneled, updateStatus],
+    [appendSessionEvent, autoFallbackStage, captureUnrecordedSessionThumbnail, monitorLayout.length, t, tunneled, updateStatus, windowsSignIn],
   );
 
   const handleRemoteClipboardFilesChange = useCallback(
@@ -2484,8 +2495,18 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
                       <div className="min-w-0 break-words">
                         <span title={hint === 'otherUser' || hint === 'transportClosed' ? displayError : undefined}>
                           {hint === 'otherUser' ? t('remoteDesktop.disconnected.otherUser')
-                            : hint === 'transportClosed' ? t('remoteDesktop.disconnected.transportClosed') : displayError}
+                            : hint === 'transportClosed'
+                              ? t(desktopOpened ? 'remoteDesktop.disconnected.transportClosed' : 'remoteDesktop.disconnected.beforeLogin')
+                              : displayError}
                         </span>
+                        {hint === 'transportClosed' && !desktopOpened && !windowsSignIn && interactiveSpec && (
+                          <div className="mt-2 space-y-2 text-muted-foreground">
+                            <p>{t('remoteDesktop.auth.windowsHint')}</p>
+                            <Button type="button" variant="outline" size="sm" onClick={() => handleAuthSubmit(null)}>
+                              {t('remoteDesktop.auth.windows')}
+                            </Button>
+                          </div>
+                        )}
                         {hint === 'macLocalNetwork' && (
                           <p className="mt-1.5 text-muted-foreground">
                             {t('remoteDesktop.disconnected.macLocalNetwork')}
@@ -2570,8 +2591,9 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = React.memo(({
             hostLabel={effectiveLabel}
             hostname={spec.hostHostname}
             port={spec.port}
-            initialUsername={credentials.username}
-            initialDomain={credentials.domain}
+            initialUsername={sessionCredentials.username}
+            initialDomain={sessionCredentials.domain}
+            onWindowsSignIn={interactiveSpec && !windowsSignIn ? () => handleAuthSubmit(null) : undefined}
             errorMessage={authErrorMessage}
             onSubmit={handleAuthSubmit}
             onCancel={handleAuthCancel}

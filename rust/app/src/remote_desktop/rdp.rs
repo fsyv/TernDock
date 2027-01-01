@@ -284,6 +284,17 @@ pub(super) async fn run(ws: &mut Socket, session: &Session) -> Result<(), String
         .await?;
         return Err(format!("RDP negotiation failed (code {code})"));
     }
+    if config.security_mode.as_deref() == Some("tls")
+        && !matches!(negotiate, Negotiation::Security(1))
+    {
+        return Err(fail(
+            ws,
+            NEGOTIATION_ERROR_CODE,
+            None,
+            "Server did not select the requested TLS security mode".into(),
+        )
+        .await);
+    }
     let mut chain = Vec::new();
     let mut remote: Box<dyn Stream + '_> = if matches!(negotiate, Negotiation::Security(0)) {
         Box::new(dialed.stream.as_mut())
